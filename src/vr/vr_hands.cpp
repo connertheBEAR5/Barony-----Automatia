@@ -142,7 +142,7 @@ int bareHandModel(int player, bool right)
         case VAMPIRE: left = 789; break;
         case DRYAD: left = 2319; break;
         case MYCONID: left = 2327; break;
-        case GREMLIN: left = stats[clientnum]->sex == FEMALE ? 2323 : 2325; break;
+        case GREMLIN: left = stats[player]->sex == FEMALE ? 2323 : 2325; break;
         case SALAMANDER: left = 2329; break;
         case GNOME: left = 2321; break;
         case HUMAN:
