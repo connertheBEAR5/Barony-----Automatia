@@ -138,6 +138,21 @@ list(APPEND GAME_SOURCES
 	"${CMAKE_CURRENT_SOURCE_DIR}/monster_duck.cpp"
 )
 
+if (AUTOMATIA_OPENXR_AVAILABLE)
+	list(APPEND GAME_SOURCES
+		"${CMAKE_CURRENT_SOURCE_DIR}/vr/openxr_backend.cpp"
+		"${CMAKE_CURRENT_SOURCE_DIR}/vr/vr_actions.cpp"
+		"${CMAKE_CURRENT_SOURCE_DIR}/vr/vr_gestures.cpp"
+		"${CMAKE_CURRENT_SOURCE_DIR}/vr/vr_hands.cpp"
+		"${CMAKE_CURRENT_SOURCE_DIR}/vr/vr_input.cpp"
+		"${CMAKE_CURRENT_SOURCE_DIR}/vr/vr_item_pose.cpp"
+		"${CMAKE_CURRENT_SOURCE_DIR}/vr/vr_model_profile.cpp"
+		"${CMAKE_CURRENT_SOURCE_DIR}/vr/vr_model_viewer.cpp"
+		"${CMAKE_CURRENT_SOURCE_DIR}/vr/vr_network.cpp"
+		"${CMAKE_CURRENT_SOURCE_DIR}/vr/vr_ui.cpp"
+	)
+endif()
+
 list(APPEND EDITOR_SOURCES
 	"${CMAKE_CURRENT_SOURCE_DIR}/main.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/init.cpp"

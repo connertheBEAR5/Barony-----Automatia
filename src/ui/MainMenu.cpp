@@ -35,6 +35,13 @@
 #include "../colors.hpp"
 #include "../book.hpp"
 #include "../scrolls.hpp"
+#ifdef AUTOMATIA_OPENXR
+#include "../vr/openxr_backend.hpp"
+#include "../vr/vr_hands.hpp"
+#include "../vr/vr_input.hpp"
+#include "../vr/vr_model_viewer.hpp"
+#include "../vr/vr_ui.hpp"
+#endif
 
 #include <cassert>
 #include <csignal>
@@ -68,6 +75,19 @@
 #endif
 
 namespace MainMenu {
+	static Image* getPrefixedImage(const std::string& path)
+	{
+		static thread_local std::string prefixedPath;
+		prefixedPath.clear();
+		if ( prefixedPath.capacity() < path.size() + 1 )
+		{
+			prefixedPath.reserve(path.size() + 1);
+		}
+		prefixedPath.push_back('*');
+		prefixedPath.append(path);
+		return Image::get(prefixedPath.c_str());
+	}
+
     int pause_menu_owner = 0;
 	bool cursor_delete_mode = false;
 	Frame* main_menu_frame = nullptr;
@@ -5713,6 +5733,12 @@ namespace MainMenu {
 		return buf;
 	};
 
+	static const char* sliderCentimeters(float v) {
+		static char buf[16];
+		snprintf(buf, sizeof(buf), "%d cm", (int)floor(v));
+		return buf;
+	};
+
 	static int settingsAddSlider(
 		Frame& frame,
 		int y,
@@ -7470,7 +7496,81 @@ bind_failed:
 #endif
 	}
 
-    static void settingsControlsPopulate(int player, int device, const char* profile, Setting setting_to_select) {
+#ifdef AUTOMATIA_OPENXR
+	static void closeVrSettingsDropdown(const char* name, const char* selected)
+	{
+		auto settings = main_menu_frame->findFrame("settings"); assert(settings);
+		auto subwindow = settings->findFrame("settings_subwindow"); assert(subwindow);
+		const std::string buttonName = std::string("setting_") + name + "_dropdown_button";
+		const std::string dropdownName = std::string("setting_") + name + "_dropdown";
+		auto button = subwindow->findButton(buttonName.c_str()); assert(button);
+		auto dropdown = subwindow->findFrame(dropdownName.c_str()); assert(dropdown);
+		button->setText(selected);
+		dropdown->removeSelf();
+		button->select();
+	}
+
+	static void settingsVrMovementDirection(Button& button)
+	{
+		settingsOpenDropdown(button, "vr_movement_direction", DropdownType::Short,
+			[](Frame::entry_t& entry) {
+				soundActivate();
+				int index = 0;
+				memcpy(&index, &entry.data, sizeof(index));
+				AutomatiaVR::setMovementDirection(static_cast<AutomatiaVR::VrMovementDirection>(index));
+				closeVrSettingsDropdown("vr_movement_direction", entry.name.c_str());
+			});
+	}
+
+	static void settingsVrDominantHand(Button& button)
+	{
+		settingsOpenDropdown(button, "vr_dominant_hand", DropdownType::Short_2Slot,
+			[](Frame::entry_t& entry) {
+				soundActivate();
+				int index = 0;
+				memcpy(&index, &entry.data, sizeof(index));
+				AutomatiaVR::setDominantHandIsLeft(index == 1);
+				closeVrSettingsDropdown("vr_dominant_hand", entry.name.c_str());
+			});
+	}
+
+	static void settingsVrFaceActionEntry(Frame::entry_t& entry,
+		AutomatiaVR::VrFaceAction action, const char* settingName)
+	{
+		soundActivate();
+		int index = 0;
+		memcpy(&index, &entry.data, sizeof(index));
+		AutomatiaVR::setFaceButtonForAction(action, index);
+		closeVrSettingsDropdown(settingName, entry.name.c_str());
+	}
+	static void settingsVrInteractEntry(Frame::entry_t& entry) { settingsVrFaceActionEntry(
+		entry, AutomatiaVR::VrFaceAction::Interact, "vr_interact_button"); }
+	static void settingsVrInventoryEntry(Frame::entry_t& entry) { settingsVrFaceActionEntry(
+		entry, AutomatiaVR::VrFaceAction::InventoryBack, "vr_inventory_button"); }
+	static void settingsVrCastEntry(Frame::entry_t& entry) { settingsVrFaceActionEntry(
+		entry, AutomatiaVR::VrFaceAction::Cast, "vr_cast_button"); }
+	static void settingsVrContextEntry(Frame::entry_t& entry) { settingsVrFaceActionEntry(
+		entry, AutomatiaVR::VrFaceAction::Context, "vr_context_button"); }
+
+	static void settingsVrInteractButton(Button& button)
+	{
+		settingsOpenDropdown(button, "vr_interact_button", DropdownType::Short, settingsVrInteractEntry);
+	}
+	static void settingsVrInventoryButton(Button& button)
+	{
+		settingsOpenDropdown(button, "vr_inventory_button", DropdownType::Short, settingsVrInventoryEntry);
+	}
+	static void settingsVrCastButton(Button& button)
+	{
+		settingsOpenDropdown(button, "vr_cast_button", DropdownType::Short, settingsVrCastEntry);
+	}
+	static void settingsVrContextButton(Button& button)
+	{
+		settingsOpenDropdown(button, "vr_context_button", DropdownType::Short, settingsVrContextEntry);
+	}
+#endif
+
+	static void settingsControlsPopulate(int player, int device, const char* profile, Setting setting_to_select) {
         bound_player = player;
         bound_device = device;
         bound_profile = profile;
@@ -7677,6 +7777,31 @@ bind_failed:
                     {"ButtonRightStick", r, 306, true, nullptr},
                 });
             }
+#ifdef AUTOMATIA_OPENXR
+            if (automatiaVRModeRequested)
+            {
+                // OpenXR owns a semantic local-player action set rather than
+                // pretending to be an SDL gamepad. Replace generic labels with the actual Quest
+                // interaction vocabulary so the in-game Controls page answers
+                // how to operate the VR build without a separate help screen.
+                for (auto& b : list)
+                {
+                    if (!strcmp(b.name, "ButtonLeftStick") && !b.pressed) b.text = "Move / strafe";
+                    else if (!strcmp(b.name, "ButtonLeftStick") && b.pressed) b.text = "Callout / hold for commands";
+                    else if (!strcmp(b.name, "ButtonRightStick") && !b.pressed) b.text = "Snap/smooth turn; radial highlight";
+                    else if (!strcmp(b.name, "ButtonRightStick") && b.pressed) b.text = "Open/close hotbar wheel";
+					else if (!strcmp(b.name, "ButtonA")) b.text = AutomatiaVR::faceActionNameForPhysicalButton(0);
+					else if (!strcmp(b.name, "ButtonB")) b.text = AutomatiaVR::faceActionNameForPhysicalButton(1);
+					else if (!strcmp(b.name, "ButtonX")) b.text = AutomatiaVR::faceActionNameForPhysicalButton(2);
+					else if (!strcmp(b.name, "ButtonY")) b.text = AutomatiaVR::faceActionNameForPhysicalButton(3);
+                    else if (!strcmp(b.name, "RightTrigger")) b.text = "Primary action / UI click";
+                    else if (!strcmp(b.name, "LeftTrigger")) b.text = "Defend";
+                    else if (!strcmp(b.name, "ButtonLeftBumper")) b.text = "Left grip; Interact if empty";
+                    else if (!strcmp(b.name, "ButtonRightBumper")) b.text = "Right grip; Interact if empty";
+					else if (!strcmp(b.name, "ButtonStart")) b.text = "SteamVR system menu (not bound by Barony)";
+                }
+            }
+#endif
             for (auto& b : list) {
                 const auto path = input.getGlyphPathForInput(
                     b.name, b.pressed, controllerType);
@@ -7960,9 +8085,114 @@ bind_failed:
 			y += settingsAddSlider(*settings_subwindow, y, "quick_turn_speed_control", Language::get(6310), Language::get(6311),
 				allSettings.controls[bound_player].quick_turn_speed_control, 1.f, 5.f, sliderFloorInt, [](Slider& slider)
 				{soundSliderSetting(slider, true); allSettings.controls[bound_player].quick_turn_speed_control = slider.getValue(); });
+#ifdef AUTOMATIA_OPENXR
+			if (automatiaVRModeRequested)
+			{
+				y += settingsAddSubHeader(*settings_subwindow, y, "vr_settings", "VR Physical Controls");
+				static const std::vector<const char*> movementDirections{
+					"Head relative", "Left-controller relative", "Body relative" };
+				const int movementDirectionIndex = static_cast<int>(AutomatiaVR::movementDirection());
+				y += settingsAddDropdown(*settings_subwindow, y, "vr_movement_direction",
+					"Movement direction", "Select what forward on the movement stick follows.", false,
+					movementDirections, movementDirections[std::max(0, std::min(2, movementDirectionIndex))],
+					settingsVrMovementDirection);
+				static const std::vector<const char*> dominantHands{ "Right", "Left" };
+				y += settingsAddDropdown(*settings_subwindow, y, "vr_dominant_hand",
+					"Dominant hand", "Moves weapon actions, pointing and interaction to the selected hand.", false,
+					dominantHands, dominantHands[AutomatiaVR::dominantHandIsLeft() ? 1 : 0],
+					settingsVrDominantHand);
+				static const std::vector<const char*> vrFaceButtons{
+					"Dominant lower", "Dominant upper", "Off-hand lower", "Off-hand upper" };
+				y += settingsAddSubHeader(*settings_subwindow, y, "vr_button_bindings", "VR Button Bindings");
+				y += settingsAddDropdown(*settings_subwindow, y, "vr_interact_button",
+					"Interact / confirm", "Quest A by default; swaps hands with Dominant hand.", false,
+					vrFaceButtons, vrFaceButtons[AutomatiaVR::faceButtonForAction(AutomatiaVR::VrFaceAction::Interact)],
+					settingsVrInteractButton);
+				y += settingsAddDropdown(*settings_subwindow, y, "vr_inventory_button",
+					"Inventory / back", "Quest B by default; opens inventory in-world and cancels in menus.", false,
+					vrFaceButtons, vrFaceButtons[AutomatiaVR::faceButtonForAction(AutomatiaVR::VrFaceAction::InventoryBack)],
+					settingsVrInventoryButton);
+				y += settingsAddDropdown(*settings_subwindow, y, "vr_cast_button",
+					"Cast prepared spell", "Quest X by default; spellbooks and charged actions remain button-driven.", false,
+					vrFaceButtons, vrFaceButtons[AutomatiaVR::faceButtonForAction(AutomatiaVR::VrFaceAction::Cast)],
+					settingsVrCastButton);
+				y += settingsAddDropdown(*settings_subwindow, y, "vr_context_button",
+					"Context / alternate", "Quest Y by default; combine with Inventory/Back for pause.", false,
+					vrFaceButtons, vrFaceButtons[AutomatiaVR::faceButtonForAction(AutomatiaVR::VrFaceAction::Context)],
+					settingsVrContextButton);
+				y += settingsAddBooleanOption(*settings_subwindow, y, "vr_lock_tablet_locomotion",
+					"Lock movement in tablet", "Off by default; on prevents stick locomotion while the tablet is open.",
+					AutomatiaVR::lockLocomotionWhileTablet(), [](Button& button)
+					{ soundToggleSetting(button); AutomatiaVR::setLockLocomotionWhileTablet(button.isPressed()); });
+				y += settingsAddBooleanOption(*settings_subwindow, y, "vr_haptics_enabled",
+					"VR controller haptics", "Disable selection and confirmation pulses from the motion controllers.",
+					AutomatiaVR::hapticsEnabled(), [](Button& button)
+					{ soundToggleSetting(button); AutomatiaVR::setHapticsEnabled(button.isPressed()); });
+				y += settingsAddBooleanOption(*settings_subwindow, y, "vr_persistent_hotbar",
+					"Waist hotbar", "Show the persistent keyboard-style 1-9,0 hotbar. The right-stick item wheel remains available when this is off.",
+					AutomatiaVR::persistentHotbarEnabled(), [](Button& button)
+					{ soundToggleSetting(button); AutomatiaVR::setPersistentHotbarEnabled(button.isPressed()); });
+				y += settingsAddSlider(*settings_subwindow, y, "vr_status_effect_scale",
+					"Status effect size", "Scale status-effect icons independently from the rest of the VR HUD.",
+					AutomatiaVR::statusEffectUiScale() * 100.f, 40.f, 120.f, sliderPercent, [](Slider& slider)
+					{ soundSliderSetting(slider, true); AutomatiaVR::setStatusEffectUiScale(slider.getValue() / 100.f); });
+				y += settingsAddSlider(*settings_subwindow, y, "vr_hand_scale",
+					"VR hand size", "Scale of empty virtual hand models.",
+					AutomatiaVR::handModelScale() * 100.f, 20.f, 60.f, sliderPercent, [](Slider& slider)
+					{ soundSliderSetting(slider, true); AutomatiaVR::setHandModelScale(slider.getValue() / 100.f); });
+				y += settingsAddSlider(*settings_subwindow, y, "vr_item_scale",
+					"Held item size", "Scale of weapons, shields and tools held by virtual hands.",
+					AutomatiaVR::heldItemModelScale() * 100.f, 20.f, 70.f, sliderPercent, [](Slider& slider)
+					{ soundSliderSetting(slider, true); AutomatiaVR::setHeldItemModelScale(slider.getValue() / 100.f); });
+				y += settingsAddSubHeader(*settings_subwindow, y, "vr_motion_actions", "VR Motion Actions");
+				y += settingsAddBooleanOption(*settings_subwindow, y, "vr_motion_melee",
+					"Motion melee", "A deliberate fast dominant-hand swing performs one normal uncharged attack. Hold trigger to charge.",
+					AutomatiaVR::motionMeleeEnabled(), [](Button& button)
+					{ soundToggleSetting(button); AutomatiaVR::setMotionMeleeEnabled(button.isPressed()); });
+				y += settingsAddBooleanOption(*settings_subwindow, y, "vr_motion_shield",
+					"Physical shield", "Extend an equipped off-hand shield in front of your body to defend; the trigger remains available.",
+					AutomatiaVR::motionShieldEnabled(), [](Button& button)
+					{ soundToggleSetting(button); AutomatiaVR::setMotionShieldEnabled(button.isPressed()); });
+				y += settingsAddBooleanOption(*settings_subwindow, y, "vr_spell_circle",
+					"Circle spell gesture", "Hold both arms forward and draw a full circle with the dominant hand to cast the prepared spell.",
+					AutomatiaVR::spellCircleEnabled(), [](Button& button)
+					{ soundToggleSetting(button); AutomatiaVR::setSpellCircleEnabled(button.isPressed()); });
+				y += settingsAddOption(*settings_subwindow, y, "vr_controls_attack_help",
+					"Attack and cast", "Dominant trigger: attack/charge. Opposite lower face button: cast prepared spell. Spellbooks still use button activation.");
+				y += settingsAddOption(*settings_subwindow, y, "vr_controls_ui_help",
+					"Menus and communication", "B: inventory/back. Y+B: Barony pause menu. Quest menu button: SteamVR only. Left-stick click: callouts. Right-stick click: hotbar wheel.");
+				y += settingsAddBooleanOption(*settings_subwindow, y, "vr_smooth_turn",
+					"Smooth turning", "Off uses comfort snap turning; on turns continuously with the right stick.",
+					AutomatiaVR::turnMode() == AutomatiaVR::VrTurnMode::Smooth, [](Button& button)
+					{ soundToggleSetting(button); AutomatiaVR::setTurnMode(button.isPressed()
+						? AutomatiaVR::VrTurnMode::Smooth : AutomatiaVR::VrTurnMode::Snap); });
+				y += settingsAddSlider(*settings_subwindow, y, "vr_snap_angle",
+					"Snap angle", "Degrees rotated by each right-stick snap.",
+					AutomatiaVR::snapTurnDegrees(), 15.f, 90.f, sliderFloorInt, [](Slider& slider)
+					{ soundSliderSetting(slider, true); AutomatiaVR::setSnapTurnDegrees(slider.getValue()); });
+				y += settingsAddSlider(*settings_subwindow, y, "vr_smooth_turn_speed",
+					"Smooth turn speed", "Maximum continuous turn speed in degrees per second.",
+					AutomatiaVR::smoothTurnDegreesPerSecond(), 30.f, 360.f, sliderFloorInt, [](Slider& slider)
+					{ soundSliderSetting(slider, true); AutomatiaVR::setSmoothTurnDegreesPerSecond(slider.getValue()); });
+				y += settingsAddBooleanOption(*settings_subwindow, y, "vr_physical_crouch",
+					"Physical crouch", "Sneak when the headset drops below the calibrated standing height.",
+					AutomatiaVR::physicalCrouchEnabled(), [](Button& button)
+					{ soundToggleSetting(button); AutomatiaVR::setPhysicalCrouchEnabled(button.isPressed()); });
+				y += settingsAddSlider(*settings_subwindow, y, "vr_crouch_height",
+					"Crouch distance", "Vertical headset movement required before physical crouch activates.",
+					AutomatiaVR::physicalCrouchThresholdMeters() * 100.f, 5.f, 75.f,
+					sliderCentimeters, [](Slider& slider)
+					{ soundSliderSetting(slider, true); AutomatiaVR::setPhysicalCrouchThresholdMeters(slider.getValue() / 100.f); });
+				y += settingsAddSlider(*settings_subwindow, y, "vr_standing_eye_height",
+					"VR eye height", "1.40 m matches Barony's normal desktop player camera; adjust only for comfort.",
+					AutomatiaVR::standingEyeHeightMeters() * 100.f, 100.f, 220.f,
+					sliderCentimeters, [](Slider& slider)
+					{ soundSliderSetting(slider, true); AutomatiaVR::setStandingEyeHeightMeters(slider.getValue() / 100.f); });
+			}
+#endif
             
-            hookSettings(*settings_subwindow,
-                {{Setting::Type::Customize, "bindings"},
+			std::vector<Setting> gamepadControlSettings{
+				{Setting::Type::Customize, "bindings"},
                 {Setting::Type::Dropdown, "gamepad_facehotbar"},
                 {Setting::Type::Slider, "turn_sensitivity_x"},
                 {Setting::Type::Slider, "turn_sensitivity_y"},
@@ -7971,8 +8201,36 @@ bind_failed:
                 {Setting::Type::Boolean, "gamepad_camera_invert_x"},
                 {Setting::Type::Boolean, "gamepad_camera_invert_y"},
 				{Setting::Type::Boolean, "spell_quickcast_controller_enabled"},
-				{Setting::Type::Slider, "quick_turn_speed_control"},
-            });
+				{Setting::Type::Slider, "quick_turn_speed_control"}
+			};
+#ifdef AUTOMATIA_OPENXR
+			if (automatiaVRModeRequested)
+			{
+				gamepadControlSettings.insert(gamepadControlSettings.end(), {
+					{Setting::Type::Dropdown, "vr_movement_direction"},
+					{Setting::Type::Dropdown, "vr_dominant_hand"},
+					{Setting::Type::Dropdown, "vr_interact_button"},
+					{Setting::Type::Dropdown, "vr_inventory_button"},
+					{Setting::Type::Dropdown, "vr_cast_button"},
+					{Setting::Type::Dropdown, "vr_context_button"},
+					{Setting::Type::Boolean, "vr_lock_tablet_locomotion"},
+					{Setting::Type::Boolean, "vr_haptics_enabled"},
+					{Setting::Type::Boolean, "vr_persistent_hotbar"},
+					{Setting::Type::Slider, "vr_hand_scale"},
+					{Setting::Type::Slider, "vr_item_scale"},
+					{Setting::Type::Boolean, "vr_motion_melee"},
+					{Setting::Type::Boolean, "vr_motion_shield"},
+					{Setting::Type::Boolean, "vr_spell_circle"},
+					{Setting::Type::Boolean, "vr_smooth_turn"},
+					{Setting::Type::Slider, "vr_snap_angle"},
+					{Setting::Type::Slider, "vr_smooth_turn_speed"},
+					{Setting::Type::Boolean, "vr_physical_crouch"},
+					{Setting::Type::Slider, "vr_crouch_height"},
+					{Setting::Type::Slider, "vr_standing_eye_height"}
+				});
+			}
+#endif
+			hookSettings(*settings_subwindow, gamepadControlSettings);
         }
             
         hookSettings(*settings_subwindow,
@@ -7994,7 +8252,7 @@ bind_failed:
         defaultBindings[2].name = Language::get(6016);
         defaultBindings[3].name = Language::get(6017);
         const int player = multiplayer == CLIENT ? 0 : getMenuOwner();
-        const int device = inputs.hasController(player) ? 1 : 0;
+		const int device = automatiaVRModeRequested ? 1 : (inputs.hasController(player) ? 1 : 0);
         const char* profile = getMatchingProfileName(player, inputs.hasController(player));
         settingsControlsPopulate(player, device, profile, {Setting::Type::Dropdown, "player_dropdown_button"});
 	}
@@ -15577,7 +15835,14 @@ failed:
 			setting->setBorderColor(0);
 			setting->setBorder(0);
 			setting->setDrawCallback([](const Widget&, const SDL_Rect rect) {
-				Image* white = Image::get("images/system/white.png");
+				static Image* white = nullptr;
+				static std::size_t whiteGeneration = 0;
+				const std::size_t imageCacheGeneration = Image::cacheGeneration();
+				if ( whiteGeneration != imageCacheGeneration || !white )
+				{
+					white = Image::get("images/system/white.png");
+					whiteGeneration = Image::cacheGeneration();
+				}
 				if (!white) {
 					return;
 				}
@@ -19755,7 +20020,11 @@ failed:
 		        return;
 		    }
 		    if (!inputstr && input.consumeBinaryToggle("KeyboardLogin")) {
-				if (inputs.getPlayerIDAllowedKeyboard() == player || multiplayer != SINGLE) {
+				if (inputs.getPlayerIDAllowedKeyboard() == player || multiplayer != SINGLE
+#ifdef AUTOMATIA_OPENXR
+					|| (automatiaVRModeRequested && AutomatiaVR::isActive() && player == clientnum)
+#endif
+					) {
 		        	input.consumeBindingsSharedWithBinding("KeyboardLogin");
 #ifndef NINTENDO
 					// release any controller assigned to this player
@@ -19788,7 +20057,7 @@ failed:
 			// draw A button
 			std::string path = Input::getGlyphPathForInput("ButtonA", pressed,
                 Input::ControllerType::NintendoSwitch);
-			auto image = Image::get((std::string("*") + path).c_str());
+			auto image = getPrefixedImage(path);
 			const int x = pos.x + pos.w / 2;
 			const int y = pos.y + pos.h / 2 + 16;
 			const int w = image->getWidth();
@@ -19806,7 +20075,7 @@ failed:
                     // draw spacebar and A button
                     {
                         std::string path = Input::getGlyphPathForInput("Space", pressed);
-		                auto image = Image::get((std::string("*") + path).c_str());
+		                auto image = getPrefixedImage(path);
 		                const int x = pos.x + pos.w / 2 - 32;
 		                const int y = pos.y + pos.h / 2 + 16;
 		                const int w = image->getWidth();
@@ -19815,7 +20084,7 @@ failed:
                     }
                     {
                         std::string path = Input::getGlyphPathForInput("ButtonA", pressed, Input::getControllerType(player));
-		                auto image = Image::get((std::string("*") + path).c_str());
+		                auto image = getPrefixedImage(path);
 		                const int x = pos.x + pos.w / 2 + 32;
 		                const int y = pos.y + pos.h / 2 + 16;
 		                const int w = image->getWidth();
@@ -19825,7 +20094,7 @@ failed:
                 } else {
                     // only draw spacebar
                     std::string path = Input::getGlyphPathForInput("Space", pressed);
-		            auto image = Image::get((std::string("*") + path).c_str());
+		            auto image = getPrefixedImage(path);
 		            const int x = pos.x + pos.w / 2;
 		            const int y = pos.y + pos.h / 2 + 16;
 		            const int w = image->getWidth();
@@ -19835,7 +20104,7 @@ failed:
             } else if (controllerAvailable) {
                 // draw A button
                 std::string path = Input::getGlyphPathForInput("ButtonA", pressed, Input::getControllerType(player));
-                auto image = Image::get((std::string("*") + path).c_str());
+                auto image = getPrefixedImage(path);
                 const int x = pos.x + pos.w / 2;
                 const int y = pos.y + pos.h / 2 + 16;
                 const int w = image->getWidth();
@@ -21139,7 +21408,7 @@ failed:
 		            const SDL_Rect viewport{0, 0, Frame::virtualScreenX, Frame::virtualScreenY};
 		            const bool pressed = ticks % TICKS_PER_SECOND >= TICKS_PER_SECOND / 2;
                     std::string path = Input::getGlyphPathForInput("ButtonB", pressed, Input::getControllerType(widget.getOwner()));
-                    auto image = Image::get((std::string("*") + path).c_str());
+                    auto image = getPrefixedImage(path);
                     const int off_x = 1;
                     const int off_y = 4;
                     const int x = pos.x + pos.w + off_x;
@@ -29692,12 +29961,45 @@ failed:
                     // this is because the game is well and truly done. There is no save file.
                     // create a highscore as token of remembrance.
                     doEndgame(true, false);
+#ifdef AUTOMATIA_OPENXR
+					if ( automatiaVRModeRequested )
+					{
+						printlog("[AUTOMATIA VR] Endgame transition: world teardown and menu map load complete.");
+					}
+#endif
                 }
+				// The death/game-over UI and its dummy main menu are both queued for
+				// deferred removal. Reusing that root after doEndgame() has replaced
+				// the world leaves stale widget vectors alive; the next VR interface
+				// capture can then throw std::length_error ("vector too long"). Level
+				// transitions already rebuild the GUI root this way. Do the same here
+				// before constructing the real main menu.
+#ifdef AUTOMATIA_OPENXR
+				if ( automatiaVRModeRequested )
+				{
+					printlog("[AUTOMATIA VR] Rebuilding GUI root after endgame transition.");
+					Frame::guiDestroy();
+					Frame::guiInit();
+					printlog("[AUTOMATIA VR] Endgame transition: fresh GUI root ready.");
+				}
+#endif
 #ifdef SOUND
                 const int music = RNG.uniform(0, NUMINTROMUSIC - 2);
                 playIntroMenuMusic(music);
 #endif
+#ifdef AUTOMATIA_OPENXR
+				if ( automatiaVRModeRequested )
+				{
+					printlog("[AUTOMATIA VR] Endgame transition: creating root main menu.");
+				}
+#endif
                 createMainMenu(false);
+#ifdef AUTOMATIA_OPENXR
+				if ( automatiaVRModeRequested )
+				{
+					printlog("[AUTOMATIA VR] Endgame transition: root main menu ready.");
+				}
+#endif
                 if (saved_invite_lobby) {
                     connectToServer(nullptr, saved_invite_lobby, LobbyType::LobbyOnline);
                     saved_invite_lobby = nullptr;
@@ -31174,6 +31476,12 @@ failed:
 	}
 
 	void destroyMainMenu() {
+#ifdef AUTOMATIA_OPENXR
+		// The viewer owns transient GL buffers which must not outlive the menu
+		// context that created them. Explicit Close still performs the dirty
+		// Save/Discard/Cancel flow; forced menu teardown safely releases them.
+		AutomatiaVR::ModelViewer::close(true);
+#endif
 		if (main_menu_frame) {
 			main_menu_frame->removeSelf();
 			main_menu_frame = nullptr;
@@ -32021,7 +32329,7 @@ failed:
 	    }
 
         std::string path = Input::getGlyphPathForInput("ButtonA", false, Input::getControllerType(player));
-        auto image = Image::get((std::string("*") + path).c_str());
+        auto image = getPrefixedImage(path);
         const int w = image->getWidth();
         const int h = image->getHeight();
         const int x = (prompt->getSize().w - w) / 2;
@@ -32126,6 +32434,473 @@ failed:
 
 	static std::string mods_active_tab = "";
 	static Uint32 mods_loading_tick = 0;
+#ifdef AUTOMATIA_OPENXR
+	static std::string vr_model_viewer_mod_path;
+	static std::string vr_model_viewer_mod_name;
+	static std::string vr_model_viewer_pending_model;
+
+	static void createVrModelViewerWindow();
+
+	static Button* addVrModelViewerButton(Frame* parent, const char* name,
+		const char* text, const SDL_Rect& size, void (*callback)(Button&))
+	{
+		auto button = parent->addButton(name);
+		button->setSize(size);
+		button->setText(text);
+		button->setFont(smallfont_outline);
+		button->setColor(makeColor(42, 34, 31, 235));
+		button->setHighlightColor(makeColor(106, 76, 42, 255));
+		button->setTextColor(makeColorRGB(255, 255, 255));
+		button->setTextHighlightColor(makeColorRGB(255, 238, 170));
+		button->setBorderColor(makeColorRGB(170, 116, 48));
+		button->setCallback(callback);
+		button->setWidgetSearchParent("vr_model_viewer");
+		button->setWidgetBack("vr_model_viewer_close");
+		return button;
+	}
+
+	static void showVrModelViewerError(const std::string& error)
+	{
+		errorPrompt(error.c_str(), "OK", [](Button&) {
+			soundCancel();
+			closeMono();
+		});
+	}
+
+	static void closeVrModelViewerImmediately()
+	{
+		if (main_menu_frame)
+		{
+			if (auto dimmer = main_menu_frame->findFrame("vr_model_viewer_dimmer"))
+				dimmer->removeSelf();
+		}
+		AutomatiaVR::ModelViewer::close(true);
+		vr_model_viewer_pending_model.clear();
+	}
+
+	static void requestCloseVrModelViewer()
+	{
+		using namespace AutomatiaVR;
+		if (!ModelViewer::dirty())
+		{
+			closeVrModelViewerImmediately();
+			return;
+		}
+		trinaryPrompt("This model has unsaved hand-alignment changes.",
+			"Save", "Discard", "Cancel",
+			[](Button&) {
+				std::string error;
+				if (!AutomatiaVR::ModelViewer::save(error))
+				{
+					closeTrinary();
+					showVrModelViewerError(error);
+					return;
+				}
+				closeTrinary();
+				closeVrModelViewerImmediately();
+			},
+			[](Button&) {
+				closeTrinary();
+				closeVrModelViewerImmediately();
+			},
+			[](Button&) {
+				soundCancel();
+				closeTrinary();
+			});
+	}
+
+	static void rebuildVrModelViewerWindow()
+	{
+		if (!main_menu_frame || !AutomatiaVR::ModelViewer::isOpen()) return;
+		if (auto old = main_menu_frame->findFrame("vr_model_viewer_dimmer"))
+			old->removeSelf();
+		createVrModelViewerWindow();
+	}
+
+	static bool selectPendingVrModel()
+	{
+		if (vr_model_viewer_pending_model.empty()) return false;
+		std::string error;
+		const std::string model = vr_model_viewer_pending_model;
+		vr_model_viewer_pending_model.clear();
+		if (!AutomatiaVR::ModelViewer::selectModel(model, error))
+		{
+			showVrModelViewerError(error);
+			return false;
+		}
+		rebuildVrModelViewerWindow();
+		return true;
+	}
+
+	static void requestVrModelSelection(const std::string& model)
+	{
+		vr_model_viewer_pending_model = model;
+		if (!AutomatiaVR::ModelViewer::dirty())
+		{
+			selectPendingVrModel();
+			return;
+		}
+		trinaryPrompt("Save changes before opening another model?",
+			"Save", "Discard", "Cancel",
+			[](Button&) {
+				std::string error;
+				if (!AutomatiaVR::ModelViewer::save(error))
+				{
+					closeTrinary();
+					showVrModelViewerError(error);
+					return;
+				}
+				closeTrinary();
+				selectPendingVrModel();
+			},
+			[](Button&) {
+				closeTrinary();
+				selectPendingVrModel();
+			},
+			[](Button&) {
+				soundCancel();
+				vr_model_viewer_pending_model.clear();
+				closeTrinary();
+			});
+	}
+
+	static void tickVrModelValue(Widget& widget)
+	{
+		auto field = static_cast<Field*>(&widget);
+		const intptr_t value = reinterpret_cast<intptr_t>(widget.getUserData()) - 1;
+		const auto& transform = AutomatiaVR::ModelViewer::transform();
+		float number = 0.f;
+		if (value >= 0 && value < 3) number = transform.positionMeters[value];
+		else if (value >= 3 && value < 6) number = transform.rotationDegrees[value - 3];
+		else if (value == 6) number = transform.scale;
+		char text[48]{};
+		if (value < 3) snprintf(text, sizeof(text), "%+.3f m", number);
+		else if (value < 6) snprintf(text, sizeof(text), "%+.1f deg", number);
+		else snprintf(text, sizeof(text), "%.2f x", number);
+		field->setText(text);
+	}
+
+	static void adjustVrModelPosition(Button& button)
+	{
+		const intptr_t code = reinterpret_cast<intptr_t>(button.getUserData());
+		const int direction = code < 0 ? -1 : 1;
+		AutomatiaVR::ModelViewer::adjustPosition(static_cast<int>(std::abs(code)) - 1,
+			direction);
+	}
+
+	static void adjustVrModelRotation(Button& button)
+	{
+		const intptr_t code = reinterpret_cast<intptr_t>(button.getUserData());
+		const int direction = code < 0 ? -1 : 1;
+		AutomatiaVR::ModelViewer::adjustRotation(static_cast<int>(std::abs(code)) - 1,
+			direction);
+	}
+
+	static void createVrModelViewerWindow()
+	{
+		using namespace AutomatiaVR;
+		if (!main_menu_frame || !ModelViewer::isOpen()) return;
+
+		auto dimmer = main_menu_frame->addFrame("vr_model_viewer_dimmer");
+		dimmer->setSize(SDL_Rect{ 0, 0, Frame::virtualScreenX, Frame::virtualScreenY });
+		dimmer->setActualSize(dimmer->getSize());
+		dimmer->setColor(makeColor(0, 0, 0, 155));
+		dimmer->setBorder(0);
+
+		auto window = dimmer->addFrame("vr_model_viewer");
+		window->setSize(SDL_Rect{ (Frame::virtualScreenX - 1164) / 2,
+			(Frame::virtualScreenY - 716) / 2, 1164, 716 });
+		window->setActualSize(SDL_Rect{ 0, 0, 1164, 716 });
+		window->setColor(makeColor(18, 15, 17, 245));
+		window->setBorder(3);
+		window->setBorderColor(makeColorRGB(170, 116, 48));
+
+		auto title = window->addField("vr_model_viewer_title", 128);
+		title->setSize(SDL_Rect{ 24, 12, 1116, 34 });
+		title->setFont(banner_font);
+		title->setJustify(Field::justify_t::CENTER);
+		title->setText("VR MODEL VIEWER / HAND ALIGNMENT");
+		title->setDisabled(true);
+
+		auto identity = window->addField("vr_model_identity", 1024);
+		identity->setSize(SDL_Rect{ 24, 48, 1116, 24 });
+		identity->setFont(smallfont_outline);
+		identity->setJustify(Field::justify_t::CENTER);
+		identity->setDisabled(true);
+		identity->setTickCallback([](Widget& widget) {
+			auto field = static_cast<Field*>(&widget);
+			std::string text = "Mod: " + AutomatiaVR::ModelViewer::modName() + "   Model: ";
+			text += AutomatiaVR::ModelViewer::hasModel()
+				? AutomatiaVR::ModelViewer::modelIdentity() : "<none selected>";
+			field->setText(text.c_str());
+		});
+
+		auto status = window->addField("vr_model_status", 1024);
+		status->setSize(SDL_Rect{ 24, 73, 1116, 26 });
+		status->setFont(smallfont_outline);
+		status->setJustify(Field::justify_t::CENTER);
+		status->setDisabled(true);
+		status->setTickCallback([](Widget& widget) {
+			std::string text = AutomatiaVR::ModelViewer::status();
+			if (AutomatiaVR::ModelViewer::dirty()) text += "  [UNSAVED CHANGES]";
+			static_cast<Field*>(&widget)->setText(text.c_str());
+		});
+
+		auto browser = window->addFrame("vr_model_browser");
+		browser->setSize(SDL_Rect{ 20, 106, 420, 548 });
+		browser->setColor(makeColor(6, 8, 12, 230));
+		browser->setBorder(2);
+		browser->setBorderColor(makeColorRGB(100, 100, 110));
+		browser->setScrollWithLeftControls(false);
+		const auto& entries = ModelViewer::browserEntries();
+		const int rowHeight = 36;
+		const int browserHeight = std::max(548,
+			static_cast<int>(entries.size() + 2) * rowHeight + 16);
+		browser->setActualSize(SDL_Rect{ 0, 0, 420, browserHeight });
+
+		auto path = browser->addField("vr_browser_path", 1024);
+		path->setSize(SDL_Rect{ 8, 4, 316, 30 });
+		path->setFont(smallfont_outline);
+		path->setText(ModelViewer::browserDirectory().empty()
+			? "/ (selected mod root)" : ModelViewer::browserDirectory().c_str());
+		path->setDisabled(true);
+		auto up = addVrModelViewerButton(browser, "vr_browser_up", "Up",
+			SDL_Rect{ 328, 4, 78, 28 }, [](Button&) {
+				std::string error;
+				if (!AutomatiaVR::ModelViewer::browserUp(error))
+					showVrModelViewerError(error);
+				else rebuildVrModelViewerWindow();
+			});
+		up->setDisabled(ModelViewer::browserDirectory().empty());
+
+		for (std::size_t index = 0; index < entries.size(); ++index)
+		{
+			const auto& entry = entries[index];
+			const std::string name = "vr_browser_entry_" + std::to_string(index);
+			const std::string label = std::string(entry.directory ? "[DIR]  " : "[VOX]  ")
+				+ entry.name;
+			auto button = addVrModelViewerButton(browser, name.c_str(), label.c_str(),
+				SDL_Rect{ 8, 42 + static_cast<int>(index) * rowHeight, 398, 32 },
+				[](Button& button) {
+					const std::size_t selected = static_cast<std::size_t>(
+						reinterpret_cast<intptr_t>(button.getUserData()) - 1);
+					const auto entries = AutomatiaVR::ModelViewer::browserEntries();
+					if (selected >= entries.size()) return;
+					if (entries[selected].directory)
+					{
+						std::string error;
+						if (!AutomatiaVR::ModelViewer::enterDirectory(
+							entries[selected].relativePath, error))
+							showVrModelViewerError(error);
+						else rebuildVrModelViewerWindow();
+					}
+					else requestVrModelSelection(entries[selected].relativePath);
+				});
+			button->setUserData(reinterpret_cast<void*>(static_cast<intptr_t>(index + 1)));
+			if (index > 0) button->setWidgetUp(("vr_browser_entry_"
+				+ std::to_string(index - 1)).c_str());
+			button->setWidgetDown(index + 1 < entries.size()
+				? ("vr_browser_entry_" + std::to_string(index + 1)).c_str()
+				: "vr_model_viewer_close");
+		}
+
+		auto panel = window->addFrame("vr_alignment_panel");
+		panel->setSize(SDL_Rect{ 460, 106, 684, 548 });
+		panel->setActualSize(SDL_Rect{ 0, 0, 684, 548 });
+		panel->setColor(makeColor(27, 22, 24, 238));
+		panel->setBorder(2);
+		panel->setBorderColor(makeColorRGB(100, 100, 110));
+
+		auto attachLeft = addVrModelViewerButton(panel, "vr_attach_left", "Attach Left Hand",
+			SDL_Rect{ 10, 8, 176, 32 }, [](Button&) {
+				AutomatiaVR::ModelViewer::attach(false);
+			});
+		auto attachRight = addVrModelViewerButton(panel, "vr_attach_right", "Attach Right Hand",
+			SDL_Rect{ 194, 8, 176, 32 }, [](Button&) {
+				AutomatiaVR::ModelViewer::attach(true);
+			});
+		auto detach = addVrModelViewerButton(panel, "vr_detach", "Standalone View",
+			SDL_Rect{ 378, 8, 142, 32 }, [](Button&) {
+				AutomatiaVR::ModelViewer::detach();
+			});
+		addVrModelViewerButton(panel, "vr_recenter", "Recenter",
+			SDL_Rect{ 528, 8, 142, 32 }, [](Button&) {
+				AutomatiaVR::ModelViewer::recenter();
+			});
+		attachLeft->setDisabled(!ModelViewer::hasModel());
+		attachRight->setDisabled(!ModelViewer::hasModel());
+		detach->setDisabled(!ModelViewer::hasModel());
+
+		auto addSectionLabel = [panel](const char* name, const char* text, int y) {
+			auto field = panel->addField(name, 64);
+			field->setSize(SDL_Rect{ 14, y, 650, 22 });
+			field->setFont(smallfont_outline);
+			field->setText(text);
+			field->setDisabled(true);
+		};
+		addSectionLabel("vr_position_label", "POSITION OFFSET - hand-local X/Y/Z in meters", 47);
+		addSectionLabel("vr_rotation_label", "ROTATION OFFSET - X pitch, Y yaw, Z roll (degrees, XYZ)", 154);
+
+		const char* axes[]{ "X", "Y", "Z" };
+		for (int axis = 0; axis < 3; ++axis)
+		{
+			const int y = 70 + axis * 27;
+			auto label = panel->addField(("vr_position_axis_" + std::to_string(axis)).c_str(), 8);
+			label->setSize(SDL_Rect{ 18, y, 46, 24 });
+			label->setFont(smallfont_outline);
+			label->setText(axes[axis]);
+			label->setDisabled(true);
+			auto minus = addVrModelViewerButton(panel,
+				("vr_position_minus_" + std::to_string(axis)).c_str(), "-",
+				SDL_Rect{ 70, y, 48, 24 }, adjustVrModelPosition);
+			minus->setUserData(reinterpret_cast<void*>(static_cast<intptr_t>(-(axis + 1))));
+			auto value = panel->addField(("vr_position_value_" + std::to_string(axis)).c_str(), 32);
+			value->setSize(SDL_Rect{ 124, y, 132, 24 });
+			value->setFont(smallfont_outline);
+			value->setJustify(Field::justify_t::CENTER);
+			value->setDisabled(true);
+			value->setUserData(reinterpret_cast<void*>(static_cast<intptr_t>(axis + 1)));
+			value->setTickCallback(tickVrModelValue);
+			auto plus = addVrModelViewerButton(panel,
+				("vr_position_plus_" + std::to_string(axis)).c_str(), "+",
+				SDL_Rect{ 262, y, 48, 24 }, adjustVrModelPosition);
+			plus->setUserData(reinterpret_cast<void*>(static_cast<intptr_t>(axis + 1)));
+		}
+
+		for (int axis = 0; axis < 3; ++axis)
+		{
+			const int y = 177 + axis * 27;
+			auto label = panel->addField(("vr_rotation_axis_" + std::to_string(axis)).c_str(), 8);
+			label->setSize(SDL_Rect{ 18, y, 46, 24 });
+			label->setFont(smallfont_outline);
+			label->setText(axes[axis]);
+			label->setDisabled(true);
+			auto minus = addVrModelViewerButton(panel,
+				("vr_rotation_minus_" + std::to_string(axis)).c_str(), "-",
+				SDL_Rect{ 70, y, 48, 24 }, adjustVrModelRotation);
+			minus->setUserData(reinterpret_cast<void*>(static_cast<intptr_t>(-(axis + 1))));
+			auto value = panel->addField(("vr_rotation_value_" + std::to_string(axis)).c_str(), 32);
+			value->setSize(SDL_Rect{ 124, y, 132, 24 });
+			value->setFont(smallfont_outline);
+			value->setJustify(Field::justify_t::CENTER);
+			value->setDisabled(true);
+			value->setUserData(reinterpret_cast<void*>(static_cast<intptr_t>(axis + 4)));
+			value->setTickCallback(tickVrModelValue);
+			auto plus = addVrModelViewerButton(panel,
+				("vr_rotation_plus_" + std::to_string(axis)).c_str(), "+",
+				SDL_Rect{ 262, y, 48, 24 }, adjustVrModelRotation);
+			plus->setUserData(reinterpret_cast<void*>(static_cast<intptr_t>(axis + 1)));
+		}
+
+		addSectionLabel("vr_scale_label", "UNIFORM SCALE", 263);
+		auto scaleMinus = addVrModelViewerButton(panel, "vr_scale_minus", "-",
+			SDL_Rect{ 70, 286, 48, 24 }, [](Button&) {
+				AutomatiaVR::ModelViewer::adjustScale(-1);
+			});
+		auto scaleValue = panel->addField("vr_scale_value", 32);
+		scaleValue->setSize(SDL_Rect{ 124, 286, 132, 24 });
+		scaleValue->setFont(smallfont_outline);
+		scaleValue->setJustify(Field::justify_t::CENTER);
+		scaleValue->setDisabled(true);
+		scaleValue->setUserData(reinterpret_cast<void*>(static_cast<intptr_t>(7)));
+		scaleValue->setTickCallback(tickVrModelValue);
+		addVrModelViewerButton(panel, "vr_scale_plus", "+",
+			SDL_Rect{ 262, 286, 48, 24 }, [](Button&) {
+				AutomatiaVR::ModelViewer::adjustScale(1);
+			});
+		scaleMinus->setDisabled(!ModelViewer::hasModel());
+
+		addSectionLabel("vr_step_label", "STEP SIZE", 317);
+		const char* stepNames[]{ "Fine", "Normal", "Coarse" };
+		for (int step = 0; step < 3; ++step)
+		{
+			auto button = addVrModelViewerButton(panel,
+				("vr_step_" + std::to_string(step)).c_str(), stepNames[step],
+				SDL_Rect{ 70 + step * 106, 340, 98, 27 }, [](Button& button) {
+					AutomatiaVR::ModelViewer::setStep(static_cast<AutomatiaVR::ModelViewer::Step>(
+						reinterpret_cast<intptr_t>(button.getUserData())));
+				});
+			button->setUserData(reinterpret_cast<void*>(static_cast<intptr_t>(step)));
+			button->setStyle(Button::STYLE_RADIO);
+			button->setPressed(ModelViewer::step() == static_cast<ModelViewer::Step>(step));
+		}
+
+		addVrModelViewerButton(panel, "vr_reset_position", "Reset Position",
+			SDL_Rect{ 14, 377, 152, 29 }, [](Button&) { ModelViewer::resetPosition(); });
+		addVrModelViewerButton(panel, "vr_reset_rotation", "Reset Rotation",
+			SDL_Rect{ 174, 377, 152, 29 }, [](Button&) { ModelViewer::resetRotation(); });
+		addVrModelViewerButton(panel, "vr_reset_scale", "Reset Scale",
+			SDL_Rect{ 334, 377, 152, 29 }, [](Button&) { ModelViewer::resetScale(); });
+		addVrModelViewerButton(panel, "vr_reset_all", "Reset All",
+			SDL_Rect{ 494, 377, 176, 29 }, [](Button&) { ModelViewer::resetAll(); });
+
+		auto save = addVrModelViewerButton(panel, "vr_save_profile", "Save JSON",
+			SDL_Rect{ 14, 418, 152, 31 }, [](Button&) {
+				std::string error;
+				if (!AutomatiaVR::ModelViewer::save(error)) showVrModelViewerError(error);
+			});
+		auto exportJson = addVrModelViewerButton(panel, "vr_export_profile", "Save As / Export...",
+			SDL_Rect{ 174, 418, 152, 31 }, [](Button&) {
+				std::string path, error;
+				if (!AutomatiaVR::ModelViewer::exportProfile(path, error))
+					showVrModelViewerError(error);
+				else monoPrompt(path.c_str(), "OK", [](Button&) { closeMono(); });
+			});
+		auto load = addVrModelViewerButton(panel, "vr_load_profile", "Load Existing",
+			SDL_Rect{ 334, 418, 152, 31 }, [](Button&) {
+				std::string error;
+				if (!AutomatiaVR::ModelViewer::loadExisting(error)) showVrModelViewerError(error);
+			});
+		auto reload = addVrModelViewerButton(panel, "vr_reload_model", "Reload Model",
+			SDL_Rect{ 494, 418, 176, 31 }, [](Button&) {
+				std::string error;
+				if (!AutomatiaVR::ModelViewer::reloadModel(error)) showVrModelViewerError(error);
+			});
+		save->setDisabled(!ModelViewer::hasModel());
+		exportJson->setDisabled(!ModelViewer::hasModel());
+		load->setDisabled(!ModelViewer::hasModel());
+		reload->setDisabled(!ModelViewer::hasModel());
+
+		auto help = panel->addField("vr_model_help", 512);
+		help->setSize(SDL_Rect{ 16, 459, 652, 45 });
+		help->setFont(smallfont_outline);
+		help->setJustify(Field::justify_t::CENTER);
+		help->setText("Move the tracked hand while attached. Viewer recenter never changes the saved grip.\nRight thumbstick scrolls the focused file list; gameplay stick input remains disabled here.");
+		help->setDisabled(true);
+
+		addVrModelViewerButton(panel, "vr_model_viewer_close", "Close",
+			SDL_Rect{ 244, 510, 196, 30 }, [](Button&) {
+				requestCloseVrModelViewer();
+			});
+	}
+
+	static void refreshVrModelViewerSelection(const char* changedPath,
+		const bool loaded, const bool explicitToggle)
+	{
+		if (loaded && (explicitToggle || vr_model_viewer_mod_path.empty()))
+		{
+			for (const auto& mounted : Mods::mountedFilepaths)
+			{
+				if (mounted.first == changedPath)
+				{
+					vr_model_viewer_mod_path = mounted.first;
+					vr_model_viewer_mod_name = mounted.second;
+					return;
+				}
+			}
+		}
+		if (!loaded && explicitToggle && vr_model_viewer_mod_path == changedPath)
+		{
+			vr_model_viewer_mod_path.clear();
+			vr_model_viewer_mod_name.clear();
+			if (!Mods::mountedFilepaths.empty())
+			{
+				vr_model_viewer_mod_path = Mods::mountedFilepaths.back().first;
+				vr_model_viewer_mod_name = Mods::mountedFilepaths.back().second;
+			}
+		}
+	}
+#endif
 #ifdef STEAMWORKS
 	static void createWorkshopCreateMenu(SteamUGCDetails_t* details);
 #endif
@@ -32357,6 +33132,12 @@ failed:
 
 		Mods::numCurrentModsLoaded = Mods::mountedFilepaths.size();
 		Mods::updateModCounts();
+#ifdef AUTOMATIA_OPENXR
+		if (!viewMyItems)
+		{
+			refreshVrModelViewerSelection(fullpath, modLoaded, toggleActive);
+		}
+#endif
 		if ( modLoaded )
 		{
 			Mods::verifyAchievements(fullpath, true);
@@ -33595,6 +34376,22 @@ failed:
 		Mods::mountedFilepaths = Mods::mountedFilepathsSaved;
 		Mods::mountAllExistingPaths();
 		Mods::updateModCounts();
+#ifdef AUTOMATIA_OPENXR
+		const auto selectedVrMod = std::find_if(Mods::mountedFilepaths.begin(),
+			Mods::mountedFilepaths.end(), [](const auto& mounted) {
+				return mounted.first == vr_model_viewer_mod_path;
+			});
+		if (selectedVrMod == Mods::mountedFilepaths.end())
+		{
+			vr_model_viewer_mod_path.clear();
+			vr_model_viewer_mod_name.clear();
+			if (!Mods::mountedFilepaths.empty())
+			{
+				vr_model_viewer_mod_path = Mods::mountedFilepaths.back().first;
+				vr_model_viewer_mod_name = Mods::mountedFilepaths.back().second;
+			}
+		}
+#endif
 
 		auto dimmer = main_menu_frame->addFrame("dimmer");
 		dimmer->setSize(SDL_Rect{ 0, 0, Frame::virtualScreenX, Frame::virtualScreenY });
@@ -33940,6 +34737,10 @@ failed:
 		auto enter = window->addButton("start_modded_game");
 		enter->setText(Language::get(5878));
 		enter->setSize(SDL_Rect{ 902, 630, 164, 62 });
+#ifdef AUTOMATIA_OPENXR
+		if (AutomatiaVR::isActive())
+			enter->setSize(SDL_Rect{ 902, 663, 164, 29 });
+#endif
 		enter->setBackground("*images/ui/Main Menus/Mods/Mod_Button_00.png");
 		enter->setBackgroundHighlighted("*images/ui/Main Menus/Mods/Mod_ButtonHigh_00.png");
 		enter->setBackgroundActivated("*images/ui/Main Menus/Mods/Mod_ButtonPress_00.png");
@@ -33982,6 +34783,51 @@ failed:
 		enter->setWidgetPageRight("tab_right");
 		enter->setWidgetBack("back_button");
 		enter->setWidgetUp(mod_tabs[mod_tabs.size() - 1].name);
+
+#ifdef AUTOMATIA_OPENXR
+		auto view_model = window->addButton("vr_view_model");
+		view_model->setText("View Model");
+		view_model->setSize(SDL_Rect{ 902, 630, 164, 29 });
+		view_model->setBackground("*images/ui/Main Menus/Mods/Mod_Button_00.png");
+		view_model->setBackgroundHighlighted("*images/ui/Main Menus/Mods/Mod_ButtonHigh_00.png");
+		view_model->setBackgroundActivated("*images/ui/Main Menus/Mods/Mod_ButtonPress_00.png");
+		view_model->setFont(smallfont_outline);
+		view_model->setHighlightColor(0xffffffff);
+		view_model->setColor(0xffffffff);
+		view_model->setTooltip("Open the headset-native .vox viewer for the selected loaded mod.");
+		view_model->setCallback([](Button&) {
+			if (vr_model_viewer_mod_path.empty())
+			{
+				showVrModelViewerError("Select/load a mod first.");
+				return;
+			}
+			std::string error;
+			if (!AutomatiaVR::ModelViewer::open(vr_model_viewer_mod_path,
+				vr_model_viewer_mod_name, error))
+			{
+				showVrModelViewerError(error);
+				return;
+			}
+			createVrModelViewerWindow();
+		});
+		view_model->setTickCallback([](Widget& widget) {
+			const bool visible = AutomatiaVR::isActive()
+				&& mods_active_tab != "My Workshop Items";
+			widget.setInvisible(!visible);
+			widget.setDisabled(vr_model_viewer_mod_path.empty());
+			auto parent = static_cast<Frame*>(widget.getParent());
+			if (auto start = parent ? parent->findButton("start_modded_game") : nullptr)
+			{
+				start->setSize(visible ? SDL_Rect{ 902, 663, 164, 29 }
+					: SDL_Rect{ 902, 630, 164, 62 });
+			}
+		});
+		view_model->setWidgetSearchParent("mods_menu");
+		view_model->setWidgetUp(mod_tabs[mod_tabs.size() - 1].name);
+		view_model->setWidgetDown("start_modded_game");
+		view_model->setWidgetBack("back_button");
+		enter->setWidgetUp("vr_view_model");
+#endif
 
 #ifdef STEAMWORKS
 		auto new_workshop_mod = window->addButton("new_workshop_mod");
@@ -39544,7 +40390,7 @@ failed:
 										if ( auto txt = frame->findField("txt_1") )
 										{
 											auto path = input.getGlyphPathForBinding("MenuUp", pressed);
-											auto image = Image::get((std::string("*") + path).c_str());
+											auto image = getPrefixedImage(path);
 											int w = image->getWidth();
 											int h = image->getHeight();
 											int x = frame->getAbsoluteSize().x + txt->getSize().x - 8 - w;
@@ -39554,7 +40400,7 @@ failed:
 										if ( auto txt = frame->findField("txt_2") )
 										{
 											auto path = input.getGlyphPathForBinding("MenuDown", pressed);
-											auto image = Image::get((std::string("*") + path).c_str());
+											auto image = getPrefixedImage(path);
 											int w = image->getWidth();
 											int h = image->getHeight();
 											int x = frame->getAbsoluteSize().x + txt->getSize().x - 8 - w;
@@ -39564,7 +40410,7 @@ failed:
 										if ( auto txt = frame->findField("txt_3") )
 										{
 											auto path = input.getGlyphPathForBinding("MenuRight", pressed);
-											auto image = Image::get((std::string("*") + path).c_str());
+											auto image = getPrefixedImage(path);
 											int w = image->getWidth();
 											int h = image->getHeight();
 											int x = frame->getAbsoluteSize().x + txt->getSize().x - 8 - w;
@@ -39574,7 +40420,7 @@ failed:
 										if ( auto txt = frame->findField("txt_4") )
 										{
 											auto path = input.getGlyphPathForBinding("MenuLeft", pressed);
-											auto image = Image::get((std::string("*") + path).c_str());
+											auto image = getPrefixedImage(path);
 											int w = image->getWidth();
 											int h = image->getHeight();
 											int x = frame->getAbsoluteSize().x + txt->getSize().x - 8 - w;
@@ -39658,7 +40504,7 @@ failed:
 											}
 											pressed = input.binary(binding);
 											auto path = input.getGlyphPathForBinding(binding, pressed);
-											Image* image = Image::get((std::string("*") + path).c_str());
+										Image* image = getPrefixedImage(path);
 											int w = image->getWidth();
 											int h = image->getHeight();
 											int x1 = frame->getAbsoluteSize().x + txt->getSize().x - 8 - w;
@@ -39672,7 +40518,7 @@ failed:
 											}
 											pressed = input.binary(binding);
 											path = input.getGlyphPathForBinding(binding, pressed);
-											image = Image::get((std::string("*") + path).c_str());
+										image = getPrefixedImage(path);
 											w = image->getWidth();
 											h = image->getHeight();
 											int x2 = x1 - 4 - w;
@@ -39688,7 +40534,7 @@ failed:
 											}
 											pressed = input.binary(binding);
 											auto path = input.getGlyphPathForBinding(binding, pressed);
-											auto image = Image::get((std::string("*") + path).c_str());
+										auto image = getPrefixedImage(path);
 											int w = image->getWidth();
 											int h = image->getHeight();
 											int x1 = frame->getAbsoluteSize().x + txt->getSize().x - 8 - w;
@@ -39702,7 +40548,7 @@ failed:
 											}
 											pressed = input.binary(binding);
 											path = input.getGlyphPathForBinding(binding, pressed);
-											image = Image::get((std::string("*") + path).c_str());
+										image = getPrefixedImage(path);
 											w = image->getWidth();
 											h = image->getHeight();
 											int x2 = x1 - 4 - w;
@@ -39794,7 +40640,7 @@ failed:
 								bool pressed = ticks % TICKS_PER_SECOND < TICKS_PER_SECOND / 2;
 								Input& input = Input::inputs[getMenuOwner()];
 								auto path = input.getGlyphPathForBinding("MenuConfirm", pressed);
-								auto image = Image::get((std::string("*") + path).c_str());
+								auto image = getPrefixedImage(path);
 								int w = image->getWidth();
 								int h = image->getHeight();
 								const SDL_Rect viewport{ 0, 0, Frame::virtualScreenX, Frame::virtualScreenY };
@@ -43218,7 +44064,7 @@ failed:
 							bool pressed = ticks % TICKS_PER_SECOND < TICKS_PER_SECOND / 2;
 							Input& input = Input::inputs[getMenuOwner()];
 							auto path = input.getGlyphPathForBinding("MenuLeft", pressed);
-							auto image = Image::get((std::string("*") + path).c_str());
+							auto image = getPrefixedImage(path);
 							int w = image->getWidth();
 							int h = image->getHeight();
 							const SDL_Rect viewport{ 0, 0, Frame::virtualScreenX, Frame::virtualScreenY };
@@ -43291,7 +44137,7 @@ failed:
 							bool pressed = ticks % TICKS_PER_SECOND < TICKS_PER_SECOND / 2;
 							Input& input = Input::inputs[getMenuOwner()];
 							auto path = input.getGlyphPathForBinding("MenuRight", pressed);
-							auto image = Image::get((std::string("*") + path).c_str());
+							auto image = getPrefixedImage(path);
 							int w = image->getWidth();
 							int h = image->getHeight();
 							const SDL_Rect viewport{ 0, 0, Frame::virtualScreenX, Frame::virtualScreenY };
@@ -45656,7 +46502,7 @@ failed:
 								bool pressed = ticks % TICKS_PER_SECOND < TICKS_PER_SECOND / 2;
 								Input& input = Input::inputs[getMenuOwner()];
 								auto path = input.getGlyphPathForBinding("MenuAlt2", pressed);
-								auto image = Image::get((std::string("*") + path).c_str());
+							auto image = getPrefixedImage(path);
 								int w = image->getWidth();
 								int h = image->getHeight();
 								const SDL_Rect viewport{ 0, 0, Frame::virtualScreenX, Frame::virtualScreenY };
@@ -46895,7 +47741,7 @@ failed:
 						bool pressed = ticks % TICKS_PER_SECOND < TICKS_PER_SECOND / 2;
 						Input& input = Input::inputs[getMenuOwner()];
 						auto path = input.getGlyphPathForBinding("MenuRight", pressed);
-						auto image = Image::get((std::string("*") + path).c_str());
+						auto image = getPrefixedImage(path);
 						int w = image->getWidth();
 						int h = image->getHeight();
 						const SDL_Rect viewport{ 0, 0, Frame::virtualScreenX, Frame::virtualScreenY };
@@ -46927,7 +47773,7 @@ failed:
 						bool pressed = ticks % TICKS_PER_SECOND < TICKS_PER_SECOND / 2;
 						Input& input = Input::inputs[getMenuOwner()];
 						auto path = input.getGlyphPathForBinding("MenuLeft", pressed);
-						auto image = Image::get((std::string("*") + path).c_str());
+						auto image = getPrefixedImage(path);
 						int w = image->getWidth();
 						int h = image->getHeight();
 						const SDL_Rect viewport{ 0, 0, Frame::virtualScreenX, Frame::virtualScreenY };

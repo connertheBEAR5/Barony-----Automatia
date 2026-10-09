@@ -248,7 +248,7 @@ void scarabAnimate(Entity* my, Stat* myStats, double dist)
 	// set invisibility //TODO: isInvisible()?
 	if ( multiplayer != CLIENT )
 	{
-		if ( myStats->getEffectActive(EFF_INVISIBLE) )
+		if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[BLOCKSIGHT] = false;
@@ -292,6 +292,8 @@ void scarabAnimate(Entity* my, Stat* myStats, double dist)
 	}
 
 	const bool xyggi = (my->sprite == 1078 || my->sprite == 1079);
+	const real_t yawCos = cos(my->yaw);
+	const real_t yawSin = sin(my->yaw);
 
 	// move wings
 	for ( bodypart = 0, node = my->children.first; node != nullptr; node = node->next, ++bodypart )
@@ -307,8 +309,8 @@ void scarabAnimate(Entity* my, Stat* myStats, double dist)
 			//{
 			//messagePlayer(0, "bodypart - %d", bodypart);
 			entity = (Entity*)node->element;
-			entity->x = my->x - 1.1 * cos(my->yaw);
-			entity->y = my->y - 1.1 * sin(my->yaw);
+			entity->x = my->x - 1.1 * yawCos;
+			entity->y = my->y - 1.1 * yawSin;
 			entity->z = my->z - 3.4;
 			entity->yaw = my->yaw;
 

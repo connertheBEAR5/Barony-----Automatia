@@ -233,7 +233,8 @@ FMOD::Channel* playSoundPosLocal(real_t x, real_t y, Uint16 snd, Uint8 vol)
 				//printlog("Channel index: %d, audibility: %f, vol: %f, pos x: %.2f | y: %.2f", i, audibility, volume, playingPosition.z, playingPosition.x);
 				if ( abs(volume - (vol / 255.f)) < 0.05 )
 				{
-					if ( (pow(playingPosition.x - position.x, 2) + pow(playingPosition.z - position.z, 2)) <= 2.25 )
+					if ( ((playingPosition.x - position.x) * (playingPosition.x - position.x)
+						+ (playingPosition.z - position.z) * (playingPosition.z - position.z)) <= 2.25 )
 					{
 						//printlog("Culling sound due to proximity, pos x: %.2f | y: %.2f", position.z, position.x);
 						return nullptr;
@@ -261,7 +262,8 @@ FMOD::Channel* playSoundPosLocal(real_t x, real_t y, Uint16 snd, Uint8 vol)
 				//printlog("Channel index: %d, audibility: %f, vol: %f, pos x: %.2f | y: %.2f", i, audibility, volume, playingPosition.z, playingPosition.x);
 				if ( abs(volume - (vol / 255.f)) < 0.05 )
 				{
-					if ( (pow(playingPosition.x - position.x, 2) + pow(playingPosition.z - position.z, 2)) <= 4.5 )
+					if ( ((playingPosition.x - position.x) * (playingPosition.x - position.x)
+						+ (playingPosition.z - position.z) * (playingPosition.z - position.z)) <= 4.5 )
 					{
 						//printlog("Culling sound due to proximity, pos x: %.2f | y: %.2f", position.z, position.x);
 						return nullptr;
@@ -1629,17 +1631,30 @@ FMOD_RESULT F_CALL pcmreadcallback(FMOD_SOUND* sound, void* data, unsigned int d
 		return FMOD_OK;
 	}
 
-	VoiceChat.PlayerChannels[player].audio_queue_mutex.lock();
-    
-	auto& audioQueue = VoiceChat.PlayerChannels[player].audioQueue;
-	unsigned int bytesRead = std::min(datalen, (unsigned int)audioQueue.size());
+	auto& playerChannel = VoiceChat.PlayerChannels[player];
+	playerChannel.audio_queue_mutex.lock();
 
-	memcpy(bitbuffer, audioQueue.data(), bytesRead);
-	audioQueue.erase(audioQueue.begin(), audioQueue.begin() + bytesRead);
-	VoiceChat.PlayerChannels[player].totalSamplesRead += bytesRead;
-	VoiceChat.PlayerChannels[player].updateLatency();
+	auto& audioQueue = playerChannel.audioQueue;
+	const unsigned int bytesRead = static_cast<unsigned int>(
+		std::min<std::size_t>(datalen, playerChannel.queuedAudioBytes()));
+	if ( bytesRead > 0 )
+	{
+		memcpy(bitbuffer, audioQueue.data() + playerChannel.audioQueueReadOffset, bytesRead);
+		playerChannel.audioQueueReadOffset += bytesRead;
+	}
+	if ( playerChannel.audioQueueReadOffset == audioQueue.size() )
+	{
+		audioQueue.clear();
+		playerChannel.audioQueueReadOffset = 0;
+	}
+	else if ( playerChannel.audioQueueReadOffset >= audioQueue.size() / 2 )
+	{
+		playerChannel.compactAudioQueue();
+	}
+	playerChannel.totalSamplesRead += bytesRead;
+	playerChannel.updateLatency();
 
-	VoiceChat.PlayerChannels[player].audio_queue_mutex.unlock();
+	playerChannel.audio_queue_mutex.unlock();
 
 	for ( unsigned int count = bytesRead; count < datalen; ++count )
 	{
@@ -3010,6 +3025,7 @@ void VoiceChat_t::update()
 			{
 				PlayerChannels[i].audio_queue_mutex.lock();
 				PlayerChannels[i].audioQueue.clear();
+				PlayerChannels[i].audioQueueReadOffset = 0;
 				PlayerChannels[i].audio_queue_mutex.unlock();
 			}
 
@@ -3184,7 +3200,11 @@ void VoiceChat_t::update()
 					{
 						real_t dx = listener_pos.x - position.x;
 						real_t dy = listener_pos.z - position.z;
-						listenerMeters = sqrt(dx * dx + dy * dy);
+						const real_t listenerDistanceSquared = dx * dx + dy * dy;
+						if ( listenerDistanceSquared >= lowpassMinDist * lowpassMinDist )
+						{
+							listenerMeters = sqrt(listenerDistanceSquared);
+						}
 					}
 
 					real_t lowpassAttenuation = 0.0;
@@ -3221,7 +3241,11 @@ void VoiceChat_t::update()
 						{
 							real_t dx = listener_pos.x - position.x;
 							real_t dy = listener_pos.z - position.z;
-							listenerMeters = sqrt(dx * dx + dy * dy);
+							const real_t listenerDistanceSquared = dx * dx + dy * dy;
+							if ( listenerDistanceSquared >= lowpassMinDist * lowpassMinDist )
+							{
+								listenerMeters = sqrt(listenerDistanceSquared);
+							}
 						}
 					}
 
@@ -3465,28 +3489,48 @@ void VoiceChat_t::receivePacket(UDPpacket* packet)
 				}
 				else if ( frame_size > 0 )
 				{
-					PlayerChannels[player].audio_queue_mutex.lock();
-					int i = 0;
-					for ( i = 0; i < OpusAudioCodec.numChannels * frame_size 
-						&& (PlayerChannels[player].audioQueue.size() < PlayerChannels_t::audioQueueSizeLimit - 1); i++ )
+					auto& playerChannel = PlayerChannels[player];
+					playerChannel.audio_queue_mutex.lock();
+					const std::size_t maxBytesToWrite = static_cast<std::size_t>(
+						OpusAudioCodec.numChannels * frame_size) * 2;
+					const std::size_t queuedBytes = playerChannel.queuedAudioBytes();
+					const std::size_t writableBytes = std::min(
+						maxBytesToWrite,
+						PlayerChannels_t::audioQueueSizeLimit - std::min(
+							queuedBytes, PlayerChannels_t::audioQueueSizeLimit));
+					if ( playerChannel.audioQueueReadOffset > 0
+						&& playerChannel.audioQueue.size() + writableBytes > playerChannel.audioQueue.capacity() )
+					{
+						playerChannel.compactAudioQueue();
+					}
+					const std::size_t samplesToWrite = playerChannel.queuedAudioBytes()
+						< PlayerChannels_t::audioQueueSizeLimit - 1
+						? std::min(
+							static_cast<std::size_t>(OpusAudioCodec.numChannels * frame_size),
+							(PlayerChannels_t::audioQueueSizeLimit - playerChannel.queuedAudioBytes()) / 2)
+						: 0;
+					const std::size_t writeOffset = playerChannel.audioQueue.size();
+					playerChannel.audioQueue.resize(writeOffset + samplesToWrite * 2);
+					for ( std::size_t i = 0; i < samplesToWrite; ++i )
 					{
 						// insert 2x bytes per decoded unit
-						PlayerChannels[player].audioQueue.push_back(out[i] & 0xFF);
-						PlayerChannels[player].audioQueue.push_back((out[i] >> 8) & 0xFF);
+						playerChannel.audioQueue[writeOffset + i * 2] = out[i] & 0xFF;
+						playerChannel.audioQueue[writeOffset + i * 2 + 1] = (out[i] >> 8) & 0xFF;
 					}
-					PlayerChannels[player].audio_queue_mutex.unlock();
-					unsigned int samplesWritten = i;
-					PlayerChannels[player].totalSamplesWritten += samplesWritten * 2;
-					if ( samplesWritten != 0 && (samplesWritten < PlayerChannels[player].minimumSamplesWritten) )
+					const bool queueFull = playerChannel.queuedAudioBytes() >= PlayerChannels_t::audioQueueSizeLimit;
+					playerChannel.audio_queue_mutex.unlock();
+					unsigned int samplesWritten = static_cast<unsigned int>(samplesToWrite);
+					playerChannel.totalSamplesWritten += samplesWritten * 2;
+					if ( samplesWritten != 0 && (samplesWritten < playerChannel.minimumSamplesWritten) )
 					{
-						PlayerChannels[player].minimumSamplesWritten = samplesWritten;
-						PlayerChannels[player].adjustedLatency = std::max(samplesWritten, PlayerChannels[player].desiredLatency);
+						playerChannel.minimumSamplesWritten = samplesWritten;
+						playerChannel.adjustedLatency = std::max(samplesWritten, playerChannel.desiredLatency);
 					}
-					if ( PlayerChannels[player].audioQueue.size() >= PlayerChannels_t::audioQueueSizeLimit )
+					if ( queueFull )
 					{
 						logInfo("warning: VoiceChat_t::receivePacket() audio queue full");
 					}
-					if ( i % 2 == 1 )
+					if ( samplesWritten % 2 == 1 )
 					{
 						logError("warning: VoiceChat_t::receivePacket() decoded odd number bytes");
 					}
@@ -3498,21 +3542,37 @@ void VoiceChat_t::receivePacket(UDPpacket* packet)
 			}
 			else
 			{
-				PlayerChannels[player].audio_queue_mutex.lock();
-				int i = 0;
-				for ( i = 0; i < readBytes && PlayerChannels[player].audioQueue.size() < PlayerChannels_t::audioQueueSizeLimit; ++i )
+				auto& playerChannel = PlayerChannels[player];
+				playerChannel.audio_queue_mutex.lock();
+				const std::size_t queuedBytes = playerChannel.queuedAudioBytes();
+				const std::size_t bytesToWrite = std::min(
+					static_cast<std::size_t>(readBytes),
+					PlayerChannels_t::audioQueueSizeLimit - std::min(
+						queuedBytes, PlayerChannels_t::audioQueueSizeLimit));
+				if ( playerChannel.audioQueueReadOffset > 0
+					&& playerChannel.audioQueue.size() + bytesToWrite > playerChannel.audioQueue.capacity() )
 				{
-					PlayerChannels[player].audioQueue.push_back(packet->data[packetVoiceDataIdx + i]);
+					playerChannel.compactAudioQueue();
 				}
-				PlayerChannels[player].audio_queue_mutex.unlock();
-				unsigned int samplesWritten = i;
-				PlayerChannels[player].totalSamplesWritten += samplesWritten;
-				if ( samplesWritten != 0 && (samplesWritten < PlayerChannels[player].minimumSamplesWritten) )
+				const std::size_t writeOffset = playerChannel.audioQueue.size();
+				playerChannel.audioQueue.resize(writeOffset + bytesToWrite);
+				if ( bytesToWrite > 0 )
 				{
-					PlayerChannels[player].minimumSamplesWritten = samplesWritten;
-					PlayerChannels[player].adjustedLatency = std::max(samplesWritten, PlayerChannels[player].desiredLatency);
+					memcpy(
+						playerChannel.audioQueue.data() + writeOffset,
+						packet->data + packetVoiceDataIdx,
+						bytesToWrite);
 				}
-				if ( PlayerChannels[player].audioQueue.size() >= PlayerChannels_t::audioQueueSizeLimit )
+				const bool queueFull = playerChannel.queuedAudioBytes() >= PlayerChannels_t::audioQueueSizeLimit;
+				playerChannel.audio_queue_mutex.unlock();
+				unsigned int samplesWritten = static_cast<unsigned int>(bytesToWrite);
+				playerChannel.totalSamplesWritten += samplesWritten;
+				if ( samplesWritten != 0 && (samplesWritten < playerChannel.minimumSamplesWritten) )
+				{
+					playerChannel.minimumSamplesWritten = samplesWritten;
+					playerChannel.adjustedLatency = std::max(samplesWritten, playerChannel.desiredLatency);
+				}
+				if ( queueFull )
 				{
 					logInfo("warning: VoiceChat_t::receivePacket() audio queue full");
 				}
@@ -3536,6 +3596,27 @@ void VoiceChat_t::receivePacket(UDPpacket* packet)
 			}
 		}
 	}
+}
+
+std::size_t VoiceChat_t::PlayerChannels_t::queuedAudioBytes() const
+{
+	return audioQueue.size() - audioQueueReadOffset;
+}
+
+void VoiceChat_t::PlayerChannels_t::compactAudioQueue()
+{
+	if ( audioQueueReadOffset == 0 )
+	{
+		return;
+	}
+
+	const std::size_t bytesRemaining = queuedAudioBytes();
+	if ( bytesRemaining > 0 )
+	{
+		memmove(audioQueue.data(), audioQueue.data() + audioQueueReadOffset, bytesRemaining);
+	}
+	audioQueue.resize(bytesRemaining);
+	audioQueueReadOffset = 0;
 }
 
 VoiceChat_t::RingBuffer::RingBuffer(int sizeBytes)

@@ -762,8 +762,9 @@ void Player::SignGUI_t::updateSignGUI()
 	}
 	else if ( player.entity )
 	{
-		real_t dist = sqrt(pow(signWorldCoordX - player.entity->x, 2) + pow(signWorldCoordY - player.entity->y, 2));
-		if ( dist > TOUCHRANGE )
+		const real_t dx = signWorldCoordX - player.entity->x;
+		const real_t dy = signWorldCoordY - player.entity->y;
+		if ( dx * dx + dy * dy > TOUCHRANGE * TOUCHRANGE )
 		{
 			errorOpening = true;
 		}

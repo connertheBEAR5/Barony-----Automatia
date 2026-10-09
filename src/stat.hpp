@@ -411,6 +411,7 @@ char customDialogueID[64] = "";
 		PROFICIENCIES[skill] = value;
 	}
 	int getGoldWeight() const;
+	int getGoldWeight(bool isPlayer) const;
 	static constexpr Uint8 nullEffectValue = 0;
 	const Uint8& getEffectActive(int effect) const
 	{
@@ -419,6 +420,11 @@ char customDialogueID[64] = "";
 			return EFFECTS[effect];
 		}
 		return Stat::nullEffectValue;
+	}
+	// Caller must provide an effect index in [0, NUMEFFECTS).
+	const Uint8& getEffectActiveUnchecked(int effect) const
+	{
+		return EFFECTS[effect];
 	}
 	void clearEffect(int effect)
 	{
@@ -493,7 +499,7 @@ char customDialogueID[64] = "";
 	void* monster_sound;
 #endif
 	int monster_idlevar;
-	std::map<std::string, std::string> attributes;
+	std::map<std::string, std::string, std::less<>> attributes;
 	struct Lootbag_t
 	{
 		int spawn_x = 0;
@@ -541,16 +547,30 @@ char customDialogueID[64] = "";
 	int getPassiveShieldBonus(bool checkShield, bool excludeSkill) const;
 	int getActiveShieldBonus(bool checkShield, bool excludeSkill, Item* shieldItem = nullptr, bool checkNonShieldBonus = false) const;
 	static int getParryingACBonus(Stat* myStats, Item* myWeapon, bool checkWeapon, bool excludeSkill, int weaponSkill);
-	std::string getAttribute(std::string key) const
-	{ 
-		if ( attributes.find(key) != attributes.end() )
+	const std::string& getAttribute(const std::string& key) const
+	{
+		static const std::string emptyAttribute;
+		auto find = attributes.find(key);
+		return find != attributes.end() ? find->second : emptyAttribute;
+	}
+	const std::string& getAttribute(const char* key) const
+	{
+		static const std::string emptyAttribute;
+		if ( !key )
 		{
-			return attributes.at(key);
+			return emptyAttribute;
 		}
-		else
+		auto find = attributes.find(key);
+		return find != attributes.end() ? find->second : emptyAttribute;
+	}
+	bool hasAttribute(const char* key) const
+	{
+		if ( !key )
 		{
-			return "";
+			return false;
 		}
+		auto find = attributes.find(key);
+		return find != attributes.end() && !find->second.empty();
 	}
 	void setAttribute(std::string key, std::string value);
 	bool statusEffectRemovedByCureAilment(const int effect, Entity* my);

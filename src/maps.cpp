@@ -4551,16 +4551,10 @@ int generateDungeon(char* levelset, Uint32 seed, std::tuple<int, int, int, int> 
 								entity2 = (Entity*)node->element;
 								if ( entity2->sprite == 1 ) // note entity->behavior == nullptr at this point
 								{
-									list_t* path = generatePath(x, y, entity2->x / 16, entity2->y / 16,
-										entity, entity2, GeneratePathTypes::GENERATE_PATH_CHECK_EXIT, hellLadderFix);
-									if ( path == NULL )
+									if ( !generatePathExists(x, y, entity2->x / 16, entity2->y / 16,
+										entity, entity2, GeneratePathTypes::GENERATE_PATH_CHECK_EXIT, hellLadderFix) )
 									{
 										nopath = true;
-									}
-									else
-									{
-										list_FreeAll(path);
-										free(path);
 									}
 									break;
 								}
@@ -4699,17 +4693,11 @@ int generateDungeon(char* levelset, Uint32 seed, std::tuple<int, int, int, int> 
 						entity2 = (Entity*)node->element;
 						if ( entity2->sprite == 1 ) // note entity->behavior == nullptr at this point
 						{
-							list_t* path = generatePath(x, y, entity2->x / 16, entity2->y / 16,
-								entity, entity2, GeneratePathTypes::GENERATE_PATH_CHECK_EXIT, hellLadderFix);
-							if ( path == NULL )
-							{
-								nopath = true;
-							}
-							else
-							{
-								list_FreeAll(path);
-								free(path);
-							}
+						if ( !generatePathExists(x, y, entity2->x / 16, entity2->y / 16,
+							entity, entity2, GeneratePathTypes::GENERATE_PATH_CHECK_EXIT, hellLadderFix) )
+						{
+							nopath = true;
+						}
 							break;
 						}
 					}
@@ -5382,7 +5370,7 @@ int generateDungeon(char* levelset, Uint32 seed, std::tuple<int, int, int, int> 
 				real_t dx, dy;
 				dx = tx - x;
 				dy = ty - y;
-				if ( sqrt(dx * dx + dy * dy) < 4.0 ) // too close to other regions, within X tiles
+				if ( dx * dx + dy * dy < 4.0 * 4.0 ) // too close to other regions, within X tiles
 				{
 					skip = true;
 					break;
@@ -6798,7 +6786,7 @@ int generateDungeon(char* levelset, Uint32 seed, std::tuple<int, int, int, int> 
 					real_t dx, dy;
 					dx = checkx - ox;
 					dy = checky - oy;
-					if ( sqrt(dx * dx + dy * dy) < 8.0 ) // too close to other regions, within 8 tiles
+					if ( dx * dx + dy * dy < 8.0 * 8.0 ) // too close to other regions, within 8 tiles
 					{
 						skip = true;
 						break;
@@ -7040,14 +7028,11 @@ int generateDungeon(char* levelset, Uint32 seed, std::tuple<int, int, int, int> 
 
 				if ( strncmp(map.name, "Underworld", 10) ) // underworld no check paths
 				{
-					list_t* path = generatePath(x, y, playerStart->x / 16, playerStart->y / 16,
-						ent, playerStart, GeneratePathTypes::GENERATE_PATH_CHECK_EXIT, true);
-					if ( path == NULL )
+					if ( !generatePathExists(x, y, playerStart->x / 16, playerStart->y / 16,
+						ent, playerStart, GeneratePathTypes::GENERATE_PATH_CHECK_EXIT, true) )
 					{
 						continue; // no path
 					}
-					list_FreeAll(path);
-					free(path);
 				}
 				else
 				{
@@ -7198,16 +7183,13 @@ int generateDungeon(char* levelset, Uint32 seed, std::tuple<int, int, int, int> 
 
 					if ( strncmp(map.name, "Underworld", 10) ) // underworld no check paths
 					{
-						list_t* path = generatePath(x, y, playerStart->x / 16, playerStart->y / 16,
-							keyItem, playerStart, GeneratePathTypes::GENERATE_PATH_CHECK_EXIT, true);
-						if ( path == NULL )
+						if ( !generatePathExists(x, y, playerStart->x / 16, playerStart->y / 16,
+							keyItem, playerStart, GeneratePathTypes::GENERATE_PATH_CHECK_EXIT, true) )
 						{
 							list_RemoveNode(keyItem->mynode);
 							keyItem = nullptr;
 							continue; // no path
 						}
-						list_FreeAll(path);
-						free(path);
 					}
 					else
 					{
@@ -10543,8 +10525,10 @@ void assignActions(
 				{
 					real_t fx = entity->focalx;
 					real_t fy = entity->focaly;
-					entity->focalx = fx * cos(entity->yaw) - fy * cos(entity->yaw + PI / 2);
-					entity->focaly = -fx * sin(entity->yaw) + fy * sin(entity->yaw + PI / 2);
+					const real_t entityYawCos = cos(entity->yaw);
+					const real_t entityYawSin = sin(entity->yaw);
+					entity->focalx = fx * entityYawCos + fy * entityYawSin;
+					entity->focaly = -fx * entityYawSin + fy * entityYawCos;
 				}
 				entity->flags[BLOCKSIGHT] = false;
 				entity->flags[PASSABLE] = true;
@@ -11957,7 +11941,7 @@ int mapLevel(int player, int radius, int _x, int _y, bool usingSpell)
 				if ( x >= (_x - radius) && x <= (_x + radius)
 					&& y >= (_y - radius) && y <= (_y + radius) )
 				{
-					if ( pow(_x - x, 2) + pow(_y - y, 2) <= radius * radius )
+					if ( (_x - x) * (_x - x) + (_y - y) * (_y - y) <= radius * radius )
 					{
 						tileCheck = true;
 					}

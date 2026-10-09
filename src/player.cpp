@@ -299,6 +299,9 @@ void GameController::handleAnalog(int player)
 	{
 		return;
 	}
+	auto* virtualMouse = inputs.getVirtualMouse(player);
+	static const real_t maxDiagonalInputVector = 32767 * sqrt(2);
+	auto& settings = playerSettings[multiplayer ? 0 : player];
 
 	//Right analog stick = look.
 
@@ -309,22 +312,24 @@ void GameController::handleAnalog(int player)
 		virtualDpad.padVirtualDpad = DpadDirection::CENTERED;
 	}
 
-	auto& leftStickDeadzone = playerSettings[multiplayer ? 0 : player].leftStickDeadzone;
-	auto& rightStickDeadzone = playerSettings[multiplayer ? 0 : player].rightStickDeadzone;
+	auto& leftStickDeadzone = settings.leftStickDeadzone;
+	auto& rightStickDeadzone = settings.rightStickDeadzone;
 
 	if (!players[player]->shootmode || gamePaused)
 	{
-        const auto rawx = getRawRightXMove(player) * (playerSettings[multiplayer ? 0 : player].gamepad_rightx_invert * -2 + 1);
-        const auto rawy = getRawRightYMove(player) * (playerSettings[multiplayer ? 0 : player].gamepad_righty_invert * -2 + 1);
+		const auto rawRightX = getRawRightXMove(player);
+		const auto rawRightY = getRawRightYMove(player);
+		const auto rawx = rawRightX * (settings.gamepad_rightx_invert * -2 + 1);
+		const auto rawy = rawRightY * (settings.gamepad_righty_invert * -2 + 1);
 		int rightx = rawx * getGamepadMenuXSensitivity(player);
 		int righty = rawy * getGamepadMenuYSensitivity(player);
 
 		//The right stick's inversion and the menu's inversion should be independent of eachother. This just undoes any inversion.
-		if (gamepad_rightx_invert ^ playerSettings[multiplayer ? 0 : player].gamepad_rightx_invert)
+		if (gamepad_rightx_invert ^ settings.gamepad_rightx_invert)
 		{
 			rightx = -rightx;
 		}
-		if (gamepad_righty_invert ^ playerSettings[multiplayer ? 0 : player].gamepad_righty_invert)
+		if (gamepad_righty_invert ^ settings.gamepad_righty_invert)
 		{
 			righty = -righty;
 		}
@@ -340,13 +345,13 @@ void GameController::handleAnalog(int player)
 
 		if ( radialMenuOpen )
 		{
-            const auto rawx = getRawRightXMove(player);
-            const auto rawy = getRawRightYMove(player);
+			const auto rawx = rawRightX;
+			const auto rawy = rawRightY;
 			const real_t floatx = rawx;
 			const real_t floaty = rawy;
 
 			const real_t maxInputVector = 32767;
-			const real_t magnitude = sqrt(pow(floatx, 2) + pow(floaty, 2));
+			const real_t magnitude = sqrt(floatx * floatx + floaty * floaty);
 			const real_t normalised = magnitude / (maxInputVector);
 			real_t deadzone = 0.8;
 
@@ -385,35 +390,34 @@ void GameController::handleAnalog(int player)
 					virtualDpad.consumed = false;
 					//messagePlayer(0, "%d", virtualDpad.padVirtualDpad);
 				}
-				inputs.getVirtualMouse(player)->lastMovementFromController = true;
+				virtualMouse->lastMovementFromController = true;
 			}
 			rightx = 0;
 			righty = 0;
 		}
 		else if ( rightStickDeadzoneType != DEADZONE_PER_AXIS )
 		{
-            const auto rawx = getRawRightXMove(player) * (playerSettings[multiplayer ? 0 : player].gamepad_rightx_invert * -2 + 1);
-            const auto rawy = getRawRightYMove(player) * (playerSettings[multiplayer ? 0 : player].gamepad_righty_invert * -2 + 1);
+			const auto rawx = rawRightX * (settings.gamepad_rightx_invert * -2 + 1);
+			const auto rawy = rawRightY * (settings.gamepad_righty_invert * -2 + 1);
 			rightx = rawx;
 			righty = rawy;
 
-			const real_t maxInputVector = 32767 * sqrt(2);
-			const real_t magnitude = sqrt(pow(rightx, 2) + pow(righty, 2));
-			const real_t normalised = magnitude / (maxInputVector);
-			real_t deadzone = rightStickDeadzone / maxInputVector;
+			const real_t magnitude = sqrt(rightx * rightx + righty * righty);
+			const real_t normalised = magnitude / maxDiagonalInputVector;
+			real_t deadzone = rightStickDeadzone / maxDiagonalInputVector;
 
-			if ( normalised < deadzone )
+			if ( normalised < deadzone || magnitude == 0.0 )
 			{
 				rightx = 0;
 				righty = 0;
 			}
 			else
 			{
-				const real_t angle = atan2(righty, rightx);
 				real_t newMagnitude = 0.0;
 				newMagnitude = magnitude * (normalised - deadzone) / (1 - deadzone); // linear gradient
-				rightx = newMagnitude * cos(angle) * gamepad_menux_sensitivity;
-				righty = newMagnitude * sin(angle) * gamepad_menuy_sensitivity;
+				const real_t directionScale = newMagnitude / magnitude;
+				rightx = rightx * directionScale * gamepad_menux_sensitivity;
+				righty = righty * directionScale * gamepad_menuy_sensitivity;
 
 				//rightx = oldFloatRightX;
 				//righty = oldFloatRightY;
@@ -425,8 +429,7 @@ void GameController::handleAnalog(int player)
 
 		if (rightx || righty)
 		{
-			const auto& mouse = inputs.getVirtualMouse(player);
-			mouse->lastMovementFromController = true;
+			virtualMouse->lastMovementFromController = true;
 			return;
 		}
 	}
@@ -452,6 +455,8 @@ void GameController::handleAnalog(int player)
 			}
 		}
 
+		const auto rawRightX = getRawRightXMove(player);
+		const auto rawRightY = getRawRightYMove(player);
 		int rightx = 0;
 		int righty = 0;
 		real_t floatx = 0;
@@ -459,44 +464,40 @@ void GameController::handleAnalog(int player)
 
 		if ( rightStickDeadzoneType == DEADZONE_PER_AXIS )
 		{
-			rightx = getRightXMove(player);
-			righty = getRightYMove(player);
+			rightx = rawRightX * (settings.gamepad_rightx_invert * -2 + 1) * getGamepadRightXSensitivity(player);
+			righty = rawRightY * (settings.gamepad_righty_invert * -2 + 1) * getGamepadRightYSensitivity(player);
 		}
 		else if ( rightStickDeadzoneType == DEADZONE_MAGNITUDE_LINEAR || rightStickDeadzoneType == DEADZONE_MAGNITUDE_HALFPIPE )
 		{
-            const auto rawx = getRawRightXMove(player) * (playerSettings[multiplayer ? 0 : player].gamepad_rightx_invert * -2 + 1);
-            const auto rawy = getRawRightYMove(player) * (playerSettings[multiplayer ? 0 : player].gamepad_righty_invert * -2 + 1);
+			const auto rawx = rawRightX * (settings.gamepad_rightx_invert * -2 + 1);
+			const auto rawy = rawRightY * (settings.gamepad_righty_invert * -2 + 1);
 			floatx = rawx;
 			floaty = rawy;
 
-			const real_t maxInputVector = 32767 * sqrt(2);
-			const real_t magnitude = std::min(32767.0, sqrt(pow(floatx, 2) + pow(floaty, 2)));
-			const real_t normalised = magnitude / (maxInputVector);
-			real_t deadzone = rightStickDeadzone / maxInputVector;
-			if ( rightStickDeadzoneType == DEADZONE_MAGNITUDE_HALFPIPE )
-			{
-				deadzone = rightStickDeadzone / maxInputVector;
-			}
+			const real_t magnitude = std::min(32767.0, sqrt(floatx * floatx + floaty * floaty));
+			const real_t normalised = magnitude / maxDiagonalInputVector;
+			const real_t deadzone = rightStickDeadzone / maxDiagonalInputVector;
 
-			if ( normalised < deadzone )
+			if ( normalised < deadzone || magnitude == 0.0 )
 			{
 				floatx = 0.0;
 				floaty = 0.0;
 			}
 			else
 			{
-				const real_t angle = atan2(floaty, floatx);
 				real_t newMagnitude = 0.0;
 				if ( rightStickDeadzoneType == DEADZONE_MAGNITUDE_HALFPIPE )
 				{
-					newMagnitude = magnitude * pow((normalised - deadzone), 2); // half pipe gradient
+					const real_t halfPipe = normalised - deadzone;
+					newMagnitude = magnitude * halfPipe * halfPipe; // half pipe gradient
 				}
 				else if ( rightStickDeadzoneType == DEADZONE_MAGNITUDE_LINEAR )
 				{
 					newMagnitude = magnitude * (normalised - deadzone) / (1 - deadzone); // linear gradient
 				}
-				floatx = newMagnitude * cos(angle) * getGamepadRightXSensitivity(player);
-				floaty = newMagnitude * sin(angle) * getGamepadRightYSensitivity(player);
+				const real_t directionScale = newMagnitude / magnitude;
+				floatx = floatx * directionScale * getGamepadRightXSensitivity(player);
+				floaty = floaty * directionScale * getGamepadRightYSensitivity(player);
 
 				//rightx = oldFloatRightX;
 				//righty = oldFloatRightY;
@@ -513,8 +514,7 @@ void GameController::handleAnalog(int player)
 	
 		if ( rightx || righty )
 		{
-			const auto& mouse = inputs.getVirtualMouse(player);
-			mouse->lastMovementFromController = true;
+			virtualMouse->lastMovementFromController = true;
 
 			if ( inputs.bPlayerUsingKeyboardControl(player) )
 			{
@@ -528,34 +528,33 @@ void GameController::handleAnalog(int player)
 			}
 			else
 			{
-				mouse->floatx += rightx;
-				mouse->floaty += righty;
-				mouse->floatxrel += rightx;
-				mouse->floatyrel += righty;
+				virtualMouse->floatx += rightx;
+				virtualMouse->floaty += righty;
+				virtualMouse->floatxrel += rightx;
+				virtualMouse->floatyrel += righty;
 
 				/*if ( !mouse->draw_cursor )
 				{
 					mouse->draw_cursor = true;
 				}*/
-				mouse->moved = true;
+				virtualMouse->moved = true;
 			}
 		}
 
 		if ( abs(floatx) > 0.0001 || abs(floaty) > 0.0001 )
 		{
-			const auto& mouse = inputs.getVirtualMouse(player);
-			mouse->lastMovementFromController = true;
+			virtualMouse->lastMovementFromController = true;
 
-			mouse->floatx += floatx;
-			mouse->floaty += floaty;
-			mouse->floatxrel += floatx;
-			mouse->floatyrel += floaty;
+			virtualMouse->floatx += floatx;
+			virtualMouse->floaty += floaty;
+			virtualMouse->floatxrel += floatx;
+			virtualMouse->floatyrel += floaty;
 
 			/*if ( !mouse->draw_cursor )
 			{
 				mouse->draw_cursor = true;
 			}*/
-			mouse->moved = true;
+			virtualMouse->moved = true;
 		}
 	}
 }
@@ -1308,6 +1307,8 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 		}
 		return MODULE_NONE;
 	}
+	auto* virtualMouse = inputs.getVirtualMouse(player.playernum);
+	auto* uiInteraction = inputs.getUIInteraction(player.playernum);
 
 	bool bCompactView = false;
 	if ( player.bUseCompactGUIHeight() || player.bUseCompactGUIWidth() )
@@ -1323,14 +1324,14 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 		{
 			if ( player.shopGUI.bOpen && player.gui_mode == GUI_MODE_SHOP )
 			{
-				if ( inputs.getUIInteraction(player.playernum)->selectedItem )
+				if ( uiInteraction->selectedItem )
 				{
 					if ( !checkDestinationOnly ) // no action
 					{
 						activateModule(MODULE_INVENTORY);
 						warpControllerToModule(false);
 						input.consumeBinaryToggle("UINavLeftBumper");
-						inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+						virtualMouse->draw_cursor = false;
 						soundModuleNavigation();
 					}
 					return MODULE_INVENTORY;
@@ -1343,7 +1344,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 						activateModule(MODULE_SHOP);
 						warpControllerToModule(false);
 						input.consumeBinaryToggle("UINavLeftBumper");
-						inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+						virtualMouse->draw_cursor = false;
 						soundModuleNavigation();
 					}
 					return MODULE_SHOP;
@@ -1375,7 +1376,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 			}
 			else if ( GenericGUI[player.playernum].alchemyGUI.bOpen )
 			{
-				if ( inputs.getUIInteraction(player.playernum)->selectedItem )
+				if ( uiInteraction->selectedItem )
 				{
 					if ( !checkDestinationOnly )
 					{
@@ -1391,7 +1392,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 						activateModule(MODULE_ALCHEMY);
 						warpControllerToModule(false);
 						input.consumeBinaryToggle("UINavLeftBumper");
-						inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+						virtualMouse->draw_cursor = false;
 						soundModuleNavigation();
 					}
 					return MODULE_ALCHEMY;
@@ -1405,12 +1406,12 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 					activateModule(MODULE_CHEST);
 					warpControllerToModule(false);
 					input.consumeBinaryToggle("UINavLeftBumper");
-					inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+					virtualMouse->draw_cursor = false;
 					soundModuleNavigation();
 				}
 				return MODULE_CHEST;
 			}
-			else if ( inputs.getUIInteraction(player.playernum)->selectedItem || bCompactView )
+			else if ( uiInteraction->selectedItem || bCompactView )
 			{
 				if ( player.ghost.isActive() )
 				{
@@ -1422,7 +1423,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 					player.hotbar.updateHotbar(); // simulate the slots rearranging before we try to move the mouse to it.
 					warpControllerToModule(false);
 					input.consumeBinaryToggle("UINavLeftBumper");
-					inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+					virtualMouse->draw_cursor = false;
 					soundModuleNavigation();
 				}
 				return MODULE_HOTBAR;
@@ -1439,7 +1440,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 					}
 					warpControllerToModule(false);
 					input.consumeBinaryToggle("UINavLeftBumper");
-					inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+					virtualMouse->draw_cursor = false;
 					soundModuleNavigation();
 				}
 				return MODULE_CHARACTERSHEET;
@@ -1458,7 +1459,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 				player.hotbar.updateHotbar(); // simulate the slots rearranging before we try to move the mouse to it.
 				warpControllerToModule(false);
 				input.consumeBinaryToggle("UINavLeftBumper");
-				inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+				virtualMouse->draw_cursor = false;
 				soundModuleNavigation();
 			}
 			return MODULE_HOTBAR;
@@ -1472,7 +1473,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 				activateModule(MODULE_INVENTORY);
 				warpControllerToModule(false);
 				input.consumeBinaryToggle("UINavLeftBumper");
-				inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+				virtualMouse->draw_cursor = false;
 				soundModuleNavigation();
 			}
 			return MODULE_INVENTORY;
@@ -1486,7 +1487,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 				activateModule(MODULE_INVENTORY);
 				warpControllerToModule(false);
 				input.consumeBinaryToggle("UINavLeftBumper");
-				inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+				virtualMouse->draw_cursor = false;
 				soundModuleNavigation();
 			}
 			return MODULE_INVENTORY;
@@ -1502,7 +1503,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 		else if ( activeModule == MODULE_ALCHEMY
 			&& (GenericGUI[player.playernum].alchemyGUI.bFirstTimeSnapCursor || checkDestinationOnly) )
 		{
-			if ( inputs.getUIInteraction(player.playernum)->selectedItem )
+			if ( uiInteraction->selectedItem )
 			{
 				if ( !checkDestinationOnly )
 				{
@@ -1518,7 +1519,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 					activateModule(MODULE_INVENTORY);
 					warpControllerToModule(false);
 					input.consumeBinaryToggle("UINavLeftBumper");
-					inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+					virtualMouse->draw_cursor = false;
 					soundModuleNavigation();
 				}
 				return MODULE_INVENTORY;
@@ -1550,7 +1551,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 					}
 					warpControllerToModule(false);
 					input.consumeBinaryToggle("UINavLeftBumper");
-					inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+					virtualMouse->draw_cursor = false;
 					soundModuleNavigation();
 				}
 				return MODULE_CHARACTERSHEET;
@@ -1563,7 +1564,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 					activateModule(MODULE_SPELLS);
 					warpControllerToModule(false);
 					input.consumeBinaryToggle("UINavLeftBumper");
-					inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+					virtualMouse->draw_cursor = false;
 					soundModuleNavigation();
 				}
 				return MODULE_SPELLS;
@@ -1573,7 +1574,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 			{
 				if ( !checkDestinationOnly )
 				{
-					if ( !inputs.getUIInteraction(player.playernum)->selectedItem && bCompactView )
+					if ( !uiInteraction->selectedItem && bCompactView )
 					{
 						// code to bounce to the paper doll/inventory based on visual position
 						//if ( player.inventoryUI.getSelectedSlotY() <= Player::Inventory_t::PaperDollRows::DOLL_ROW_5
@@ -1624,7 +1625,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 					activateModule(MODULE_INVENTORY);
 					warpControllerToModule(false);
 					input.consumeBinaryToggle("UINavLeftBumper");
-					inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+					virtualMouse->draw_cursor = false;
 					soundModuleNavigation();
 				}
 				return MODULE_INVENTORY;
@@ -1645,7 +1646,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 					}
 					warpControllerToModule(false);
 					input.consumeBinaryToggle("UINavLeftBumper");
-					inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+					virtualMouse->draw_cursor = false;
 					if ( !player.ghost.isActive() )
 					{
 						soundModuleNavigation();
@@ -1663,7 +1664,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 						activateModule(MODULE_SPELLS);
 						warpControllerToModule(false);
 						input.consumeBinaryToggle("UINavLeftBumper");
-						inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+						virtualMouse->draw_cursor = false;
 						soundModuleNavigation();
 					}
 					return MODULE_SPELLS;
@@ -1676,7 +1677,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 						activateModule(MODULE_INVENTORY);
 						warpControllerToModule(false);
 						input.consumeBinaryToggle("UINavLeftBumper");
-						inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+						virtualMouse->draw_cursor = false;
 						soundModuleNavigation();
 					}
 					return MODULE_INVENTORY;
@@ -1688,7 +1689,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 				player.hotbar.updateHotbar(); // simulate the slots rearranging before we try to move the mouse to it.
 				warpControllerToModule(false);
 				input.consumeBinaryToggle("UINavLeftBumper");
-				inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+				virtualMouse->draw_cursor = false;
 				soundModuleNavigation();
 			}
 			return MODULE_HOTBAR;
@@ -1697,7 +1698,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 		if ( !checkDestinationOnly )
 		{
 			input.consumeBinaryToggle("UINavLeftBumper");
-			inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+			virtualMouse->draw_cursor = false;
 		}
 	}
 	if ( input.binaryToggle("UINavRightBumper")
@@ -1708,14 +1709,14 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 		{
 			if ( player.shopGUI.bOpen && player.gui_mode == GUI_MODE_SHOP )
 			{
-				if ( inputs.getUIInteraction(player.playernum)->selectedItem )
+				if ( uiInteraction->selectedItem )
 				{
 					if ( !checkDestinationOnly ) // no action
 					{
 						activateModule(MODULE_INVENTORY);
 						warpControllerToModule(false);
 						input.consumeBinaryToggle("UINavRightBumper");
-						inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+						virtualMouse->draw_cursor = false;
 						soundModuleNavigation();
 					}
 					return MODULE_INVENTORY;
@@ -1728,7 +1729,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 						activateModule(MODULE_SHOP);
 						warpControllerToModule(false);
 						input.consumeBinaryToggle("UINavRightBumper");
-						inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+						virtualMouse->draw_cursor = false;
 						soundModuleNavigation();
 					}
 					return MODULE_SHOP;
@@ -1774,14 +1775,14 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 					}
 					warpControllerToModule(false);
 					input.consumeBinaryToggle("UINavRightBumper");
-					inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+					virtualMouse->draw_cursor = false;
 					soundModuleNavigation();
 				}
 				return MODULE_CHARACTERSHEET;
 			}
 			else if ( GenericGUI[player.playernum].alchemyGUI.bOpen )
 			{
-				if ( inputs.getUIInteraction(player.playernum)->selectedItem )
+				if ( uiInteraction->selectedItem )
 				{
 					if ( !checkDestinationOnly )
 					{
@@ -1797,7 +1798,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 						activateModule(MODULE_ALCHEMY);
 						warpControllerToModule(false);
 						input.consumeBinaryToggle("UINavRightBumper");
-						inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+						virtualMouse->draw_cursor = false;
 						soundModuleNavigation();
 					}
 					return MODULE_ALCHEMY;
@@ -1811,7 +1812,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 					activateModule(MODULE_CHEST);
 					warpControllerToModule(false);
 					input.consumeBinaryToggle("UINavRightBumper");
-					inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+					virtualMouse->draw_cursor = false;
 					soundModuleNavigation();
 				}
 				return MODULE_CHEST;
@@ -1824,7 +1825,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 					player.hotbar.updateHotbar(); // simulate the slots rearranging before we try to move the mouse to it.
 					warpControllerToModule(false);
 					input.consumeBinaryToggle("UINavRightBumper");
-					inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+					virtualMouse->draw_cursor = false;
 					soundModuleNavigation();
 				}
 				return MODULE_HOTBAR;
@@ -1843,7 +1844,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 				player.hotbar.updateHotbar(); // simulate the slots rearranging before we try to move the mouse to it.
 				warpControllerToModule(false);
 				input.consumeBinaryToggle("UINavRightBumper");
-				inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+				virtualMouse->draw_cursor = false;
 				soundModuleNavigation();
 			}
 			return MODULE_HOTBAR;
@@ -1857,7 +1858,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 				activateModule(MODULE_INVENTORY);
 				warpControllerToModule(false);
 				input.consumeBinaryToggle("UINavRightBumper");
-				inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+				virtualMouse->draw_cursor = false;
 				soundModuleNavigation();
 			}
 			return MODULE_INVENTORY;
@@ -1871,7 +1872,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 				activateModule(MODULE_INVENTORY);
 				warpControllerToModule(false);
 				input.consumeBinaryToggle("UINavRightBumper");
-				inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+				virtualMouse->draw_cursor = false;
 				soundModuleNavigation();
 			}
 			return MODULE_INVENTORY;
@@ -1887,7 +1888,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 		else if ( activeModule == MODULE_ALCHEMY
 			&& (GenericGUI[player.playernum].alchemyGUI.bFirstTimeSnapCursor || checkDestinationOnly) )
 		{
-			if ( inputs.getUIInteraction(player.playernum)->selectedItem )
+			if ( uiInteraction->selectedItem )
 			{
 				if ( !checkDestinationOnly )
 				{
@@ -1903,7 +1904,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 					activateModule(MODULE_INVENTORY);
 					warpControllerToModule(false);
 					input.consumeBinaryToggle("UINavRightBumper");
-					inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+					virtualMouse->draw_cursor = false;
 					soundModuleNavigation();
 				}
 				return MODULE_INVENTORY;
@@ -1935,12 +1936,12 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 					}
 					warpControllerToModule(false);
 					input.consumeBinaryToggle("UINavRightBumper");
-					inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+					virtualMouse->draw_cursor = false;
 					soundModuleNavigation();
 				}
 				return MODULE_CHARACTERSHEET;
 			}
-			else if ( inputs.getUIInteraction(player.playernum)->selectedItem || bCompactView )
+			else if ( uiInteraction->selectedItem || bCompactView )
 			{
 				if ( player.inventory_mode == INVENTORY_MODE_SPELL 
 					&& (player.inventoryUI.spellPanel.bFirstTimeSnapCursor || checkDestinationOnly ) )
@@ -1950,7 +1951,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 						activateModule(MODULE_SPELLS);
 						warpControllerToModule(false);
 						input.consumeBinaryToggle("UINavRightBumper");
-						inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+						virtualMouse->draw_cursor = false;
 						soundModuleNavigation();
 					}
 					return MODULE_SPELLS;
@@ -2011,7 +2012,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 						activateModule(MODULE_INVENTORY);
 						warpControllerToModule(false);
 						input.consumeBinaryToggle("UINavRightBumper");
-						inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+						virtualMouse->draw_cursor = false;
 						soundModuleNavigation();
 					}
 					return MODULE_INVENTORY;
@@ -2026,7 +2027,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 						activateModule(MODULE_SPELLS);
 						warpControllerToModule(false);
 						input.consumeBinaryToggle("UINavRightBumper");
-						inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+						virtualMouse->draw_cursor = false;
 						soundModuleNavigation();
 					}
 					return MODULE_SPELLS;
@@ -2044,7 +2045,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 					}
 					warpControllerToModule(false);
 					input.consumeBinaryToggle("UINavRightBumper");
-					inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+					virtualMouse->draw_cursor = false;
 					soundModuleNavigation();
 				}
 				return MODULE_CHARACTERSHEET;
@@ -2065,7 +2066,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 					}
 					warpControllerToModule(false);
 					input.consumeBinaryToggle("UINavRightBumper");
-					inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+					virtualMouse->draw_cursor = false;
 					soundModuleNavigation();
 				}
 				return MODULE_CHARACTERSHEET;
@@ -2078,7 +2079,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 					activateModule(MODULE_SPELLS);
 					warpControllerToModule(false);
 					input.consumeBinaryToggle("UINavRightBumper");
-					inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+					virtualMouse->draw_cursor = false;
 					soundModuleNavigation();
 				}
 				return MODULE_SPELLS;
@@ -2091,7 +2092,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 					activateModule(MODULE_INVENTORY);
 					warpControllerToModule(false);
 					input.consumeBinaryToggle("UINavRightBumper");
-					inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+					virtualMouse->draw_cursor = false;
 					soundModuleNavigation();
 				}
 				return MODULE_INVENTORY;
@@ -2101,7 +2102,7 @@ Player::GUI_t::GUIModules Player::GUI_t::handleModuleNavigation(bool checkDestin
 		if ( !checkDestinationOnly )
 		{
 			input.consumeBinaryToggle("UINavRightBumper");
-			inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+			virtualMouse->draw_cursor = false;
 		}
 	}
 	return MODULE_NONE;
@@ -2146,12 +2147,14 @@ void Player::soundStatusClose()
 bool Player::GUI_t::handleInventoryMovement()
 {
 	bool dpad_moved = false;
+	const int player = this->player.playernum;
+	auto* uiInteraction = inputs.getUIInteraction(player);
 
-	if ( inputs.getUIInteraction(player.playernum)->itemMenuOpen )
+	if ( uiInteraction->itemMenuOpen )
 	{
 		return false;
 	}
-	int player = this->player.playernum;
+	auto* virtualMouse = inputs.getVirtualMouse(player);
 	auto& hotbar_t = players[player]->hotbar;
 
 	if ( !bActiveModuleUsesInventory() )
@@ -2234,7 +2237,7 @@ bool Player::GUI_t::handleInventoryMovement()
 				|| (abs(Input::inputs[player].analog("MenuScrollDown")) > (Input::inputs[player].getAnalogToggleThreshold()))
 				|| (abs(Input::inputs[player].analog("MenuScrollUp")) > (Input::inputs[player].getAnalogToggleThreshold())) )
 			{
-				inputs.getVirtualMouse(player)->draw_cursor = false;
+				virtualMouse->draw_cursor = false;
 				return false;
 			}
 			select_feather_slot(player,
@@ -2261,7 +2264,7 @@ bool Player::GUI_t::handleInventoryMovement()
 				|| !players[player]->inventoryUI.spellPanel.isInteractable
 				|| disableDpad )
 			{
-				inputs.getVirtualMouse(player)->draw_cursor = false;
+				virtualMouse->draw_cursor = false;
 				return false;
 			}
 			select_spell_slot(player,
@@ -2348,7 +2351,7 @@ bool Player::GUI_t::handleInventoryMovement()
 				|| (abs(Input::inputs[player].analog("MenuScrollDown")) > (Input::inputs[player].getAnalogToggleThreshold()))
 				|| (abs(Input::inputs[player].analog("MenuScrollUp")) > (Input::inputs[player].getAnalogToggleThreshold())) )
 			{
-				inputs.getVirtualMouse(player)->draw_cursor = false;
+				virtualMouse->draw_cursor = false;
 				return false;
 			}
 			select_feather_slot(player,
@@ -2375,7 +2378,7 @@ bool Player::GUI_t::handleInventoryMovement()
 				|| !players[player]->inventoryUI.spellPanel.isInteractable
 				|| disableDpad )
 			{
-				inputs.getVirtualMouse(player)->draw_cursor = false;
+				virtualMouse->draw_cursor = false;
 				return false;
 			}
 			select_spell_slot(player,
@@ -2406,7 +2409,7 @@ bool Player::GUI_t::handleInventoryMovement()
 			if ( players[player]->inventory_mode == INVENTORY_MODE_SPELL )
 			{
 				Item* itemToSnapTo = nullptr;
-				if ( auto& selectedItem = inputs.getUIInteraction(player)->selectedItem )
+				if ( auto& selectedItem = uiInteraction->selectedItem )
 				{
 					if ( itemCategory(selectedItem) == SPELL_CAT )
 					{
@@ -2432,7 +2435,7 @@ bool Player::GUI_t::handleInventoryMovement()
 			else
 			{
 				Item* itemToSnapTo = nullptr;
-				if ( auto& selectedItem = inputs.getUIInteraction(player)->selectedItem )
+				if ( auto& selectedItem = uiInteraction->selectedItem )
 				{
 					if ( itemCategory(selectedItem) != SPELL_CAT )
 					{
@@ -2514,7 +2517,7 @@ bool Player::GUI_t::handleInventoryMovement()
 				|| (abs(Input::inputs[player].analog("MenuScrollDown")) > (Input::inputs[player].getAnalogToggleThreshold()))
 				|| (abs(Input::inputs[player].analog("MenuScrollUp")) > (Input::inputs[player].getAnalogToggleThreshold())) )
 			{
-				inputs.getVirtualMouse(player)->draw_cursor = false;
+				virtualMouse->draw_cursor = false;
 				return false;
 			}
 			select_feather_slot(player,
@@ -2541,7 +2544,7 @@ bool Player::GUI_t::handleInventoryMovement()
 				|| !players[player]->inventoryUI.spellPanel.isInteractable
 				|| disableDpad )
 			{
-				inputs.getVirtualMouse(player)->draw_cursor = false;
+				virtualMouse->draw_cursor = false;
 				return false;
 			}
 			select_spell_slot(player,
@@ -2572,7 +2575,7 @@ bool Player::GUI_t::handleInventoryMovement()
 			if ( players[player]->inventory_mode == INVENTORY_MODE_SPELL )
 			{
 				Item* itemToSnapTo = nullptr;
-				if ( auto& selectedItem = inputs.getUIInteraction(player)->selectedItem )
+				if ( auto& selectedItem = uiInteraction->selectedItem )
 				{
 					if ( itemCategory(selectedItem) == SPELL_CAT )
 					{
@@ -2598,7 +2601,7 @@ bool Player::GUI_t::handleInventoryMovement()
 			else
 			{
 				Item* itemToSnapTo = nullptr;
-				if ( auto& selectedItem = inputs.getUIInteraction(player)->selectedItem )
+				if ( auto& selectedItem = uiInteraction->selectedItem )
 				{
 					if ( itemCategory(selectedItem) != SPELL_CAT )
 					{
@@ -2680,7 +2683,7 @@ bool Player::GUI_t::handleInventoryMovement()
 				|| (abs(Input::inputs[player].analog("MenuScrollDown")) > (Input::inputs[player].getAnalogToggleThreshold()))
 				|| (abs(Input::inputs[player].analog("MenuScrollUp")) > (Input::inputs[player].getAnalogToggleThreshold())) )
 			{
-				inputs.getVirtualMouse(player)->draw_cursor = false;
+				virtualMouse->draw_cursor = false;
 				return false;
 			}
 			select_feather_slot(player,
@@ -2707,7 +2710,7 @@ bool Player::GUI_t::handleInventoryMovement()
 				|| !players[player]->inventoryUI.spellPanel.isInteractable
 				|| disableDpad )
 			{
-				inputs.getVirtualMouse(player)->draw_cursor = false;
+				virtualMouse->draw_cursor = false;
 				return false;
 			}
 			select_spell_slot(player,
@@ -2729,7 +2732,7 @@ bool Player::GUI_t::handleInventoryMovement()
 	if (dpad_moved)
 	{
 		dpad_moved = false;
-		inputs.getVirtualMouse(player)->draw_cursor = false;
+		virtualMouse->draw_cursor = false;
 		Player::soundMovement();
 		return true;
 	}
@@ -3333,26 +3336,18 @@ void Player::cleanUpOnEntityRemoval()
 	mechanics.donationClaimed = false;
 }
 
-const bool Player::isLocalPlayer() const
-{
-	return ((splitscreen && bSplitscreen) || playernum == clientnum || (intro && multiplayer == SINGLE));
-}
-const bool Player::isLocalPlayerAlive() const
-{
-	return (isLocalPlayer() && entity && !client_disconnected[playernum]);
-}
-
 Entity* Player::getPlayerInteractEntity(const int playernum) 
 {
 	if ( playernum < 0 || playernum >= MAXPLAYERS )
 	{
 		return nullptr;
 	}
-	if ( !players[playernum] )
+	Player* playerObject = players[playernum];
+	if ( !playerObject )
 	{
 		return nullptr;
 	}
-	return players[playernum]->ghost.isActive() ? players[playernum]->ghost.my : players[playernum]->entity;
+	return playerObject->ghost.isActive() ? playerObject->ghost.my : playerObject->entity;
 }
 
 void Player::PlayerMovement_t::reset()
@@ -3382,13 +3377,16 @@ void Player::WorldUI_t::reset()
 
 bool monsterIsFriendlyForTooltip(const int player, Entity& entity)
 {
-	if ( !players[player]->entity )
+	Player* playerObject = players[player];
+	Entity* playerEntity = playerObject->entity;
+	Stat* playerStats = stats[player];
+	if ( !playerEntity )
 	{
 		return false;
 	}
 	if ( multiplayer != CLIENT )
 	{
-		if ( !entity.checkEnemy(players[player]->entity) )
+		if ( !entity.checkEnemy(playerEntity) )
 		{
 			return true;
 		}
@@ -3397,19 +3395,21 @@ bool monsterIsFriendlyForTooltip(const int player, Entity& entity)
 	{
 		return true;
 	}
-	if ( entity.monsterAllyGetPlayerLeader() == players[player]->entity )
+	if ( entity.monsterAllyGetPlayerLeader() == playerEntity )
 	{
 		return true; // this is my follower
 	}
-	if ( entity.getStats() )
+	Stat* entityStats = entity.getStats();
+	if ( entityStats )
 	{
-		if ( entity.getStats()->getEffectActive(EFF_PENANCE) >= 1 && entity.getStats()->getEffectActive(EFF_PENANCE) < 1 + MAXPLAYERS )
+		const Uint8 penance = entityStats->getEffectActiveUnchecked(EFF_PENANCE);
+		if ( penance >= 1 && penance < 1 + MAXPLAYERS )
 		{
 			return true;
 		}
 	}
 
-	Monster playerRace = stats[player]->type;
+	Monster playerRace = playerStats->type;
 	Monster targetEntityType = entity.getMonsterTypeFromSprite();
 	if ( targetEntityType == SHOPKEEPER )
 	{
@@ -3418,11 +3418,11 @@ bool monsterIsFriendlyForTooltip(const int player, Entity& entity)
 			return true;
 		}
 		bool hostile = ShopkeeperPlayerHostility.isPlayerEnemy(player);
-		if ( !hostile && !(entity.getStats() && entity.getStats()->getEffectActive(EFF_CONFUSED)) )
+		if ( !hostile && !(entityStats && entityStats->getEffectActiveUnchecked(EFF_CONFUSED)) )
 		{
 			return true;
 		}
-		else if ( hostile && (entity.getStats() && entity.getStats()->getEffectActive(EFF_CONFUSED)) )
+		else if ( hostile && (entityStats && entityStats->getEffectActiveUnchecked(EFF_CONFUSED)) )
 		{
 			return true;
 		}
@@ -3433,7 +3433,7 @@ bool monsterIsFriendlyForTooltip(const int player, Entity& entity)
 	}
 	else if ( targetEntityType == SUCCUBUS || targetEntityType == INCUBUS )
 	{
-		if ( stats[player]->mask && stats[player]->mask->type == MASK_MOUTH_ROSE
+		if ( playerStats->mask && playerStats->mask->type == MASK_MOUTH_ROSE
 			&& !(playerRace == RAT || playerRace == SPIDER
 				|| playerRace == TROLL || playerRace == CREATURE_IMP) )
 		{
@@ -3458,7 +3458,7 @@ bool monsterIsFriendlyForTooltip(const int player, Entity& entity)
 	}
 	if ( targetEntityType != NOTHING )
 	{
-		std::map<Monster, std::vector<Monster>>* allyTable = &Player::SkillSheet_t::skillSheetData.leadershipAllyTableBase;
+		const std::map<Monster, std::vector<Monster>>* allyTable = &Player::SkillSheet_t::skillSheetData.leadershipAllyTableBase;
 		int loops = 1;
 		if ( skillCapstoneUnlocked(player, PRO_LEADERSHIP) )
 		{
@@ -3466,17 +3466,15 @@ bool monsterIsFriendlyForTooltip(const int player, Entity& entity)
 		}
 		while ( loops > 0 )
 		{
-			if ( allyTable->find(playerRace) != allyTable->end() )
+			const auto allyIt = allyTable->find(playerRace);
+			if ( allyIt != allyTable->end() )
 			{
-				if ( !(*allyTable)[playerRace].empty() )
+				for ( auto& ally : allyIt->second )
 				{
-					for ( auto& ally : (*allyTable)[playerRace] )
+					if ( ally < 0 || ally >= NUMMONSTERS ) { continue; }
+					if ( ally == targetEntityType )
 					{
-						if ( ally < 0 || ally >= NUMMONSTERS ) { continue; }
-						if ( ally == targetEntityType )
-						{
-							return true;
-						}
+						return true;
 					}
 				}
 			}
@@ -3488,19 +3486,17 @@ bool monsterIsFriendlyForTooltip(const int player, Entity& entity)
 		}
 		// unique recruits
 		{
-			auto* allyTable = &Player::SkillSheet_t::skillSheetData.leadershipAllyTableSpecialRecruitment;
-			if ( allyTable->find(playerRace) != allyTable->end() )
+			const auto* allyTable = &Player::SkillSheet_t::skillSheetData.leadershipAllyTableSpecialRecruitment;
+			const auto allyIt = allyTable->find(playerRace);
+			if ( allyIt != allyTable->end() )
 			{
-				if ( !(*allyTable)[playerRace].empty() )
+				for ( auto& allyPair : allyIt->second )
 				{
-					for ( auto& allyPair : (*allyTable)[playerRace] )
+					auto& ally = allyPair.first;
+					if ( ally < 0 || ally >= NUMMONSTERS ) { continue; }
+					if ( ally == targetEntityType )
 					{
-						auto& ally = allyPair.first;
-						if ( ally < 0 || ally >= NUMMONSTERS ) { continue; }
-						if ( ally == targetEntityType )
-						{
-							return true;
-						}
+						return true;
 					}
 				}
 			}
@@ -3512,7 +3508,8 @@ bool monsterIsFriendlyForTooltip(const int player, Entity& entity)
 
 real_t Player::WorldUI_t::tooltipInRange(Entity& tooltip)
 {
-	if ( !players[player.playernum]->isLocalPlayerAlive() && !player.ghost.isActive() )
+	Player* playerObject = players[player.playernum];
+	if ( !playerObject->isLocalPlayerAlive() && !player.ghost.isActive() )
 	{
 		return 0.0;
 	}
@@ -3522,9 +3519,12 @@ real_t Player::WorldUI_t::tooltipInRange(Entity& tooltip)
 	{
 		return 0.0;
 	}
+	Stat* playerStats = stats[player.playernum];
 
 	real_t dist = entityDist(&tooltip, playerEntity);
 	Entity* parent = uidToEntity(tooltip.parent);
+	const Monster parentMonsterType = parent
+		? parent->getMonsterTypeFromSprite() : NOTHING;
 
 	real_t maxDist = 24.0;
 	real_t minDist = 4.0;
@@ -3550,12 +3550,12 @@ real_t Player::WorldUI_t::tooltipInRange(Entity& tooltip)
 		maxDist = 64.0;
 	}
 	else if ( parent 
-		&& (parent->getMonsterTypeFromSprite() == SHOPKEEPER 
+		&& (parentMonsterType == SHOPKEEPER
 			|| parent->monsterCanTradeWith(player.playernum)
 			|| (parent->behavior == &actFloorDecoration && parent->sprite == 991 /* sign */)
 			|| (parent->behavior == &actMonster && (monsterIsFriendlyForTooltip(player.playernum, *parent)))
-			|| (parent->monsterAllyGetPlayerLeader()
-				&& parent->monsterAllyGetPlayerLeader() == players[player.playernum]->entity)) )
+			|| (parent->behavior == &actMonster
+				&& parent->monsterAllyGetPlayerLeader() == playerObject->entity)) )
 	{
 		maxDist = TOUCHRANGE;
 	}
@@ -3670,9 +3670,9 @@ real_t Player::WorldUI_t::tooltipInRange(Entity& tooltip)
 				return 0.0;
 			}
 
-			if ( !selectInteract && stats[player.playernum] && stats[player.playernum]->defending && player.entity )
+			if ( !selectInteract && playerStats && playerStats->defending && player.entity )
 			{
-				if ( stats[player.playernum]->shield && stats[player.playernum]->shield->type == TOOL_TINKERING_KIT )
+				if ( playerStats->shield && playerStats->shield->type == TOOL_TINKERING_KIT )
 				{
 					if ( !(parent->behavior == &actItem
 						|| parent->behavior == &actTorch
@@ -3687,16 +3687,17 @@ real_t Player::WorldUI_t::tooltipInRange(Entity& tooltip)
 			{
 				return 0.0;
 			}
-			if ( parent->getMonsterTypeFromSprite() == SHOPKEEPER && !selectInteract )
+			if ( parentMonsterType == SHOPKEEPER && !selectInteract )
 			{
-				if ( !shopIsMysteriousShopkeeper(parent) && ShopkeeperPlayerHostility.isPlayerEnemy(player.playernum) )
+				const bool hostile = ShopkeeperPlayerHostility.isPlayerEnemy(player.playernum);
+				if ( !shopIsMysteriousShopkeeper(parent) && hostile )
 				{
-					bool hostile = ShopkeeperPlayerHostility.isPlayerEnemy(player.playernum);
-					if ( !hostile && (parent->getStats() && parent->getStats()->getEffectActive(EFF_CONFUSED)) )
+					Stat* parentStats = parent->getStats();
+					if ( !hostile && (parentStats && parentStats->getEffectActiveUnchecked(EFF_CONFUSED)) )
 					{
 						return 0.0;
 					}
-					else if ( hostile && !(parent->getStats() && parent->getStats()->getEffectActive(EFF_CONFUSED)) )
+					else if ( hostile && !(parentStats && parentStats->getEffectActiveUnchecked(EFF_CONFUSED)) )
 					{
 						return 0.0;
 					}
@@ -3709,11 +3710,11 @@ real_t Player::WorldUI_t::tooltipInRange(Entity& tooltip)
 					return 0.0;
 				}*/
 			}
-			if ( parent->getMonsterTypeFromSprite() == BAT_SMALL && !selectInteract )
+			if ( parentMonsterType == BAT_SMALL && !selectInteract )
 			{
 				return 0.0;
 			}
-			if ( parent->getMonsterTypeFromSprite() == HOLOGRAM && !selectInteract )
+			if ( parentMonsterType == HOLOGRAM && !selectInteract )
 			{
 				return 0.0;
 			}
@@ -3774,7 +3775,7 @@ real_t Player::WorldUI_t::tooltipInRange(Entity& tooltip)
 					&& !(parent->isInertMimic())
 					&& ((multiplayer != CLIENT && parent->checkEnemy(player.entity)) 
 						|| (multiplayer == CLIENT 
-							&& !parent->monsterAllyGetPlayerLeader() && !monsterally[parent->getMonsterTypeFromSprite()][stats[player.playernum]->type])) )
+							&& !parent->monsterAllyGetPlayerLeader() && !monsterally[parentMonsterType][playerStats->type])) )
 				{
 					// monsters have wider interact angle for aim assist
 					interactAngle = (PI / 6);
@@ -3862,7 +3863,9 @@ real_t Player::WorldUI_t::tooltipInRange(Entity& tooltip)
 							break;
 						}
 					}
-					real_t lookDist = sqrt(pow(previousx - playerEntity->x, 2) + pow(previousy - playerEntity->y, 2));
+					const real_t dx = previousx - playerEntity->x;
+					const real_t dy = previousy - playerEntity->y;
+					real_t lookDist = sqrt(dx * dx + dy * dy);
 					if ( lookDist < dist )
 					{
 						if ( abs(dist - lookDist) > 8.0 )
@@ -3893,6 +3896,9 @@ real_t Player::WorldUI_t::tooltipInRange(Entity& tooltip)
 					real_t previousx = startx;
 					real_t previousy = starty;
 					const real_t yaw = cameras[player.playernum].ang;
+					const real_t yawCos = cos(yaw);
+					const real_t yawSin = sin(yaw);
+					const real_t pitchStep = abs((0.1) * tan(pitch));
 
 					bool onCeilingLayer = parent->z > -11.0 && parent->z < -10;
 					if ( parent->isUntargetableBat() )
@@ -3900,10 +3906,10 @@ real_t Player::WorldUI_t::tooltipInRange(Entity& tooltip)
 						onCeilingLayer = false;
 					}
 					real_t endz = onCeilingLayer ? -8.0 : -8.0 - 16.0;
-					for ( ; startz > endz; startz -= abs((0.1) * tan(pitch)) )
+					for ( ; startz > endz; startz -= pitchStep )
 					{
-						startx += 0.1 * cos(yaw);
-						starty += 0.1 * sin(yaw);
+						startx += 0.1 * yawCos;
+						starty += 0.1 * yawSin;
 						const int index_x = static_cast<int>(startx) >> 4;
 						const int index_y = static_cast<int>(starty) >> 4;
 						const Sint32 obstacleTile = map.tileAt(
@@ -3936,8 +3942,13 @@ real_t Player::WorldUI_t::tooltipInRange(Entity& tooltip)
 						particle->z = startz;
 					}
 
-					real_t lookDist = sqrt(pow(previousx - playerEntity->x, 2) + pow(previousy - playerEntity->y, 2));
-					if ( abs(dist - lookDist) > 8.25 )
+					const real_t dx = previousx - playerEntity->x;
+					const real_t dy = previousy - playerEntity->y;
+					const real_t lookDistSquared = dx * dx + dy * dy;
+					const real_t lowerLookDist = dist - 8.25;
+					const real_t upperLookDist = dist + 8.25;
+					if ( (lowerLookDist > 0.0 && lookDistSquared < lowerLookDist * lowerLookDist)
+						|| lookDistSquared > upperLookDist * upperLookDist )
 					{
 						return 0.0; // looking at a tile on the ground more than x units away from the tooltip
 					}
@@ -3962,10 +3973,13 @@ real_t Player::WorldUI_t::tooltipInRange(Entity& tooltip)
 					real_t previousx = startx;
 					real_t previousy = starty;
 					const real_t yaw = cameras[player.playernum].ang;
-					for ( ; startz < 7.5; startz += abs((0.1) * tan(pitch)) )
+					const real_t yawCos = cos(yaw);
+					const real_t yawSin = sin(yaw);
+					const real_t pitchStep = abs((0.1) * tan(pitch));
+					for ( ; startz < 7.5; startz += pitchStep )
 					{
-						startx += 0.1 * cos(yaw);
-						starty += 0.1 * sin(yaw);
+						startx += 0.1 * yawCos;
+						starty += 0.1 * yawSin;
 						const int index_x = static_cast<int>(startx) >> 4;
 						const int index_y = static_cast<int>(starty) >> 4;
 						const Sint32 obstacleTile = map.tileAt(
@@ -3982,7 +3996,9 @@ real_t Player::WorldUI_t::tooltipInRange(Entity& tooltip)
 						}
 					}
 
-					real_t lookDist = sqrt(pow(previousx - playerEntity->x, 2) + pow(previousy - playerEntity->y, 2));
+					const real_t dx = previousx - playerEntity->x;
+					const real_t dy = previousy - playerEntity->y;
+					const real_t lookDistSquared = dx * dx + dy * dy;
 					if ( callout || spellInteract )
 					{
 						if ( parent )
@@ -4001,9 +4017,9 @@ real_t Player::WorldUI_t::tooltipInRange(Entity& tooltip)
 								}
 							}
 						}
-						if ( (lookDist < dist) )
+						if ( dist > 0.0 && lookDistSquared < dist * dist )
 						{
-							if ( abs(dist - lookDist) > 16.0 )
+							if ( dist > 16.0 && lookDistSquared < (dist - 16.0) * (dist - 16.0) )
 							{
 								return 0.0; // looking at a tile on the ground more than x units away from the tooltip
 							}
@@ -4016,16 +4032,16 @@ real_t Player::WorldUI_t::tooltipInRange(Entity& tooltip)
 							|| parent->behavior == &actBomb
 							|| parent->behavior == &actSwitch || parent->behavior == &actSwitchWithTimer) )
 						{
-							if ( dist < 32.0 && abs(dist - lookDist) > 16.0
-								|| dist >= 32.0 && abs(dist - lookDist) > 24.0 )
+							const real_t lookDistTolerance = dist < 32.0 ? 16.0 : 24.0;
+							if ( lookDistSquared > (dist + lookDistTolerance) * (dist + lookDistTolerance) )
 							{
 								return 0.0; // looking at a tile on the ground more than x units away from the tooltip
 							}
 						}
 					}
-					else if ( lookDist < dist )
+					else if ( dist > 0.0 && lookDistSquared < dist * dist )
 					{
-						if ( abs(dist - lookDist) > 24.0 )
+						if ( dist > 24.0 && lookDistSquared < (dist - 24.0) * (dist - 24.0) )
 						{
 							return 0.0; // looking at a tile on the ground more than x units away from the tooltip
 						}
@@ -4049,15 +4065,10 @@ void Player::WorldUI_t::setTooltipActive(Entity& tooltip)
 {
 	tooltip.setUID(UID_TOOLTIP_ACTIVE);
 	tooltip.worldTooltipActive = 1;
-	if ( uidToEntity(tooltip.parent) )
+	Entity* parent = uidToEntity(tooltip.parent);
+	if ( parent )
 	{
-		Entity* parent = uidToEntity(tooltip.parent);
-		if ( !parent )
-		{
-			setTooltipDisabled(tooltip);
-			return;
-		}
-		else if ( parent->behavior == &actColliderDecoration )
+		if ( parent->behavior == &actColliderDecoration )
 		{
 			if ( CalloutMenu[player.playernum].calloutMenuIsOpen()
 				&& CalloutMenu[player.playernum].selectMoveTo
@@ -4181,6 +4192,8 @@ void Player::WorldUI_t::setTooltipActive(Entity& tooltip)
 		else if ( parent->behavior == &actMonster )
 		{
 			int monsterType = parent->getMonsterTypeFromSprite();
+			Stat* parentStats = parent->getStats();
+			Entity* parentLeader = parent->monsterAllyGetPlayerLeader();
 			if ( parent->isInertMimic() )
 			{
 				interactText = Language::get(4005); // "Open chest" 
@@ -4188,17 +4201,16 @@ void Player::WorldUI_t::setTooltipActive(Entity& tooltip)
 			else
 			{
 				std::string name = Language::get(4011); // "follower" 
-				if ( parent->getStats() && strcmp(parent->getStats()->name, "") )
+				if ( parentStats && strcmp(parentStats->name, "") )
 				{
-					name = parent->getStats()->name;
+					name = parentStats->name;
 				}
 				else
 				{
 					name = getMonsterLocalizedName((Monster)monsterType).c_str();
 				}
 
-				if ( parent->monsterAllyGetPlayerLeader() 
-					&& parent->monsterAllyGetPlayerLeader() == players[player.playernum]->entity )
+				if ( parentLeader && parentLeader == players[player.playernum]->entity )
 				{
 					if ( parent->monsterIsTinkeringCreation() )
 					{
@@ -4209,7 +4221,7 @@ void Player::WorldUI_t::setTooltipActive(Entity& tooltip)
 						interactText = Language::get(4012) + name; // "Command "
 					}
 				}
-				else if ( parent->getMonsterTypeFromSprite() == SHOPKEEPER )
+				else if ( monsterType == SHOPKEEPER )
 				{
 					interactText = Language::get(4013) + name; // "Trade with "
 				}
@@ -4665,17 +4677,20 @@ void Player::WorldUI_t::handleTooltips()
 	//DebugTimers.addTimePoint("tooltip", "tooltip start");
 	for ( int player = 0; player < MAXPLAYERS && !gamePaused; ++player )
 	{
-		players[player]->worldUI.worldTooltipDialogue.update();
-		if ( !players[player]->isLocalPlayer()
-			|| (!players[player]->isLocalPlayerAlive() && !players[player]->ghost.isActive()) )
+		Player* playerObject = players[player];
+		Stat* playerStats = stats[player];
+		auto& playerWorldUI = playerObject->worldUI;
+		playerWorldUI.worldTooltipDialogue.update();
+		if ( !playerObject->isLocalPlayer()
+			|| (!playerObject->isLocalPlayerAlive() && !playerObject->ghost.isActive()) )
 		{
-			players[player]->worldUI.reset();
-			players[player]->worldUI.tooltipView = Player::WorldUI_t::TooltipView::TOOLTIP_VIEW_RESCAN;
+			playerWorldUI.reset();
+			playerWorldUI.tooltipView = Player::WorldUI_t::TooltipView::TOOLTIP_VIEW_RESCAN;
 			continue;
 		}
-		if ( players[player]->entity && players[player]->entity->ticks < TICKS_PER_SECOND / 2 )
+		if ( playerObject->entity && playerObject->entity->ticks < TICKS_PER_SECOND / 2 )
 		{
-			players[player]->worldUI.reset();
+			playerWorldUI.reset();
 			Input::inputs[player].consumeBinaryToggle("Use");
 			continue;
 		}
@@ -4683,32 +4698,32 @@ void Player::WorldUI_t::handleTooltips()
 		Entity* playerEntity = Player::getPlayerInteractEntity(player);
 
 #ifdef NINTENDO
-		players[player]->worldUI.bEnabled = true;
+		playerWorldUI.bEnabled = true;
 #else
 		if ( inputs.hasController(player) )
 		{
-			players[player]->worldUI.bEnabled = true;
+			playerWorldUI.bEnabled = true;
 		}
 		else if ( inputs.bPlayerUsingKeyboardControl(player) )
 		{
 			if ( playerSettings[multiplayer ? 0 : player].mkb_world_tooltips_enabled )
 			{
-				if ( !players[player]->worldUI.bEnabled )
+				if ( !playerWorldUI.bEnabled )
 				{
-					players[player]->worldUI.enable();
+					playerWorldUI.enable();
 				}
 			}
 			else
 			{
-				if ( players[player]->worldUI.bEnabled )
+				if ( playerWorldUI.bEnabled )
 				{
-					players[player]->worldUI.disable();
+					playerWorldUI.disable();
 				}
 			}
 		}
 #endif // NINTENDO
 
-		if ( !players[player]->worldUI.bEnabled )
+		if ( !playerWorldUI.bEnabled )
 		{
 			continue;
 		}
@@ -4750,44 +4765,44 @@ void Player::WorldUI_t::handleTooltips()
 		}
 
 		bool bDoingActionHideTooltips = false;
-		if ( players[player]->hotbar.useHotbarFaceMenu
-			&& players[player]->hotbar.faceMenuButtonHeld != Player::Hotbar_t::GROUP_NONE && players[player]->entity )
+		if ( playerObject->hotbar.useHotbarFaceMenu
+			&& playerObject->hotbar.faceMenuButtonHeld != Player::Hotbar_t::GROUP_NONE && playerObject->entity )
 		{
 			bDoingActionHideTooltips = true;
 		}
-		else if ( !players[player]->shootmode || radialMenuOpen )
+		else if ( !playerObject->shootmode || radialMenuOpen )
 		{
 			bDoingActionHideTooltips = true;
 		}
-		else if ( FollowerMenu[player].selectMoveTo && FollowerMenu[player].optionSelected == ALLY_CMD_MOVETO_SELECT && players[player]->entity )
+		else if ( FollowerMenu[player].selectMoveTo && FollowerMenu[player].optionSelected == ALLY_CMD_MOVETO_SELECT && playerObject->entity )
 		{
 			bDoingActionHideTooltips = true;
 		}
-		else if ( (players[player]->hud.weapon && players[player]->hud.weapon->skill[0] != 0) && !selectInteract && players[player]->entity )
+		else if ( (playerObject->hud.weapon && playerObject->hud.weapon->skill[0] != 0) && !selectInteract && playerObject->entity )
 		{
 			// hudweapon chop
 			bDoingActionHideTooltips = true;
 		}
-		else if ( (players[player]->hud.bowFire || players[player]->hud.bowIsBeingDrawn) && !selectInteract && players[player]->entity )
+		else if ( (playerObject->hud.bowFire || playerObject->hud.bowIsBeingDrawn) && !selectInteract && playerObject->entity )
 		{
 			bDoingActionHideTooltips = true;
 		}
 		else if ( ((cast_animation[player].active && !cast_animation[player].spellWaitingAttackInput()) 
-			|| cast_animation[player].active_spellbook) && !selectInteract && players[player]->entity )
+			|| cast_animation[player].active_spellbook) && !selectInteract && playerObject->entity )
 		{
 			// spells
 			bDoingActionHideTooltips = true;
 		}
-		else if ( stats[player] && stats[player]->defending && players[player]->entity )
+		else if ( playerStats && playerStats->defending && playerObject->entity )
 		{
-			if ( stats[player]->shield && stats[player]->shield->type == TOOL_TINKERING_KIT )
+			if ( playerStats->shield && playerStats->shield->type == TOOL_TINKERING_KIT )
 			{
 				// don't ignore
 				foundTinkeringKit = true;
 			}
-			else if ( stats[player]->shield &&
-				((itemTypeIsInstrument(stats[player]->shield->type)
-					|| itemTypeIsFoci(stats[player]->shield->type))) )
+			else if ( playerStats->shield &&
+				((itemTypeIsInstrument(playerStats->shield->type)
+					|| itemTypeIsFoci(playerStats->shield->type))) )
 			{
 				foundInstrument = true;
 			}
@@ -4823,61 +4838,58 @@ void Player::WorldUI_t::handleTooltips()
 
 		bool cycleNext = Input::inputs[player].consumeBinaryToggle("Interact Tooltip Next");
 		bool cyclePrev = Input::inputs[player].consumeBinaryToggle("Interact Tooltip Prev");
-		if ( !bDoingActionHideTooltips && players[player]->worldUI.tooltipsInRange.size() > 1 )
+		if ( !bDoingActionHideTooltips && playerWorldUI.tooltipsInRange.size() > 1 )
 		{
 			if ( cyclePrev )
 			{
-				players[player]->worldUI.tooltipView = TOOLTIP_VIEW_LOCKED;
-				players[player]->worldUI.cycleToPreviousTooltip();
-				players[player]->hud.interactPrompt.cycleAnim = 0.0;
+				playerWorldUI.tooltipView = TOOLTIP_VIEW_LOCKED;
+				playerWorldUI.cycleToPreviousTooltip();
+				playerObject->hud.interactPrompt.cycleAnim = 0.0;
 			}
 			if ( cycleNext )
 			{
-				players[player]->worldUI.tooltipView = TOOLTIP_VIEW_LOCKED;
-				players[player]->worldUI.cycleToNextTooltip();
-				players[player]->hud.interactPrompt.cycleAnim = 0.0;
+				playerWorldUI.tooltipView = TOOLTIP_VIEW_LOCKED;
+				playerWorldUI.cycleToNextTooltip();
+				playerObject->hud.interactPrompt.cycleAnim = 0.0;
 			}
 		}
 
-		if ( players[player]->worldUI.tooltipView == TOOLTIP_VIEW_FREE
-			|| players[player]->worldUI.tooltipView == TOOLTIP_VIEW_RESCAN)
+		if ( playerWorldUI.tooltipView == TOOLTIP_VIEW_FREE
+			|| playerWorldUI.tooltipView == TOOLTIP_VIEW_RESCAN)
 		{
-			players[player]->worldUI.reset();
-			for ( node_t* node = map.worldUI->first; node; node = node->next )
-			{
-				Entity* tooltip = (Entity*)node->element;
-				if ( !tooltip || tooltip->behavior != &actSpriteWorldTooltip )
-				{
-					continue;
-				}
-				if ( tooltip->worldTooltipPlayer != player )
-				{
-					continue;
-				}
-				players[player]->worldUI.setTooltipDisabled(*tooltip);
-			}
-
+			playerWorldUI.reset();
 			if ( bDoingActionHideTooltips )
 			{
-				if ( stats[player]->weapon && (stats[player]->weapon->type == TOOL_LOCKPICK || stats[player]->weapon->type == TOOL_SKELETONKEY) )
+				for ( node_t* node = map.worldUI->first; node; node = node->next )
+				{
+					Entity* tooltip = (Entity*)node->element;
+					if ( !tooltip || tooltip->behavior != &actSpriteWorldTooltip
+						|| tooltip->worldTooltipPlayer != player )
+					{
+						continue;
+					}
+					playerWorldUI.setTooltipDisabled(*tooltip);
+				}
+				if ( playerStats->weapon && (playerStats->weapon->type == TOOL_LOCKPICK || playerStats->weapon->type == TOOL_SKELETONKEY) )
 				{
 					// shorter sequence to allow lockpicking bombs/wall locks faster
-					players[player]->worldUI.gimpDisplayTimer = 1;
+					playerWorldUI.gimpDisplayTimer = 1;
 				}
 				else
 				{
-					players[player]->worldUI.gimpDisplayTimer = 10;
+					playerWorldUI.gimpDisplayTimer = 10;
 				}
 				continue;
 			}
 
-			players[player]->worldUI.gimpDisplayTimer = std::max(0, players[player]->worldUI.gimpDisplayTimer - 1);
-			if ( players[player]->worldUI.gimpDisplayTimer > 0 )
+			playerWorldUI.gimpDisplayTimer = std::max(0, playerWorldUI.gimpDisplayTimer - 1);
+			if ( playerWorldUI.gimpDisplayTimer > 0 )
 			{
 				continue;
 			}
 
 			Entity* closestTooltip = nullptr;
+			Entity* closestParent = nullptr;
 			Entity* parent = nullptr;
 			real_t dist = 10000.0;
 			for ( node_t* node = map.worldUI->first; node; node = node->next )
@@ -4891,18 +4903,22 @@ void Player::WorldUI_t::handleTooltips()
 				{
 					continue;
 				}
+				playerWorldUI.setTooltipDisabled(*tooltip);
 				parent = uidToEntity(tooltip->parent);
+				const Monster parentMonsterType =
+					parent && parent->behavior == &actMonster
+					? parent->getMonsterTypeFromSprite() : NOTHING;
 				if ( parent && parent->flags[INVISIBLE] 
 					&& !(parent->behavior == &actMonster && 
-						(parent->getMonsterTypeFromSprite() == DUMMYBOT 
-							|| parent->getMonsterTypeFromSprite() == MIMIC 
-							|| parent->getMonsterTypeFromSprite() == REVENANT_SKULL
-							|| parent->getMonsterTypeFromSprite() == MINIMIMIC
-							|| parent->getMonsterTypeFromSprite() == FLAME_ELEMENTAL
-							|| parent->getMonsterTypeFromSprite() == EARTH_ELEMENTAL
-							|| parent->getMonsterTypeFromSprite() == MONSTER_ADORCISED_WEAPON
-							|| parent->getMonsterTypeFromSprite() == MOTH_SMALL
-							|| parent->getMonsterTypeFromSprite() == BAT_SMALL)) )
+						(parentMonsterType == DUMMYBOT
+							|| parentMonsterType == MIMIC
+							|| parentMonsterType == REVENANT_SKULL
+							|| parentMonsterType == MINIMIMIC
+							|| parentMonsterType == FLAME_ELEMENTAL
+							|| parentMonsterType == EARTH_ELEMENTAL
+							|| parentMonsterType == MONSTER_ADORCISED_WEAPON
+							|| parentMonsterType == MOTH_SMALL
+							|| parentMonsterType == BAT_SMALL)) )
 				{
 					continue;
 				}
@@ -4911,18 +4927,17 @@ void Player::WorldUI_t::handleTooltips()
 					continue;
 				}
 				if ( parent && parent->flags[PASSABLE] && parent->behavior == &actMonster 
-					&& parent->getMonsterTypeFromSprite() == MONSTER_ADORCISED_WEAPON )
+					&& parentMonsterType == MONSTER_ADORCISED_WEAPON )
 				{
 					continue;
 				}
-				real_t newDist = players[player]->worldUI.tooltipInRange(*tooltip);
+				real_t newDist = playerWorldUI.tooltipInRange(*tooltip);
 				if ( newDist > 0.01 )
 				{
-					players[player]->worldUI.tooltipsInRange.push_back(std::make_pair(tooltip, newDist));
+					playerWorldUI.tooltipsInRange.push_back(std::make_pair(tooltip, newDist));
 					if ( selectInteract && parent && closestTooltip && parent->behavior != &actMonster )
 					{
 						// follower interaction - monsters have higher priority than interactibles.
-						Entity* closestParent = uidToEntity(closestTooltip->parent);
 						if ( closestParent && closestParent->behavior == &actMonster )
 						{
 							continue;
@@ -4932,52 +4947,56 @@ void Player::WorldUI_t::handleTooltips()
 					{
 						dist = newDist;
 						closestTooltip = tooltip;
+						closestParent = parent;
 					}
 				}
 			}
 			if ( closestTooltip )
 			{
-				players[player]->worldUI.playerLastYaw = playerEntity->yaw;
-				players[player]->worldUI.playerLastPitch = players[player]->camera().vang;
-				while ( players[player]->worldUI.playerLastYaw >= 4 * PI )
+				playerWorldUI.playerLastYaw = playerEntity->yaw;
+				playerWorldUI.playerLastPitch = playerObject->camera().vang;
+				while ( playerWorldUI.playerLastYaw >= 4 * PI )
 				{
-					players[player]->worldUI.playerLastYaw -= 2 * PI;
+					playerWorldUI.playerLastYaw -= 2 * PI;
 				}
-				while ( players[player]->worldUI.playerLastYaw < 2 * PI )
+				while ( playerWorldUI.playerLastYaw < 2 * PI )
 				{
-					players[player]->worldUI.playerLastYaw += 2 * PI;
+					playerWorldUI.playerLastYaw += 2 * PI;
 				}
-				while ( players[player]->worldUI.playerLastPitch >= 4 * PI )
+				while ( playerWorldUI.playerLastPitch >= 4 * PI )
 				{
-					players[player]->worldUI.playerLastPitch -= 2 * PI;
+					playerWorldUI.playerLastPitch -= 2 * PI;
 				}
-				while ( players[player]->worldUI.playerLastPitch < 2 * PI )
+				while ( playerWorldUI.playerLastPitch < 2 * PI )
 				{
-					players[player]->worldUI.playerLastPitch += 2 * PI;
+					playerWorldUI.playerLastPitch += 2 * PI;
 				}
-				players[player]->worldUI.setTooltipActive(*closestTooltip);
+				playerWorldUI.setTooltipActive(*closestTooltip);
 			}
-			std::sort(players[player]->worldUI.tooltipsInRange.begin(), players[player]->worldUI.tooltipsInRange.end(),
-				[](const std::pair<Entity*, real_t>& lhs, const std::pair<Entity*, real_t>& rhs)
+			if ( playerWorldUI.tooltipsInRange.size() > 1 )
 			{
-				return lhs.second < rhs.second;
+				std::sort(playerWorldUI.tooltipsInRange.begin(), playerWorldUI.tooltipsInRange.end(),
+					[](const std::pair<Entity*, real_t>& lhs, const std::pair<Entity*, real_t>& rhs)
+				{
+					return lhs.second < rhs.second;
+				}
+				);
 			}
-			);
-			if ( players[player]->worldUI.tooltipView == TOOLTIP_VIEW_RESCAN || players[player]->worldUI.tooltipView == TOOLTIP_VIEW_FREE )
+			if ( playerWorldUI.tooltipView == TOOLTIP_VIEW_RESCAN || playerWorldUI.tooltipView == TOOLTIP_VIEW_FREE )
 			{
-				players[player]->worldUI.tooltipView = TOOLTIP_VIEW_LOCKED;
+				playerWorldUI.tooltipView = TOOLTIP_VIEW_LOCKED;
 			}
 		}
-		else if ( players[player]->worldUI.tooltipView == TOOLTIP_VIEW_LOCKED )
+		else if ( playerWorldUI.tooltipView == TOOLTIP_VIEW_LOCKED )
 		{
-			if ( players[player]->worldUI.tooltipsInRange.empty() )
+			if ( playerWorldUI.tooltipsInRange.empty() )
 			{
-				players[player]->worldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
+				playerWorldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
 				continue;
 			}
 			if ( bDoingActionHideTooltips )
 			{
-				players[player]->worldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
+				playerWorldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
 				continue;
 			}
 
@@ -4990,8 +5009,8 @@ void Player::WorldUI_t::handleTooltips()
 			{
 				currentYaw += 2 * PI;
 			}
-			real_t yawDiff = players[player]->worldUI.playerLastYaw - currentYaw;
-			real_t currentPitch = players[player]->camera().vang;
+			real_t yawDiff = playerWorldUI.playerLastYaw - currentYaw;
+			real_t currentPitch = playerObject->camera().vang;
 			while ( currentPitch >= 4 * PI )
 			{
 				currentPitch -= 2 * PI;
@@ -5000,15 +5019,15 @@ void Player::WorldUI_t::handleTooltips()
 			{
 				currentPitch += 2 * PI;
 			}
-			real_t pitchDiff = players[player]->worldUI.playerLastPitch - currentPitch;
-			if ( inputs.hasController(player) )
+			real_t pitchDiff = playerWorldUI.playerLastPitch - currentPitch;
+			if ( GameController* controller = inputs.getController(player) )
 			{
-				real_t floatx = inputs.getController(player)->getLeftXPercent(player);
-				real_t floaty = inputs.getController(player)->getLeftYPercent(player);
-				real_t magnitude = sqrt(pow(floaty, 2) + pow(floatx, 2));
+				real_t floatx = controller->getLeftXPercent(player);
+				real_t floaty = controller->getLeftYPercent(player);
+				real_t magnitude = sqrt(floaty * floaty + floatx * floatx);
 				if ( magnitude > 0.0 )
 				{
-					players[player]->worldUI.tooltipView = TOOLTIP_VIEW_FREE;
+					playerWorldUI.tooltipView = TOOLTIP_VIEW_FREE;
 					continue;
 				}
 			}
@@ -5019,19 +5038,19 @@ void Player::WorldUI_t::handleTooltips()
 					|| Input::inputs[player].binary("Move Forward")
 					|| Input::inputs[player].binary("Move Backward") )
 				{
-					players[player]->worldUI.tooltipView = TOOLTIP_VIEW_FREE;
+					playerWorldUI.tooltipView = TOOLTIP_VIEW_FREE;
 					continue;
 				}
 			}
 			if ( abs(yawDiff) > PI / 16 || abs(pitchDiff) > PI / 64 )
 			{
-				players[player]->worldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
+				playerWorldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
 				continue;
 			}
 			if ( FollowerMenu[player].selectMoveTo && FollowerMenu[player].optionSelected == ALLY_CMD_MOVETO_SELECT )
 			{
 				// rescan constantly
-				players[player]->worldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
+				playerWorldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
 				continue;
 			}
 
@@ -5039,13 +5058,13 @@ void Player::WorldUI_t::handleTooltips()
 			bool foundSalvageString = false;
 			for ( auto s : salvageStrings )
 			{
-				if ( players[player]->worldUI.interactText.find(s) != std::string::npos )
+				if ( playerWorldUI.interactText.find(s) != std::string::npos )
 				{
 					foundSalvageString = true;
 					if ( !foundTinkeringKit )
 					{
 						// rescan, out of date string.
-						players[player]->worldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
+						playerWorldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
 						continue;
 					}
 				}
@@ -5053,13 +5072,13 @@ void Player::WorldUI_t::handleTooltips()
 			if ( foundTinkeringKit && !foundSalvageString )
 			{
 				// rescan, out of date string.
-				players[player]->worldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
+				playerWorldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
 				continue;
 			}
 
-			for ( auto& tooltip : players[player]->worldUI.tooltipsInRange )
+			for ( auto& tooltip : playerWorldUI.tooltipsInRange )
 			{
-				if ( players[player]->worldUI.bTooltipActiveForPlayer(*tooltip.first) )
+				if ( playerWorldUI.bTooltipActiveForPlayer(*tooltip.first) )
 				{
 					if ( Entity* parent = uidToEntity(tooltip.first->parent) )
 					{
@@ -5069,7 +5088,7 @@ void Player::WorldUI_t::handleTooltips()
 							bool foundSwitchString = false;
 							for ( auto s : switchStrings )
 							{
-								if ( players[player]->worldUI.interactText.find(s) != std::string::npos )
+								if ( playerWorldUI.interactText.find(s) != std::string::npos )
 								{
 									foundSwitchString = true;
 									break;
@@ -5079,19 +5098,19 @@ void Player::WorldUI_t::handleTooltips()
 							{
 								if ( parent->skill[0] == 1 )
 								{
-									if ( players[player]->worldUI.interactText.find(Language::get(4019)) != std::string::npos )
+									if ( playerWorldUI.interactText.find(Language::get(4019)) != std::string::npos )
 									{
 										// rescan, out of date string.
-										players[player]->worldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
+										playerWorldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
 										break;
 									}
 								}
 								else
 								{
-									if ( players[player]->worldUI.interactText.find(Language::get(4018)) != std::string::npos )
+									if ( playerWorldUI.interactText.find(Language::get(4018)) != std::string::npos )
 									{
 										// rescan, out of date string.
-										players[player]->worldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
+										playerWorldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
 										break;
 									}
 								}
@@ -5105,7 +5124,7 @@ void Player::WorldUI_t::handleTooltips()
 							static char buf[256];
 							snprintf(buf, sizeof(buf), Language::get(6397), Language::get(6383 + parent->wallLockMaterial));
 							wallLockStringNoKey = buf;
-							snprintf(buf, sizeof(buf), Language::get(6402), players[player]->inventoryUI.getKeyAmountForWallLock(*parent));
+							snprintf(buf, sizeof(buf), Language::get(6402), playerObject->inventoryUI.getKeyAmountForWallLock(*parent));
 							wallLockStringNoKey += buf;
 
 							snprintf(buf, sizeof(buf), Language::get(6400), Language::get(6383 + parent->wallLockMaterial));
@@ -5117,39 +5136,39 @@ void Player::WorldUI_t::handleTooltips()
 							int wallLockState = parent->wallLockState;
 							if ( wallLockState == Entity::WallLockStates::LOCK_NO_KEY )
 							{
-								if ( players[player]->worldUI.interactText != wallLockStringNoKey )
+								if ( playerWorldUI.interactText != wallLockStringNoKey )
 								{
 									// rescan, out of date string.
-									players[player]->worldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
+									playerWorldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
 									break;
 								}
 							}
 							else if ( wallLockState == Entity::WallLockStates::LOCK_KEY_ACTIVE_START
 								|| wallLockState == Entity::WallLockStates::LOCK_KEY_ACTIVE )
 							{
-								if ( players[player]->worldUI.interactText != wallLockStringDeactivate )
+								if ( playerWorldUI.interactText != wallLockStringDeactivate )
 								{
 									// rescan, out of date string.
-									players[player]->worldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
+									playerWorldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
 									break;
 								}
 							}
 							else if ( wallLockState == Entity::WallLockStates::LOCK_KEY_INACTIVE_START
 								|| wallLockState == Entity::WallLockStates::LOCK_KEY_INACTIVE )
 							{
-								if ( players[player]->worldUI.interactText != wallLockStringActivate )
+								if ( playerWorldUI.interactText != wallLockStringActivate )
 								{
 									// rescan, out of date string.
-									players[player]->worldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
+									playerWorldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
 									break;
 								}
 							}
 						}
 					}
 				}
-				if ( players[player]->worldUI.tooltipInRange(*tooltip.first) < 0.01 )
+				if ( playerWorldUI.tooltipInRange(*tooltip.first) < 0.01 )
 				{
-					players[player]->worldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
+					playerWorldUI.tooltipView = TOOLTIP_VIEW_RESCAN;
 					break;
 				}
 			}
@@ -5657,7 +5676,8 @@ const int Player::HUD_t::getActionIconForPlayer(ActionPrompts prompt, std::strin
 			}
 			if ( stats[player.playernum]->weapon )
 			{
-				if ( itemCategory(stats[player.playernum]->weapon) == MAGICSTAFF )
+				const Category weaponCategory = itemCategory(stats[player.playernum]->weapon);
+				if ( weaponCategory == MAGICSTAFF )
 				{
 					if ( !shapeshifted || (shapeshifted && playerRace == CREATURE_IMP) )
 					{
@@ -5667,18 +5687,17 @@ const int Player::HUD_t::getActionIconForPlayer(ActionPrompts prompt, std::strin
 				}
 				else if ( !shapeshifted )
 				{
-					if ( itemCategory(stats[player.playernum]->weapon) == POTION )
+					if ( weaponCategory == POTION )
 					{
 						skill = PRO_ALCHEMY;
 						promptString = Language::get(4082);
 					}
-					else if ( itemCategory(stats[player.playernum]->weapon) == THROWN
-						|| itemCategory(stats[player.playernum]->weapon) == GEM )
+					else if ( weaponCategory == THROWN || weaponCategory == GEM )
 					{
 						skill = PRO_RANGED;
 						promptString = Language::get(4082);
 					}
-					else if ( itemCategory(stats[player.playernum]->weapon) == TOOL )
+					else if ( weaponCategory == TOOL )
 					{
 						skill = PRO_LOCKPICKING;
 						promptString = Language::get(4080);
@@ -5908,13 +5927,11 @@ Frame* Player::Inventory_t::getInventorySlotFrame(int x, int y) const
 	//printlog("%d %d inv", x, y);
 	if ( frame )
 	{
-		if ( (x >= 0 && y >= 0 && x < getSizeX() && y < getSizeY()) )
-		{
-			//assert(slotFrames.find(x + y * 100) != slotFrames.end());
-			return slotFrames.at(x + y * 100);
-		}
-		else if ( x >= PaperDollColumns::DOLL_COLUMN_LEFT && x <= PaperDollColumns::DOLL_COLUMN_RIGHT
-			&& y >= PaperDollRows::DOLL_ROW_1 && y <= PaperDollRows::DOLL_ROW_5 )
+		const bool validInventorySlot = x >= 0 && y >= 0 && x < getSizeX() && y < getSizeY();
+		const bool validPaperDollSlot = x >= PaperDollColumns::DOLL_COLUMN_LEFT
+			&& x <= PaperDollColumns::DOLL_COLUMN_RIGHT
+			&& y >= PaperDollRows::DOLL_ROW_1 && y <= PaperDollRows::DOLL_ROW_5;
+		if ( validInventorySlot || validPaperDollSlot )
 		{
 			//assert(slotFrames.find(x + y * 100) != slotFrames.end());
 			return slotFrames.at(x + y * 100);
@@ -6143,20 +6160,22 @@ void Inputs::setMouse(const int player, MouseInputs input, Sint32 value)
 		}
 	}
 	if (hasController(player)) {
+		auto* virtualMouse = getVirtualMouse(player);
 		switch (input) {
-		case OX: getVirtualMouse(player)->ox = value; return;
-		case OY: getVirtualMouse(player)->oy = value; return;
-		case X: getVirtualMouse(player)->x = value; return;
-		case Y: getVirtualMouse(player)->y = value; return;
-		case XREL: getVirtualMouse(player)->xrel = value; return;
-		case YREL: getVirtualMouse(player)->yrel = value; return;
+		case OX: virtualMouse->ox = value; return;
+		case OY: virtualMouse->oy = value; return;
+		case X: virtualMouse->x = value; return;
+		case Y: virtualMouse->y = value; return;
+		case XREL: virtualMouse->xrel = value; return;
+		case YREL: virtualMouse->yrel = value; return;
 		default: return;
 		}
 	}
 #else
+	VirtualMouse* virtualMouse = getVirtualMouse(player);
 	// todo: add condition like getMouse()? && (!getVirtualMouse(player)->lastMovementFromController 
 	// || (players[player]->shootmode && !gamePaused && !intro))
-	if ( bPlayerUsingKeyboardControl(player) && (!getVirtualMouse(player)->lastMovementFromController
+	if ( bPlayerUsingKeyboardControl(player) && (!virtualMouse->lastMovementFromController
 		|| (players[player]->shootmode && !gamePaused && !intro)) || intro )
 	{
 		switch ( input )
@@ -6188,22 +6207,22 @@ void Inputs::setMouse(const int player, MouseInputs input, Sint32 value)
 		switch ( input )
 		{
 			case OX:
-				getVirtualMouse(player)->ox = value;
+				virtualMouse->ox = value;
 				return;
 			case OY:
-				getVirtualMouse(player)->oy = value;
+				virtualMouse->oy = value;
 				return;
 			case X:
-				getVirtualMouse(player)->x = value;
+				virtualMouse->x = value;
 				return;
 			case Y:
-				getVirtualMouse(player)->y = value;
+				virtualMouse->y = value;
 				return;
 			case XREL:
-				getVirtualMouse(player)->xrel = value;
+				virtualMouse->xrel = value;
 				return;
 			case YREL:
-				getVirtualMouse(player)->yrel = value;
+				virtualMouse->yrel = value;
 				return;
 			default:
 				return;
@@ -6224,20 +6243,22 @@ const Sint32 Inputs::getMouse(const int player, MouseInputs input)
 		}
 	}
 	else if (hasController(player)) {
+		auto* virtualMouse = getVirtualMouse(player);
 		switch (input) {
-		case OX: return getVirtualMouse(player)->ox;
-		case OY: return getVirtualMouse(player)->oy;
-		case X: return getVirtualMouse(player)->x;
-		case Y: return getVirtualMouse(player)->y;
-		case XREL: return getVirtualMouse(player)->xrel;
-		case YREL: return getVirtualMouse(player)->yrel;
+		case OX: return virtualMouse->ox;
+		case OY: return virtualMouse->oy;
+		case X: return virtualMouse->x;
+		case Y: return virtualMouse->y;
+		case XREL: return virtualMouse->xrel;
+		case YREL: return virtualMouse->yrel;
 		default: return 0;
 		}
 	}
 	return 0;
 #else
+	VirtualMouse* virtualMouse = getVirtualMouse(player);
 	if ( bPlayerUsingKeyboardControl(player) &&
-		(!getVirtualMouse(player)->lastMovementFromController || (players[player]->shootmode && !gamePaused && !intro) || gamePaused || intro) )
+		(!virtualMouse->lastMovementFromController || (players[player]->shootmode && !gamePaused && !intro) || gamePaused || intro) )
 	{
 		// add controller virtual mouse if applicable, only in shootmode
 		// shootmode has no limits on rotation, but !shootmode is inventory
@@ -6247,22 +6268,22 @@ const Sint32 Inputs::getMouse(const int player, MouseInputs input)
 		switch ( input )
 		{
 			case OX:
-				return omousex + (combineMouseInputs ? getVirtualMouse(player)->ox : 0);
+				return omousex + (combineMouseInputs ? virtualMouse->ox : 0);
 				//return omousex;
 			case OY:
-				return omousey + (combineMouseInputs ? getVirtualMouse(player)->oy : 0);
+				return omousey + (combineMouseInputs ? virtualMouse->oy : 0);
 				//return omousey;
 			case X:
-				return mousex + (combineMouseInputs ? getVirtualMouse(player)->x : 0);
+				return mousex + (combineMouseInputs ? virtualMouse->x : 0);
 				//return mousex;
 			case Y:
-				return mousey + (combineMouseInputs ? getVirtualMouse(player)->y : 0);
+				return mousey + (combineMouseInputs ? virtualMouse->y : 0);
 				//return mousey;
 			case XREL:
-				return mousexrel + (combineMouseInputs ? getVirtualMouse(player)->xrel : 0);
+				return mousexrel + (combineMouseInputs ? virtualMouse->xrel : 0);
 				//return mousexrel;
 			case YREL:
-				return mouseyrel + (combineMouseInputs ? getVirtualMouse(player)->yrel : 0);
+				return mouseyrel + (combineMouseInputs ? virtualMouse->yrel : 0);
 				//return mouseyrel;
 			default:
 				return 0;
@@ -6273,17 +6294,17 @@ const Sint32 Inputs::getMouse(const int player, MouseInputs input)
 		switch ( input )
 		{
 			case OX:
-				return getVirtualMouse(player)->ox;
+				return virtualMouse->ox;
 			case OY:
-				return getVirtualMouse(player)->oy;
+				return virtualMouse->oy;
 			case X:
-				return getVirtualMouse(player)->x;
+				return virtualMouse->x;
 			case Y:
-				return getVirtualMouse(player)->y;
+				return virtualMouse->y;
 			case XREL:
-				return getVirtualMouse(player)->xrel;
+				return virtualMouse->xrel;
 			case YREL:
-				return getVirtualMouse(player)->yrel;
+				return virtualMouse->yrel;
 			default:
 				return 0;
 		}
@@ -6294,7 +6315,8 @@ const Sint32 Inputs::getMouse(const int player, MouseInputs input)
 
 const real_t Inputs::getMouseFloat(const int player, MouseInputs input)
 {
-	if ( bPlayerUsingKeyboardControl(player) && (!getVirtualMouse(player)->lastMovementFromController
+	VirtualMouse* virtualMouse = getVirtualMouse(player);
+	if ( bPlayerUsingKeyboardControl(player) && (!virtualMouse->lastMovementFromController
 		|| (players[player]->shootmode && !gamePaused && !intro)) )
 	{
 		// add controller virtual mouse if applicable, only in shootmode
@@ -6305,40 +6327,40 @@ const real_t Inputs::getMouseFloat(const int player, MouseInputs input)
 		switch ( input )
 		{
 			case OX:
-				return omousex + ((combineMouseInputs) ? getVirtualMouse(player)->ox : 0);
+				return omousex + ((combineMouseInputs) ? virtualMouse->ox : 0);
 				//return omousex;
 			case OY:
-				return omousey + ((combineMouseInputs) ? getVirtualMouse(player)->oy : 0);
+				return omousey + ((combineMouseInputs) ? virtualMouse->oy : 0);
 				//return omousey;
 			case X:
-				return mousex + ((combineMouseInputs) ? getVirtualMouse(player)->x : 0);
+				return mousex + ((combineMouseInputs) ? virtualMouse->x : 0);
 				//return mousex;
 			case Y:
-				return mousey + ((combineMouseInputs) ? getVirtualMouse(player)->y : 0);
+				return mousey + ((combineMouseInputs) ? virtualMouse->y : 0);
 				//return mousey;
 			case XREL:
-				return mousexrel + ((combineMouseInputs) ? getVirtualMouse(player)->xrel : 0);
+				return mousexrel + ((combineMouseInputs) ? virtualMouse->xrel : 0);
 				//return mousexrel;
 			case YREL:
-				return mouseyrel + ((combineMouseInputs) ? getVirtualMouse(player)->yrel : 0);
+				return mouseyrel + ((combineMouseInputs) ? virtualMouse->yrel : 0);
 				//return mouseyrel;
 			case ANALOGUE_OX:
-				return omousex + ((combineMouseInputs) ? getVirtualMouse(player)->floatox : 0);
+				return omousex + ((combineMouseInputs) ? virtualMouse->floatox : 0);
 				//return omousex;
 			case ANALOGUE_OY:
-				return omousey + ((combineMouseInputs) ? getVirtualMouse(player)->floatoy : 0);
+				return omousey + ((combineMouseInputs) ? virtualMouse->floatoy : 0);
 				//return omousey;
 			case ANALOGUE_X:
-				return mousex + ((combineMouseInputs) ? getVirtualMouse(player)->floatx : 0);
+				return mousex + ((combineMouseInputs) ? virtualMouse->floatx : 0);
 				//return mousex;
 			case ANALOGUE_Y:
-				return mousey + ((combineMouseInputs) ? getVirtualMouse(player)->floaty : 0);
+				return mousey + ((combineMouseInputs) ? virtualMouse->floaty : 0);
 				//return mousey;
 			case ANALOGUE_XREL:
-				return mousexrel + ((combineMouseInputs) ? getVirtualMouse(player)->floatxrel : 0);
+				return mousexrel + ((combineMouseInputs) ? virtualMouse->floatxrel : 0);
 				//return mousexrel;
 			case ANALOGUE_YREL:
-				return mouseyrel + ((combineMouseInputs) ? getVirtualMouse(player)->floatyrel : 0);
+				return mouseyrel + ((combineMouseInputs) ? virtualMouse->floatyrel : 0);
 				//return mouseyrel;
 			default:
 				return 0;
@@ -6349,29 +6371,29 @@ const real_t Inputs::getMouseFloat(const int player, MouseInputs input)
 		switch ( input )
 		{
 			case OX:
-				return getVirtualMouse(player)->ox;
+				return virtualMouse->ox;
 			case OY:
-				return getVirtualMouse(player)->oy;
+				return virtualMouse->oy;
 			case X:
-				return getVirtualMouse(player)->x;
+				return virtualMouse->x;
 			case Y:
-				return getVirtualMouse(player)->y;
+				return virtualMouse->y;
 			case XREL:
-				return getVirtualMouse(player)->xrel;
+				return virtualMouse->xrel;
 			case YREL:
-				return getVirtualMouse(player)->yrel;
+				return virtualMouse->yrel;
 			case ANALOGUE_OX:
-				return getVirtualMouse(player)->floatox;
+				return virtualMouse->floatox;
 			case ANALOGUE_OY:
-				return getVirtualMouse(player)->floatoy;
+				return virtualMouse->floatoy;
 			case ANALOGUE_X:
-				return getVirtualMouse(player)->floatx;
+				return virtualMouse->floatx;
 			case ANALOGUE_Y:
-				return getVirtualMouse(player)->floaty;
+				return virtualMouse->floaty;
 			case ANALOGUE_XREL:
-				return getVirtualMouse(player)->floatxrel;
+				return virtualMouse->floatxrel;
 			case ANALOGUE_YREL:
-				return getVirtualMouse(player)->floatyrel;
+				return virtualMouse->floatyrel;
 			default:
 				return 0;
 		}
@@ -6443,14 +6465,14 @@ GameController* Inputs::getController(int player) const
 		return nullptr;
 	}*/
 
-	for ( auto& controller : game_controllers )
+	const int controllerId = getControllerID(player);
+	if ( controllerId < 0 || controllerId >= MAX_GAME_CONTROLLERS )
 	{
-		if ( controller.getID() == getControllerID(player) )
-		{
-			return &controller;
-		}
+		return nullptr;
 	}
-	return nullptr;
+
+	GameController& controller = game_controllers[controllerId];
+	return controller.getID() == controllerId ? &controller : nullptr;
 }
 
 const bool Inputs::bControllerRawInputPressed(int player, const unsigned button) const
@@ -6626,8 +6648,9 @@ const void Inputs::mouseClearLeft(int player)
 	{
 		mousestatus[SDL_BUTTON_LEFT] = 0;
 	}
-	getVirtualMouse(player)->mouseLeftHeld = false;
-	getVirtualMouse(player)->mouseLeftHeldTicks = 0;
+	auto* virtualMouse = getVirtualMouse(player);
+	virtualMouse->mouseLeftHeld = false;
+	virtualMouse->mouseLeftHeldTicks = 0;
 	controllerClearInput(player, INJOY_MENU_LEFT_CLICK);
 	//bool hackFromPreviousCode = bControllerInputPressed(player, INJOY_MENU_LEFT_CLICK);
 	//if ( hackFromPreviousCode )
@@ -6645,8 +6668,9 @@ const void Inputs::mouseClearRight(int player)
 	{
 		mousestatus[SDL_BUTTON_RIGHT] = 0;
 	}
-	getVirtualMouse(player)->mouseRightHeld = false;
-	getVirtualMouse(player)->mouseRightHeldTicks = 0;
+	auto* virtualMouse = getVirtualMouse(player);
+	virtualMouse->mouseRightHeld = false;
+	virtualMouse->mouseRightHeldTicks = 0;
 }
 
 void Inputs::controllerClearRawInput(int player, const unsigned button)
@@ -6888,6 +6912,76 @@ SDL_Rect Inputs::getGlyphRectForInput(const int player, bool pressed, const unsi
 	return defaultRect;
 }
 
+GameController::BindingState GameController::readBindingState(Binding_t& binding)
+{
+	if (binding.type == Binding_t::CONTROLLER_BUTTON) {
+#ifdef NINTENDO
+		int value = 0;
+		switch (binding.padButton) {
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_A: value = nxGetControllerState(id, nxInput::ButtonB); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_B: value = nxGetControllerState(id, nxInput::ButtonA); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_X: value = nxGetControllerState(id, nxInput::ButtonY); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_Y: value = nxGetControllerState(id, nxInput::ButtonX); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_DPAD_UP: value = nxGetControllerState(id, nxInput::ButtonUp); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_DPAD_RIGHT: value = nxGetControllerState(id, nxInput::ButtonRight); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_DPAD_DOWN: value = nxGetControllerState(id, nxInput::ButtonDown); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_DPAD_LEFT: value = nxGetControllerState(id, nxInput::ButtonLeft); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_START: value = nxGetControllerState(id, nxInput::ButtonPlus); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_BACK: value = nxGetControllerState(id, nxInput::ButtonMinus); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_LEFTSTICK: value = nxGetControllerState(id, nxInput::LeftStickClick); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_RIGHTSTICK: value = nxGetControllerState(id, nxInput::RightStickClick); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_LEFTSHOULDER: value = nxGetControllerState(id, nxInput::ButtonL); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: value = nxGetControllerState(id, nxInput::ButtonR); break;
+		default: break;
+		}
+#else
+		const int value = SDL_GameControllerGetButton(sdl_device, binding.padButton);
+#endif
+		const bool pressed = value == 1;
+		return { pressed ? 1.f : 0.f, pressed };
+	}
+	if (binding.type == Binding_t::VIRTUAL_DPAD) {
+		const bool pressed = binding.padVirtualDpad != DpadDirection::CENTERED;
+		return { 0.f, pressed };
+	}
+	if (binding.type != Binding_t::CONTROLLER_AXIS) {
+		return {};
+	}
+
+	int axisValue = 0;
+#ifdef NINTENDO
+	switch (binding.padAxis) {
+	case SDL_GameControllerAxis::SDL_CONTROLLER_AXIS_LEFTX: axisValue = nxGetControllerState(id, nxInput::LeftStickX); break;
+	case SDL_GameControllerAxis::SDL_CONTROLLER_AXIS_LEFTY: axisValue = nxGetControllerState(id, nxInput::LeftStickY); break;
+	case SDL_GameControllerAxis::SDL_CONTROLLER_AXIS_RIGHTX: axisValue = nxGetControllerState(id, nxInput::RightStickX); break;
+	case SDL_GameControllerAxis::SDL_CONTROLLER_AXIS_RIGHTY: axisValue = nxGetControllerState(id, nxInput::RightStickY); break;
+	case SDL_GameControllerAxis::SDL_CONTROLLER_AXIS_TRIGGERLEFT: axisValue = nxGetControllerState(id, nxInput::ButtonZL); break;
+	case SDL_GameControllerAxis::SDL_CONTROLLER_AXIS_TRIGGERRIGHT: axisValue = nxGetControllerState(id, nxInput::ButtonZR); break;
+	default: break;
+	}
+	if (!binding.padAxisNegative
+		&& (binding.padAxis == SDL_GameControllerAxis::SDL_CONTROLLER_AXIS_TRIGGERLEFT
+			|| binding.padAxis == SDL_GameControllerAxis::SDL_CONTROLLER_AXIS_TRIGGERRIGHT)) {
+		const float analog = static_cast<float>(axisValue);
+		return { std::fabs(analog) > binding.deadzone ? analog : 0.f, axisValue == 1 };
+	}
+	if (binding.padAxisNegative) {
+		const float analog = std::max(static_cast<float>(axisValue) / INT16_MIN, 0.f);
+		return { std::fabs(analog) > binding.deadzone ? analog : 0.f, axisValue < (INT16_MIN / 2) };
+	}
+	const float analog = std::max(static_cast<float>(axisValue) / INT16_MAX, 0.f);
+	return { std::fabs(analog) > binding.deadzone ? analog : 0.f, axisValue > (INT16_MAX / 2) };
+#else
+	axisValue = SDL_GameControllerGetAxis(sdl_device, binding.padAxis);
+	if (binding.padAxisNegative) {
+		const float analog = std::min(axisValue / 32768.f, 0.f) * -1.f;
+		return { std::fabs(analog) > binding.deadzone ? analog : 0.f, axisValue < -16384 };
+	}
+	const float analog = std::max(axisValue / 32767.f, 0.f);
+	return { std::fabs(analog) > binding.deadzone ? analog : 0.f, axisValue > 16384 };
+#endif
+}
+
 bool GameController::binaryOf(Binding_t& binding) 
 {
 	if ( binding.type == Binding_t::CONTROLLER_AXIS || binding.type == Binding_t::CONTROLLER_BUTTON || binding.type == Binding_t::VIRTUAL_DPAD )
@@ -7078,10 +7172,11 @@ void GameController::updateButtons()
 
 	for ( int i = 0; i < NUM_JOY_STATUS; ++i )
 	{
-		buttons[i].analog = analogOf(buttons[i]);
+		const BindingState state = readBindingState(buttons[i]);
+		buttons[i].analog = state.analog;
 
 		bool oldBinary = buttons[i].binary;
-		buttons[i].binary = binaryOf(buttons[i]);
+		buttons[i].binary = state.binary;
 
 		if ( buttons[i].binary )
 		{
@@ -7139,10 +7234,11 @@ void GameController::updateAxis()
 
 	for ( int i = 0; i < NUM_JOY_AXIS_STATUS; ++i )
 	{
-		axis[i].analog = analogOf(axis[i]);
+		const BindingState state = readBindingState(axis[i]);
+		axis[i].analog = state.analog;
 
 		bool oldBinary = axis[i].binary;
-		axis[i].binary = binaryOf(axis[i]);
+		axis[i].binary = state.binary;
 
 		if ( axis[i].binary )
 		{
@@ -7320,6 +7416,7 @@ void Player::clearGUIPointers()
 	inventoryUI.interactBlockClickFrame = nullptr;
 	inventoryUI.tooltipPromptFrame = nullptr;
 	inventoryUI.selectedItemCursorFrame = nullptr;
+	inventoryUI.cursorWidgets = {};
 	inventoryUI.spellFrame = nullptr;
 	inventoryUI.chestFrame = nullptr;
 	inventoryUI.miscTooltipFrame = nullptr;
@@ -7349,13 +7446,22 @@ void Player::clearGUIPointers()
 	hud.skillupFrame = nullptr;
 	hud.hpFrame = nullptr;
 	hud.mpFrame = nullptr;
+	hud.hpBarWidgets = {};
+	hud.mpBarWidgets = {};
+	hud.xpWidgets = {};
+	hud.gameTimerWidgets = {};
+	hud.actionPromptWidgets = {};
+	hud.calloutPromptWidgets = {};
+	hud.voicePromptWidgets = {};
 	hud.minimapFrame = nullptr;
 	hud.gameTimerFrame = nullptr;
 	hud.allyStatusFrame = nullptr;
 	hud.minotaurFrame = nullptr;
 	hud.minotaurSharedDisplay = nullptr;
 	hud.minotaurDisplay = nullptr;
+	hud.minotaurWidgets = {};
 	hud.mapPromptFrame = nullptr;
+	hud.minimapPromptWidgets = {};
 	hud.allyFollowerFrame = nullptr;
 	hud.allyFollowerTitleFrame = nullptr;
 	hud.allyFollowerGlyphFrame = nullptr;
@@ -7364,11 +7470,18 @@ void Player::clearGUIPointers()
 	hud.voicePromptFrame = nullptr;
 	hud.enemyBarFrame = nullptr;
 	hud.enemyBarFrameHUD = nullptr;
+	hud.enemyBarWidgets = {};
+	hud.enemyBarHUDWidgets = {};
+	hud.enemyBarDamageText = nullptr;
 	hud.actionPromptsFrame = nullptr;
 	hud.worldTooltipFrame = nullptr;
+	hud.worldTooltipWidgets = {};
 	hud.statusEffectFocusedWindow = nullptr;
+	hud.statusEffectFocusedWidgets = {};
 	hud.uiNavFrame = nullptr;
 	hud.cursorFrame = nullptr;
+	hud.cursorWidgets = {};
+	hud.uiNavWidgets = {};
 
 	messageZone.chatFrame = nullptr;
 	messageZone.logParentFrame = nullptr;
@@ -7379,6 +7492,7 @@ void Player::clearGUIPointers()
 
 	std::fill(hotbar.hotbarSlotFrames.begin(), hotbar.hotbarSlotFrames.end(), nullptr);
 	hotbar.hotbarFrame = nullptr;
+	hotbar.widgets = {};
 
 	auto& genericGUI = GenericGUI[playernum];
 	genericGUI.tinkerGUI.tinkerFrame = nullptr;
@@ -7400,6 +7514,12 @@ void Player::clearGUIPointers()
 
 	StatusEffectQueue[playernum].statusEffectFrame = nullptr;
 	StatusEffectQueue[playernum].statusEffectTooltipFrame = nullptr;
+	StatusEffectQueue[playernum].automatonHungerFrame = nullptr;
+	StatusEffectQueue[playernum].automatonFlameImg = nullptr;
+	StatusEffectQueue[playernum].notificationFrame = nullptr;
+	StatusEffectQueue[playernum].notificationImg = nullptr;
+	StatusEffectQueue[playernum].notificationText = nullptr;
+	StatusEffectQueue[playernum].effectsFrame = nullptr;
 
 	skillSheetEntryFrames[playernum].skillsFrame = nullptr;
 	skillSheetEntryFrames[playernum].entryFrameLeft = nullptr;
@@ -7437,6 +7557,8 @@ void Player::clearGUIPointers()
 	playerInventoryFrames[playernum].chestBaseImg = nullptr;
 	playerInventoryFrames[playernum].spellBaseImg = nullptr;
 	playerInventoryFrames[playernum].autosortFrame = nullptr;
+	playerInventoryFrames[playernum].autosortButton = nullptr;
+	playerInventoryFrames[playernum].autosortGlyph = nullptr;
 
 	FollowerMenu[playernum].followerFrame = nullptr;
 	CalloutMenu[playernum].calloutFrame = nullptr;
@@ -7822,7 +7944,7 @@ bool Player::PlayerMechanics_t::updateSustainedSpellEvent(int spellID, real_t va
 	{
 		if ( Stat* hitstats = hitentity->getStats() )
 		{
-			if ( hitstats->getEffectActive(EFF_STASIS) )
+			if ( hitstats->getEffectActiveUnchecked(EFF_STASIS) )
 			{
 				return false;
 			}
@@ -8015,9 +8137,9 @@ bool Player::PlayerMechanics_t::allowedRaiseBlockingAgainstEntity(Entity& attack
 	{
 		return false;
 	}
-	else if ( attacker.behavior == &actMonster
-		&& (attacker.monsterAllyGetPlayerLeader() 
-			|| (attacker.getStats() && achievementObserver.checkUidIsFromPlayer(attacker.getStats()->leader_uid) >= 0)) )
+	Stat* attackerStats = attacker.getStats();
+	if ( attacker.monsterAllyGetPlayerLeader()
+		|| (attackerStats && achievementObserver.checkUidIsFromPlayer(attackerStats->leader_uid) >= 0) )
 	{
 		return false;
 	}
@@ -8070,7 +8192,7 @@ void Player::PlayerMechanics_t::ensembleMusicUpdateServer()
 				}
 
 				Uint16 effectData = 0;
-				if ( Uint8 effectStrength = stats[i]->getEffectActive(EFF_ENSEMBLE_DRUM) )
+				if ( Uint8 effectStrength = stats[i]->getEffectActiveUnchecked(EFF_ENSEMBLE_DRUM) )
 				{
 					effectData |= (1 << 0);
 					if ( effectStrength >= Stat::kEnsembleBreakPointTier4 )
@@ -8082,7 +8204,7 @@ void Player::PlayerMechanics_t::ensembleMusicUpdateServer()
 						effectData |= (1 << 6); // beb 1
 					}
 				}
-				if ( Uint8 effectStrength = stats[i]->getEffectActive(EFF_ENSEMBLE_FLUTE) )
+				if ( Uint8 effectStrength = stats[i]->getEffectActiveUnchecked(EFF_ENSEMBLE_FLUTE) )
 				{
 					effectData |= (1 << 1);
 					if ( effectStrength >= Stat::kEnsembleBreakPointTier4 )
@@ -8094,7 +8216,7 @@ void Player::PlayerMechanics_t::ensembleMusicUpdateServer()
 						effectData |= (1 << 6); // beb 1
 					}
 				}
-				if ( Uint8 effectStrength = stats[i]->getEffectActive(EFF_ENSEMBLE_LUTE) )
+				if ( Uint8 effectStrength = stats[i]->getEffectActiveUnchecked(EFF_ENSEMBLE_LUTE) )
 				{
 					effectData |= (1 << 3);
 					if ( effectStrength >= Stat::kEnsembleBreakPointTier4 )
@@ -8106,7 +8228,7 @@ void Player::PlayerMechanics_t::ensembleMusicUpdateServer()
 						effectData |= (1 << 6); // beb 1
 					}
 				}
-				if ( Uint8 effectStrength = stats[i]->getEffectActive(EFF_ENSEMBLE_LYRE) )
+				if ( Uint8 effectStrength = stats[i]->getEffectActiveUnchecked(EFF_ENSEMBLE_LYRE) )
 				{
 					effectData |= (1 << 4);
 					if ( effectStrength >= Stat::kEnsembleBreakPointTier4 )
@@ -8118,7 +8240,7 @@ void Player::PlayerMechanics_t::ensembleMusicUpdateServer()
 						effectData |= (1 << 6); // beb 1
 					}
 				}
-				if ( Uint8 effectStrength = stats[i]->getEffectActive(EFF_ENSEMBLE_HORN) )
+				if ( Uint8 effectStrength = stats[i]->getEffectActiveUnchecked(EFF_ENSEMBLE_HORN) )
 				{
 					effectData |= (1 << 2);
 					if ( effectStrength >= Stat::kEnsembleBreakPointTier4 )

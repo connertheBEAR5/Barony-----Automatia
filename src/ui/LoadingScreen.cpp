@@ -9,6 +9,9 @@
 #include "../draw.hpp"
 #include "../prng.hpp"
 #include "../mod_tools.hpp"
+#ifdef AUTOMATIA_OPENXR
+#include "../vr/openxr_backend.hpp"
+#endif
 
 #include <mutex>
 #include <thread>
@@ -225,6 +228,15 @@ void doLoadingScreen() {
 		gui->predraw();
 		gui->draw();
 		gui->postdraw();
+#ifdef AUTOMATIA_OPENXR
+		// A map transition drives this local loading loop instead of the main
+		// render path. Feed its finished frame to OpenXR so SteamVR never loses
+		// the session and falls back to the gray out-of-bounds environment.
+		if (automatiaVRModeRequested && AutomatiaVR::isActive())
+		{
+			AutomatiaVR::renderLoadingFrame(0, xres, yres);
+		}
+#endif
 		GO_SwapBuffers(screen);
 	}
 }

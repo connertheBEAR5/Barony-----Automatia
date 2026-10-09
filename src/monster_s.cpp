@@ -757,6 +757,8 @@ void monsterSMoveBodyparts(Entity* my, Stat* myStats, double dist)
 	Entity* weaponarm = nullptr;
 	int bodypart;
 	bool wearingring = false;
+	const real_t yawCos = cos(my->yaw);
+	const real_t yawSin = sin(my->yaw);
 
 	my->focalx = limbs[SALAMANDER][0][0];
 	my->focaly = limbs[SALAMANDER][0][1];
@@ -787,7 +789,7 @@ void monsterSMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			{
 				wearingring = true;
 			}
-		if ( myStats->getEffectActive(EFF_INVISIBLE) || wearingring == true )
+		if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring == true )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[BLOCKSIGHT] = false;
@@ -840,7 +842,7 @@ void monsterSMoveBodyparts(Entity* my, Stat* myStats, double dist)
 		}
 
 		// sleeping
-		if ( myStats->getEffectActive(EFF_ASLEEP) )
+		if ( myStats->getEffectActiveUnchecked(EFF_ASLEEP) )
 		{
 			my->z = 3.0;
 			my->pitch = PI / 4;
@@ -1318,7 +1320,7 @@ void monsterSMoveBodyparts(Entity* my, Stat* myStats, double dist)
 		case LIMB_HUMANOID_WEAPON:
 			if ( multiplayer != CLIENT )
 			{
-				if ( myStats->weapon == nullptr || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+				if ( myStats->weapon == nullptr || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 				{
 					entity->flags[INVISIBLE] = true;
 				}
@@ -1391,7 +1393,7 @@ void monsterSMoveBodyparts(Entity* my, Stat* myStats, double dist)
 						entity->handleQuiverThirdPersonModel(*myStats);
 					}
 				}
-				if ( myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+				if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 				{
 					entity->flags[INVISIBLE] = true;
 				}
@@ -1438,7 +1440,7 @@ void monsterSMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			entity->focalz = limbs[SALAMANDER][8][2];
 			if ( multiplayer != CLIENT )
 			{
-				if ( myStats->cloak == nullptr || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+				if ( myStats->cloak == nullptr || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 				{
 					entity->flags[INVISIBLE] = true;
 				}
@@ -1481,8 +1483,8 @@ void monsterSMoveBodyparts(Entity* my, Stat* myStats, double dist)
 					entity->flags[INVISIBLE] = true;
 				}
 			}
-			entity->x -= cos(my->yaw);
-			entity->y -= sin(my->yaw);
+			entity->x -= yawCos;
+			entity->y -= yawSin;
 			entity->yaw += PI / 2;
 			break;
 			// helm
@@ -1496,7 +1498,7 @@ void monsterSMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			if ( multiplayer != CLIENT )
 			{
 				entity->sprite = itemModel(myStats->helmet);
-				if ( myStats->helmet == nullptr || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+				if ( myStats->helmet == nullptr || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 				{
 					entity->flags[INVISIBLE] = true;
 				}
@@ -1549,7 +1551,7 @@ void monsterSMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			entity->roll = PI / 2;
 			if ( multiplayer != CLIENT )
 			{
-				if ( myStats->mask == nullptr || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+				if ( myStats->mask == nullptr || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 				{
 					entity->flags[INVISIBLE] = true;
 				}
@@ -1624,8 +1626,10 @@ void monsterSMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			entity->focalx = limbs[SALAMANDER][11][0];
 			entity->focaly = limbs[SALAMANDER][11][1];
 			entity->focalz = limbs[SALAMANDER][11][2];
-			entity->x += limbs[SALAMANDER][12][0] * cos(my->yaw + PI / 2) + limbs[SALAMANDER][12][1] * cos(my->yaw);
-			entity->y += limbs[SALAMANDER][12][0] * sin(my->yaw + PI / 2) + limbs[SALAMANDER][12][1] * sin(my->yaw);
+			const real_t salamanderYawCos = cos(my->yaw);
+			const real_t salamanderYawSin = sin(my->yaw);
+			entity->x += limbs[SALAMANDER][12][0] * -salamanderYawSin + limbs[SALAMANDER][12][1] * salamanderYawCos;
+			entity->y += limbs[SALAMANDER][12][0] * salamanderYawCos + limbs[SALAMANDER][12][1] * salamanderYawSin;
 			entity->z += limbs[SALAMANDER][12][2];
 			entity->pitch = my->pitch + 0.15;
 			if ( multiplayer != CLIENT )
@@ -1654,7 +1658,7 @@ void monsterSMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				default:
 					break;
 				}
-				if ( myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+				if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 				{
 					entity->flags[INVISIBLE] = true;
 				}
@@ -1754,8 +1758,9 @@ void monsterSMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			}
 			//entity->yaw += -entity->fskill[0];
 			real_t dir = entity->skill[1] == 0 ? 1 : -1;
-			entity->pitch += 0.5 * sin(entity->fskill[0]);
-			entity->roll = dir * -0.25 * sin(entity->fskill[0]);
+			const real_t shieldOscillation = sin(entity->fskill[0]);
+			entity->pitch += 0.5 * shieldOscillation;
+			entity->roll = dir * -0.25 * shieldOscillation;
 		}
 		break;
 		}

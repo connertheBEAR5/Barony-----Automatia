@@ -9,6 +9,9 @@
 #include "Frame.hpp"
 #include "Image.hpp"
 
+#include <array>
+#include <string_view>
+
 constexpr int resolution_factor = 1;
 
 Text::Text(const char* _name) {
@@ -324,9 +327,22 @@ int Text::countNumTextLines() const {
 	return numLines;
 }
 
-static std::unordered_map<std::string, Text*> hashed_text;
+struct TextHash
+{
+	std::size_t operator()(const std::string& value) const noexcept
+	{
+		return std::hash<std::string_view>{}(value);
+	}
+	std::size_t operator()(const char* value) const noexcept
+	{
+		return std::hash<std::string_view>{}(value ? std::string_view(value) : std::string_view{});
+	}
+};
+
+static std::unordered_map<std::string, Text*, TextHash> hashed_text;
 static const size_t TEXT_BUDGET = 1 * 1024 * 1024 * 128; // in bytes
 static size_t TEXT_VOLUME = 0; // in bytes
+static size_t TEXT_CACHE_GENERATION = 1;
 static bool bRequireTextDump = false;
 
 static inline void uint32tox(uint32_t value, char* out) {
@@ -345,9 +361,10 @@ std::pair<size_t, const char*> Text::hash(const char* str, const char* font, Uin
 		font = Font::defaultFont;
 	}
 
-	// NOTE the following static buffer makes this function NOT thread safe!!
-	// better not try to render more than 64kb of text...
-	static char textAndFont[65536] = { '\0' };
+	// Keep the scratch buffer local to each thread; callers consume the returned
+	// key immediately, while parallel text preparation must not overwrite it.
+	// Better not try to render more than 64kb of text...
+	static thread_local char textAndFont[65536] = { '\0' };
 	const size_t len0 = strlen(str);
 	const size_t len1 = strlen(font);
 	const size_t totalLen =
@@ -378,24 +395,38 @@ std::pair<size_t, const char*> Text::hash(const char* str, const char* font, Uin
 	*ptr = '\0'; ++ptr;
 
 	// compute hash
-	const auto& hash = hashed_text.hash_function();
-	return std::make_pair(hash(textAndFont), textAndFont);
+	return std::make_pair(TextHash{}(textAndFont), textAndFont);
 }
 
 Text* Text::get(size_t hash, const char* key) {
 	if (!key) {
 		return nullptr;
 	}
+	static thread_local Text* lastText = nullptr;
+	static thread_local size_t lastTextGeneration = 0;
+	static thread_local size_t lastTextHash = 0;
+	if ( lastTextGeneration == TEXT_CACHE_GENERATION
+		&& lastText
+		&& lastTextHash == hash
+		&& strcmp(lastText->getName(), key) == 0 )
+	{
+		return lastText;
+	}
 
 	// search for text using precomputed hash
 	auto& map = hashed_text;
 	auto bc = map.bucket_count();
 	if (bc) {
-		const auto& hash_fn = map.hash_function();
 		auto chash = !(bc & (bc - 1)) ? hash & (bc - 1) :
 			(hash < bc ? hash : hash % bc);
 		for (auto it = map.begin(chash); it != map.end(chash); ++it) {
-			if (hash == hash_fn(it->first) && it->first == key) {
+			// The precomputed hash already selected this bucket. Re-hashing
+			// each stored key is redundant; the string comparison still
+			// handles any hash collision correctly.
+			if (it->first == key) {
+				lastText = it->second;
+				lastTextGeneration = TEXT_CACHE_GENERATION;
+				lastTextHash = hash;
 				return it->second;
 			}
 		}
@@ -424,16 +455,82 @@ Text* Text::get(size_t hash, const char* key) {
 	TEXT_VOLUME += text->getWidth() * text->getHeight() * 4; // 32-bpp pixel data
 	TEXT_VOLUME += text->wordsToHighlight.size() * sizeof(int) * sizeof(Uint32); // word highlight map
 	TEXT_VOLUME += 1024; // 1-kB buffer
+	lastText = text;
+	lastTextGeneration = TEXT_CACHE_GENERATION;
+	lastTextHash = hash;
 
 	return text;
 }
 
 Text* Text::get(const char* str, const char* font, Uint32 textColor, Uint32 outlineColor) {
+	if ( !str )
+	{
+		return nullptr;
+	}
+	if ( font == nullptr || font[0] == '\0' )
+	{
+		font = Font::defaultFont;
+	}
+	struct RecentLookup
+	{
+		const char* string = nullptr;
+		const char* font = nullptr;
+		size_t stringLength = 0;
+		size_t fontLength = 0;
+		Uint32 textColor = 0;
+		Uint32 outlineColor = 0;
+		Text* text = nullptr;
+		size_t generation = 0;
+	};
+	constexpr std::size_t recentLookupCount = 8;
+	static thread_local std::array<RecentLookup, recentLookupCount> recentLookups{};
+	static thread_local std::size_t nextRecentLookup = 0;
+	for ( const RecentLookup& lookup : recentLookups )
+	{
+		if ( lookup.generation != TEXT_CACHE_GENERATION
+			|| !lookup.text
+			|| lookup.string != str
+			|| lookup.font != font
+			|| lookup.textColor != textColor
+			|| lookup.outlineColor != outlineColor
+			|| str[lookup.stringLength] != '\0'
+			|| font[lookup.fontLength] != '\0' )
+		{
+			continue;
+		}
+		const char* cachedName = lookup.text->getName();
+		if ( memcmp(cachedName, str, lookup.stringLength) == 0
+			&& cachedName[lookup.stringLength] == fontBreak
+			&& memcmp(cachedName + lookup.stringLength + 1, font,
+				lookup.fontLength) == 0
+			&& cachedName[lookup.stringLength + 1 + lookup.fontLength]
+				== fontBreak )
+		{
+			return lookup.text;
+		}
+	}
 	auto h = hash(str, font, textColor, outlineColor);
-	return get(h.first, h.second);
+	Text* text = get(h.first, h.second);
+	if ( text )
+	{
+		const std::size_t stringLength = strlen(str);
+		const std::size_t fontLength = strlen(font);
+		RecentLookup& lookup = recentLookups[nextRecentLookup];
+		lookup.string = str;
+		lookup.font = font;
+		lookup.stringLength = stringLength;
+		lookup.fontLength = fontLength;
+		lookup.textColor = textColor;
+		lookup.outlineColor = outlineColor;
+		lookup.text = text;
+		lookup.generation = TEXT_CACHE_GENERATION;
+		nextRecentLookup = (nextRecentLookup + 1) % recentLookupCount;
+	}
+	return text;
 }
 
 void Text::dumpCache() {
+	++TEXT_CACHE_GENERATION;
 	printlog("[Text Cache]: dumping...");
 	for (auto text : hashed_text) {
 		//printlog("%s", text.second->getName());

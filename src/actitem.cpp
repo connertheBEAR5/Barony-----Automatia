@@ -47,6 +47,21 @@
 #define ITEM_SPLOOSHED my->skill[27]
 #define ITEM_WATERBOB my->fskill[2]
 
+static real_t itemWaterBobForTick()
+{
+	static bool cacheValid = false;
+	static Uint32 cachedTick = 0;
+	static real_t cachedWaterBob = 0.0;
+	if ( !cacheValid || cachedTick != ticks )
+	{
+		cacheValid = true;
+		cachedTick = ticks;
+		cachedWaterBob = sin(((ticks % (TICKS_PER_SECOND * 2))
+			/ ((real_t)TICKS_PER_SECOND * 2.0)) * (2.0 * PI)) * 0.5;
+	}
+	return cachedWaterBob;
+}
+
 static const char* getItemLightNameFromSprite(
 	const int sprite
 )
@@ -200,21 +215,24 @@ void onItemPickedUp(Entity& who, Uint32 itemUid)
 					}
 				}
 			}
-			else if ( who.behavior == &actMonster && who.monsterAllyIndex >= 0 && who.monsterAllyIndex < MAXPLAYERS && who.getStats() )
+			else if ( who.behavior == &actMonster && who.monsterAllyIndex >= 0 && who.monsterAllyIndex < MAXPLAYERS )
 			{
-				std::string allyName = who.getStats()->name;
-				if ( allyName == "" )
+				if ( Stat* whoStats = who.getStats() )
 				{
-					allyName = getMonsterLocalizedName(who.getStats()->type);
-				}
-
-				messagePlayerColor(who.monsterAllyIndex, MESSAGE_HINT, makeColorRGB(255, 255, 0), Language::get(6944), allyName.c_str()); // your ally %s discovered a gift
-
-				for ( int player2 = 0; player2 < MAXPLAYERS; ++player2 ) // relay to other players
-				{
-					if ( player2 != who.monsterAllyIndex && !client_disconnected[player2] )
+					std::string allyName = whoStats->name;
+					if ( allyName == "" )
 					{
-						messagePlayerColor(player2, MESSAGE_HINT, makeColorRGB(255, 255, 0), Language::get(6945), stats[who.monsterAllyIndex]->name, allyName.c_str()); // %s's ally %s discovered a gift
+						allyName = getMonsterLocalizedName(whoStats->type);
+					}
+
+					messagePlayerColor(who.monsterAllyIndex, MESSAGE_HINT, makeColorRGB(255, 255, 0), Language::get(6944), allyName.c_str()); // your ally %s discovered a gift
+
+					for ( int player2 = 0; player2 < MAXPLAYERS; ++player2 ) // relay to other players
+					{
+						if ( player2 != who.monsterAllyIndex && !client_disconnected[player2] )
+						{
+							messagePlayerColor(player2, MESSAGE_HINT, makeColorRGB(255, 255, 0), Language::get(6945), stats[who.monsterAllyIndex]->name, allyName.c_str()); // %s's ally %s discovered a gift
+						}
 					}
 				}
 			}
@@ -264,7 +282,7 @@ bool entityWantsJewel(int tier, Entity& entity, Stat& stats, bool checkTypeOnly)
 	}
 
 	if ( entity.behavior != &actMonster ) { return false; }
-	if ( !entity.monsterIsTargetable() || !entity.isMobile() ) { return false; }
+	if ( !entity.monsterIsTargetable(false, &stats) || !entity.isMobile(&stats) ) { return false; }
 	if ( entity.isBossMonster() ) { return false; }
 	if ( entity.monsterAllyGetPlayerLeader() ) { return false; }
 	if ( stats.type == INCUBUS && !strncmp(stats.name, "inner demon", strlen("inner demon")) ) { return false; }
@@ -488,6 +506,7 @@ void actItem(Entity* my)
 {
 	Item* item;
 	int i;
+	static thread_local std::vector<list_t*> nearbyTileLists;
 
 	const bool isArtifact =
         my->sprite == items[ARTIFACT_ORB_RED].index ||
@@ -526,39 +545,21 @@ void actItem(Entity* my)
 	if ( multiplayer == CLIENT )
 	{
 		my->flags[NOUPDATE] = true;
+		const Uint32 itemUid = my->getUID();
 		if ( ITEM_LIFE == 0 )
 		{
 			Entity* tempEntity = players[clientnum]->entity;
-			if ( tempEntity )
+			if ( tempEntity && entityInsideEntity(my, tempEntity) )
 			{
-				if ( entityInsideEntity(my, tempEntity) )
-				{
-					my->parent = tempEntity->getUID();
-				}
-				else
-				{
-					node_t* node;
-					for ( node = map.creatures->first; node != nullptr; node = node->next )
-					{
-						Entity* entity = (Entity*)node->element;
-						if ( entity->behavior == &actPlayer || entity->behavior == &actMonster )
-						{
-							if ( entityInsideEntity(my, entity) )
-							{
-								my->parent = entity->getUID();
-								break;
-							}
-						}
-					}
-				}
+				my->parent = tempEntity->getUID();
 			}
 			else
 			{
-				node_t* node;
-				for ( node = map.creatures->first; node != nullptr; node = node->next )
+				for ( node_t* node = map.creatures->first; node != nullptr; node = node->next )
 				{
 					Entity* entity = (Entity*)node->element;
-					if ( entity->behavior == &actPlayer || entity->behavior == &actMonster )
+					const auto entityBehavior = entity->behavior;
+					if ( entityBehavior == &actPlayer || entityBehavior == &actMonster )
 					{
 						if ( entityInsideEntity(my, entity) )
 						{
@@ -571,11 +572,11 @@ void actItem(Entity* my)
 		}
 
 		// request entity update (check if I've been deleted)
-		if ( ticks % (TICKS_PER_SECOND * 5) == my->getUID() % (TICKS_PER_SECOND * 5) )
+		if ( ticks % (TICKS_PER_SECOND * 5) == itemUid % (TICKS_PER_SECOND * 5) )
 		{
 			strcpy((char*)net_packet->data, "ENTE");
 			net_packet->data[4] = clientnum;
-			SDLNet_Write32(my->getUID(), &net_packet->data[5]);
+			SDLNet_Write32(itemUid, &net_packet->data[5]);
 			net_packet->address.host = net_server.host;
 			net_packet->address.port = net_server.port;
 			net_packet->len = 9;
@@ -585,7 +586,7 @@ void actItem(Entity* my)
 		{
 			// request itemtype and beatitude
 			bool requestUpdate = false;
-			Uint32 syncTick = my->getUID() % (TICKS_PER_SECOND * 6);
+			Uint32 syncTick = itemUid % (TICKS_PER_SECOND * 6);
 			Uint32 currentTick = ticks % (TICKS_PER_SECOND * 6);
 			if ( ITEM_LIFE == 0 )
 			{
@@ -607,7 +608,7 @@ void actItem(Entity* my)
 			{
 				strcpy((char*)net_packet->data, "ITMU");
 				net_packet->data[4] = clientnum;
-				SDLNet_Write32(my->getUID(), &net_packet->data[5]);
+				SDLNet_Write32(itemUid, &net_packet->data[5]);
 				net_packet->address.host = net_server.host;
 				net_packet->address.port = net_server.port;
 				net_packet->len = 9;
@@ -623,7 +624,7 @@ void actItem(Entity* my)
 		{
 			my->flags[INVISIBLE] = false;
 		}
-		item = newItemFromEntity(my, true);
+		my->sprite = itemModelFromEntity(my);
 		/*if ( currentlevel > 0 && my->ticks == 1 )
 		{
 			if ( items[item->type].category != TOME_SPELL && items[item->type].category != SPELLBOOK )
@@ -638,8 +639,6 @@ void actItem(Entity* my)
 				}
 			}
 		}*/
-		my->sprite = itemModel(item);
-		free(item);
 	}
 
 	if ( ITEM_LIFE == 0 )
@@ -658,34 +657,44 @@ void actItem(Entity* my)
 			{
 				if ( parent && parent->behavior == &actPlayer )
 				{
+					const Uint32 jewelUid = my->getUID();
 					int tier = my->skill[11];
-					auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2);
-					for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+					TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2, nearbyTileLists);
+					for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 					{
 						list_t* currentList = *it;
 						node_t* node;
 						for ( node = currentList->first; node != nullptr; node = node->next )
 						{
 							Entity* entity = (Entity*)node->element;
-							if ( entity && entity->behavior == &actMonster )
+							if ( entity )
 							{
+								const auto entityBehavior = entity->behavior;
+								if ( entityBehavior != &actMonster )
+								{
+									continue;
+								}
+								const Uint32 entityUid = entity->getUID();
 								if ( Stat* entitystats = entity->getStats() )
 								{
-									auto hitProps = getParticleEmitterHitProps(my->getUID(), entity);
+									auto hitProps = getParticleEmitterHitProps(jewelUid, entity);
 									if ( hitProps->hits > 0 || (ticks - hitProps->tick) < TICKS_PER_SECOND )
 									{
 										continue;
 									}
-									if ( entity->getUID() % 10 == ticks % 10 )
+									if ( entityUid % 10 == ticks % 10 )
 									{
 										hitProps->tick = ticks;
-										if ( entityWantsJewel(tier, *entity, *entitystats, true) )
-										{
-											if ( entityDist(my, entity) < 16.0 )
-											{
-												hitProps->hits++;
-												if ( entityWantsJewel(tier, *entity, *entitystats, false) )
-												{
+					if ( entityWantsJewel(tier, *entity, *entitystats, true) )
+					{
+						const real_t deltaX = my->x - entity->x;
+						const real_t deltaY = my->y - entity->y;
+						if ( entity->playableFloor == my->playableFloor
+							&& deltaX * deltaX + deltaY * deltaY < 16.0 * 16.0 )
+						{
+							hitProps->hits++;
+							if ( (std::max(1, tier) * 5) >= currentlevel || tier == EXCELLENT )
+							{
 													const char* msg = nullptr;
 													if ( jewelItemRecruit(parent, entity, tier, &msg) )
 													{
@@ -698,7 +707,7 @@ void actItem(Entity* my)
 													{
 														if ( msg )
 														{
-															auto hitProps = getParticleEmitterHitProps(my->getUID(), parent);
+										auto hitProps = getParticleEmitterHitProps(jewelUid, parent);
 															if ( hitProps && hitProps->hits == 0 )
 															{
 																++hitProps->hits;
@@ -707,33 +716,35 @@ void actItem(Entity* my)
 														}
 													}
 												}
-												else
-												{
-													spawnFloatingSpriteMisc(134, entity->x + (-4 + local_rng.rand() % 9) + cos(entity->yaw) * 2,
-														entity->y + (-4 + local_rng.rand() % 9) + sin(entity->yaw) * 2, entity->z + local_rng.rand() % 4);
-												}
+								else
+								{
+									const real_t entityYawCos = cos(entity->yaw);
+									const real_t entityYawSin = sin(entity->yaw);
+									spawnFloatingSpriteMisc(134, entity->x + (-4 + local_rng.rand() % 9) + entityYawCos * 2,
+										entity->y + (-4 + local_rng.rand() % 9) + entityYawSin * 2, entity->z + local_rng.rand() % 4);
+								}
 											}
 										}
 									}
 								}
 							}
+							}
 						}
 					}
 				}
 			}
-		}
-
 		Uint32 myUid = my->getUID();
 		if ( my->isInteractWithMonster() )
 		{
 			Entity* monsterInteracting = uidToEntity(my->interactedByMonster);
 			if ( monsterInteracting )
 			{
+				Stat* monsterStats = monsterInteracting->getStats();
 				if ( my->skill[10] >= 0 && my->skill[10] < NUMITEMS )
 				{
 					if ( monsterInteracting->getMonsterTypeFromSprite() == GYROBOT )
 					{
-						if ( monsterInteracting->getStats() && list_Size(&(monsterInteracting->getStats())->inventory) > 1 )
+						if ( monsterStats && list_Size(&monsterStats->inventory) > 1 )
 						{
 							if ( monsterInteracting->monsterAllyGetPlayerLeader() )
 							{
@@ -743,7 +754,7 @@ void actItem(Entity* my)
 						}
 						else
 						{
-							bool oldCount = list_Size(&monsterInteracting->getStats()->inventory);
+							bool oldCount = list_Size(&monsterStats->inventory);
 							Entity* copyOfItem = newEntityWithSpatialContext(-1, 1, map.entities, nullptr, my);
 							copyOfItem->x = my->x;
 							copyOfItem->y = my->y;
@@ -751,15 +762,15 @@ void actItem(Entity* my)
 							copyOfItem->flags[INVISIBLE] = true;
 							copyOfItem->flags[NOUPDATE] = true;
 
-							bool pickedUpItem = monsterInteracting->monsterAddNearbyItemToInventory(monsterInteracting->getStats(), 16, 2, my);
-							if ( oldCount > 0 && list_Size(&monsterInteracting->getStats()->inventory) > oldCount )
+							bool pickedUpItem = monsterInteracting->monsterAddNearbyItemToInventory(monsterStats, 16, 2, my);
+							if ( oldCount > 0 && list_Size(&monsterStats->inventory) > oldCount )
 							{
 								// items didn't stack, throw out the new one.
-								node_t* inv = monsterInteracting->getStats()->inventory.last;
+								node_t* inv = monsterStats->inventory.last;
 								if ( inv )
 								{
 									Item* toDrop = (Item*)inv->element;
-									Entity* dropped = dropItemMonster(toDrop, monsterInteracting, monsterInteracting->getStats(), toDrop->count);
+									Entity* dropped = dropItemMonster(toDrop, monsterInteracting, monsterStats, toDrop->count);
 									if ( dropped )
 									{
 										dropped->inheritSpatialContextFrom(monsterInteracting);
@@ -794,7 +805,7 @@ void actItem(Entity* my)
 					}
 					else if ( items[my->skill[10]].category == Category::FOOD && monsterInteracting->getMonsterTypeFromSprite() != SLIME )
 					{
-						if ( monsterInteracting->monsterConsumeFoodEntity(my, monsterInteracting->getStats()) && monsterInteracting->monsterAllyIndex >= 0 )
+							if ( monsterInteracting->monsterConsumeFoodEntity(my, monsterStats) && monsterInteracting->monsterAllyIndex >= 0 )
 						{
 							onItemPickedUp(*monsterInteracting, myUid);
 							FollowerMenu[monsterInteracting->monsterAllyIndex].entityToInteractWith = nullptr; // in lieu of my->clearMonsterInteract, my might have been deleted.
@@ -803,7 +814,7 @@ void actItem(Entity* my)
 					}
 					else
 					{
-						if ( monsterInteracting->monsterAddNearbyItemToInventory(monsterInteracting->getStats(), 24, 9, my) && monsterInteracting->monsterAllyIndex >= 0 )
+						if ( monsterInteracting->monsterAddNearbyItemToInventory(monsterStats, 24, 9, my) && monsterInteracting->monsterAllyIndex >= 0 )
 						{
 							onItemPickedUp(*monsterInteracting, myUid);
 							FollowerMenu[monsterInteracting->monsterAllyIndex].entityToInteractWith = nullptr; // in lieu of my->clearMonsterInteract, my might have been deleted.
@@ -832,8 +843,9 @@ void actItem(Entity* my)
 				if ( inrange[i] && players[i] && players[i]->ghost.isActive() )
 				{
 					Compendium_t::Events_t::eventUpdateMonster(i, Compendium_t::CPDM_GHOST_PUSHES, players[i]->ghost.my, 1);
-					my->vel_x += 1.0 * cos(players[i]->ghost.my->yaw);
-					my->vel_y += 1.0 * sin(players[i]->ghost.my->yaw);
+					const real_t ghostYaw = players[i]->ghost.my->yaw;
+					my->vel_x += cos(ghostYaw);
+					my->vel_y += sin(ghostYaw);
 					my->z = std::max(my->z - 0.1, 0.0);
 					my->vel_z = 2 * (-10 - local_rng.rand() % 20) * .01;
 					my->itemNotMoving = 0;
@@ -848,7 +860,7 @@ void actItem(Entity* my)
 								continue;
 							}
 							strcpy((char*)net_packet->data, "GHOI");
-							SDLNet_Write32(my->getUID(), &net_packet->data[4]);
+							SDLNet_Write32(myUid, &net_packet->data[4]);
 							SDLNet_Write16((Sint16)(my->x * 32), &net_packet->data[8]);
 							SDLNet_Write16((Sint16)(my->y * 32), &net_packet->data[10]);
 							SDLNet_Write16((Sint16)(my->z * 32), &net_packet->data[12]);
@@ -864,8 +876,9 @@ void actItem(Entity* my)
 				}
 				else if ( inrange[i] && players[i] && players[i]->entity )
 				{
+					const Uint32 playerEntityUid = players[i]->entity->getUID();
 					bool trySalvage = false;
-					if ( static_cast<Uint32>(my->itemAutoSalvageByPlayer) == players[i]->entity->getUID() )
+					if ( static_cast<Uint32>(my->itemAutoSalvageByPlayer) == playerEntityUid )
 					{
 						trySalvage = true;
 						my->itemAutoSalvageByPlayer = 0; // clear interact flag.
@@ -875,26 +888,26 @@ void actItem(Entity* my)
 						playSoundEntity( players[i]->entity, 35 + local_rng.rand() % 3, 64 );
 					}
 					Item* item2 = newItemFromEntity(my);
-					if ( my->itemStolen == 1 && item2 && (static_cast<Uint32>(item2->ownerUid) == players[i]->entity->getUID()) )
+					if ( my->itemStolen == 1 && item2 && (static_cast<Uint32>(item2->ownerUid) == playerEntityUid) )
 					{
 						steamAchievementClient(i, "BARONY_ACH_REPOSSESSION");
 					}
 					if ( my->itemGerminateResult == 1 )
 					{
-						if ( item2->type == FOOD_NUT || item2->type == FOOD_SHROOM )
+					if ( item2->type == FOOD_NUT || item2->type == FOOD_SHROOM )
+					{
+						const int owner = achievementObserver.checkUidIsFromPlayer(my->itemOriginalOwner);
+						if ( owner >= 0 )
 						{
-							if ( achievementObserver.checkUidIsFromPlayer(my->itemOriginalOwner) >= 0 )
-							{
-								int owner = achievementObserver.checkUidIsFromPlayer(my->itemOriginalOwner);
-								achievementObserver.playerAchievements[owner].eatMe++;
-							}
+							achievementObserver.playerAchievements[owner].eatMe++;
+						}
 						}
 					}
 					if ( GenericGUI[i].isItemRation(item2->type)
 						&& stats[i]->HUNGER <= getEntityHungerInterval(i, nullptr, stats[i], HUNGER_INTERVAL_HUNGRY) )
 					{
-						if ( achievementObserver.checkUidIsFromPlayer(my->itemOriginalOwner) >= 0
-							&& achievementObserver.checkUidIsFromPlayer(my->itemOriginalOwner) != i )
+						const int owner = achievementObserver.checkUidIsFromPlayer(my->itemOriginalOwner);
+						if ( owner >= 0 && owner != i )
 						{
 							steamAchievementClient(i, "BARONY_ACH_SECOND_BREAKFAST");
 						}
@@ -961,7 +974,7 @@ void actItem(Entity* my)
 									if ( itemCategory(item) == FOOD	&& stats[i] && stats[i]->type == RAT )
 									{
 										auto find = achievementObserver
-											.playerAchievements[i].rat5000secondRule.find(my->getUID());
+										.playerAchievements[i].rat5000secondRule.find(myUid);
 										if ( find != achievementObserver.playerAchievements[i].rat5000secondRule.end() )
 										{
 											Entity* parent = uidToEntity(my->parent);
@@ -1007,11 +1020,14 @@ void actItem(Entity* my)
 			if ( leader = uidToEntity(my->itemFollowUID) )
 			{
 				Stat* leaderStats = leader->getStats();
-				real_t dist = entityDist(leader, my);
+				const real_t dx = leader->x - my->x;
+				const real_t dy = leader->y - my->y;
+				const real_t distanceSquared = dx * dx + dy * dy;
 
 				real_t maxDist = std::max(16, std::min(getSpellDamageSecondaryFromID(SPELL_ATTRACT_ITEMS, leader, nullptr, leader),
 					getSpellDamageFromID(SPELL_ATTRACT_ITEMS, leader, nullptr, leader)));
-				if ( dist > maxDist + 4.0 || (leaderStats && !leaderStats->getEffectActive(EFF_ATTRACT_ITEMS)) )
+				const real_t maxFollowDistance = maxDist + 4.0;
+				if ( distanceSquared > maxFollowDistance * maxFollowDistance || (leaderStats && !leaderStats->getEffectActiveUnchecked(EFF_ATTRACT_ITEMS)) )
 				{
 					my->itemFollowUID = 0;
 					serverUpdateEntitySkill(my, 30);
@@ -1022,11 +1038,12 @@ void actItem(Entity* my)
 				{
 					levitating = true;
 					const real_t followDist = 12.0;
-					if ( dist > 12.0 )
+					if ( distanceSquared > followDist * followDist )
 					{
-						real_t tangent = atan2(leader->y - my->y, leader->x - my->x);
-						my->vel_x = cos(tangent) * ((dist - followDist) / MAGICLIGHTBALL_DIVIDE_CONSTANT);
-						my->vel_y = sin(tangent) * ((dist - followDist) / MAGICLIGHTBALL_DIVIDE_CONSTANT);
+						const real_t dist = sqrt(distanceSquared);
+						const real_t followScale = (dist - followDist) / (MAGICLIGHTBALL_DIVIDE_CONSTANT * dist);
+						my->vel_x = dx * followScale;
+						my->vel_y = dy * followScale;
 						my->vel_x = (my->vel_x < MAGIC_LIGHTBALL_SPEEDLIMIT) ? my->vel_x : MAGIC_LIGHTBALL_SPEEDLIMIT;
 						my->vel_y = (my->vel_y < MAGIC_LIGHTBALL_SPEEDLIMIT) ? my->vel_y : MAGIC_LIGHTBALL_SPEEDLIMIT;
 					}
@@ -1052,9 +1069,12 @@ void actItem(Entity* my)
 			if ( Entity* fx = spawnMagicParticleCustom(my, 2410, 1.0, 1.0) )
 			{
 				fx->vel_z = -0.2;
-				fx->yaw = (local_rng.rand() % 360) * PI / 180.0;
-				fx->x = my->x + 3.0 * cos(fx->yaw);
-				fx->y = my->y + 3.0 * sin(fx->yaw);
+				const real_t particleYaw = (local_rng.rand() % 360) * PI / 180.0;
+				const real_t particleYawCos = cos(particleYaw);
+				const real_t particleYawSin = sin(particleYaw);
+				fx->yaw = particleYaw;
+				fx->x = my->x + 3.0 * particleYawCos;
+				fx->y = my->y + 3.0 * particleYawSin;
 				fx->focalz = 0.25;
 			}
 		}
@@ -1094,11 +1114,14 @@ void actItem(Entity* my)
 	}
 
 	// check whether we are over water
+	const bool itemInMap = my->x >= 0 && my->y >= 0
+		&& my->x < map.width << 4 && my->y < map.height << 4;
+	Sint32 floorTile = 0;
 	bool overWater = false;
-	if (my->x >= 0 && my->y >= 0 && my->x < map.width << 4 && my->y < map.height << 4)
+	if (itemInMap)
 	{
-		const Sint32 tile = map.tileAt(static_cast<int>(my->x / 16), static_cast<int>(my->y / 16), FLOORLAYER, my->playableFloor);
-		overWater = (tile >= 22 && tile < 30) || (tile >= 64 && tile < 72);
+		floorTile = map.tileAt(static_cast<int>(my->x / 16), static_cast<int>(my->y / 16), FLOORLAYER, my->playableFloor);
+		overWater = (floorTile >= 22 && floorTile < 30) || (floorTile >= 64 && floorTile < 72);
 	}
 
 	// gravity
@@ -1148,7 +1171,7 @@ void actItem(Entity* my)
 
 		my->yaw += PI / (TICKS_PER_SECOND * 10);
 		my->new_yaw = my->yaw;
-		ITEM_WATERBOB = sin(((ticks % (TICKS_PER_SECOND * 2)) / ((real_t)TICKS_PER_SECOND * 2.0)) * (2.0 * PI)) * 0.5;
+		ITEM_WATERBOB = itemWaterBobForTick();
 		my->z += ITEM_WATERBOB;
 		my->new_z = my->z;
 	}
@@ -1204,13 +1227,12 @@ void actItem(Entity* my)
 	}
 	else
 	{
-		if ( my->x >= 0 && my->y >= 0 && my->x < map.width << 4 && my->y < map.height << 4 )
+		if ( itemInMap )
 		{
-			const Sint32 tile = map.tileAt(static_cast<int>(my->x / 16), static_cast<int>(my->y / 16), FLOORLAYER, my->playableFloor);
-			if ( tile || (my->sprite >= 610 && my->sprite <= 613) || (my->sprite >= 1206 && my->sprite <= 1210) )
+			if ( floorTile || (my->sprite >= 610 && my->sprite <= 613) || (my->sprite >= 1206 && my->sprite <= 1210) )
 			{
 				onground = true;
-				if (!isArtifact && tile >= 64 && tile < 72) { // landing on lava
+				if (!isArtifact && floorTile >= 64 && floorTile < 72) { // landing on lava
 					my->flags[BURNING] = true;
 					my->skill[11] = BROKEN;
 				}
@@ -1304,7 +1326,7 @@ void actItem(Entity* my)
 	if (onground) {
 		if (overWater) {
 			my->yaw += PI / (TICKS_PER_SECOND * 10);
-			ITEM_WATERBOB = sin(((ticks % (TICKS_PER_SECOND * 2)) / ((real_t)TICKS_PER_SECOND * 2.0)) * (2.0 * PI)) * 0.5;
+			ITEM_WATERBOB = itemWaterBobForTick();
 			my->z += ITEM_WATERBOB;
 			my->new_z += ITEM_WATERBOB;
 			if (my->flags[BURNING]) {
@@ -1395,7 +1417,11 @@ void actItem(Entity* my)
 		{
 			my->x = newx;
 			my->y = newy;
-			my->yaw += sqrt( ITEM_VELX * ITEM_VELX + ITEM_VELY * ITEM_VELY ) * .05;
+			const real_t velocitySquared = ITEM_VELX * ITEM_VELX + ITEM_VELY * ITEM_VELY;
+			if ( velocitySquared > 0.0 )
+			{
+				my->yaw += sqrt(velocitySquared) * .05;
+			}
 		}
 	}
 	else
@@ -1411,7 +1437,7 @@ void actItem(Entity* my)
 			}
 		}
 
-		if ( result != sqrt( ITEM_VELX * ITEM_VELX + ITEM_VELY * ITEM_VELY ) )
+		if ( result < 0.0 || result * result != ITEM_VELX * ITEM_VELX + ITEM_VELY * ITEM_VELY )
 		{
 			if ( !hit.side )
 			{
@@ -1436,14 +1462,15 @@ void actItem(Entity* my)
 static Uint32 lastAttractTick = 0;
 void Entity::attractItem(Entity& itemEntity)
 {
-	if ( itemEntity.itemFollowUID != getUID() && itemEntity.z < 16.0 && itemEntity.ticks > TICKS_PER_SECOND )
+	const Uint32 attractorUid = getUID();
+	if ( itemEntity.itemFollowUID != attractorUid && itemEntity.z < 16.0 && itemEntity.ticks > TICKS_PER_SECOND )
 	{
 		if ( lastAttractTick != ::ticks )
 		{
 			spawnMagicEffectParticles(itemEntity.x, itemEntity.y, itemEntity.z, 170);
 			lastAttractTick = ::ticks;
 		}
-		itemEntity.itemFollowUID = getUID();
+		itemEntity.itemFollowUID = attractorUid;
 
 		itemEntity.flags[USERFLAG1] = false;
 		itemEntity.itemNotMoving = 0;
@@ -1470,7 +1497,7 @@ void Entity::attractItem(Entity& itemEntity)
 				SDLNet_Write16((Sint16)(itemEntity.vel_x * 32), &net_packet->data[14]);
 				SDLNet_Write16((Sint16)(itemEntity.vel_y * 32), &net_packet->data[16]);
 				SDLNet_Write16((Sint16)(itemEntity.vel_z * 32), &net_packet->data[18]);
-				SDLNet_Write32(getUID(), & net_packet->data[20]);
+				SDLNet_Write32(attractorUid, & net_packet->data[20]);
 				net_packet->address.host = net_clients[c - 1].host;
 				net_packet->address.port = net_clients[c - 1].port;
 				net_packet->len = 24;

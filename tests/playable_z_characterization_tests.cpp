@@ -151,13 +151,20 @@ bool testOneFloorCollisionContracts()
     EXPECT(!contains(overlap, "->z"));
 
     const std::string tile = section(
-        collision, "bool entityInsideTile(Entity* entity, int x, int y, int z",
-        "bool entityInsideEntity");
+        collision, "static bool entityInsideTileWithTiles(",
+        "bool entityInsideTile(Entity* entity, int x, int y, int z");
     EXPECT(!tile.empty());
     EXPECT(contains(tile, "z == OBSTACLELAYER"));
-    EXPECT(contains(tile, "else if ( z == 0 )"));
-    EXPECT(contains(tile, "map.tileAt(x, y, z, entity->playableFloor)"));
-    EXPECT(!contains(tile, "map.tiles["));
+    EXPECT(contains(tile, "z != OBSTACLELAYER && z != 0"));
+    EXPECT(contains(tile, "resolvedLayer"));
+    EXPECT(contains(tile, "floorTiles"));
+
+    const std::string tileWrapper = section(
+        collision, "bool entityInsideTile(Entity* entity, int x, int y, int z",
+        "bool entityInsideEntity");
+    EXPECT(!tileWrapper.empty());
+    EXPECT(contains(tileWrapper, "map.playableFloorUsesAuthoredLayerStack(playableFloor)"));
+    EXPECT(contains(tileWrapper, "floorLayerOffset = authoredStack ? playableFloor : 0"));
     return true;
 }
 
@@ -617,7 +624,8 @@ bool testPlayableZDataFoundationContract()
     EXPECT(contains(opengl, "chunksByPlayableFloor"));
     EXPECT(contains(opengl, "tilesForPlayableFloorRendering(playableFloor)"));
     EXPECT(contains(opengl, "chunk.build(map, !shouldDrawClouds(map), x, y, chunkSize, chunkSize, playableFloor)"));
-    EXPECT(contains(player, "TILE_ATTRIBUTE_SLIPPERY, my->playableFloor"));
+    EXPECT(contains(player, "map.tileAttributeMask("));
+    EXPECT(contains(player, "movementTileAttributes & map_t::TILE_ATTRIBUTE_SLIPPERY"));
     EXPECT(contains(game, "originalFloorTiles"));
     EXPECT(contains(game, "PWTZ"));
     EXPECT(contains(net, "{'PWTZ'"));
@@ -680,7 +688,9 @@ bool testZ2CRuntimeIsolationContracts()
     EXPECT(contains(lightHeader, "PlayableFloorId playableFloor;"));
     EXPECT(contains(lightHeader, "lightmapForPlayableFloor"));
     EXPECT(contains(light, "lightSphereShadowOnPlayableFloor"));
-    EXPECT(contains(light, "map.tileAt("));
+    EXPECT(contains(light, "makeLightTileQuery("));
+    EXPECT(contains(light, "map.tilesForPlayableFloor(playableFloor)"));
+    EXPECT(contains(light, "const LightTileQuery& query"));
     EXPECT(contains(objects, "newLightOnPlayableFloor"));
     EXPECT(contains(worldState, "AdditionalPlayableFloorLightmaps"));
     EXPECT(contains(worldState, "swapAdditionalPlayableFloorLightmaps"));
@@ -724,7 +734,7 @@ bool testZ2CRuntimeIsolationContracts()
     EXPECT(contains(spriteFx, "net_packet->len = 22"));
     EXPECT(contains(actMagic, "serverPlayerCanReceivePlayableFloorUpdates"));
     EXPECT(contains(actMagic, "map.setTileAt(hit.mapx, hit.mapy, OBSTACLELAYER, 0, playableFloor)"));
-    EXPECT(contains(actMagic, "TileEntityList.getEntitiesWithinRadius(x / 16, y / 16, 1 + (radius / 16), my->playableFloor)"));
+    EXPECT(contains(actMagic, "TileEntityList.getEntitiesWithinRadius(x / 16, y / 16, 1 + (radius / 16), my->playableFloor, nearbyTileLists)"));
     EXPECT(!contains(actMagic, "map.tiles["));
     EXPECT(!contains(magic, "map.tiles["));
     EXPECT(!contains(handMagic, "map.tiles["));
@@ -933,7 +943,7 @@ bool testZ33LayerAuthoringCorrectionContracts()
     EXPECT(contains(playableZMap, "return tilesForPlayableFloor(playableFloor)"));
     EXPECT(contains(draw, "tilesForPlayableFloorRendering"));
     EXPECT(contains(opengl, "tilesForPlayableFloorRendering"));
-    EXPECT(contains(draw, "cameraFloor, entity->playableFloor"));
+    EXPECT(contains(draw, "entitySharesRenderedWorld(entity->playableFloor)"));
     EXPECT(!contains(draw, "entity->playableFloor <= cameraFloor"));
     EXPECT(contains(player, "structuralCameraOffset"));
     EXPECT(contains(player, "mapLayerWorldZ(my->structuralMapLayer())"));
@@ -1069,7 +1079,7 @@ bool testZ33LayerAuthoringCorrectionContracts()
     EXPECT(contains(entityHeader, "int structuralMapLayer() const"));
     EXPECT(contains(entityHeader, "return z + mapLayerWorldZ(structuralMapLayer())"));
 	EXPECT(contains(entityHeader, "const int localLayerDelta = static_cast<int>(z / 16.0)"));
-	EXPECT(contains(entityHeader, "structuralMapLayer() - localLayerDelta"));
+	EXPECT(contains(entityHeader, "authoredLayer - localLayerDelta"));
 	EXPECT(contains(entityHeader, "int visualLightmapLayer() const"));
 	EXPECT(contains(entityHeader, "map.hasAuthoredPlayableFloorStack()"));
 	EXPECT(contains(entityHeader, "return structuralLightmapLayer();"));
@@ -1233,7 +1243,7 @@ bool testZ33LayerAuthoringCorrectionContracts()
     const std::size_t lowerLandingCheck =
         pitHandling.find("map.findLowerPlayableFloorLanding(");
     const std::size_t destructivePitDeath =
-        pitHandling.find("stats[PLAYER_NUM]->HP = 0;");
+        pitHandling.find("playerStats->HP = 0;");
     EXPECT(lowerLandingCheck != std::string::npos);
     EXPECT(destructivePitDeath != std::string::npos);
     EXPECT(lowerLandingCheck < destructivePitDeath);
@@ -1324,7 +1334,7 @@ bool testStackedFollowerAndWorldSpriteContracts()
 	EXPECT(contains(monster,
 		"updateAutomatiaFollowerVerticalNavigation("));
 	EXPECT(contains(monster,
-		"uidToEntity(my->monsterTarget) == nullptr\n"
+		"currentTarget == nullptr\n"
 		"\t\t\t\t&& !my->followerVerticalNavigationActive"));
 
 	// Z4D is a second generic consumer of the Z4A/B/C core. It continues only
@@ -1339,7 +1349,7 @@ bool testStackedFollowerAndWorldSpriteContracts()
 		"transitionAutomatiaNonPlayerEntityToPlayableFloor("));
 	EXPECT(contains(hostileVertical,
 		"worldState.playerSharesActiveInstance(player)"));
-	EXPECT(contains(hostileVertical, "monster.checkEnemy(&target)"));
+	EXPECT(contains(hostileVertical, "monster.checkEnemy(&target, stats, targetStats)"));
 	EXPECT(contains(hostileVertical, "STAT_FLAG_NPC"));
 	EXPECT(contains(hostileVertical, "customDialogueID"));
 	EXPECT(contains(hostileVertical, "monster.monsterAllyIndex < 0"));
@@ -1406,7 +1416,7 @@ bool testStackedFollowerAndWorldSpriteContracts()
 	EXPECT(contains(interfaceSource, "static_cast<Uint16>(callout.playableFloor)"));
 	EXPECT(contains(interfaceSource, "net_packet->len = 20"));
 	EXPECT(contains(interfaceSource, "callout.second.playableFloor != viewingEntity->playableFloor"));
-	EXPECT(contains(minimap, "callout.second.playableFloor != localEntity->playableFloor"));
+	EXPECT(contains(minimap, "callout.second.playableFloor != localPlayerEntity->playableFloor"));
 	EXPECT(contains(net, "net_packet->len >= 20"));
 
 	// Follower move-to and callout ground selection use the current player
@@ -1422,7 +1432,7 @@ bool testStackedFollowerAndWorldSpriteContracts()
 	EXPECT(contains(commandTargeting, "std::max<real_t>("));
 	EXPECT(contains(commandTargeting, "step < maximumSteps"));
 	EXPECT(contains(playerActions, "projectCommandTargetOnPlayerFloor(player.playernum, *my, true"));
-	EXPECT(contains(playerActions, "projectCommandTargetOnPlayerFloor(PLAYER_NUM, *players[PLAYER_NUM]->entity, true"));
+	EXPECT(contains(playerActions, "projectCommandTargetOnPlayerFloor(PLAYER_NUM, *player->entity, true"));
 	EXPECT(contains(playerActions, "FOLLOWER_TARGET_PARTICLE, 0, my"));
 	EXPECT(contains(magicParticles, "spatialReference ? spatialReference : uidToEntity(uid)"));
 	// Camera Z includes an authored-floor world offset. Camera-driven actions

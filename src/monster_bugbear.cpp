@@ -351,6 +351,10 @@ void bugbearMoveBodyparts(Entity* my, Stat* myStats, double dist)
 	my->focalx = limbs[BUGBEAR][0][0];
 	my->focaly = limbs[BUGBEAR][0][1];
 	my->focalz = limbs[BUGBEAR][0][2];
+	const real_t yawCos = cos(my->yaw);
+	const real_t yawSin = sin(my->yaw);
+	const real_t yawQuarterCos = -yawSin;
+	const real_t yawQuarterSin = yawCos;
 
 	/*if ( keystatus[SDLK_LSHIFT] )
 	{
@@ -401,7 +405,7 @@ void bugbearMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			{
 				wearingring = true;
 			}
-		if ( myStats->getEffectActive(EFF_INVISIBLE) || wearingring == true )
+		if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring == true )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[BLOCKSIGHT] = false;
@@ -454,7 +458,7 @@ void bugbearMoveBodyparts(Entity* my, Stat* myStats, double dist)
 		}
 
 		// sleeping
-		if ( myStats->getEffectActive(EFF_ASLEEP) )
+		if ( myStats->getEffectActiveUnchecked(EFF_ASLEEP) )
 		{
 			my->z = limbs[BUGBEAR][11][0];
 		}
@@ -715,8 +719,8 @@ void bugbearMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				entity->focalx = limbs[BUGBEAR][1][0];
 				entity->focaly = limbs[BUGBEAR][1][1];
 				entity->focalz = limbs[BUGBEAR][1][2];
-				entity->x -= .5 * cos(my->yaw);
-				entity->y -= .5 * sin(my->yaw);
+				entity->x -= .5 * yawCos;
+				entity->y -= .5 * yawSin;
 				entity->z += 2.25;
 				break;
 			// right leg
@@ -724,11 +728,11 @@ void bugbearMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				entity->focalx = limbs[BUGBEAR][2][0];
 				entity->focaly = limbs[BUGBEAR][2][1];
 				entity->focalz = limbs[BUGBEAR][2][2];
-				entity->x += 2 * cos(my->yaw + PI / 2) - 1.25 * cos(my->yaw);
-				entity->y += 2 * sin(my->yaw + PI / 2) - 1.25 * sin(my->yaw);
+				entity->x += 2 * yawQuarterCos - 1.25 * yawCos;
+				entity->y += 2 * yawQuarterSin - 1.25 * yawSin;
 				entity->z += 5;
-				entity->x += limbs[BUGBEAR][9][0] * cos(my->yaw + PI / 2) + limbs[BUGBEAR][9][1] * cos(my->yaw);
-				entity->y += limbs[BUGBEAR][9][0] * sin(my->yaw + PI / 2) + limbs[BUGBEAR][9][1] * sin(my->yaw);
+				entity->x += limbs[BUGBEAR][9][0] * yawQuarterCos + limbs[BUGBEAR][9][1] * yawCos;
+				entity->y += limbs[BUGBEAR][9][0] * yawQuarterSin + limbs[BUGBEAR][9][1] * yawSin;
 				entity->z += limbs[BUGBEAR][9][2];
 				if ( my->z >= (limbs[BUGBEAR][11][0] - 0.1) && my->z <= (limbs[BUGBEAR][11][0] + 0.1) )
 				{
@@ -745,11 +749,11 @@ void bugbearMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				entity->focalx = limbs[BUGBEAR][3][0];
 				entity->focaly = limbs[BUGBEAR][3][1];
 				entity->focalz = limbs[BUGBEAR][3][2];
-				entity->x -= 2 * cos(my->yaw + PI / 2) + 1.25 * cos(my->yaw);
-				entity->y -= 2 * sin(my->yaw + PI / 2) + 1.25 * sin(my->yaw);
+				entity->x -= 2 * yawQuarterCos + 1.25 * yawCos;
+				entity->y -= 2 * yawQuarterSin + 1.25 * yawSin;
 				entity->z += 5;
-				entity->x += limbs[BUGBEAR][10][0] * cos(my->yaw + PI / 2) + limbs[BUGBEAR][10][1] * cos(my->yaw);
-				entity->y += limbs[BUGBEAR][10][0] * sin(my->yaw + PI / 2) + limbs[BUGBEAR][10][1] * sin(my->yaw);
+				entity->x += limbs[BUGBEAR][10][0] * yawQuarterCos + limbs[BUGBEAR][10][1] * yawCos;
+				entity->y += limbs[BUGBEAR][10][0] * yawQuarterSin + limbs[BUGBEAR][10][1] * yawSin;
 				entity->z += limbs[BUGBEAR][10][2];
 				if ( my->z >= (limbs[BUGBEAR][11][0] - 0.1) && my->z <= (limbs[BUGBEAR][11][0] + 0.1) )
 				{
@@ -765,8 +769,8 @@ void bugbearMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			case 5:
 			{
 				weaponarm = entity;
-				entity->x += 3.5 * cos(my->yaw + PI / 2) - 1 * cos(my->yaw);
-				entity->y += 3.5 * sin(my->yaw + PI / 2) - 1 * sin(my->yaw);
+				entity->x += 3.5 * yawQuarterCos - 1 * yawCos;
+				entity->y += 3.5 * yawQuarterSin - 1 * yawSin;
 				entity->z += .1;
 
 				node_t* weaponNode = list_Node(&my->children, 7);
@@ -795,15 +799,15 @@ void bugbearMoveBodyparts(Entity* my, Stat* myStats, double dist)
 						entity->focalz = limbs[BUGBEAR][4][2];
 						entity->sprite = 1415;
 
-						entity->x += limbs[BUGBEAR][16][0] * cos(my->yaw + PI / 2) + limbs[BUGBEAR][16][1] * cos(my->yaw);
-						entity->y += limbs[BUGBEAR][16][0] * sin(my->yaw + PI / 2) + limbs[BUGBEAR][16][1] * sin(my->yaw);
+						entity->x += limbs[BUGBEAR][16][0] * yawQuarterCos + limbs[BUGBEAR][16][1] * yawCos;
+						entity->y += limbs[BUGBEAR][16][0] * yawQuarterSin + limbs[BUGBEAR][16][1] * yawSin;
 						entity->z += limbs[BUGBEAR][16][2];
 
 						if ( my->monsterAttack == MONSTER_POSE_MELEE_WINDUP2 || my->monsterAttack == 2 )
 						{
 							entity->focaly += 0.5;
-							entity->x += -1 * cos(my->yaw + PI / 2);
-							entity->y += -1 * sin(my->yaw + PI / 2);
+							entity->x += -1 * yawQuarterCos;
+							entity->y += -1 * yawQuarterSin;
 						}
 					}
 					else
@@ -814,8 +818,8 @@ void bugbearMoveBodyparts(Entity* my, Stat* myStats, double dist)
 						entity->focalz = limbs[BUGBEAR][15][2];
 						entity->sprite = 1417;
 
-						entity->x += limbs[BUGBEAR][12][0] * cos(my->yaw + PI / 2) + limbs[BUGBEAR][12][1] * cos(my->yaw);
-						entity->y += limbs[BUGBEAR][12][0] * sin(my->yaw + PI / 2) + limbs[BUGBEAR][12][1] * sin(my->yaw);
+						entity->x += limbs[BUGBEAR][12][0] * yawQuarterCos + limbs[BUGBEAR][12][1] * yawCos;
+						entity->y += limbs[BUGBEAR][12][0] * yawQuarterSin + limbs[BUGBEAR][12][1] * yawSin;
 						entity->z += limbs[BUGBEAR][12][2];
 					}
 				}
@@ -831,8 +835,8 @@ void bugbearMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			case 6:
 			{
 				shieldarm = entity;
-				entity->x -= 3.5 * cos(my->yaw + PI / 2) + 1 * cos(my->yaw);
-				entity->y -= 3.5 * sin(my->yaw + PI / 2) + 1 * sin(my->yaw);
+				entity->x -= 3.5 * yawQuarterCos + 1 * yawCos;
+				entity->y -= 3.5 * yawQuarterSin + 1 * yawSin;
 				entity->z += .1;
 				node_t* shieldNode = list_Node(&my->children, 8);
 				if ( shieldNode )
@@ -846,8 +850,8 @@ void bugbearMoveBodyparts(Entity* my, Stat* myStats, double dist)
 						entity->focalz = limbs[BUGBEAR][4][2];
 						entity->sprite = 1414;
 
-						entity->x += -limbs[BUGBEAR][16][0] * cos(my->yaw + PI / 2) + limbs[BUGBEAR][16][1] * cos(my->yaw);
-						entity->y += -limbs[BUGBEAR][16][0] * sin(my->yaw + PI / 2) + limbs[BUGBEAR][16][1] * sin(my->yaw);
+						entity->x += -limbs[BUGBEAR][16][0] * yawQuarterCos + limbs[BUGBEAR][16][1] * yawCos;
+						entity->y += -limbs[BUGBEAR][16][0] * yawQuarterSin + limbs[BUGBEAR][16][1] * yawSin;
 						entity->z += limbs[BUGBEAR][16][2];
 					}
 					else
@@ -857,8 +861,8 @@ void bugbearMoveBodyparts(Entity* my, Stat* myStats, double dist)
 						entity->focaly = limbs[BUGBEAR][5][1];
 						entity->focalz = limbs[BUGBEAR][5][2];
 						entity->sprite = 1416;
-						entity->x += limbs[BUGBEAR][8][0] * cos(my->yaw + PI / 2) + limbs[BUGBEAR][8][1] * cos(my->yaw);
-						entity->y += limbs[BUGBEAR][8][0] * sin(my->yaw + PI / 2) + limbs[BUGBEAR][8][1] * sin(my->yaw);
+						entity->x += limbs[BUGBEAR][8][0] * yawQuarterCos + limbs[BUGBEAR][8][1] * yawCos;
+						entity->y += limbs[BUGBEAR][8][0] * yawQuarterSin + limbs[BUGBEAR][8][1] * yawSin;
 						entity->z += limbs[BUGBEAR][8][2];
 					}
 				}
@@ -955,7 +959,7 @@ void bugbearMoveBodyparts(Entity* my, Stat* myStats, double dist)
 						}
 					}*/
 
-					if ( myStats->weapon == nullptr || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->weapon == nullptr || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}
@@ -1017,8 +1021,8 @@ void bugbearMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				{
 					my->handleHumanoidWeaponLimb(entity, weaponarm);
 				}
-				entity->x += limbs[BUGBEAR][13][0] * cos(my->yaw + PI / 2) + limbs[BUGBEAR][13][1] * cos(my->yaw);
-				entity->y += limbs[BUGBEAR][13][0] * sin(my->yaw + PI / 2) + limbs[BUGBEAR][13][1] * sin(my->yaw);
+				entity->x += limbs[BUGBEAR][13][0] * yawQuarterCos + limbs[BUGBEAR][13][1] * yawCos;
+				entity->y += limbs[BUGBEAR][13][0] * yawQuarterSin + limbs[BUGBEAR][13][1] * yawSin;
 				entity->z += limbs[BUGBEAR][13][2];
 				if ( MONSTER_ARMBENDED )
 				{
@@ -1097,7 +1101,7 @@ void bugbearMoveBodyparts(Entity* my, Stat* myStats, double dist)
 							entity->flags[INVISIBLE] = true;
 						}
 					}
-					if ( myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}
@@ -1199,7 +1203,7 @@ void Entity::bugbearChooseWeapon(const Entity* target, double dist)
 
 	if ( monsterSpecialTimer == 0
 		&& (ticks % 10 == 0)
-		&& (dist < STRIKERANGE * 2 || hasRangedWeapon()) )
+		&& (dist < STRIKERANGE * 2 || hasRangedWeapon(false, myStats)) )
 	{
 		Stat* targetStats = target->getStats();
 		if ( !targetStats )
@@ -1289,19 +1293,18 @@ void Entity::setBugbearStrafeDir(bool forceDirection)
 		leader = uidToEntity(parent);
 	}
 
-	std::vector<int> dirs = { -1, 1 };
-	if ( !forceDirection )
-	{
-		dirs.push_back(0);
-	}
-	std::set<int> gooddirs;
+	const int directions[3] = { -1, 1, 0 };
+	const int directionCount = forceDirection ? 2 : 3;
+	unsigned int goodDirections = 0;
+	int goodDirectionCount = 0;
 	real_t ox = x;
 	real_t oy = y;
 
 	Entity* target = monsterTarget != 0 ? uidToEntity(monsterTarget) : nullptr;
 
-	for ( auto dir : dirs )
+	for ( int directionIndex = 0; directionIndex < directionCount; ++directionIndex )
 	{
+		const int dir = directions[directionIndex];
 		x = ox;
 		y = oy;
 		real_t tangent = yaw;
@@ -1361,29 +1364,38 @@ void Entity::setBugbearStrafeDir(bool forceDirection)
 				}
 			}
 		}
-		gooddirs.insert(dir);
+		goodDirections |= 1u << (dir + 1);
+		++goodDirectionCount;
 	}
 
 	x = ox;
 	y = oy;
 
-	if ( gooddirs.size() > 0 )
+	if ( goodDirectionCount > 0 )
 	{
 		if ( monsterStrafeDirection != 0 )
 		{
-			if ( gooddirs.size() >= 2 && gooddirs.find(monsterStrafeDirection) != gooddirs.end() )
+			const unsigned int currentDirectionMask = 1u << (monsterStrafeDirection + 1);
+			if ( goodDirectionCount >= 2 && (goodDirections & currentDirectionMask) != 0 )
 			{
 				// remove current direction
-				gooddirs.erase(monsterStrafeDirection);
+				goodDirections &= ~currentDirectionMask;
+				--goodDirectionCount;
 			}
 		}
-		auto it = gooddirs.begin();
-		int pick = local_rng.rand() % gooddirs.size();
-		for ( int i = 0; i < pick; ++i )
+		int pick = local_rng.rand() % goodDirectionCount;
+		for ( int dir = -1; dir <= 1; ++dir )
 		{
-			++it;
+			if ( (goodDirections & (1u << (dir + 1))) != 0 )
+			{
+				if ( pick == 0 )
+				{
+					monsterStrafeDirection = dir;
+					break;
+				}
+				--pick;
+			}
 		}
-		monsterStrafeDirection = *it;
 	}
 	else
 	{

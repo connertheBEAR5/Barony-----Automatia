@@ -83,7 +83,7 @@ void initGnome(Entity* my, Stat* myStats)
 			if ( currentlevel >= 16 && rng.rand() % 5 >= 1 )
 			{
 				// gnome thieves
-				if ( myStats->getAttribute("gnome_type") == "" )
+				if ( gnome_type == "" )
 				{
 					gnome_type = "";
 					if ( rng.rand() % 2 == 0 )
@@ -147,7 +147,7 @@ void initGnome(Entity* my, Stat* myStats)
 				}
 			}
 
-			if ( myStats->getAttribute("gnome_type").find("gnome2") != std::string::npos )
+			if ( gnome_type.find("gnome2") != std::string::npos )
 			{
 				if ( !strcmp(myStats->name, "") )
 				{
@@ -155,13 +155,13 @@ void initGnome(Entity* my, Stat* myStats)
 				}
 			}
 
-			if ( myStats->getAttribute("gnome_type").find("gnome2F") != std::string::npos )
+			if ( gnome_type.find("gnome2F") != std::string::npos )
 			{
 				myStats->sex = sex_t::FEMALE;
 				MONSTER_IDLESND = 683;
 				MONSTER_SPOTSND = 693;
 			}
-			else if ( myStats->getAttribute("gnome_type").find("gnome2") != std::string::npos )
+			else if ( gnome_type.find("gnome2") != std::string::npos )
 			{
 				myStats->sex = sex_t::MALE;
 				MONSTER_IDLESND = 683;
@@ -169,11 +169,11 @@ void initGnome(Entity* my, Stat* myStats)
 			}
 
 			GnomeVariant gnomeVariant = GNOME_DEFAULT;
-			if ( myStats->getAttribute("gnome_type").find("_ranged") != std::string::npos )
+			if ( gnome_type.find("_ranged") != std::string::npos )
 			{
 				gnomeVariant = GNOME_THIEF_RANGED;
 			}
-			else if ( myStats->getAttribute("gnome_type").find("_melee") != std::string::npos )
+			else if ( gnome_type.find("_melee") != std::string::npos )
 			{
 				gnomeVariant = GNOME_THIEF_MELEE;
 			}
@@ -210,7 +210,7 @@ void initGnome(Entity* my, Stat* myStats)
 			// boss variants
 
 			// random effects
-			if ( rng.rand() % 8 == 0 && myStats->getAttribute("spawn_no_sleep") == "" )
+			if ( rng.rand() % 8 == 0 && !myStats->hasAttribute("spawn_no_sleep") )
 			{
 				myStats->setEffectActive(EFF_ASLEEP, 1);
 				myStats->EFFECTS_TIMERS[EFF_ASLEEP] = 1800 + rng.rand() % 1800;
@@ -842,21 +842,23 @@ void gnomeDie(Entity* my)
 		}
 	}
 
-	if ( my->getStats() && my->getStats()->getAttribute("gnome_type").find("gnome2") != std::string::npos )
+	Stat* myStats = my->getStats();
+	if ( myStats && myStats->getAttribute("gnome_type").find("gnome2") != std::string::npos )
 	{
 		// underlings flee on leader death
-		if ( my->getStats() && my->getStats()->killer_uid != 0 )
+		if ( myStats->killer_uid != 0 )
 		{
-			Entity* killer = uidToEntity(my->getStats()->killer_uid);
+			Entity* killer = uidToEntity(myStats->killer_uid);
 			if ( killer && (killer->behavior == &actPlayer || killer->behavior == &actMonster) )
 			{
 				bool affected = false;
 				for ( node_t* node = map.creatures->first; node != nullptr; node = node->next )
 				{
 					Entity* entity = (Entity*)node->element;
-					if ( entity && entity->getStats() && entity->getStats()->leader_uid == my->getUID() )
+					Stat* entityStats = entity ? entity->getStats() : nullptr;
+					if ( entityStats && entityStats->leader_uid == my->getUID() )
 					{
-						if ( entity->isMobile() )
+						if ( entity->isMobile(entityStats) )
 						{
 							Entity* ohit = hit.entity;
 							real_t tangent = atan2(entity->y - my->y, entity->x - my->x);
@@ -876,7 +878,7 @@ void gnomeDie(Entity* my)
 									affected = true;
 								}
 							}
-							entity->getStats()->leader_uid = 0;
+							entityStats->leader_uid = 0;
 							hit.entity = ohit;
 						}
 					}
@@ -925,16 +927,19 @@ void gnomeMoveBodyparts(Entity* my, Stat* myStats, double dist)
 	Entity* weaponarm = nullptr;
 	int bodypart;
 	bool wearingring = false;
+	const real_t yawCos = cos(my->yaw);
+	const real_t yawSin = sin(my->yaw);
 
 	bool debugModel = monsterDebugModels(my, &dist);
 	GnomeVariant gnomeVariant = GNOME_DEFAULT;
 	if ( myStats )
 	{
-		if ( myStats->getAttribute("gnome_type").find("_ranged") != std::string::npos )
+		const std::string gnomeType = myStats->getAttribute("gnome_type");
+		if ( gnomeType.find("_ranged") != std::string::npos )
 		{
 			gnomeVariant = GNOME_THIEF_RANGED;
 		}
-		else if ( myStats->getAttribute("gnome_type").find("_melee") != std::string::npos )
+		else if ( gnomeType.find("_melee") != std::string::npos )
 		{
 			gnomeVariant = GNOME_THIEF_MELEE;
 		}
@@ -966,7 +971,7 @@ void gnomeMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			{
 				wearingring = true;
 			}
-		if ( myStats->getEffectActive(EFF_INVISIBLE) || wearingring == true )
+		if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring == true )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[BLOCKSIGHT] = false;
@@ -1019,7 +1024,7 @@ void gnomeMoveBodyparts(Entity* my, Stat* myStats, double dist)
 		}
 
 		// sleeping
-		if ( myStats->getEffectActive(EFF_ASLEEP) )
+		if ( myStats->getEffectActiveUnchecked(EFF_ASLEEP) )
 		{
 			my->z = 4;
 			my->pitch = PI / 4;
@@ -1442,7 +1447,7 @@ void gnomeMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			case LIMB_HUMANOID_WEAPON:
 				if ( multiplayer != CLIENT )
 				{
-					if ( myStats->weapon == nullptr || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->weapon == nullptr || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}
@@ -1515,7 +1520,7 @@ void gnomeMoveBodyparts(Entity* my, Stat* myStats, double dist)
 							entity->handleQuiverThirdPersonModel(*myStats);
 						}
 					}
-					if ( myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}
@@ -1562,7 +1567,7 @@ void gnomeMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				entity->focalz = limbs[GNOME][8][2];
 				if ( multiplayer != CLIENT )
 				{
-					if ( myStats->cloak == nullptr || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->cloak == nullptr || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}
@@ -1608,8 +1613,8 @@ void gnomeMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				if ( torso->sprite != 1427 && torso->sprite != 1431 && torso->sprite != 296 )
 				{
 					// push back for larger armors
-					entity->x -= cos(my->yaw) * 1.0;
-					entity->y -= sin(my->yaw) * 1.0;
+					entity->x -= yawCos * 1.0;
+					entity->y -= yawSin * 1.0;
 				}
 				entity->yaw += PI / 2;
 				my->setHumanoidLimbOffset(entity, GNOME, LIMB_HUMANOID_CLOAK);
@@ -1625,7 +1630,7 @@ void gnomeMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				if ( multiplayer != CLIENT )
 				{
 					entity->sprite = itemModel(myStats->helmet);
-					if ( myStats->helmet == nullptr || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->helmet == nullptr || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}
@@ -1678,7 +1683,7 @@ void gnomeMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				entity->roll = PI / 2;
 				if ( multiplayer != CLIENT )
 				{
-					if ( myStats->mask == nullptr || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->mask == nullptr || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}

@@ -291,6 +291,10 @@ void lichFireAnimate(Entity* my, Stat* myStats, double dist)
 	Entity* head = nullptr;
 	Entity* spellarm = nullptr;
 	int bodypart;
+	const real_t lichFireYawCos = cos(my->yaw);
+	const real_t lichFireYawSin = sin(my->yaw);
+	const real_t lichFireYawQuarterCos = -lichFireYawSin;
+	const real_t lichFireYawQuarterSin = lichFireYawCos;
 	bool wearingring = false;
 
 	// remove old light field
@@ -316,7 +320,7 @@ void lichFireAnimate(Entity* my, Stat* myStats, double dist)
 			{
 				wearingring = true;
 			}
-		if ( myStats->getEffectActive(EFF_INVISIBLE) || wearingring == true )
+		if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring == true )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[BLOCKSIGHT] = false;
@@ -401,23 +405,25 @@ void lichFireAnimate(Entity* my, Stat* myStats, double dist)
 			{
 				my->monsterLichBattleState = LICH_BATTLE_READY;
 				my->flags[PASSABLE] = false;
-				real_t distToPlayer = 0;
+				real_t distToPlayerSquared = 0;
 				int c, playerToChase = -1;
 				for ( c = 0; c < MAXPLAYERS; c++ )
 				{
 					if ( players[c] && players[c]->entity )
 					{
-						if ( !distToPlayer )
+						const real_t dx = my->x - players[c]->entity->x;
+						const real_t dy = my->y - players[c]->entity->y;
+						const real_t distanceSquared = dx * dx + dy * dy;
+						if ( !distToPlayerSquared )
 						{
-							distToPlayer = sqrt(pow(my->x - players[c]->entity->x, 2) + pow(my->y - players[c]->entity->y, 2));
+							distToPlayerSquared = distanceSquared;
 							playerToChase = c;
 						}
 						else
 						{
-							double newDistToPlayer = sqrt(pow(my->x - players[c]->entity->x, 2) + pow(my->y - players[c]->entity->y, 2));
-							if ( newDistToPlayer < distToPlayer )
+							if ( distanceSquared < distToPlayerSquared )
 							{
-								distToPlayer = newDistToPlayer;
+								distToPlayerSquared = distanceSquared;
 								playerToChase = c;
 							}
 						}
@@ -797,7 +803,7 @@ void lichFireAnimate(Entity* my, Stat* myStats, double dist)
 				else if ( my->monsterAttack == MONSTER_POSE_MELEE_WINDUP3 )
 				{
 					int windupDuration = (my->monsterState == MONSTER_STATE_LICH_CASTSPELLS) ? 20 : 40;
-					if ( multiplayer != CLIENT && myStats->getEffectActive(EFF_VAMPIRICAURA) )
+					if ( multiplayer != CLIENT && myStats->getEffectActiveUnchecked(EFF_VAMPIRICAURA) )
 					{
 						windupDuration = 20;
 					}
@@ -952,7 +958,7 @@ void lichFireAnimate(Entity* my, Stat* myStats, double dist)
 							if ( local_rng.rand() % 2 )
 							{
 								if ( my->monsterLichAllyStatus == LICH_ALLY_DEAD
-									&& !myStats->getEffectActive(EFF_VAMPIRICAURA)
+									&& !myStats->getEffectActiveUnchecked(EFF_VAMPIRICAURA)
 									&& my->monsterState != MONSTER_STATE_LICH_CASTSPELLS )
 								{
 									createParticleDropRising(my, 600, 0.7);
@@ -991,15 +997,15 @@ void lichFireAnimate(Entity* my, Stat* myStats, double dist)
 		{
 			// right arm
 			case LICH_RIGHTARM:
-				entity->x += 2.75 * cos(my->yaw + PI / 2);
-				entity->y += 2.75 * sin(my->yaw + PI / 2);
+				entity->x += 2.75 * lichFireYawQuarterCos;
+				entity->y += 2.75 * lichFireYawQuarterSin;
 				entity->z -= 3.25;
 				entity->yaw += MONSTER_WEAPONYAW;
 				break;
 			// left arm
 			case LICH_LEFTARM:
-				entity->x -= 2.75 * cos(my->yaw + PI / 2);
-				entity->y -= 2.75 * sin(my->yaw + PI / 2);
+				entity->x -= 2.75 * lichFireYawQuarterCos;
+				entity->y -= 2.75 * lichFireYawQuarterSin;
 				entity->z -= 3.25;
 				if ( !(my->monsterAttack == MONSTER_POSE_MELEE_WINDUP2
 					|| my->monsterAttack == 2
@@ -1034,7 +1040,7 @@ void lichFireAnimate(Entity* my, Stat* myStats, double dist)
 				// set sprites, invisibility check etc.
 				if ( multiplayer != CLIENT )
 				{
-					if ( myStats->weapon == nullptr || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->weapon == nullptr || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}
@@ -1298,17 +1304,19 @@ void Entity::lichFireSummonMonster(Monster creature)
 		long spawn_x = (target->x / 16) - 11 + local_rng.rand() % 23;
 		long spawn_y = (target->y / 16) - 11 + local_rng.rand() % 23;
 		int index = (spawn_x)* MAPLAYERS + (spawn_y)* MAPLAYERS * map.height;
+		Sint32 floorTile = map.tiles[index];
 		while ( tries > 0 &&
 			(map.tiles[OBSTACLELAYER + index] == 1
-				|| map.tiles[index] == 0
-				|| swimmingtiles[map.tiles[index]]
-				|| lavatiles[map.tiles[index]])
+				|| floorTile == 0
+				|| swimmingtiles[floorTile]
+				|| lavatiles[floorTile])
 			)
 		{
 			// find a spot that isn't wall, no floor or lava/water tiles.
 			spawn_x = (target->x / 16) - 11 + local_rng.rand() % 23;
 			spawn_y = (target->y / 16) - 11 + local_rng.rand() % 23;
 			index = (spawn_x)* MAPLAYERS + (spawn_y)* MAPLAYERS * map.height;
+			floorTile = map.tiles[index];
 			--tries;
 		}
 		if ( tries > 0 )

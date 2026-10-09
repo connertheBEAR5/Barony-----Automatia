@@ -1188,6 +1188,13 @@ std::size_t WorldState::instanceCount() const
 std::vector<std::string> WorldState::occupiedLoadedInstanceKeys() const
 {
     std::vector<std::string> keys;
+    occupiedLoadedInstanceKeys(keys);
+    return keys;
+}
+
+void WorldState::occupiedLoadedInstanceKeys(std::vector<std::string>& keys) const
+{
+    keys.clear();
     keys.reserve(instances.size());
     for (const auto& entry : instances)
     {
@@ -1198,7 +1205,6 @@ std::vector<std::string> WorldState::occupiedLoadedInstanceKeys() const
         }
     }
     std::sort(keys.begin(), keys.end());
-    return keys;
 }
 
 std::vector<MapInstanceSummary> WorldState::instanceSummaries() const

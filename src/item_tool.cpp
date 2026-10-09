@@ -163,7 +163,7 @@ void Item::applySkeletonKey(int player, Entity& entity)
 			if ( entity.isInertMimic() )
 			{
 				playSoundEntity(&entity, 91, 64);
-				if ( myStats->getEffectActive(EFF_MIMIC_LOCKED) )
+				if ( myStats->getEffectActiveUnchecked(EFF_MIMIC_LOCKED) )
 				{
 					messagePlayer(player, MESSAGE_INTERACTION, Language::get(1097));
 					entity.setEffect(EFF_MIMIC_LOCKED, false, 0, false);
@@ -177,7 +177,7 @@ void Item::applySkeletonKey(int player, Entity& entity)
 			}
 			else
 			{
-				if ( myStats->getEffectActive(EFF_MIMIC_LOCKED) )
+				if ( myStats->getEffectActiveUnchecked(EFF_MIMIC_LOCKED) )
 				{
 					playSoundEntity(&entity, 91, 64);
 					messagePlayer(player, MESSAGE_INTERACTION, Language::get(1097));
@@ -829,7 +829,7 @@ void Item::applyLockpick(int player, Entity& entity)
 		Stat* myStats = entity.getStats();
 		if ( myStats && entity.isInertMimic() )
 		{
-			if ( myStats->getEffectActive(EFF_MIMIC_LOCKED) && local_rng.rand() % 4 > 0 )
+			if ( myStats->getEffectActiveUnchecked(EFF_MIMIC_LOCKED) && local_rng.rand() % 4 > 0 )
 			{
 				//Failed to unlock mimic
 				playSoundEntity(&entity, 92, 64);
@@ -843,7 +843,7 @@ void Item::applyLockpick(int player, Entity& entity)
 		}
 		else if ( myStats && myStats->type == AUTOMATON 
 			&& entity.monsterSpecialState == 0
-			&& !myStats->getEffectActive(EFF_CONFUSED) )
+			&& !myStats->getEffectActiveUnchecked(EFF_CONFUSED) )
 		{
 			if ( players[player] && players[player]->entity )
 			{

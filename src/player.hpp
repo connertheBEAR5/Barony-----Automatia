@@ -214,6 +214,12 @@ public:
 		bool padAxisNegative = false;
 	};
 
+	struct BindingState {
+		float analog = 0.f;
+		bool binary = false;
+	};
+	BindingState readBindingState(Binding_t& binding);
+
 	void updateButtons();
 	void updateButtonsReleased();
 	void updateAxis();
@@ -555,7 +561,10 @@ public:
 			printlog("[INPUTS]: Warning: player index %d out of range.", player);
 			return false;
 		}
-		return playerControllerIds[player] != -1 && getController(player);
+		const int controllerId = playerControllerIds[player];
+		return controllerId >= 0
+			&& controllerId < MAX_GAME_CONTROLLERS
+			&& game_controllers[controllerId].getID() == controllerId;
 	}
 	void setControllerID(int player, const int id) 
 	{
@@ -624,11 +633,10 @@ public:
 			rumble(0, pattern, smallMagnitude, largeMagnitude, length, srcEntityUid);
 			return;
 		}
-		if ( !hasController(player) )
+		if ( GameController* controller = getController(player) )
 		{
-			return;
+			controller->addRumble(pattern, smallMagnitude, largeMagnitude, length, srcEntityUid);
 		}
-		getController(player)->addRumble(pattern, smallMagnitude, largeMagnitude, length, srcEntityUid);
 	}
 	void rumbleStop(const int player)
 	{
@@ -636,11 +644,10 @@ public:
 			rumbleStop(0);
 			return;
 		}
-		if ( !hasController(player) )
+		if ( GameController* controller = getController(player) )
 		{
-			return;
+			controller->stopRumble();
 		}
-		getController(player)->stopRumble();
 	}
 	void addRumbleForPlayerHPLoss(const int player, Sint32 damageAmount);
 	SDL_Rect getGlyphRectForInput(const int player, bool pressed, const unsigned keyboardImpulse, const unsigned controllerImpulse);
@@ -712,8 +719,14 @@ public:
 	const int camera_virtualHeight() const { return cam->winh * ((float)Frame::virtualScreenY / yres); }
 	const int camera_midx() const { return camera_x1() + camera_width() / 2; }
 	const int camera_midy() const { return camera_y1() + camera_height() / 2; }
-	const bool isLocalPlayer() const;
-	const bool isLocalPlayerAlive() const;
+	const bool isLocalPlayer() const
+	{
+		return ((splitscreen && bSplitscreen) || playernum == clientnum || (intro && multiplayer == SINGLE));
+	}
+	const bool isLocalPlayerAlive() const
+	{
+		return (isLocalPlayer() && entity && !client_disconnected[playernum]);
+	}
 	const bool bUseCompactGUIWidth() const;
 	const bool bUseCompactGUIHeight() const;
 	const bool bAlignGUINextToInventoryCompact() const; // if chest/shop etc appears alongside inventory as opposed to opposite of viewport in compact view
@@ -762,6 +775,30 @@ public:
 			int defaultOption = 0;
 			std::vector<DropdownOption_t> options;
 		};
+		struct WidgetCache_t
+		{
+			Frame::image_t* highlightImageMid = nullptr;
+			Frame::image_t* highlightImageLeft = nullptr;
+			Frame::image_t* highlightImageRight = nullptr;
+			Frame::image_t* topBackground = nullptr;
+			Frame::image_t* topLeft = nullptr;
+			Frame::image_t* topRight = nullptr;
+			Frame::image_t* middleLeft = nullptr;
+			Frame::image_t* middleBackground = nullptr;
+			Frame::image_t* middleRight = nullptr;
+			Frame::image_t* bottomLeft = nullptr;
+			Frame::image_t* bottomBackground = nullptr;
+			Frame::image_t* bottomRight = nullptr;
+			Field* interactText = nullptr;
+			std::vector<Frame::image_t*> optionGlyphs;
+			std::vector<Field*> optionFields;
+
+			void reset()
+			{
+				*this = {};
+			}
+		};
+		WidgetCache_t widgets;
 
 		void open(const std::string name);
 		void close();
@@ -874,6 +911,39 @@ public:
 		Frame* interactBlockClickFrame = nullptr;
 		Frame* tooltipPromptFrame = nullptr;
 		Frame* selectedItemCursorFrame = nullptr;
+		struct CursorWidgetCache_t
+		{
+			Frame* oldCursorFrame = nullptr;
+			Frame* oldSelectedFrame = nullptr;
+			Frame::image_t* oldHighlight = nullptr;
+			std::array<Frame::image_t*, 4> oldCorners{};
+			std::array<Frame::image_t*, 4> selectedCorners{};
+		};
+		CursorWidgetCache_t cursorWidgets;
+		struct InteractWidgetCache_t
+		{
+			Frame::image_t* highlightImageMid = nullptr;
+			Frame::image_t* highlightImageLeft = nullptr;
+			Frame::image_t* highlightImageRight = nullptr;
+			Frame::image_t* topBackground = nullptr;
+			Frame::image_t* topLeft = nullptr;
+			Frame::image_t* topRight = nullptr;
+			Frame::image_t* middleLeft = nullptr;
+			Frame::image_t* middleBackground = nullptr;
+			Frame::image_t* middleRight = nullptr;
+			Frame::image_t* bottomLeft = nullptr;
+			Frame::image_t* bottomBackground = nullptr;
+			Frame::image_t* bottomRight = nullptr;
+			Field* interactText = nullptr;
+			std::array<Frame::image_t*, 5> optionGlyphs{};
+			std::array<Field*, 5> optionFields{};
+
+			void reset()
+			{
+				*this = {};
+			}
+		};
+		InteractWidgetCache_t interactWidgets;
 		Frame* spellFrame = nullptr;
 		Frame* chestFrame = nullptr;
 		std::unordered_map<int, Frame*> slotFrames;
@@ -1331,9 +1401,11 @@ public:
 		int tooltipOpacitySetpoint = 100;
 		real_t tooltipOpacityAnimate = 1.0;
 		Uint32 tooltipDeselectedTick = 0;
+		Uint32 timerDisplaySeconds = 0;
+		bool timerDisplayInitialized = false;
 
 		static std::map<std::string, std::pair<std::string, std::string>> mapDisplayNamesDescriptions;
-		static std::map<std::string, std::string> hoverTextStrings;
+		static std::map<std::string, std::string, std::less<>> hoverTextStrings;
 		enum SheetElements
 		{
 			SHEET_UNSELECTED,
@@ -1380,7 +1452,8 @@ public:
 		void updateCharacterInfo();
 		static void loadCharacterSheetJSON();
 		static std::string defaultString;
-		static std::string& getHoverTextString(std::string key);
+		static std::string& getHoverTextString(const char* key);
+		static std::string& getHoverTextString(const std::string& key);
 		void updateCharacterSheetTooltip(SheetElements element, SDL_Rect pos, Player::PanelJustify_t tooltipJustify = PANEL_JUSTIFY_RIGHT);
 	} characterSheet;
 
@@ -1524,6 +1597,139 @@ public:
 		Frame* minotaurSharedDisplay = nullptr;
 		Frame* minotaurDisplay = nullptr;
 		Frame* mapPromptFrame = nullptr;
+		struct MinimapPromptWidgetCache_t
+		{
+			Frame* sourceFrame = nullptr;
+			Frame* imagePromptFrame = nullptr;
+			Frame::image_t* promptBackground = nullptr;
+			Frame::image_t* scaleImage = nullptr;
+			Frame::image_t* scalePrompt = nullptr;
+			Frame::image_t* expandImage = nullptr;
+			Frame::image_t* expandPrompt = nullptr;
+		};
+		MinimapPromptWidgetCache_t minimapPromptWidgets;
+		struct XPWidgetCache_t
+		{
+			Frame::image_t* background = nullptr;
+			Frame::image_t* backgroundFlair = nullptr;
+			Frame* progressClipFrame = nullptr;
+			Frame::image_t* progressClipImage = nullptr;
+			Frame::image_t* progress = nullptr;
+			Frame::image_t* progressEndCap = nullptr;
+			Frame::image_t* endCapRight = nullptr;
+			Field* textStatic = nullptr;
+			Field* textCurrent = nullptr;
+			Field* textLevel = nullptr;
+			Field* textClass = nullptr;
+		};
+		XPWidgetCache_t xpWidgets;
+		struct GameTimerWidgetCache_t
+		{
+			Field* timerText = nullptr;
+			Field* seedText = nullptr;
+		};
+		GameTimerWidgetCache_t gameTimerWidgets;
+		struct ActionPromptWidgetCache_t
+		{
+			std::array<Frame*, 4> prompts{};
+			std::array<Frame::image_t*, 4> images{};
+			std::array<Frame::image_t*, 4> backingImages{};
+			std::array<Frame::image_t*, 4> glyphs{};
+			std::array<Field*, 4> texts{};
+		};
+		ActionPromptWidgetCache_t actionPromptWidgets;
+		struct PromptWidgetCache_t
+		{
+			Frame* sourceFrame = nullptr;
+			Frame::image_t* glyph = nullptr;
+			Frame::image_t* icon = nullptr;
+			Frame::image_t* icon2 = nullptr;
+			Field* text = nullptr;
+		};
+		PromptWidgetCache_t calloutPromptWidgets;
+		PromptWidgetCache_t voicePromptWidgets;
+		struct TooltipPromptWidgetCache_t
+		{
+			Frame* sourceFrame = nullptr;
+			std::array<Frame::image_t*, 4> glyphs{};
+			std::array<Field*, 4> texts{};
+			Frame::image_t* grabIcon = nullptr;
+			Frame::image_t* dropIcon = nullptr;
+			Frame::image_t* middleBackground = nullptr;
+			Frame::image_t* middleTop = nullptr;
+			Frame::image_t* middleBottom = nullptr;
+			Frame::image_t* middleLeft = nullptr;
+			Frame::image_t* middleRight = nullptr;
+			Frame::image_t* bottomBackground = nullptr;
+			Frame::image_t* bottomLeft = nullptr;
+			Frame::image_t* bottomRight = nullptr;
+		};
+		TooltipPromptWidgetCache_t tooltipPromptWidgets;
+		struct ItemTooltipWidgetCache_t
+		{
+			Frame* sourceFrame = nullptr;
+			Frame* titleOnlySourceFrame = nullptr;
+			Frame* attributesFrame = nullptr;
+			Frame* descriptionFrame = nullptr;
+			Frame* promptFrame = nullptr;
+			Frame* valueFrame = nullptr;
+			Field* titleOnlyHeader = nullptr;
+			Frame::image_t* titleOnlyTopBackground = nullptr;
+			Frame::image_t* titleOnlyTopLeft = nullptr;
+			Frame::image_t* titleOnlyTopRight = nullptr;
+			Field* header = nullptr;
+			Frame::image_t* headerBackground = nullptr;
+			Frame::image_t* headerMin = nullptr;
+			Frame::image_t* headerMax = nullptr;
+			Frame::image_t* headerMaximum = nullptr;
+			Frame::image_t* headerBackgroundNew = nullptr;
+			Frame::image_t* spellImage = nullptr;
+			Frame::image_t* spellImageBackground = nullptr;
+			Frame::image_t* primaryImage = nullptr;
+			Frame::image_t* secondaryImage = nullptr;
+			Frame::image_t* thirdImage = nullptr;
+			Frame::image_t* goldImage = nullptr;
+			Frame::image_t* weightImage = nullptr;
+			Frame::image_t* valueBackground = nullptr;
+			Frame::image_t* spellSkillImage = nullptr;
+			Frame::image_t* descriptionDivider = nullptr;
+			Frame::image_t* valueDivider = nullptr;
+			Frame::image_t* gradientTop = nullptr;
+			Frame::image_t* gradientBottom = nullptr;
+			Frame::image_t* promptImage = nullptr;
+			Field* primaryValue = nullptr;
+			Field* primaryValueHighlight = nullptr;
+			Field* primaryValuePositive = nullptr;
+			Field* primaryValueNegative = nullptr;
+			Field* secondaryValue = nullptr;
+			Field* secondaryValueHighlight = nullptr;
+			Field* secondaryValuePositive = nullptr;
+			Field* secondaryValueNegative = nullptr;
+			Field* thirdValue = nullptr;
+			Field* thirdValueHighlight = nullptr;
+			Field* thirdValuePositive = nullptr;
+			Field* thirdValueNegative = nullptr;
+			Field* description = nullptr;
+			Field* descriptionPositive = nullptr;
+			Field* descriptionNegative = nullptr;
+			Field* attributes = nullptr;
+			Field* slotName = nullptr;
+			Field* goldValue = nullptr;
+			Field* weightValue = nullptr;
+			Field* identifiedValue = nullptr;
+			Field* spellSkillValue = nullptr;
+			Frame::image_t* topBackground = nullptr;
+			Frame::image_t* topLeft = nullptr;
+			Frame::image_t* topRight = nullptr;
+			Frame::image_t* middleBackground = nullptr;
+			Frame::image_t* middleLeft = nullptr;
+			Frame::image_t* middleRight = nullptr;
+			Frame::image_t* bottomBackground = nullptr;
+			Frame::image_t* bottomLeft = nullptr;
+			Frame::image_t* bottomRight = nullptr;
+			Field* prompt = nullptr;
+		};
+		ItemTooltipWidgetCache_t itemTooltipWidgets;
 		Frame* allyFollowerFrame = nullptr;
 		Frame* allyFollowerTitleFrame = nullptr;
 		Frame* allyFollowerGlyphFrame = nullptr;
@@ -1537,6 +1743,91 @@ public:
 		Frame* statusEffectFocusedWindow = nullptr;
 		Frame* uiNavFrame = nullptr;
 		Frame* cursorFrame = nullptr;
+		struct CursorWidgetCache_t
+		{
+			Frame* frame = nullptr;
+			std::array<Frame::image_t*, 4> corners{};
+		};
+		CursorWidgetCache_t cursorWidgets;
+		struct StatusEffectFocusedWidgetCache_t
+		{
+			Frame* backgroundFrame = nullptr;
+			Button* dismissButton = nullptr;
+			std::array<Frame::image_t*, 9> backgroundImages{};
+			Field* noEffectText = nullptr;
+		};
+		StatusEffectFocusedWidgetCache_t statusEffectFocusedWidgets;
+		struct UINavWidgetCache_t
+		{
+			std::array<Field*, 5> texts{};
+			std::array<Frame::image_t*, 5> glyphs{};
+		};
+		UINavWidgetCache_t uiNavWidgets;
+		struct MinotaurWidgetCache_t
+		{
+			Frame::image_t* dimmer = nullptr;
+			Frame::image_t* background = nullptr;
+			Frame::image_t* foreground = nullptr;
+		};
+		MinotaurWidgetCache_t minotaurWidgets;
+		struct BarWidgetCache_t
+		{
+			Frame* foregroundFrame = nullptr;
+			Frame* fadeFrame = nullptr;
+			Frame::image_t* background = nullptr;
+			Frame::image_t* endCap = nullptr;
+			Frame::image_t* progressBase = nullptr;
+			Frame::image_t* progress = nullptr;
+			Frame::image_t* progressEndCap = nullptr;
+			Frame::image_t* progressEndCapFlash = nullptr;
+			Frame::image_t* fadeBase = nullptr;
+			Frame::image_t* fade = nullptr;
+			Frame::image_t* fadeEndCap = nullptr;
+			Frame::image_t* valueBase = nullptr;
+			Frame::image_t* divider25 = nullptr;
+			Frame::image_t* divider40 = nullptr;
+			Frame::image_t* divider50 = nullptr;
+			Frame::image_t* divider60 = nullptr;
+			Frame::image_t* divider75 = nullptr;
+			Field* valueText = nullptr;
+		};
+		BarWidgetCache_t hpBarWidgets;
+		BarWidgetCache_t mpBarWidgets;
+		struct EnemyBarWidgetCache_t
+		{
+			Frame* progressFrame = nullptr;
+			Frame* damageFrame = nullptr;
+			Frame* skullFrame = nullptr;
+			std::array<Frame::image_t*, 4> skullImages{};
+			Frame::image_t* background = nullptr;
+			Frame::image_t* backgroundEndCap = nullptr;
+			Frame::image_t* progress = nullptr;
+			Frame::image_t* progressEndCap = nullptr;
+			Frame::image_t* damage = nullptr;
+			Frame::image_t* damageEndCap = nullptr;
+			Field* nameText = nullptr;
+		};
+		EnemyBarWidgetCache_t enemyBarWidgets;
+		EnemyBarWidgetCache_t enemyBarHUDWidgets;
+		Field* enemyBarDamageText = nullptr;
+		struct WorldTooltipWidgetCache_t
+		{
+			Frame::image_t* icon = nullptr;
+			Frame::image_t* glyph = nullptr;
+			Frame::image_t* glyphAdditional = nullptr;
+			Frame::image_t* cursor = nullptr;
+			Frame::image_t* glyphCycle = nullptr;
+			Frame::image_t* glyphCallout = nullptr;
+			Frame::image_t* glyphSpellTarget = nullptr;
+			Frame::image_t* iconSpellTarget = nullptr;
+			Frame::image_t* glyphSpellCancel = nullptr;
+			Field* text = nullptr;
+			Field* textCycle = nullptr;
+			Field* textCallout = nullptr;
+			Field* textSpellTarget = nullptr;
+			Field* textSpellCancelTarget = nullptr;
+		};
+		WorldTooltipWidgetCache_t worldTooltipWidgets;
 		real_t hudDamageTextVelocityX = 0.0;
 		real_t hudDamageTextVelocityY = 0.0;
 		real_t animHideXP = 0.0;
@@ -1648,6 +1939,35 @@ public:
 		Bar_t enemyBar;
 		struct FollowerBar_t
 		{
+			struct WidgetCache_t
+			{
+				Frame* entryFrame = nullptr;
+				Frame* hpFrame = nullptr;
+				Frame::image_t* hpMid = nullptr;
+				Frame::image_t* hpEndcap = nullptr;
+				Frame::image_t* hpProgressBase = nullptr;
+				Frame::image_t* hpProgress = nullptr;
+				Frame::image_t* hpProgressEndcap = nullptr;
+				Frame::image_t* hpProgressEndcapDamaged = nullptr;
+				Frame::image_t* hpProgressEndCapFlash = nullptr;
+				Frame* mpFrame = nullptr;
+				Frame::image_t* mpMid = nullptr;
+				Frame::image_t* mpEndcap = nullptr;
+				Frame::image_t* mpProgressBase = nullptr;
+				Frame::image_t* mpProgress = nullptr;
+				Frame::image_t* mpProgressEndcap = nullptr;
+				Frame::image_t* mpProgressEndcapDamaged = nullptr;
+				Frame::image_t* mpProgressEndCapFlash = nullptr;
+				Field* nameField = nullptr;
+				Field* levelField = nullptr;
+				Field* hpField = nullptr;
+				Frame* portrait = nullptr;
+				Frame::image_t* portraitImg = nullptr;
+				Frame::image_t* bgImgLeft = nullptr;
+				Frame::image_t* bgImgMid = nullptr;
+				Frame::image_t* bgImgRight = nullptr;
+			};
+			WidgetCache_t widgets;
 			Bar_t hpBar;
 			Bar_t mpBar;
 			real_t animx = 0.0;
@@ -1860,10 +2180,10 @@ public:
 		void handlePlayerMovement(bool useRefreshRateDelta);
 		real_t getMaximumSpeed();
 		real_t getWeightRatio(int weight, Sint32 STR);
-		int getCharacterWeight();
+		int getCharacterWeight(real_t* lootBagSpeedFactor = nullptr);
 		int getCharacterEquippedWeight();
 		int getCharacterModifiedWeight(int* customWeight = nullptr);
-		real_t getSpeedFactor(real_t weightratio, Sint32 DEX);
+		real_t getSpeedFactor(real_t weightratio, Sint32 DEX, real_t lootBagSpeedFactor = -1.0);
 		real_t getCurrentMovementSpeed();
 		void handlePlayerCameraPosition(bool useRefreshRateDelta);
 		void reset();
@@ -2018,6 +2338,11 @@ public:
 			{};
 			~WorldTooltipItem_t() 
 			{
+				if ( itemWorldTooltipTexture )
+				{
+					delete itemWorldTooltipTexture;
+					itemWorldTooltipTexture = nullptr;
+				}
 				if ( itemFrame )
 				{
 					delete itemFrame;
@@ -2037,8 +2362,12 @@ public:
 			bool identifiedItem = false;
 			bool hasAppraiseCapstone = false;
 			bool isItemSameAsCurrent(Item* item);
+			bool isItemEntitySameAsCurrent(const Entity& entity) const;
 			SDL_Surface* blitItemWorldTooltip(Item* item);
 			SDL_Surface* itemWorldTooltipSurface = nullptr;
+			TempTexture* itemWorldTooltipTexture = nullptr;
+			Uint32 itemWorldTooltipRevision = 0;
+			Uint32 itemWorldTooltipSourceUid = 0;
 			Frame* itemFrame = nullptr;
 
 			struct WorldItemSettings_t
@@ -2099,8 +2428,10 @@ public:
 				void rebuildCustomChoiceText();
 				DialogueType_t dialogueType = DIALOGUE_NONE;
 				SDL_Surface* blitDialogueTooltip();
-				SDL_Surface* dialogueTooltipSurface = nullptr;
-				void updateWorldCoordinates();
+			SDL_Surface* dialogueTooltipSurface = nullptr;
+			TempTexture* dialogueTooltipTexture = nullptr;
+			Uint32 dialogueTooltipRevision = 0;
+			void updateWorldCoordinates();
 				Dialogue_t() {};
 				Dialogue_t(int player)
 				{
@@ -2108,6 +2439,11 @@ public:
 				};
 				~Dialogue_t() 
 				{
+					if ( dialogueTooltipTexture )
+					{
+						delete dialogueTooltipTexture;
+						dialogueTooltipTexture = nullptr;
+					}
 					if ( dialogueField )
 					{
 						delete dialogueField;
@@ -2279,6 +2615,27 @@ public:
 		Uint32 hotbarTooltipLastGameTick = 0;
 		SDL_Rect hotbarBox;
 		Frame* hotbarFrame = nullptr;
+		struct WidgetCache_t
+		{
+			Frame* sourceFrame = nullptr;
+			Frame* highlightSlot = nullptr;
+			Frame::image_t* highlightSlotImg = nullptr;
+			Field* highlightNumText = nullptr;
+			Frame* highlightSlotItem = nullptr;
+			Frame* shootmodeSelectedSlotCursor = nullptr;
+			Frame* oldSelectedItemFrame = nullptr;
+			Frame::image_t* oldSelectedItemImage = nullptr;
+			Frame* oldItemCursorFrame = nullptr;
+			std::array<Frame::image_t*, 4> oldItemCursorImages{};
+			std::array<Frame::image_t*, 4> shootmodeSelectedCursorImages{};
+			Field* cancelPromptTxt = nullptr;
+			Frame::image_t* cancelPromptGlyph = nullptr;
+			std::array<Frame::image_t*, NUM_HOTBAR_SLOTS> slotImages{};
+			std::array<Frame::image_t*, NUM_HOTBAR_SLOTS> glyphs{};
+			std::array<Field*, NUM_HOTBAR_SLOTS> slotNumTexts{};
+			std::array<Frame*, NUM_HOTBAR_SLOTS> slotItems{};
+		};
+		WidgetCache_t widgets;
 		real_t selectedSlotAnimateCurrentValue = 0.0;
 		bool isInteractable = false;
 

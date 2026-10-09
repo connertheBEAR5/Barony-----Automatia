@@ -326,11 +326,15 @@ void spiderMoveBodyparts(Entity* my, Stat* myStats, double dist)
 	node_t* node;
 	Entity* entity;
 	int bodypart;
+	const real_t yawCos = cos(my->yaw);
+	const real_t yawSin = sin(my->yaw);
+	const real_t yawQuarterCos = -yawSin;
+	const real_t yawQuarterSin = yawCos;
 
 	// set invisibility //TODO: isInvisible()?
 	if ( multiplayer != CLIENT )
 	{
-		if ( myStats->getEffectActive(EFF_INVISIBLE) )
+		if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[BLOCKSIGHT] = false;
@@ -558,15 +562,15 @@ void spiderMoveBodyparts(Entity* my, Stat* myStats, double dist)
 		{
 			// right pedipalp
 			case 2:
-				entity->x += cos(my->yaw) * 2 + cos(my->yaw + PI / 2) * 2;
-				entity->y += sin(my->yaw) * 2 + sin(my->yaw + PI / 2) * 2;
+				entity->x += yawCos * 2 + yawQuarterCos * 2;
+				entity->y += yawSin * 2 + yawQuarterSin * 2;
 				entity->yaw += PI / 10;
 				//entity->pitch -= PI / 8;
 				break;
 			// left pedipalp
 			case 3:
-				entity->x += cos(my->yaw) * 2 - cos(my->yaw + PI / 2) * 2;
-				entity->y += sin(my->yaw) * 2 - sin(my->yaw + PI / 2) * 2;
+				entity->x += yawCos * 2 - yawQuarterCos * 2;
+				entity->y += yawSin * 2 - yawQuarterSin * 2;
 				entity->yaw -= PI / 10;
 				//entity->pitch -= PI / 8;
 				break;
@@ -575,8 +579,8 @@ void spiderMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			// thigh
 			case 4:
 			case 12:
-				entity->x += cos(my->yaw) * 1 + cos(my->yaw + PI / 2) * 2.5 * (1 - 2 * (bodypart > 11));
-				entity->y += sin(my->yaw) * 1 + sin(my->yaw + PI / 2) * 2.5 * (1 - 2 * (bodypart > 11));
+				entity->x += yawCos * 1 + yawQuarterCos * 2.5 * (1 - 2 * (bodypart > 11));
+				entity->y += yawSin * 1 + yawQuarterSin * 2.5 * (1 - 2 * (bodypart > 11));
 				if ( dist > 0.1 )
 				{
 					if ( !entity->skill[4] )
@@ -610,8 +614,8 @@ void spiderMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				entity->z = previous->z;
 				entity->yaw = previous->yaw;
 				entity->pitch = previous->pitch;
-				entity->x += cos(my->yaw) * 3 + cos(my->yaw + PI / 2) * 2 * (1 - 2 * (bodypart > 11));
-				entity->y += sin(my->yaw) * 3 + sin(my->yaw + PI / 2) * 2 * (1 - 2 * (bodypart > 11));
+				entity->x += yawCos * 3 + yawQuarterCos * 2 * (1 - 2 * (bodypart > 11));
+				entity->y += yawSin * 3 + yawQuarterSin * 2 * (1 - 2 * (bodypart > 11));
 				entity->z += .5;
 				entity->pitch += PI / 6 - PI / 4;
 				entity->pitch -= (PI / 10) * (previous->z - my->z);
@@ -621,8 +625,8 @@ void spiderMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			// thigh
 			case 6:
 			case 14:
-				entity->x += cos(my->yaw + PI / 2) * 3 * (1 - 2 * (bodypart > 11));
-				entity->y += sin(my->yaw + PI / 2) * 3 * (1 - 2 * (bodypart > 11));
+				entity->x += yawQuarterCos * 3 * (1 - 2 * (bodypart > 11));
+				entity->y += yawQuarterSin * 3 * (1 - 2 * (bodypart > 11));
 				if ( dist > 0.1 )
 				{
 					if ( !entity->skill[4] )
@@ -656,8 +660,8 @@ void spiderMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				entity->z = previous->z;
 				entity->yaw = previous->yaw;
 				entity->pitch = previous->pitch;
-				entity->x += cos(my->yaw) * 1.75 + cos(my->yaw + PI / 2) * 3 * (1 - 2 * (bodypart > 11));
-				entity->y += sin(my->yaw) * 1.75 + sin(my->yaw + PI / 2) * 3 * (1 - 2 * (bodypart > 11));
+				entity->x += yawCos * 1.75 + yawQuarterCos * 3 * (1 - 2 * (bodypart > 11));
+				entity->y += yawSin * 1.75 + yawQuarterSin * 3 * (1 - 2 * (bodypart > 11));
 				entity->z += .5;
 				entity->pitch += PI / 6 - PI / 4;
 				entity->pitch -= (PI / 10) * (previous->z - my->z);
@@ -667,8 +671,8 @@ void spiderMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			// thigh
 			case 8:
 			case 16:
-				entity->x += cos(my->yaw) * -.5 + cos(my->yaw + PI / 2) * 2 * (1 - 2 * (bodypart > 11));
-				entity->y += sin(my->yaw) * -.5 + sin(my->yaw + PI / 2) * 2 * (1 - 2 * (bodypart > 11));
+				entity->x += yawCos * -.5 + yawQuarterCos * 2 * (1 - 2 * (bodypart > 11));
+				entity->y += yawSin * -.5 + yawQuarterSin * 2 * (1 - 2 * (bodypart > 11));
 				if ( dist > 0.1 )
 				{
 					if ( !entity->skill[4] )
@@ -702,8 +706,8 @@ void spiderMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				entity->z = previous->z;
 				entity->yaw = previous->yaw;
 				entity->pitch = previous->pitch;
-				entity->x += cos(my->yaw) * -1.25 + cos(my->yaw + PI / 2) * 3.25 * (1 - 2 * (bodypart > 11));
-				entity->y += sin(my->yaw) * -1.25 + sin(my->yaw + PI / 2) * 3.25 * (1 - 2 * (bodypart > 11));
+				entity->x += yawCos * -1.25 + yawQuarterCos * 3.25 * (1 - 2 * (bodypart > 11));
+				entity->y += yawSin * -1.25 + yawQuarterSin * 3.25 * (1 - 2 * (bodypart > 11));
 				entity->z += .5;
 				entity->pitch += PI / 6 - PI / 4;
 				entity->pitch -= (PI / 10) * (previous->z - my->z);
@@ -713,8 +717,8 @@ void spiderMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			// thigh
 			case 10:
 			case 18:
-				entity->x += cos(my->yaw) * -.5 + cos(my->yaw + PI / 2) * 2 * (1 - 2 * (bodypart > 11));
-				entity->y += sin(my->yaw) * -.5 + sin(my->yaw + PI / 2) * 2 * (1 - 2 * (bodypart > 11));
+				entity->x += yawCos * -.5 + yawQuarterCos * 2 * (1 - 2 * (bodypart > 11));
+				entity->y += yawSin * -.5 + yawQuarterSin * 2 * (1 - 2 * (bodypart > 11));
 				if ( dist > 0.1 )
 				{
 					if ( !entity->skill[4] )
@@ -748,8 +752,8 @@ void spiderMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				entity->z = previous->z;
 				entity->yaw = previous->yaw;
 				entity->pitch = previous->pitch;
-				entity->x += cos(my->yaw) * -3 + cos(my->yaw + PI / 2) * 1.75 * (1 - 2 * (bodypart > 11));
-				entity->y += sin(my->yaw) * -3 + sin(my->yaw + PI / 2) * 1.75 * (1 - 2 * (bodypart > 11));
+				entity->x += yawCos * -3 + yawQuarterCos * 1.75 * (1 - 2 * (bodypart > 11));
+				entity->y += yawSin * -3 + yawQuarterSin * 1.75 * (1 - 2 * (bodypart > 11));
 				entity->z += .5;
 				entity->pitch += PI / 6 - PI / 4;
 				entity->pitch += (PI / 10) * (previous->z - my->z);

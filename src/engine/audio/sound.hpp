@@ -326,11 +326,14 @@ public:
 		unsigned int minimumSamplesWritten = -1;
 		unsigned int driftThreshold = 0;
 		float driftCorrectionPercentage = 0.5f;
-		static const size_t audioQueueSizeLimit = 48000;
-		std::vector<char> audioQueue;
-		int totalSamplesRead = 0;
-		int totalSamplesWritten = 0;
-		void updateLatency();
+	static const size_t audioQueueSizeLimit = 48000;
+	std::vector<char> audioQueue;
+	std::size_t audioQueueReadOffset = 0;
+	int totalSamplesRead = 0;
+	int totalSamplesWritten = 0;
+	std::size_t queuedAudioBytes() const;
+	void compactAudioQueue();
+	void updateLatency();
 		FMOD::Sound* outputSound = nullptr;
 		FMOD::Channel* outputChannel = nullptr;
 		unsigned int desiredLatency = 0;
@@ -574,6 +577,9 @@ extern OPENAL_CHANNELGROUP *music_notification_group, *soundNotification_group;
 
 int initOPENAL();
 int closeOPENAL();
+// Re-activate the existing OpenAL context after the XR runtime temporarily
+// removes application focus (dashboard, guardian, or tracking loss).
+bool resumeOPENALAfterInterruption();
 
 void sound_update(int player, int index, int numplayers);
 

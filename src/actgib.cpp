@@ -119,7 +119,11 @@ void actGib(Entity* my)
 	}
 	else
 	{
-		my->yaw += sqrt(GIB_VELX * GIB_VELX + GIB_VELY * GIB_VELY) * .05;
+		const real_t velocitySquared = GIB_VELX * GIB_VELX + GIB_VELY * GIB_VELY;
+		if ( velocitySquared > 0.0 )
+		{
+			my->yaw += sqrt(velocitySquared) * .05;
+		}
 
 		my->x += GIB_VELX;
 		my->y += GIB_VELY;
@@ -155,9 +159,8 @@ void actGib(Entity* my)
 					fx->ditheringDisabled = true;
 					real_t dir = atan2(GIB_VELY, GIB_VELX);
 					//dir += local_rng.rand() % 2 == 0 ? PI / 32 : -PI / 32;
-					real_t spd = sqrt(GIB_VELX * GIB_VELX + GIB_VELY * GIB_VELY);
-					fx->vel_x = spd * 0.05 * cos(dir);
-					fx->vel_y = spd * 0.05 * sin(dir);
+					fx->vel_x = GIB_VELX * 0.05;
+					fx->vel_y = GIB_VELY * 0.05;
 					fx->flags[BRIGHT] = true;
 					fx->pitch = PI / 2;
 					fx->roll = 0.0;
@@ -210,7 +213,9 @@ void actGib(Entity* my)
 	{
 		if ( my->x >= 0 && my->y >= 0 && my->x < map.width << 4 && my->y < map.height << 4 )
 		{
-			if ( !map.tileAt(static_cast<int>(floor(my->x / 16)), static_cast<int>(floor(my->y / 16)), FLOORLAYER, my->playableFloor) )
+			const int mapx = static_cast<int>(my->x) >> 4;
+			const int mapy = static_cast<int>(my->y) >> 4;
+			if ( !map.tileAt(mapx, mapy, FLOORLAYER, my->playableFloor) )
 			{
 				GIB_VELZ += GIB_GRAVITY;
 				my->z += GIB_VELZ;
@@ -254,6 +259,19 @@ void actGib(Entity* my)
 
 void actFociGib(Entity* my)
 {
+	static const std::array<real_t, TICKS_PER_SECOND / 2 + 1> vortexRatios = []
+	{
+		std::array<real_t, TICKS_PER_SECOND / 2 + 1> values{};
+		constexpr real_t vortexTime = 0.5 * TICKS_PER_SECOND;
+		for ( std::size_t phase = 0; phase < values.size(); ++phase )
+		{
+			values[phase] = 2.0 + 2.0 * sin((-PI / 2) + PI * static_cast<real_t>(phase) / vortexTime);
+		}
+		return values;
+	}();
+
+	static thread_local std::vector<list_t*> nearbyTileLists;
+	const Uint32 myUid = my->getUID();
 	// remove gibs that have exceeded their life span
 	//if ( multiplayer != CLIENT )
 	{
@@ -299,6 +317,7 @@ void actFociGib(Entity* my)
 //#endif
 
 	Entity* parent = uidToEntity(my->parent);
+	Stat* parentStats = multiplayer != CLIENT && parent ? parent->getStats() : nullptr;
 
 	// horizontal motion
 	//if ( multiplayer != CLIENT )
@@ -324,16 +343,21 @@ void actFociGib(Entity* my)
 				if ( my->ticks >= vortexStart )
 				{
 					real_t vortexTime = 0.5 * TICKS_PER_SECOND;
-					real_t ratio = 2.0 + 2.0 * sin((-PI / 2) + (PI)*std::min((Uint32)vortexTime, my->ticks - vortexStart) / vortexTime);
-					my->focalx += ratio * cos(my->yaw);
-					my->focaly += ratio * sin(my->yaw);
+					const Uint32 vortexPhase = std::min((Uint32)vortexTime, my->ticks - vortexStart);
+					real_t ratio = vortexRatios[vortexPhase];
+					const real_t yawCos = cos(my->yaw);
+					const real_t yawSin = sin(my->yaw);
+					my->focalx += ratio * yawCos;
+					my->focaly += ratio * yawSin;
 				}
 			}
 			else
 			{
 				if ( my->actGibMagicParticle > 0 )
 				{
-					my->pitch = atan(my->vel_z / std::max(1.0, sqrt(GIB_VELX * GIB_VELX + GIB_VELY * GIB_VELY)));
+					const real_t horizontalVelocitySquared = GIB_VELX * GIB_VELX + GIB_VELY * GIB_VELY;
+					const real_t horizontalSpeed = horizontalVelocitySquared > 1.0 ? sqrt(horizontalVelocitySquared) : 1.0;
+					my->pitch = atan(my->vel_z / horizontalSpeed);
 
 					if ( my->sprite == 2153 || my->sprite == 2155 )
 					{
@@ -362,18 +386,22 @@ void actFociGib(Entity* my)
 						real_t scale = 2.0;
 						GIB_FOCI_FLOAT2 += 0.2;
 						real_t ratio = scale + scale * sin(GIB_FOCI_FLOAT2);
+						const real_t orbitOffsetSin = sin(std::min(PI, GIB_FOCI_FLOAT2));
+						const real_t orbitInsetSin = sin(std::min(PI, GIB_FOCI_FLOAT2 * 0.4));
 
 						real_t dir = atan2(my->vel_y, my->vel_x);
-						my->x -= 2.0 * cos(dir) * sin(std::min(PI, GIB_FOCI_FLOAT2));
-						my->y -= 2.0 * sin(dir) * sin(std::min(PI, GIB_FOCI_FLOAT2));
+						const real_t dirCos = cos(dir);
+						const real_t dirSin = sin(dir);
+						my->x -= 2.0 * dirCos * orbitOffsetSin;
+						my->y -= 2.0 * dirSin * orbitOffsetSin;
 
 						if ( GIB_FOCI_FLOAT1 == 0 )
 						{
 							GIB_FOCI_FLOAT1 = -1 + ((local_rng.rand() % 2) ? 2 : 0);
 						}
 
-						my->x += 4.0 * GIB_FOCI_FLOAT1 * cos(dir + PI / 2) * sin(std::min(PI, GIB_FOCI_FLOAT2 * 0.4));
-						my->y += 4.0 * GIB_FOCI_FLOAT1 * sin(dir + PI / 2) * sin(std::min(PI, GIB_FOCI_FLOAT2 * 0.4));
+						my->x -= 4.0 * GIB_FOCI_FLOAT1 * dirSin * orbitInsetSin;
+						my->y += 4.0 * GIB_FOCI_FLOAT1 * dirCos * orbitInsetSin;
 
 						if ( GIB_FOCI_FLOAT2 >= PI )
 						{
@@ -383,7 +411,7 @@ void actFociGib(Entity* my)
 							real_t dist = clipMove(&GIB_ORBIT_X, &GIB_ORBIT_Y, my->vel_x, my->vel_y, my);
 							if ( multiplayer != CLIENT )
 							{
-								if ( dist != sqrt(pow(my->vel_x, 2) + pow(my->vel_y, 2)) )
+								if ( dist < 0.0 || dist * dist != my->vel_x * my->vel_x + my->vel_y * my->vel_y )
 								{
 									if ( hit.entity )
 									{
@@ -417,9 +445,7 @@ void actFociGib(Entity* my)
 					real_t vortexTime = 0.2 * TICKS_PER_SECOND;
 					real_t magnitude = GIB_OSC_H;
 					real_t ratio = magnitude * sin((PI) * ((my->ticks - vortexStart) / vortexTime));
-					real_t tangent = 0.0;// my->yaw - atan2(my->vel_y, my->vel_x);
-					my->focalx += ratio * cos(tangent);
-					my->focaly += ratio * sin(tangent);
+					my->focalx += ratio;
 				}
 			}
 
@@ -433,7 +459,7 @@ void actFociGib(Entity* my)
 				real_t dist = clipMove(&my->x, &my->y, my->vel_x, my->vel_y, my);
 				if ( multiplayer != CLIENT )
 				{
-					if ( dist != sqrt(pow(my->vel_x, 2) + pow(my->vel_y, 2)) )
+					if ( dist < 0.0 || dist * dist != my->vel_x * my->vel_x + my->vel_y * my->vel_y )
 					{
 						if ( hit.entity )
 						{
@@ -450,6 +476,7 @@ void actFociGib(Entity* my)
 				{
 					spell = (spell_t*)(my->children.first->element);
 				}
+				const bool nonCreatureDamage = spell && spell->ID != SPELL_FOCI_SNOW;
 
 				/*Entity* particle = spawnMagicParticle(my);
 				particle->sprite = 942;
@@ -475,8 +502,8 @@ void actFociGib(Entity* my)
 				particle->y = my->y - my->sizey;
 				particle->z = 0;*/
 
-				auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1);
-				for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end() && spell; ++it )
+				TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1, nearbyTileLists);
+				for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end() && spell; ++it )
 				{
 					list_t* currentList = *it;
 					bool lastEntity = false;
@@ -505,34 +532,29 @@ void actFociGib(Entity* my)
 						{
 							continue;
 						}
+						const auto entityBehavior = entity->behavior;
 
-						bool nonCreatureDamage = true;
-						if ( spell->ID == SPELL_FOCI_SNOW )
-						{
-							nonCreatureDamage = false;
-						}
-
-						if ( entity->behavior != &actMonster
+						if ( entityBehavior != &actMonster
 							&& !entity->isInertMimic()
-							&& entity->behavior != &actPlayer )
+							&& entityBehavior != &actPlayer )
 						{
 							if ( nonCreatureDamage )
 							{
-								if ( entity->behavior != &actDoor
-									&& entity->behavior != &::actIronDoor
-									&& !(entity->isDamageableCollider() && entity->isColliderDamageableByMagic())
-									&& entity->behavior != &::actChest
-									&& entity->behavior != &::actFurniture )
+								if ( entityBehavior != &actDoor
+									&& entityBehavior != &::actIronDoor
+									&& !entity->isColliderDamageableByMagic()
+									&& entityBehavior != &::actChest
+									&& entityBehavior != &::actFurniture )
 								{
 									if ( (spell->ID == SPELL_FOCI_FIRE || spell->ID == SPELL_BREATHE_FIRE) )
 									{
-										if ( entity->behavior == &actBell || entity->behavior == &actGreasePuddleSpawner )
+										if ( entityBehavior == &actBell || entityBehavior == &actGreasePuddleSpawner )
 										{
 											if ( entityInsideEntity(entity, my) )
 											{
 												if ( entity->SetEntityOnFire(parent) && entity->flags[BURNING] )
 												{
-													if ( entity->behavior == &actBell )
+													if ( entityBehavior == &actBell )
 													{
 														if ( parent && parent->behavior == &actPlayer )
 														{
@@ -561,7 +583,7 @@ void actFociGib(Entity* my)
 							continue;
 						}
 
-						auto hitprops = getParticleEmitterHitProps(my->getUID(), entity);
+						auto hitprops = getParticleEmitterHitProps(myUid, entity);
 						if ( hitprops )
 						{
 							if ( hitprops->hits > 0 )
@@ -570,9 +592,9 @@ void actFociGib(Entity* my)
 							}
 						}
 
-						if ( entity->getStats() )
+						if ( Stat* entityStats = entity->getStats() )
 						{
-							if ( !entity->monsterIsTargetable(nonCreatureDamage ? true : false) )
+							if ( !entity->monsterIsTargetable(nonCreatureDamage ? true : false, entityStats) )
 							{
 								if ( hitprops )
 								{
@@ -583,7 +605,8 @@ void actFociGib(Entity* my)
 
 							//if ( !(svFlags & SV_FLAG_FRIENDLYFIRE) )
 							{
-								if ( parent && parent->checkFriend(entity) && parent->friendlyFireProtection(entity) )
+								if ( parent && parent->checkFriend(entity, parentStats, entityStats)
+									&& parent->friendlyFireProtection(entity, entityStats) )
 								{
 									if ( hitprops )
 									{
@@ -610,8 +633,10 @@ void actFociGib(Entity* my)
 							entity->y = my->y;
 							entity->z = my->z;
 							entity->yaw = my->yaw;
-							entity->vel_x = cos(my->yaw);
-							entity->vel_y = sin(my->yaw);
+							const real_t yawCos = cos(my->yaw);
+							const real_t yawSin = sin(my->yaw);
+							entity->vel_x = yawCos;
+							entity->vel_y = yawSin;
 							entity->parent = parent ? parent->getUID() : 0;
 
 							entity->flags[INVISIBLE] = true;
@@ -691,9 +716,17 @@ void actFociGib(Entity* my)
 					fx->focaly = my->focaly;
 					fx->focalz = my->focalz;
 
-					real_t dir = atan2(my->vel_y, my->vel_x);
-					fx->x -= 4.0 * cos(dir);
-					fx->y -= 4.0 * sin(dir);
+					const real_t velocitySquared = my->vel_x * my->vel_x + my->vel_y * my->vel_y;
+					if ( velocitySquared > 0.0 )
+					{
+						const real_t inverseSpeed = 1.0 / sqrt(velocitySquared);
+						fx->x -= 4.0 * my->vel_x * inverseSpeed;
+						fx->y -= 4.0 * my->vel_y * inverseSpeed;
+					}
+					else
+					{
+						fx->x -= 4.0;
+					}
 				}
 			}
 		}
@@ -751,9 +784,17 @@ void actFociGib(Entity* my)
 				fx->focaly = my->focaly;
 				fx->focalz = my->focalz;
 
-				real_t dir = atan2(my->vel_y, my->vel_x);
-				fx->x -= 2.0 * cos(dir);
-				fx->y -= 2.0 * sin(dir);
+				const real_t velocitySquared = my->vel_x * my->vel_x + my->vel_y * my->vel_y;
+				if ( velocitySquared > 0.0 )
+				{
+					const real_t inverseSpeed = 1.0 / sqrt(velocitySquared);
+					fx->x -= 2.0 * my->vel_x * inverseSpeed;
+					fx->y -= 2.0 * my->vel_y * inverseSpeed;
+				}
+				else
+				{
+					fx->x -= 2.0;
+				}
 			}
 		}
 		else if ( my->sprite == 2156 )
@@ -768,9 +809,17 @@ void actFociGib(Entity* my)
 				fx->focaly = my->focaly;
 				fx->focalz = my->focalz;
 
-				real_t dir = atan2(my->vel_y, my->vel_x);
-				fx->x -= 2.0 * cos(dir);
-				fx->y -= 2.0 * sin(dir);
+				const real_t velocitySquared = my->vel_x * my->vel_x + my->vel_y * my->vel_y;
+				if ( velocitySquared > 0.0 )
+				{
+					const real_t inverseSpeed = 1.0 / sqrt(velocitySquared);
+					fx->x -= 2.0 * my->vel_x * inverseSpeed;
+					fx->y -= 2.0 * my->vel_y * inverseSpeed;
+				}
+				else
+				{
+					fx->x -= 2.0;
+				}
 			}
 		}
 		else if ( my->sprite >= 233 && my->sprite <= 244 )
@@ -787,9 +836,17 @@ void actFociGib(Entity* my)
 					fx->focaly = my->focaly;
 					fx->focalz = my->focalz;
 
-					real_t dir = atan2(my->vel_y, my->vel_x);
-					fx->x -= 2.0 * cos(dir);
-					fx->y -= 2.0 * sin(dir);
+					const real_t velocitySquared = my->vel_x * my->vel_x + my->vel_y * my->vel_y;
+					if ( velocitySquared > 0.0 )
+					{
+						const real_t inverseSpeed = 1.0 / sqrt(velocitySquared);
+						fx->x -= 2.0 * my->vel_x * inverseSpeed;
+						fx->y -= 2.0 * my->vel_y * inverseSpeed;
+					}
+					else
+					{
+						fx->x -= 2.0;
+					}
 				}
 			}
 		}
@@ -806,9 +863,17 @@ void actFociGib(Entity* my)
 					fx->focaly = my->focaly;
 					fx->focalz = my->focalz;
 
-					real_t dir = atan2(my->vel_y, my->vel_x);
-					fx->x -= 2.0 * cos(dir);
-					fx->y -= 2.0 * sin(dir);
+					const real_t velocitySquared = my->vel_x * my->vel_x + my->vel_y * my->vel_y;
+					if ( velocitySquared > 0.0 )
+					{
+						const real_t inverseSpeed = 1.0 / sqrt(velocitySquared);
+						fx->x -= 2.0 * my->vel_x * inverseSpeed;
+						fx->y -= 2.0 * my->vel_y * inverseSpeed;
+					}
+					else
+					{
+						fx->x -= 2.0;
+					}
 				}
 			}
 		}
@@ -855,7 +920,11 @@ void actDamageGib(Entity* my)
 	}
 
 	// horizontal motion
-	my->yaw += sqrt(GIB_VELX * GIB_VELX + GIB_VELY * GIB_VELY) * .05;
+	const real_t velocitySquared = GIB_VELX * GIB_VELX + GIB_VELY * GIB_VELY;
+	if ( velocitySquared > 0.0 )
+	{
+		my->yaw += sqrt(velocitySquared) * .05;
+	}
 	my->x += GIB_VELX;
 	my->y += GIB_VELY;
 	GIB_VELX = GIB_VELX * .95;
@@ -928,7 +997,9 @@ void actDamageGib(Entity* my)
 	{
 		if ( my->x >= 0 && my->y >= 0 && my->x < map.width << 4 && my->y < map.height << 4 )
 		{
-			if ( !map.tileAt(static_cast<int>(floor(my->x / 16)), static_cast<int>(floor(my->y / 16)), FLOORLAYER, my->playableFloor) )
+			const int mapx = static_cast<int>(my->x) >> 4;
+			const int mapy = static_cast<int>(my->y) >> 4;
+			if ( !map.tileAt(mapx, mapy, FLOORLAYER, my->playableFloor) )
 			{
 				GIB_VELZ += GIB_GRAVITY;
 				my->z += GIB_VELZ;
@@ -1063,8 +1134,10 @@ Entity* spawnGib(Entity* parentent, int customGibSprite)
 	entity->pitch = (local_rng.rand() % 360) * PI / 180.0;
 	entity->roll = (local_rng.rand() % 360) * PI / 180.0;
 	vel = (local_rng.rand() % 10) / 10.f;
-	entity->vel_x = vel * cos(entity->yaw);
-	entity->vel_y = vel * sin(entity->yaw);
+	const real_t yawCos = cos(entity->yaw);
+	const real_t yawSin = sin(entity->yaw);
+	entity->vel_x = vel * yawCos;
+	entity->vel_y = vel * yawSin;
 	entity->vel_z = -.5;
 	entity->fskill[3] = 0.04;
 	entity->behavior = &actGib;
@@ -1196,8 +1269,10 @@ Entity* spawnFociGib(real_t x, real_t y, real_t z, real_t dir, real_t velocityBo
 		foci_gravity = 0.0;
 		foci_velz = 0.0;
 
-		my->x += 6.0 * cos(dir);
-		my->y += 6.0 * sin(dir);
+		const real_t dirCos = cos(dir);
+		const real_t dirSin = sin(dir);
+		my->x += 6.0 * dirCos;
+		my->y += 6.0 * dirSin;
 		lifetime += 10;
 	}
 	else if ( sprite == 255 || (sprite >= 233 && sprite <= 244) )
@@ -1290,8 +1365,10 @@ Entity* spawnFociGib(real_t x, real_t y, real_t z, real_t dir, real_t velocityBo
 	my->pitch = 0.0; //(rng.rand() % 360)* PI / 180.0;
 	my->roll = 0.0; //(rng.rand() % 360)* PI / 180.0;
 	double vel = velocityBonus + foci_vel * (20 + (rng.rand() % 5)) / 10.f;
-	my->vel_x = vel * cos(my->yaw);
-	my->vel_y = vel * sin(my->yaw);
+	const real_t yawCos = cos(my->yaw);
+	const real_t yawSin = sin(my->yaw);
+	my->vel_x = vel * yawCos;
+	my->vel_y = vel * yawSin;
 
 	/*real_t movementDir = atan2(parent->vel_y, parent->vel_x);
 	real_t particleDir = fmod(my->yaw, 2 * PI);
@@ -1446,8 +1523,10 @@ Entity* spawnDamageGib(Entity* parentent, Sint32 dmgAmount, int gibDmgType, int 
 		}
 	}
 	entity->yaw = (local_rng.rand() % 360) * PI / 180.0;
-	entity->vel_x = vel * cos(entity->yaw);
-	entity->vel_y = vel * sin(entity->yaw);
+	const real_t yawCos = cos(entity->yaw);
+	const real_t yawSin = sin(entity->yaw);
+	entity->vel_x = vel * yawCos;
+	entity->vel_y = vel * yawSin;
 	entity->scalex = 0.2;
 	entity->scaley = 0.2;
 	entity->scalez = 0.2;
@@ -1557,8 +1636,10 @@ Entity* spawnGibClient(Sint16 x, Sint16 y, Sint16 z, Sint16 sprite)
 	{
 		vel *= 0.1;
 	}
-	entity->vel_x = vel * cos(entity->yaw);
-	entity->vel_y = vel * sin(entity->yaw);
+	const real_t yawCos = cos(entity->yaw);
+	const real_t yawSin = sin(entity->yaw);
+	entity->vel_x = vel * yawCos;
+	entity->vel_y = vel * yawSin;
 	entity->vel_z = -.5;
 	entity->fskill[3] = 0.04;
 	entity->behavior = &actGib;
@@ -1606,6 +1687,7 @@ void serverSpawnGibForClient(Entity* gib)
 
 void spawnGreasePuddleSpawner(Entity* caster, real_t x, real_t y, int duration)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	if ( multiplayer == CLIENT ) { return; }
 	int ox = x / 16;
 	int oy = y / 16;
@@ -1619,8 +1701,8 @@ void spawnGreasePuddleSpawner(Entity* caster, real_t x, real_t y, int duration)
 		{
 			return;
 		}
-		auto entLists = TileEntityList.getEntitiesWithinRadius(ox, oy, 0, playableFloor);
-		for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+		TileEntityList.getEntitiesWithinRadius(ox, oy, 0, playableFloor, nearbyTileLists);
+		for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 		{
 			list_t* currentList = *it;
 			for ( node_t* node = currentList->first; node != nullptr; node = node->next )
@@ -1666,19 +1748,29 @@ void spawnGreasePuddle(Entity* parent, real_t x, real_t y, int duration, int loc
 		real_t x = ox * 16.0 + 8.0;
 		real_t y = oy * 16.0 + 8.0;
 
-		static const std::vector<float> locations = {
-			0 * PI / 4,
-			5 * PI / 4,
-			2 * PI / 4,
-			3 * PI / 4,
-			4 * PI / 4,
-			7 * PI / 4,
-			1 * PI / 4,
-			6 * PI / 4,
-		};
+		static const std::array<std::pair<real_t, real_t>, 8> locationOffsets = []
+		{
+			const std::array<float, 8> locations = {
+				0 * PI / 4,
+				5 * PI / 4,
+				2 * PI / 4,
+				3 * PI / 4,
+				4 * PI / 4,
+				7 * PI / 4,
+				1 * PI / 4,
+				6 * PI / 4,
+			};
+			std::array<std::pair<real_t, real_t>, 8> offsets{};
+			for ( std::size_t i = 0; i < offsets.size(); ++i )
+			{
+				offsets[i] = { 4.0 * cos(locations[i]), 4.0 * sin(locations[i]) };
+			}
+			return offsets;
+		}();
 
-		x += 4.0 * cos(locations[location]) + 2.0 * (local_rng.rand() % 10) / 10.0;
-		y += 4.0 * sin(locations[location]) + 2.0 * (local_rng.rand() % 10) / 10.0;
+		const auto& locationOffset = locationOffsets[location];
+		x += locationOffset.first + 2.0 * (local_rng.rand() % 10) / 10.0;
+		y += locationOffset.second + 2.0 * (local_rng.rand() % 10) / 10.0;
 
 		entity->x = x;
 		entity->y = y;
@@ -1715,9 +1807,11 @@ void actGreasePuddle(Entity* my)
 
 void actGreasePuddleSpawner(Entity* my)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	my->flags[INVISIBLE] = true;
 	int x = my->x / 16;
 	int y = my->y / 16;
+	const PlayableFloorId playableFloor = my->playableFloor;
 	if ( multiplayer != CLIENT )
 	{
 		if ( my->flags[BURNING] )
@@ -1743,8 +1837,8 @@ void actGreasePuddleSpawner(Entity* my)
 			if ( x >= 0 && x < map.width && y >= 0 && y < map.height )
 			{
 				bool foundGrease = false;
-				auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 0);
-				for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end() && !foundGrease; ++it )
+				TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 0, nearbyTileLists);
+				for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end() && !foundGrease; ++it )
 				{
 					list_t* currentList = *it;
 					for ( node_t* node = currentList->first; node != nullptr; node = node->next )
@@ -1765,9 +1859,9 @@ void actGreasePuddleSpawner(Entity* my)
 
 				if ( !foundGrease )
 				{
-					if ( map.tileHasAttribute(x, y, 0, map_t::TILE_ATTRIBUTE_GREASE, my->playableFloor) )
+					if ( map.tileHasAttribute(x, y, 0, map_t::TILE_ATTRIBUTE_GREASE, playableFloor) )
 					{
-						map.setTileAttribute(x, y, 0, map_t::TILE_ATTRIBUTE_GREASE, false, my->playableFloor);
+						map.setTileAttribute(x, y, 0, map_t::TILE_ATTRIBUTE_GREASE, false, playableFloor);
 						serverUpdateMapTileFlag(x, y, 0, 0, map_t::TILE_ATTRIBUTE_GREASE);
 					}
 				}
@@ -1778,14 +1872,15 @@ void actGreasePuddleSpawner(Entity* my)
 		}
 		if ( x >= 0 && x < map.width && y >= 0 && y < map.height )
 		{
-			if ( !map.tileHasAttribute(x, y, 0, map_t::TILE_ATTRIBUTE_GREASE, my->playableFloor) )
+			if ( !map.tileHasAttribute(x, y, 0, map_t::TILE_ATTRIBUTE_GREASE, playableFloor) )
 			{
-				map.setTileAttribute(x, y, 0, map_t::TILE_ATTRIBUTE_GREASE, true, my->playableFloor);
+				map.setTileAttribute(x, y, 0, map_t::TILE_ATTRIBUTE_GREASE, true, playableFloor);
 				serverUpdateMapTileFlag(x, y, 0, map_t::TILE_ATTRIBUTE_GREASE, 0);
 			}
 
-			int mapIndex = y * MAPLAYERS + x * MAPLAYERS * map.height;
-			if ( lavatiles[map.tileAt(x, y, 0, my->playableFloor)] )
+			const Sint32 floorTile = map.tileAt(x, y, FLOORLAYER, playableFloor);
+			const Sint32 baseTile = map.tileAt(x, y, 0, playableFloor);
+			if ( lavatiles[baseTile] )
 			{
 				if ( !my->flags[BURNING] )
 				{
@@ -1793,28 +1888,34 @@ void actGreasePuddleSpawner(Entity* my)
 				}
 			}
 
-			auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 0);
+			TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 0, nearbyTileLists);
 			Entity* parent = my->parent == 0 ? nullptr : uidToEntity(my->parent);
-			for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+			Stat* parentStats = parent ? parent->getStats() : nullptr;
+			const Uint32 parentUid = parent ? parent->getUID() : 0;
+			for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 			{
 				list_t* currentList = *it;
 				for ( node_t* node = currentList->first; node != nullptr; node = node->next )
 				{
 					if ( Entity* entity = (Entity*)node->element )
 					{
-						if ( Stat* stats = entity->getStats() )
+						const auto entityBehavior = entity->behavior;
+						const bool entityCanHaveStats = entityBehavior == &actMonster
+							|| entityBehavior == &actPlayer
+							|| entityBehavior == &actPlayerLimb;
+						Stat* entityStats = entityCanHaveStats ? entity->getStats() : nullptr;
+						const bool entityTargetable = entityStats
+							&& entity->monsterIsTargetable(false, entityStats);
+						if ( entityTargetable )
 						{
-							if ( entity->monsterIsTargetable() )
+							if ( !entityStats->getEffectActiveUnchecked(EFF_MAGIC_GREASE) || entityStats->EFFECTS_TIMERS[EFF_MAGIC_GREASE] < 1 * TICKS_PER_SECOND )
 							{
-								if ( !stats->getEffectActive(EFF_MAGIC_GREASE) || stats->EFFECTS_TIMERS[EFF_MAGIC_GREASE] < 1 * TICKS_PER_SECOND )
-								{
-									entity->setEffect(EFF_MAGIC_GREASE, true, std::max(5 * TICKS_PER_SECOND, stats->EFFECTS_TIMERS[EFF_MAGIC_GREASE]),
-										true);
-								}
+								entity->setEffect(EFF_MAGIC_GREASE, true, std::max(5 * TICKS_PER_SECOND, entityStats->EFFECTS_TIMERS[EFF_MAGIC_GREASE]),
+									true);
 							}
 						}
-						if ( (entity->behavior == &actCampfire && entity->skill[3] > 0 ) 
-							|| entity->behavior == &actTorch )
+						if ( (entityBehavior == &actCampfire && entity->skill[3] > 0 )
+							|| entityBehavior == &actTorch )
 						{
 							my->SetEntityOnFire(nullptr);
 						}
@@ -1822,27 +1923,27 @@ void actGreasePuddleSpawner(Entity* my)
 						{
 							if ( entity->flags[BURNABLE] && !entity->flags[BURNING] )
 							{
-								if ( Stat* stats = entity->getStats() )
+								if ( entityStats )
 								{
-									if ( swimmingtiles[map.tileAt(x, y, FLOORLAYER, my->playableFloor)] && entity->behavior == &actPlayer && players[entity->skill[2]]->movement.isPlayerSwimming() )
+									if ( swimmingtiles[floorTile] && entityBehavior == &actPlayer && players[entity->skill[2]]->movement.isPlayerSwimming() )
 									{
 										continue;
 									}
-									if ( !entity->monsterIsTargetable(false) )
+									if ( !entityTargetable )
 									{
 										continue;
 									}
 									entity->SetEntityOnFire(parent);
-									if ( parent && parent->getStats() )
+									if ( parent && parentStats )
 									{
 										if ( entity->flags[BURNING] )
 										{
-											stats->burningInflictedBy = parent->getUID();
+											entityStats->burningInflictedBy = parentUid;
 
 											bool alertTarget = entity->monsterAlertBeforeHit(parent);
 
 											// alert the monster!
-											if ( entity->monsterState != MONSTER_STATE_ATTACK && (stats->type < LICH || stats->type >= SHOPKEEPER) )
+											if ( entity->monsterState != MONSTER_STATE_ATTACK && (entityStats->type < LICH || entityStats->type >= SHOPKEEPER) )
 											{
 												if ( alertTarget )
 												{
@@ -1861,11 +1962,11 @@ void actGreasePuddleSpawner(Entity* my)
 								}
 								else
 								{
-									if ( entity->behavior == &actDoor
-										|| entity->behavior == &::actIronDoor
-										|| entity->behavior == &actBell
-										|| entity->behavior == &::actFurniture || entity->behavior == &::actChest
-										|| (entity->isDamageableCollider() && entity->isColliderDamageableByMagic()) )
+									if ( entityBehavior == &actDoor
+										|| entityBehavior == &::actIronDoor
+										|| entityBehavior == &actBell
+										|| entityBehavior == &::actFurniture || entityBehavior == &::actChest
+										|| entity->isColliderDamageableByMagic() )
 									{
 										entity->SetEntityOnFire(parent);
 									}
@@ -1883,8 +1984,8 @@ void actGreasePuddleSpawner(Entity* my)
 				{
 					my->skill[6] = 0;
 
-					auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1);
-					for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+					TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1, nearbyTileLists);
+					for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 					{
 						list_t* currentList = *it;
 						for ( node_t* node = currentList->first; node != nullptr; node = node->next )
@@ -1926,11 +2027,10 @@ void actGreasePuddleSpawner(Entity* my)
 		}
 		if ( my->skill[1] < 4 )
 		{
-			if ( map.tileHasAttribute(x, y, 0, map_t::TILE_ATTRIBUTE_GREASE, my->playableFloor) )
+		if ( map.tileHasAttribute(x, y, 0, map_t::TILE_ATTRIBUTE_GREASE, playableFloor) )
 			{
 				++my->skill[1];
-				std::vector<unsigned int> chances(8);
-				std::fill(chances.begin(), chances.end(), 1);
+				unsigned int chances[8] = { 1, 1, 1, 1, 1, 1, 1, 1 };
 				for ( int i = 0; i < 8; ++i )
 				{
 					if ( (my->skill[3] >> i) & 1 )
@@ -1938,7 +2038,7 @@ void actGreasePuddleSpawner(Entity* my)
 						chances[i] = 0;
 					}
 				}
-				int pick = local_rng.discrete(chances.data(), chances.size());
+				int pick = local_rng.discrete(chances, 8);
 				my->skill[3] |= (1 << pick);
 				spawnGreasePuddle(my, my->x, my->y, 10 * TICKS_PER_SECOND, pick);
 			}
@@ -2158,8 +2258,10 @@ void actLeafParticle(Entity* my)
 		}
 	}
 	real_t faceDir = my->yaw;
-	my->x = pos_x_center + 4.0 * cos(faceDir) - 2.0 * rate * cos(faceDir + PI / 2);
-	my->y = pos_y_center + 4.0 * sin(faceDir) - 2.0 * rate * sin(faceDir + PI / 2);
+	const real_t faceDirCos = cos(faceDir);
+	const real_t faceDirSin = sin(faceDir);
+	my->x = pos_x_center + 4.0 * faceDirCos + 2.0 * rate * faceDirSin;
+	my->y = pos_y_center + 4.0 * faceDirSin - 2.0 * rate * faceDirCos;
 	if ( anim_bounce == 0 )
 	{
 		// rise up
@@ -2201,8 +2303,10 @@ void actLeafParticle(Entity* my)
 						{
 							anim_bounce_timer = LEAF_IDLE_BOUNCE_TIME;
 							real_t tangent = atan2(my->y - players[i]->entity->y, my->x - players[i]->entity->x);
-							my->vel_x = 1.5 * cos(tangent);
-							my->vel_y = 1.5 * sin(tangent);
+							const real_t tangentCos = cos(tangent);
+							const real_t tangentSin = sin(tangent);
+							my->vel_x = 1.5 * tangentCos;
+							my->vel_y = 1.5 * tangentSin;
 							float_oscillate_dir = 1 + local_rng.rand() % 2;
 							anim_bounce = 0;
 							anim_bounce_fall = 0.0;
@@ -2280,6 +2384,7 @@ Entity* spawnLeafPile(real_t x, real_t y, bool trap)
 
 void actLeafPile(Entity* my)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	if ( multiplayer != CLIENT )
 	{
 		if ( my->skill[0] > 0 )
@@ -2348,8 +2453,8 @@ void actLeafPile(Entity* my)
 	{
 		if ( my->skill[3] == 0 )
 		{
-			std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1);
-			for ( auto it : entLists )
+			TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1, nearbyTileLists);
+			for ( auto it : nearbyTileLists )
 			{
 				if ( my->skill[3] != 0 )
 				{
@@ -2358,9 +2463,11 @@ void actLeafPile(Entity* my)
 				for ( node_t* node = it->first; node != nullptr; node = node->next )
 				{
 					Entity* entity = (Entity*)node->element;
-					if ( entity->behavior == &actMonster || entity->behavior == &actPlayer )
+					const auto entityBehavior = entity->behavior;
+					if ( entityBehavior == &actMonster || entityBehavior == &actPlayer )
 					{
-						if ( !entity->monsterIsTargetable() ) { continue; }
+						Stat* entityStats = entity->getStats();
+						if ( !entity->monsterIsTargetable(false, entityStats) ) { continue; }
 						if ( abs(entity->vel_x > 0.1) || abs(entity->vel_y) > 0.1 )
 						{
 							if ( entityInsideEntity(entity, my) )
@@ -2371,6 +2478,7 @@ void actLeafPile(Entity* my)
 								entity->setEffect(EFF_NOISE_VISIBILITY, (Uint8)2, 2 * TICKS_PER_SECOND, false);
 								if ( multiplayer == SERVER )
 								{
+									const Uint32 leafUid = my->getUID();
 									for ( int c = 1; c < MAXPLAYERS; ++c ) // send to other players
 									{
 										if ( !serverPlayerCanReceiveEntityUpdates(c, my) )
@@ -2378,7 +2486,7 @@ void actLeafPile(Entity* my)
 											continue;
 										}
 										strcpy((char*)net_packet->data, "LEAF");
-										SDLNet_Write32(my->getUID(), &net_packet->data[4]);
+										SDLNet_Write32(leafUid, &net_packet->data[4]);
 										net_packet->data[8] = 1;
 										net_packet->data[9] = (Uint8)my->skill[3];
 										net_packet->data[10] = (Uint8)my->skill[4];
@@ -2409,7 +2517,7 @@ void actLeafPile(Entity* my)
 		if ( abs(my->vel_x) > 0.01 || abs(my->vel_y) > 0.01 )
 		{
 			real_t result = clipMove(&my->x, &my->y, my->vel_x, my->vel_y, my);
-			if ( result != sqrt(my->vel_x * my->vel_x + my->vel_y * my->vel_y) )
+			if ( result < 0.0 || result * result != my->vel_x * my->vel_x + my->vel_y * my->vel_y )
 			{
 				if ( spinStrength == 100 )
 				{
@@ -2462,33 +2570,34 @@ void actLeafPile(Entity* my)
 				spellProps.target_y = my->y;
 				castSpell(my->getUID(), getSpellFromID(SPELL_SLAM), false, true, false, &spellProps);
 
-				std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2);
-				real_t dist = 10000.0;
-				Entity* closestEntity = nullptr;
-				for ( auto it : entLists )
+				TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2, nearbyTileLists);
+					real_t distSquared = 10000.0 * 10000.0;
+					Entity* closestEntity = nullptr;
+				for ( auto it : nearbyTileLists )
 				{
 					for ( node_t* node = it->first; node != nullptr; node = node->next )
 					{
 						Entity* entity = (Entity*)node->element;
 						if ( entity->behavior == &actMonster || entity->behavior == &actPlayer )
 						{
-							if ( !entity->monsterIsTargetable() ) { continue; }
-							if ( Stat* entityStats = entity->getStats() )
+							Stat* entityStats = entity->getStats();
+							if ( !entity->monsterIsTargetable(false, entityStats) ) { continue; }
+							if ( entityStats )
 							{
 								if ( entityStats->type == MYCONID || entityStats->type == DRYAD )
 								{
 									continue;
 								}
 							}
-							real_t newDist = entityDist(my, entity);
-							if ( newDist < dist && newDist < 64.0 )
+							const real_t newDistSquared = entityDistSquared(my, entity);
+							if ( newDistSquared < distSquared && newDistSquared < 64.0 * 64.0 )
 							{
 								real_t tangent = atan2(entity->y - my->y, entity->x - my->x);
 								real_t d = lineTraceTarget(my, my->x, my->y, tangent, 64.0, 0, false, entity);
 								if ( hit.entity == entity )
 								{
 									closestEntity = entity;
-									dist = newDist;
+									distSquared = newDistSquared;
 								}
 							}
 						}
@@ -2498,8 +2607,10 @@ void actLeafPile(Entity* my)
 				if ( closestEntity )
 				{
 					real_t tangent = atan2(closestEntity->y - my->y, closestEntity->x - my->x);
-					my->vel_x = 0.75 * cos(tangent);
-					my->vel_y = 0.75 * sin(tangent);
+					const real_t tangentCos = cos(tangent);
+					const real_t tangentSin = sin(tangent);
+					my->vel_x = 0.75 * tangentCos;
+					my->vel_y = 0.75 * tangentSin;
 				}
 			}
 		}
@@ -2583,6 +2694,27 @@ void actLeafPile(Entity* my)
 			}
 		}
 
+		const real_t cardinalDirectionX[4] = { 1.0, 0.0, -1.0, 0.0 };
+		const real_t cardinalDirectionY[4] = { 0.0, 1.0, 0.0, -1.0 };
+		auto chooseLeafVelocity = [&]()
+		{
+			int availableDirections[4];
+			int availableDirectionCount = 0;
+			for ( int i = 0; i < 4; ++i )
+			{
+				if ( !checkObstacle(my->x + 16.0 * cardinalDirectionX[i],
+					my->y + 16.0 * cardinalDirectionY[i], my, nullptr) )
+				{
+					availableDirections[availableDirectionCount++] = i;
+				}
+			}
+			const int direction = availableDirectionCount > 0
+				? availableDirections[local_rng.rand() % availableDirectionCount]
+				: local_rng.rand() % 4;
+			my->vel_x = 0.5 * cardinalDirectionX[direction];
+			my->vel_y = 0.5 * cardinalDirectionY[direction];
+		};
+
 		if ( /*keystatus[SDLK_g] ||*/ spinEvent == 2 )
 		{
 			spinStrength = 100;
@@ -2590,26 +2722,7 @@ void actLeafPile(Entity* my)
 
 			if ( local_rng.rand() % 2 == 0 )
 			{
-				std::vector<real_t> dirs;
-				for ( int i = 0; i < 4; ++i )
-				{
-					if ( !checkObstacle(my->x + 16.0 * cos(i * PI / 2), my->y + 16.0 * sin(i * PI / 2), my, nullptr) )
-					{
-						dirs.push_back(i * PI / 2);
-					}
-				}
-				if ( dirs.size() > 0 )
-				{
-					real_t newDir = dirs[local_rng.rand() % dirs.size()];
-					my->vel_x = 0.5 * cos(newDir);
-					my->vel_y = 0.5 * sin(newDir);
-				}
-				else
-				{
-					real_t newDir = (local_rng.rand() % 4) * PI / 2;
-					my->vel_x = 0.5 * cos(newDir);
-					my->vel_y = 0.5 * sin(newDir);
-				}
+				chooseLeafVelocity();
 			}
 
 			if ( multiplayer == SERVER )
@@ -2638,26 +2751,7 @@ void actLeafPile(Entity* my)
 			spinStrength = 75;
 			spinTimer = 50;
 
-			std::vector<real_t> dirs;
-			for ( int i = 0; i < 4; ++i )
-			{
-				if ( !checkObstacle(my->x + 16.0 * cos(i * PI / 2), my->y + 16.0 * sin(i * PI / 2), my, nullptr) )
-				{
-					dirs.push_back(i * PI / 2);
-				}
-			}
-			if ( dirs.size() > 0 )
-			{
-				real_t newDir = dirs[local_rng.rand() % dirs.size()];
-				my->vel_x = 0.5 * cos(newDir);
-				my->vel_y = 0.5 * sin(newDir);
-			}
-			else
-			{
-				real_t newDir = (local_rng.rand() % 4) * PI / 2;
-				my->vel_x = 0.5 * cos(newDir);
-				my->vel_y = 0.5 * sin(newDir);
-			}
+			chooseLeafVelocity();
 
 			if ( multiplayer == SERVER )
 			{

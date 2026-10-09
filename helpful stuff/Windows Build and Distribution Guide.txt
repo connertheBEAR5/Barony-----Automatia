@@ -223,3 +223,31 @@ Run graphical smoke tests from the staged folder before release. Confirm menu
 music, UI and gameplay sounds, positional audio, volume controls, clean exit,
 Steam initialization, and --nosteam behavior. A headless/CI environment alone
 cannot certify those interactive checks.
+
+
+OpenXR VR and model-viewer build note (2026-09-25)
+--------------------------------------------------
+
+The current `vr-openxr-steamvr` branch keeps desktop and VR in the same
+`barony.exe`; VR activation remains runtime-controlled with `--vr`. The
+Modding -> View Model authoring tool is compiled into that executable and uses
+the same runtime voxel-draw and held-item-pose code as gameplay. It does not
+create another executable or installation.
+
+The verified commands for the current tree are:
+
+  cmake --build build --config Release --target barony editor --parallel 1
+  ctest --test-dir build -C Release --output-on-failure
+  ctest --test-dir build -C Release --output-on-failure -R "^sam_21_integration_contract$"
+  cmake --build build --config Release --target windows-installer --parallel 1
+  py -3 tools/package_windows_release.py --validate-only --output-dir build/BaronyAutomatia-Windows-x64
+
+Current validation passed 25/25 enabled tests, the independent S.A.M. contract,
+the installer target, and staged-package validation. The installer SHA-256 is
+`68C6D9D8C41A3A04CF41B25BA27AE17B327070550E1C524CDB4CCC5E54F1C760`.
+
+Building or validating the installer does not mutate an existing Steam-side
+installation. Run the generated installer to update that installed copy and
+refresh its normal, `--vr`, and editor non-Steam shortcuts. Do not copy only
+`barony.exe`: the validated DLL, configuration, and data closure remains the
+release unit.

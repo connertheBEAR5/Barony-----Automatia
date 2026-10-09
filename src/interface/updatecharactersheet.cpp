@@ -34,12 +34,14 @@ Sint32 displayAttackPower(const int player, AttackHoverText_t& output)
 		entity = players[player]->entity;
 		if ( stats[player] )
 		{
+			const Category weaponCategory = stats[player]->weapon
+				? itemCategory(stats[player]->weapon) : GEM;
 			bool shapeshiftUseMeleeAttack = false;
 			if ( entity && entity->effectShapeshift != NOTHING )
 			{
 				shapeshiftUseMeleeAttack = true;
 				if ( entity && entity->effectShapeshift == CREATURE_IMP
-					&& stats[player]->weapon && itemCategory(stats[player]->weapon) == MAGICSTAFF )
+					&& stats[player]->weapon && weaponCategory == MAGICSTAFF )
 				{
 					shapeshiftUseMeleeAttack = false;
 				}
@@ -184,11 +186,11 @@ Sint32 displayAttackPower(const int player, AttackHoverText_t& output)
 						// bonus from weapon
 						output.weaponBonus = stats[player]->weapon->weaponGetAttack(stats[player]);
 						// bonus from dex
-						if ( itemCategory(stats[player]->weapon) != POTION )
+						if ( weaponCategory != POTION )
 						{
 							Sint32 oldDEX = statGetDEX(stats[player], entity);
 							//Sint32 DEXComponent = oldDEX / 4;
-							if ( itemCategory(stats[player]->weapon) == THROWN )
+							if ( weaponCategory == THROWN )
 							{
 								//output.mainAttributeBonus = DEXComponent; //(output.totalAttack - entity->getThrownAttack());
 
@@ -199,15 +201,16 @@ Sint32 displayAttackPower(const int player, AttackHoverText_t& output)
 
 								Sint32 prevStat = stats[player]->DEX;
 								stats[player]->DEX += -oldDEX;
-								output.mainAttributeBonus = noSkillATK - (entity ? entity->getThrownAttack() : 0);
+								const Sint32 noDexAttack = entity ? entity->getThrownAttack() : 0;
+								output.mainAttributeBonus = noSkillATK - noDexAttack;
 								stats[player]->DEX = prevStat;
 
-								output.proficiencyBonus = output.totalAttack - (entity ? entity->getThrownAttack() : 0);
+								output.proficiencyBonus = output.totalAttack - noDexAttack;
 								stats[player]->setProficiency(PRO_RANGED, oldSkill);
 							}
 							else
 							{
-								if ( itemCategory(stats[player]->weapon) == GEM )
+								if ( weaponCategory == GEM )
 								{
 									output.hoverType = AttackHoverText_t::ATK_HOVER_TYPE_THROWN_GEM; // thrown
 								}
@@ -228,10 +231,11 @@ Sint32 displayAttackPower(const int player, AttackHoverText_t& output)
 
 								Sint32 prevStat = stats[player]->DEX;
 								stats[player]->DEX += -oldDEX;
-								output.mainAttributeBonus = noSkillATK - (entity ? entity->getThrownAttack() : 0);
+								const Sint32 noDexAttack = entity ? entity->getThrownAttack() : 0;
+								output.mainAttributeBonus = noSkillATK - noDexAttack;
 								stats[player]->DEX = prevStat;
 
-								output.proficiencyBonus = output.totalAttack - (entity ? entity->getThrownAttack() : 0);
+								output.proficiencyBonus = output.totalAttack - noDexAttack;
 								stats[player]->setProficiency(PRO_RANGED, oldSkill);
 							}
 							output.proficiency = weaponskill;
@@ -248,12 +252,12 @@ Sint32 displayAttackPower(const int player, AttackHoverText_t& output)
 							output.proficiency = PRO_ALCHEMY;
 						}
 						output.attackMaxRange = output.totalAttack;
-						if ( itemCategory(stats[player]->weapon) == THROWN || itemCategory(stats[player]->weapon) == GEM )
+						if ( weaponCategory == THROWN || weaponCategory == GEM )
 						{
 							output.attackMaxRange += 3; // maximum charge damage
 						}
 						output.attackMinRange = output.totalAttack;
-						if ( itemCategory(stats[player]->weapon) == POTION )
+						if ( weaponCategory == POTION )
 						{
 							output.attackMinRange -= (output.attackMinRange / 4);
 							output.totalAttack -= (output.attackMaxRange - output.attackMinRange) / 2;
@@ -312,7 +316,7 @@ Sint32 displayAttackPower(const int player, AttackHoverText_t& output)
 						output.totalAttack = output.attackMaxRange - ((output.attackMaxRange - output.attackMinRange) / 2.0);
 					}
 				}
-				else if ( itemCategory(stats[player]->weapon) == MAGICSTAFF
+				else if ( weaponCategory == MAGICSTAFF
 					&& !(stats[player]->weapon->type == MAGICSTAFF_SCEPTER) ) // staffs.
 				{
 					attack = 0;

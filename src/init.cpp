@@ -1589,13 +1589,24 @@ static void positionAndLimitWindow(int& x, int& y, int& w, int& h)
 
 bool initVideo()
 {
-    if (!renderer) {
-        // On Apple:
-        // * the highest supported compatibility-profile version is 2.1
-        // * the highest supported core-profile version is 4.1
-        // * the lowest supported core-profile version is 3.2
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
+	if (!renderer) {
+	    // On Apple:
+	    // * the highest supported compatibility-profile version is 2.1
+	    // * the highest supported core-profile version is 4.1
+	    // * the lowest supported core-profile version is 3.2
+	    // SteamVR's OpenXR OpenGL binding may require a newer context than the
+	    // desktop renderer. Keep the established desktop profile unchanged, but
+	    // request the lowest commonly supported SteamVR-compatible core profile
+	    // when VR was explicitly requested.
+#ifdef AUTOMATIA_OPENXR
+	    const int requestedGLMajor = automatiaVRModeRequested ? 4 : 3;
+	    const int requestedGLMinor = automatiaVRModeRequested ? 3 : 2;
+	    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, requestedGLMajor);
+	    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, requestedGLMinor);
+#else
+	    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+	    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
+#endif
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 	    //SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
 	    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);

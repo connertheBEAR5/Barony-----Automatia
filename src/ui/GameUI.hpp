@@ -110,6 +110,12 @@ struct StatusEffectQueueEntry_t
 	Uint32 lastUpdateTick = 0;
 	int effect = -1;
 	Uint32 customVariable = 0;
+	std::string imagePath;
+	int imagePathEffect = -1;
+	Uint32 imagePathCustomVariable = 0;
+	int imagePathShapeshift = -1;
+	Uint32 imagePathDefinitionGeneration = 0;
+	bool imagePathResolved = false;
 	bool lowDuration = false;
 	enum NotificationStates_t : int
 	{
@@ -189,6 +195,12 @@ struct StatusEffectQueue_t
 	
 	Frame* statusEffectFrame = nullptr;
 	Frame* statusEffectTooltipFrame = nullptr;
+	Frame* automatonHungerFrame = nullptr;
+	Frame::image_t* automatonFlameImg = nullptr;
+	Frame* notificationFrame = nullptr;
+	Frame::image_t* notificationImg = nullptr;
+	Field* notificationText = nullptr;
+	Frame* effectsFrame = nullptr;
 	int player = -1;
 	std::deque<StatusEffectQueueEntry_t> effectQueue;
 	std::deque<StatusEffectQueueEntry_t> notificationQueue;
@@ -215,7 +227,7 @@ struct StatusEffectQueue_t
 	void updateEntryImage(StatusEffectQueueEntry_t& entry, Frame::image_t* img);
 	void createStatusEffectTooltip();
 	Frame* getStatusEffectFrame();
-	void handleNavigation(std::map<int, StatusEffectQueueEntry_t*>& grid, 
+	void handleNavigation(std::unordered_map<int, StatusEffectQueueEntry_t*>& grid,
 		bool& tooltipShowing, const bool hungerEffectInEffectQueue);
 	void resetQueue()
 	{
@@ -261,6 +273,7 @@ struct StatusEffectQueue_t
 	{
 		static std::unordered_map<int, EffectDefinitionEntry_t> allEffects;
 		static std::unordered_map<int, EffectDefinitionEntry_t> allSustainedSpells;
+		static Uint32 definitionGeneration;
 		static Uint32 tooltipHeadingColor;
 		static Uint32 tooltipDescColor;
 		static Uint32 notificationTextColor;
@@ -269,6 +282,7 @@ struct StatusEffectQueue_t
 		{
 			allEffects.clear();
 			allSustainedSpells.clear();
+			++definitionGeneration;
 		}
 		static bool effectDefinitionExists(int effectID)
 		{
@@ -322,6 +336,7 @@ struct PlayerInventoryFrames_t
 	Frame* backpackSlotsFrame = nullptr;
 	Frame* chestBgFrame = nullptr;
 	Frame* autosortFrame = nullptr;
+	Button* autosortButton = nullptr;
 
 	Frame::image_t* defaultInvImg = nullptr; //"inventory base img"
 	Frame::image_t* compactInvImg = nullptr; //"inventory base compact img"
@@ -329,6 +344,7 @@ struct PlayerInventoryFrames_t
 	Frame::image_t* oldSelectedSlotItemImg = nullptr; //"inventory old selected item"
 	Frame::image_t* chestBaseImg = nullptr; //"chest base img"
 	Frame::image_t* spellBaseImg = nullptr; //"spell base img"
+	Frame::image_t* autosortGlyph = nullptr;
 };
 extern PlayerInventoryFrames_t playerInventoryFrames[MAXPLAYERS];
 

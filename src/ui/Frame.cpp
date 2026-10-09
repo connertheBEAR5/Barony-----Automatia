@@ -7,13 +7,19 @@
 #include "../player.hpp"
 #include "Button.hpp"
 #include "Frame.hpp"
+#ifdef AUTOMATIA_OPENXR
+#include "vr/vr_actions.hpp"
+#endif
 #include "Image.hpp"
 #include "Field.hpp"
 #include "Slider.hpp"
 #include "Text.hpp"
 #include "../interface/consolecommand.hpp"
-#include <queue>
+#include <vector>
 #include "GameUI.hpp"
+#ifdef AUTOMATIA_OPENXR
+#include "../vr/vr_ui.hpp"
+#endif
 #ifndef EDITOR
 #include "MainMenu.hpp"
 #endif
@@ -63,6 +69,19 @@ static const Uint32 tooltip_text_color = makeColor(255, 255, 255, 255);
 static const char* tooltip_text_font = "fonts/pixel_maz_multiline.ttf#16#2";
 
 static framebuffer gui_fb, gui_fb_upscaled, gui_fb_downscaled;
+
+static Image* getFrameWhiteImage()
+{
+	static Image* whiteImage = nullptr;
+	static std::size_t whiteImageGeneration = 0;
+	const std::size_t imageCacheGeneration = Image::cacheGeneration();
+	if ( whiteImageGeneration != imageCacheGeneration || !whiteImage )
+	{
+		whiteImage = Image::get("images/system/white.png");
+		whiteImageGeneration = Image::cacheGeneration();
+	}
+	return whiteImage;
+}
 
 // root of all widgets
 Frame* gui = nullptr;
@@ -295,13 +314,17 @@ static ConsoleVariable<bool> ui_scale("/ui_scale", true);                   // s
 void Frame::predraw() {
 	drawingGui = true;
     GL_CHECK_ERR(glEnable(GL_BLEND));
+    bool vrCapture = false;
+#ifdef AUTOMATIA_OPENXR
+    vrCapture = AutomatiaVR::wantsInterfaceCapture();
+#endif
     
-	if ( !*ui_scale_native ) {
+	if ( !vrCapture && !*ui_scale_native ) {
 		if ( xres == Frame::virtualScreenX && yres == Frame::virtualScreenY ) {
 			return;
 		}
 	}
-	if ( !*ui_scale ) {
+	if ( !vrCapture && !*ui_scale ) {
 		return;
 	}
 	gui_fb.bindForWriting();
@@ -313,13 +336,18 @@ void Frame::predraw() {
 
 void Frame::postdraw() {
 	drawingGui = false;
-	if ( !*ui_scale_native ) {
+    bool vrCapture = false;
+#ifdef AUTOMATIA_OPENXR
+    vrCapture = AutomatiaVR::wantsInterfaceCapture();
+    if (vrCapture) AutomatiaVR::captureInterface(gui_fb);
+#endif
+	if ( !vrCapture && !*ui_scale_native ) {
 		if ( xres == Frame::virtualScreenX && yres == Frame::virtualScreenY ) {
             GL_CHECK_ERR(glDisable(GL_BLEND));
 			return;
 		}
 	}
-	if ( !*ui_scale ) {
+	if ( !vrCapture && !*ui_scale ) {
         GL_CHECK_ERR(glDisable(GL_BLEND));
 		return;
 	}
@@ -382,8 +410,12 @@ void Frame::postdraw() {
 
 void Frame::draw() const {
 	auto _actualSize = allowScrolling ? actualSize : SDL_Rect{0, 0, size.w, size.h};
-	std::vector<const Widget*> selectedWidgets;
-	std::vector<const Widget*> searchParents;
+	// A top-level frame draw consumes these synchronously. Reuse the small
+	// per-thread buffers instead of allocating them on every UI frame.
+	static thread_local std::vector<const Widget*> selectedWidgets;
+	static thread_local std::vector<const Widget*> searchParents;
+	selectedWidgets.clear();
+	searchParents.clear();
 	findSelectedWidgets(selectedWidgets);
 	for (auto widget : selectedWidgets) {
         if (widget) {
@@ -495,6 +527,7 @@ void Frame::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
 		return;
 
 	const SDL_Rect viewport{0, 0, Frame::virtualScreenX, Frame::virtualScreenY};
+	const auto getWhiteImage = []() { return getFrameWhiteImage(); };
 
 	// warning: overloading member variable!
 	SDL_Rect actualSize = allowScrolling ? this->actualSize : SDL_Rect{0, 0, size.w, size.h};
@@ -544,7 +577,7 @@ void Frame::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
 				uint8_t a;
 				::getColor(borderColor, nullptr, nullptr, nullptr, &a);
 				if ( a ) {
-					auto white = Image::get("images/system/white.png");
+					auto white = getWhiteImage();
 					white->drawColor(nullptr, inner, viewport, borderColor);
 				}
 			}
@@ -552,7 +585,7 @@ void Frame::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
 				uint8_t a;
 				::getColor(color, nullptr, nullptr, nullptr, &a);
 				if ( a ) {
-					auto white = Image::get("images/system/white.png");
+					auto white = getWhiteImage();
 					white->drawColor(nullptr, inner, viewport, color);
 				}
 			}
@@ -561,7 +594,7 @@ void Frame::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
 			uint8_t a;
 			::getColor(color, nullptr, nullptr, nullptr, &a);
 			if ( a ) {
-				auto white = Image::get("images/system/white.png");
+				auto white = getWhiteImage();
 				white->drawColor(nullptr, _size, viewport, color);
 			}
 		}
@@ -591,7 +624,7 @@ void Frame::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
 
 	// horizontal slider
 	if (actualSize.w > size.w && scrollbars) {
-		auto white = Image::get("images/system/white.png");
+		auto white = getWhiteImage();
 
 		// slider rail
 		SDL_Rect barRect;
@@ -624,7 +657,7 @@ void Frame::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
 
 	// vertical slider
 	if (actualSize.h > size.h && _size.y && scrollbars) {
-		auto white = Image::get("images/system/white.png");
+		auto white = getWhiteImage();
 
 		SDL_Rect barRect;
 		barRect.x = scaledSize.x + scaledSize.w;
@@ -656,7 +689,7 @@ void Frame::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
 
 	// slider filler (at the corner between sliders)
 	if (actualSize.w > size.w && actualSize.h > size.h && scrollbars) {
-		auto white = Image::get("images/system/white.png");
+		auto white = getWhiteImage();
 
 		SDL_Rect barRect;
 		barRect.x = scaledSize.x + scaledSize.w;
@@ -734,28 +767,26 @@ void Frame::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
 
 	// draw list entries
 	if (list.size()) {
+		bool drawListHighlight = activated || mouseActive;
+		if ( !drawListHighlight && parent )
+		{
+			Frame* fparent = static_cast<Frame*>(parent);
+			for ( auto target : syncScrollTargets )
+			{
+				auto frame = fparent->findFrame(target.c_str());
+				if ( frame && frame->isActivated() )
+				{
+					drawListHighlight = true;
+					break;
+				}
+			}
+		}
 		int listStart = std::min(std::max(0, scroll.y / entrySize), (int)list.size() - 1);
 		for (int i = listStart; i < list.size(); ++i) {
 			entry_t& entry = *list[i];
 
 			// draw highlighted background
-            bool drawHighlight = false;
-		    if (activated || mouseActive) {
-                drawHighlight = true;
-            } else {
-                auto fparent = parent ?
-                    static_cast<Frame*>(parent) : nullptr;
-                if (fparent) {
-                    for (auto target : syncScrollTargets) {
-                        auto frame = fparent->findFrame(target.c_str());
-                        if (frame && frame->isActivated()) {
-                            drawHighlight = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            if (drawHighlight) {
+			if ( drawListHighlight ) {
                 SDL_Rect pos;
                 pos.x = _size.x + border - scroll.x;
                 pos.y = _size.y + border + i * entrySize - scroll.y;
@@ -769,11 +800,11 @@ void Frame::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
                 dest.h = pos.h - (dest.y - pos.y) - std::max(0, (pos.y + pos.h) - (_size.y + _size.h));
 
                 if (activation == &entry && activatedEntryColor) {
-                    auto white = Image::get("images/system/white.png");
+                    auto white = getWhiteImage();
                     white->drawColor(nullptr, dest, viewport, activatedEntryColor);
                 }
                 else if (selection == i && selectedEntryColor) {
-                    auto white = Image::get("images/system/white.png");
+                    auto white = getWhiteImage();
                     white->drawColor(nullptr, dest, viewport, selectedEntryColor);
                 }
             }
@@ -781,7 +812,16 @@ void Frame::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
 			// draw an image if applicable
 			if (entry.text.empty()) {
 			    if (!entry.image.empty()) {
-			        auto image = Image::get(entry.image.c_str());
+			        const std::size_t imageCacheGeneration = Image::cacheGeneration();
+			        Image* image = entry.cachedImage;
+			        if ( entry.cachedImageGeneration != imageCacheGeneration
+					|| !image
+					|| strcmp(image->getName(), entry.image.c_str()) != 0 )
+			        {
+				        image = Image::get(entry.image.c_str());
+				        entry.cachedImage = image;
+				        entry.cachedImageGeneration = Image::cacheGeneration();
+			        }
 			        if (!image) {
 			            continue;
 			        }
@@ -804,6 +844,8 @@ void Frame::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
 			        _image.pos = pos;
 			        _image.path = entry.image;
 			        _image.color = entry.color;
+			        _image.cachedImage = image;
+			        _image.cachedImageGeneration = entry.cachedImageGeneration;
 		            drawImage(&_image, _size, scroll);
 			    }
 				continue;
@@ -858,7 +900,7 @@ void Frame::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
 			uint8_t a;
 			::getColor(color, nullptr, nullptr, nullptr, &a);
 			if ( a ) {
-				auto white = Image::get("images/system/white.png");
+				auto white = getWhiteImage();
 				if ( entry.pressed ) {
 					white->drawColor(nullptr, entryback, viewport, color);
 				}
@@ -940,7 +982,7 @@ void Frame::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
 	// draw frame border
 	if (!hollow) {
 	    if (border) {
-	        auto white = Image::get("images/system/white.png");
+	        auto white = getWhiteImage();
 	        const SDL_Rect viewport{0, 0, Frame::virtualScreenX, Frame::virtualScreenY};
 		    if (borderStyle == BORDER_BEVEL_LOW) {
 			    white->drawColor(nullptr, SDL_Rect{_size.x, _size.y, border, _size.h}, viewport, color);
@@ -1322,8 +1364,14 @@ Frame::result_t Frame::process(SDL_Rect _size, SDL_Rect _actualSize, bool usable
 		if (this->actualSize.h > size.h) {
 			const float power = input.analog("MenuScrollDown") - input.analog("MenuScrollUp");
 			if (power) {
+				#ifdef AUTOMATIA_OPENXR
+				scrollY = AutomatiaVR::clampVrMenuScroll(static_cast<float>(scrollY),
+					static_cast<float>(speed * power),
+					static_cast<float>(this->actualSize.h - _size.h));
+				#else
 				scrollY = std::min(std::max(0.0, scrollY + speed * power),
 					(real_t)(this->actualSize.h - _size.h));
+				#endif
 				this->actualSize.y = scrollY;
 				result.usable = false;
 		        syncScroll();
@@ -1943,8 +1991,8 @@ void Frame::clear() {
 
 void Frame::clearEntries() {
 	while (list.size()) {
-		delete list.front();
-		list.erase(list.begin());
+		delete list.back();
+		list.pop_back();
 	}
 	selection = -1;
 }
@@ -2006,23 +2054,24 @@ Frame* Frame::findFrame(const char* name, const FrameSearchType frameSearchType)
 	else if ( frameSearchType == FRAME_SEARCH_BREADTH_FIRST )
 	{
 		int localNumberOfCalls = 0;
-		std::queue<Frame*> q;
+		static thread_local std::vector<Frame*> q;
+		q.clear();
+		size_t nextFrame = 0;
 		for ( auto frame : frames )
 		{
 			if ( frame->toBeDeleted ) 
 			{
 				continue;
 			}
-			q.push(frame);
+			q.push_back(frame);
 		}
-		q.push(nullptr);
+		q.push_back(nullptr);
 
 		int currentDepth = 0;
 
-		while ( !q.empty() )
+		while ( nextFrame < q.size() )
 		{
-			auto subFrame = q.front();
-			q.pop();
+			auto subFrame = q[nextFrame++];
 			++numFindFrameCalls;
 			++localNumberOfCalls;
 			if ( subFrame == nullptr )
@@ -2045,9 +2094,9 @@ Frame* Frame::findFrame(const char* name, const FrameSearchType frameSearchType)
 					{
 						continue;
 					}
-					q.push(frame);
+					q.push_back(frame);
 				}
-				q.push(nullptr);
+				q.push_back(nullptr);
 			}
 		}
 	}
@@ -2489,14 +2538,24 @@ const Uint32 imageGlowInterval = TICKS_PER_SECOND;
 void Frame::drawImage(const image_t* image, const SDL_Rect& _size, const SDL_Rect& scroll) const {
 	assert(image);
 
-	if ( getOpacity() <= 0.0 ) { return; }
+	const real_t frameOpacity = getOpacity();
+	if ( frameOpacity <= 0.0 ) { return; }
 	uint8_t a;
 	::getColor(image->color, nullptr, nullptr, nullptr, &a);
 	if ( !a ) {
 		return;
 	}
 
-	const Image* actualImage = Image::get(image->path.c_str());
+	const size_t imageCacheGeneration = Image::cacheGeneration();
+	Image* actualImage = image->cachedImage;
+	if ( image->cachedImageGeneration != imageCacheGeneration
+		|| !actualImage
+		|| strcmp(actualImage->getName(), image->path.c_str()) != 0 )
+	{
+		actualImage = Image::get(image->path.c_str());
+		image->cachedImage = actualImage;
+		image->cachedImageGeneration = Image::cacheGeneration();
+	}
 	if (actualImage) {
 		SDL_Rect pos;
 		pos.x = _size.x + image->pos.x - scroll.x;
@@ -2538,11 +2597,11 @@ void Frame::drawImage(const image_t* image, const SDL_Rect& _size, const SDL_Rec
 		}
 
 
-		if ( getOpacity() < 100.0 )
+		if ( frameOpacity < 100.0 )
 		{
 			Uint8 r, g, b, a;
 			getColor(image->color, &r, &g, &b, &a);
-			a *= getOpacity() / 100.0;
+			a *= frameOpacity / 100.0;
 			if ( a > 0 )
 			{
 				if ( image->outline )
@@ -2740,23 +2799,24 @@ void Frame::setBlitChildren(bool _doBlit)
 			blitSurface = nullptr;
 		}
 
-		std::queue<Frame*> q;
+		static thread_local std::vector<Frame*> q;
+		q.clear();
+		size_t nextFrame = 0;
 		for ( auto frame : frames )
 		{
 			if ( frame->toBeDeleted )
 			{
 				continue;
 			}
-			q.push(frame);
+			q.push_back(frame);
 		}
-		q.push(nullptr);
+		q.push_back(nullptr);
 
 		int currentDepth = 0;
 
-		while ( !q.empty() )
+		while ( nextFrame < q.size() )
 		{
-			auto subFrame = q.front();
-			q.pop();
+			auto subFrame = q[nextFrame++];
 			if ( subFrame == nullptr )
 			{
 				++currentDepth;
@@ -2770,9 +2830,9 @@ void Frame::setBlitChildren(bool _doBlit)
 					{
 						continue;
 					}
-					q.push(frame);
+					q.push_back(frame);
 				}
-				q.push(nullptr);
+				q.push_back(nullptr);
 			}
 		}
 	}
@@ -2791,23 +2851,24 @@ void Frame::setBlitChildren(bool _doBlit)
 			blitSurface = nullptr;
 		}
 
-		std::queue<Frame*> q;
+		static thread_local std::vector<Frame*> q;
+		q.clear();
+		size_t nextFrame = 0;
 		for ( auto frame : frames )
 		{
 			if ( frame->toBeDeleted )
 			{
 				continue;
 			}
-			q.push(frame);
+			q.push_back(frame);
 		}
-		q.push(nullptr);
+		q.push_back(nullptr);
 
 		int currentDepth = 0;
 
-		while ( !q.empty() )
+		while ( nextFrame < q.size() )
 		{
-			auto subFrame = q.front();
-			q.pop();
+			auto subFrame = q[nextFrame++];
 			if ( subFrame == nullptr )
 			{
 				++currentDepth;
@@ -2821,9 +2882,9 @@ void Frame::setBlitChildren(bool _doBlit)
 					{
 						continue;
 					}
-					q.push(frame);
+					q.push_back(frame);
 				}
-				q.push(nullptr);
+				q.push_back(nullptr);
 			}
 		}
 	}

@@ -105,6 +105,10 @@ private:
     GLuint _texid = 0;
     int _w = 0;
     int _h = 0;
+    SDL_Surface* _loadedSurface = nullptr;
+    bool _loadedClamp = false;
+    bool _loadedPoint = false;
+    Uint32 _loadedSourceRevision = 0;
 public:
     const GLuint& texid = _texid;
     int& w = _w;
@@ -131,11 +135,40 @@ public:
     void load(SDL_Surface* surf, bool clamp, bool point) {
         SDL_LockSurface(surf);
         GL_CHECK_ERR(glBindTexture(GL_TEXTURE_2D, _texid));
-        GL_CHECK_ERR(glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, surf->w, surf->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, surf->pixels));
+        const bool dimensionsChanged = _w != surf->w || _h != surf->h;
+        if ( dimensionsChanged )
+        {
+            GL_CHECK_ERR(glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, surf->w, surf->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, surf->pixels));
+        }
+        else
+        {
+            GL_CHECK_ERR(glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, surf->w, surf->h, GL_RGBA, GL_UNSIGNED_BYTE, surf->pixels));
+        }
         setParameters(clamp, point);
         _w = surf->w;
         _h = surf->h;
+        _loadedSurface = surf;
+        _loadedClamp = clamp;
+        _loadedPoint = point;
+        _loadedSourceRevision = 0;
         SDL_UnlockSurface(surf);
+    }
+
+    void loadIfChanged(SDL_Surface* surf, bool clamp, bool point,
+        Uint32 sourceRevision) {
+        if ( surf
+            && _loadedSurface == surf
+            && _w == surf->w
+            && _h == surf->h
+            && _loadedClamp == clamp
+            && _loadedPoint == point
+            && _loadedSourceRevision == sourceRevision )
+        {
+            bind();
+            return;
+        }
+        load(surf, clamp, point);
+        _loadedSourceRevision = sourceRevision;
     }
     
 void loadFloat(
@@ -296,6 +329,18 @@ typedef struct view_t
     float luminance = defaultLuminance;
     unsigned int drawnFrames = 0;
     mat4x4 projview, proj, proj_hud;
+
+    // Experimental presentation backends can supply an eye-specific view and
+    // projection while retaining the legacy camera fields for culling,
+    // lighting, and entity-facing calculations.
+    bool useCustomMatrices = false;
+    bool externalRenderTarget = false;
+    int renderPlayer = -1;
+    mat4x4 customView;
+    mat4x4 customProjection;
+    // Camera-local to world rotation for presentation-backend overdraw
+    // (first-person weapon, arm, shield, and magic view models).
+    mat4x4 customOverdrawRotation;
 } view_t;
 
 #define FLIP_VERTICAL 1
@@ -365,9 +410,18 @@ void bindRendererVisibilityMap(
 bool rendererColumnHasVisibleGeometry(
 	const view_t& camera,
 	const map_t& map,
+	const Sint32* floorTiles,
 	int x,
 	int y
 );
+bool rendererColumnHasVisibleGeometry(
+	const Uint32* visibleLayers,
+	const map_t& map,
+	const Sint32* floorTiles,
+	int x,
+	int y
+);
+const Uint32* rendererVisibilityLayers(const view_t& camera);
 bool rendererLayerIsVisible(
 	const view_t& camera,
 	const map_t& map,
@@ -429,6 +483,9 @@ struct Chunk {
         w = rhs.w;
         h = rhs.h;
         playableFloor = rhs.playableFloor;
+        dirtyCacheValid = rhs.dirtyCacheValid;
+        dirtyCacheTick = rhs.dirtyCacheTick;
+        dirtyCacheValue = rhs.dirtyCacheValue;
         
         rhs.vao = 0;
         rhs.vbo_positions = 0;
@@ -441,6 +498,7 @@ struct Chunk {
         rhs.w = 0;
         rhs.h = 0;
         rhs.playableFloor = DEFAULT_PLAYABLE_FLOOR;
+        rhs.dirtyCacheValid = false;
         
         tiles.swap(rhs.tiles);
         dithering.swap(rhs.dithering);
@@ -458,6 +516,9 @@ struct Chunk {
         w = rhs.w;
         h = rhs.h;
         playableFloor = rhs.playableFloor;
+        dirtyCacheValid = rhs.dirtyCacheValid;
+        dirtyCacheTick = rhs.dirtyCacheTick;
+        dirtyCacheValue = rhs.dirtyCacheValue;
         
         rhs.vao = 0;
         rhs.vbo_positions = 0;
@@ -470,6 +531,7 @@ struct Chunk {
         rhs.w = 0;
         rhs.h = 0;
         rhs.playableFloor = DEFAULT_PLAYABLE_FLOOR;
+        rhs.dirtyCacheValid = false;
         
         tiles.swap(rhs.tiles);
         dithering.swap(rhs.dithering);
@@ -495,6 +557,9 @@ struct Chunk {
     int x = 0, y = 0, w = 0, h = 0;
     PlayableFloorId playableFloor = DEFAULT_PLAYABLE_FLOOR;
     std::vector<Sint32> tiles;
+    bool dirtyCacheValid = false;
+    Uint32 dirtyCacheTick = 0;
+    bool dirtyCacheValue = true;
     
     struct Dither {
         static constexpr int MAX = 10;
@@ -523,11 +588,17 @@ real_t getCameraAimLocalZ(int player);
 void beginGraphics();
 void glBeginCamera(view_t* camera, bool useHDR, map_t& map);
 void glDrawVoxel(view_t* camera, Entity* entity, int mode);
+// Draw a transient voxel asset without registering a session-local model index.
+// VR authoring uses this for raw mod-relative .vox previews; gameplay models
+// continue through the ordinary global model cache.
+void glDrawVoxelCustom(view_t* camera, Entity* entity, int mode,
+    voxel_t* model, polymodel_t* polyModel);
 void glDrawSprite(view_t* camera, Entity* entity, int mode);
 void glDrawWorldUISprite(view_t* camera, Entity* entity, int mode);
 void glDrawWorldDialogueSprite(view_t* camera, void* worldDialogue, int mode);
 void glDrawEnemyBarSprite(view_t* camera, int mode, int playerViewport, void* enemyHPBarDetails);
-void glDrawSpriteFromImage(view_t* camera, Entity* entity, std::string text, int mode, bool useTextAsImgPath = false, bool rotate = false);
+void glDrawSpriteFromImage(view_t* camera, Entity* entity, const std::string& text, int mode, bool useTextAsImgPath = false, bool rotate = false);
+void glDrawSpriteFromImage(view_t* camera, Entity* entity, const char* text, int mode, bool useTextAsImgPath = false, bool rotate = false);
 void glDrawWorld(view_t* camera, int mode);
 void glEndCamera(view_t* camera, bool useHDR, map_t& map);
 unsigned int GO_GetPixelU32(int x, int y, view_t& camera);

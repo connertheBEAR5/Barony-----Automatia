@@ -30,8 +30,74 @@
 #include "../book.hpp"
 #include "../player_slot_map.hpp"
 #include "../ui/MainMenu.hpp"
+#ifdef AUTOMATIA_OPENXR
+#include "../vr/openxr_backend.hpp"
+#endif
 
 #include <assert.h>
+#include <bitset>
+#include <limits>
+
+namespace
+{
+Image* getCachedGameUIImage(const char* path, Image*& cachedImage,
+	std::size_t& cachedGeneration)
+{
+	const std::size_t imageCacheGeneration = Image::cacheGeneration();
+	if ( cachedGeneration != imageCacheGeneration || !cachedImage )
+	{
+		cachedImage = Image::get(path);
+		cachedGeneration = Image::cacheGeneration();
+	}
+	return cachedImage;
+}
+
+Image* getSelectedCursorImage()
+{
+	static Image* image = nullptr;
+	static std::size_t generation = 0;
+	return getCachedGameUIImage(
+		"images/system/selectedcursor.png", image, generation);
+}
+
+Image* getAppraisalIconImage()
+{
+	static Image* image = nullptr;
+	static std::size_t generation = 0;
+	return getCachedGameUIImage(
+		"images/ui/Inventory/Appraisal_Icon.png", image, generation);
+}
+
+const char* getSkillSheetSizedImagePath(
+	const char* prefix,
+	const int width,
+	const int height)
+{
+	static thread_local std::string path;
+	char dimensions[32];
+	std::snprintf(
+		dimensions,
+		sizeof(dimensions),
+		"%dx%d",
+		width,
+		height);
+	path = prefix;
+	path += dimensions;
+	path += ".png";
+	return path.c_str();
+}
+
+const char* getSkillSheetSkillIconPath(
+	const char* prefix,
+	const std::string& skillMask)
+{
+	static thread_local std::string path;
+	path = prefix;
+	path += skillMask;
+	path += ".png";
+	return path.c_str();
+}
+}
 
 const Uint32 playerColor(int index, bool colorblind, bool ally)
 {
@@ -313,6 +379,7 @@ StatusEffectQueue_t StatusEffectQueue[MAXPLAYERS] = {
 #endif
 std::unordered_map<int, StatusEffectQueue_t::EffectDefinitionEntry_t> StatusEffectQueue_t::StatusEffectDefinitions_t::allEffects;
 std::unordered_map<int, StatusEffectQueue_t::EffectDefinitionEntry_t> StatusEffectQueue_t::StatusEffectDefinitions_t::allSustainedSpells;
+Uint32 StatusEffectQueue_t::StatusEffectDefinitions_t::definitionGeneration = 0;
 Uint32 StatusEffectQueue_t::StatusEffectDefinitions_t::tooltipDescColor = 0xFFFFFFFF;
 Uint32 StatusEffectQueue_t::StatusEffectDefinitions_t::tooltipHeadingColor = 0xFFFFFFFF;
 Uint32 StatusEffectQueue_t::StatusEffectDefinitions_t::notificationTextColor = 0xFFFFFFFF;
@@ -751,6 +818,7 @@ void createHPMPBars(const int player)
     const int barStartX = hud_t.HPMP_FRAME_START_X;
     {
         hud_t.hpFrame = hud_t.hudFrame->addFrame("hp bar");
+        hud_t.hpBarWidgets = {};
         hud_t.hpFrame->setHollow(true);
 
         SDL_Rect pos{ barStartX, hpBarStartY, barWidth, barTotalHeight };
@@ -815,11 +883,30 @@ void createHPMPBars(const int player)
         hptext->setVJustify(Field::justify_t::CENTER);
         hptext->setHJustify(Field::justify_t::CENTER);
         hptext->setColor(makeColor( 255, 255, 255, 255));
+
+        auto& widgets = hud_t.hpBarWidgets;
+        widgets.foregroundFrame = foregroundFrame;
+        widgets.fadeFrame = fadeFrame;
+        widgets.background = base;
+        widgets.endCap = endCap;
+        widgets.progressBase = currentProgressBase;
+        widgets.progress = currentProgress;
+        widgets.progressEndCap = currentProgressEndCap;
+        widgets.progressEndCapFlash = currentProgressEndCapFlash;
+        widgets.fadeBase = fadeProgressBase;
+        widgets.fade = fadeProgress;
+        widgets.fadeEndCap = fadeProgressEndCap;
+        widgets.valueBase = numbase;
+        widgets.divider25 = div25Percent;
+        widgets.divider50 = div50Percent;
+        widgets.divider75 = div75Percent;
+        widgets.valueText = hptext;
     }
 
     // MP bar below
     {
         hud_t.mpFrame = hud_t.hudFrame->addFrame("mp bar");
+        hud_t.mpBarWidgets = {};
         hud_t.mpFrame->setHollow(true);
 
         SDL_Rect pos{ barStartX, mpBarStartY, barWidth, barTotalHeight };
@@ -890,6 +977,26 @@ void createHPMPBars(const int player)
         mptext->setVJustify(Field::justify_t::CENTER);
         mptext->setHJustify(Field::justify_t::CENTER);
         mptext->setColor(makeColor( 255, 255, 255, 255));
+
+        auto& widgets = hud_t.mpBarWidgets;
+        widgets.foregroundFrame = foregroundFrame;
+        widgets.fadeFrame = fadeFrame;
+        widgets.background = base;
+        widgets.endCap = endCap;
+        widgets.progressBase = currentProgressBase;
+        widgets.progress = currentProgress;
+        widgets.progressEndCap = currentProgressEndCap;
+        widgets.progressEndCapFlash = currentProgressEndCapFlash;
+        widgets.fadeBase = fadeProgressBase;
+        widgets.fade = fadeProgress;
+        widgets.fadeEndCap = fadeProgressEndCap;
+        widgets.valueBase = numbase;
+        widgets.divider25 = div25Percent;
+        widgets.divider40 = div40Percent;
+        widgets.divider50 = div50Percent;
+        widgets.divider60 = div60Percent;
+        widgets.divider75 = div75Percent;
+        widgets.valueText = mptext;
     }
 }
 
@@ -982,6 +1089,8 @@ void createCalloutPromptFrame(const int player)
     text->setColor(0xFFFFFFFF);
     text->setOntop(true);
     text->setDisabled(true);
+
+    hud_t.calloutPromptWidgets = { frame, glyph, icon, nullptr, text };
 }
 
 Frame* createVoicePromptFrame(const int player, Frame* baseFrame)
@@ -1019,6 +1128,7 @@ void updateCalloutPromptFrame(const int player)
     {
         return;
     }
+    Input& playerInput = Input::inputs[player];
 
     if ( !CalloutRadialMenu::calloutMenuEnabledForGamemode() )
     {
@@ -1071,9 +1181,10 @@ void updateCalloutPromptFrame(const int player)
     framePos.h = 50;
     frame->setSize(framePos);
 
-    auto glyph = frame->findImage("glyph");
-    auto glyphPathUnpressed = Input::inputs[player].getGlyphPathForBinding("Call Out", false);
-    auto glyphPathPressed = Input::inputs[player].getGlyphPathForBinding("Call Out", true);
+    auto& calloutWidgets = hud_t.calloutPromptWidgets;
+    auto glyph = calloutWidgets.glyph;
+    auto glyphPathUnpressed = playerInput.getGlyphPathForBinding("Call Out", false);
+    auto glyphPathPressed = playerInput.getGlyphPathForBinding("Call Out", true);
     glyph->disabled = true;
 
     const int nominalGlyphHeight = 26;
@@ -1124,7 +1235,7 @@ void updateCalloutPromptFrame(const int player)
     
     int glyphAlignY = unpressedY + (unpressedHeight - nominalGlyphHeight) / 2;
 
-    auto icon = frame->findImage("icon");
+    auto icon = calloutWidgets.icon;
     icon->disabled = true;
     static ConsoleVariable<bool> cvar_callout_prompt_wheel("/callout_prompt_wheel", false);
     if ( !glyph->disabled )
@@ -1152,7 +1263,7 @@ void updateCalloutPromptFrame(const int player)
         }
     }
 
-    auto text = frame->findField("prompt");
+    auto text = calloutWidgets.text;
     text->setDisabled(true);
     static ConsoleVariable<bool> cvar_callout_prompt_text("/callout_prompt_text", false);
     if ( !icon->disabled && *cvar_callout_prompt_text )
@@ -1187,6 +1298,17 @@ void updateVoicePromptFrame(const int player, Frame* baseFrame, Frame* allyFrame
     frame->setDisabled(true);
     return;
 #else
+
+    auto& voiceWidgets = hud_t.voicePromptWidgets;
+    if ( voiceWidgets.sourceFrame != frame )
+    {
+        voiceWidgets = {};
+        voiceWidgets.sourceFrame = frame;
+        voiceWidgets.glyph = frame->findImage("glyph");
+        voiceWidgets.icon = frame->findImage("icon");
+        voiceWidgets.icon2 = frame->findImage("icon2");
+    }
+    Input& playerInput = Input::inputs[player];
 
 #ifdef NINTENDO
     frame->setDisabled(true);
@@ -1234,7 +1356,7 @@ void updateVoicePromptFrame(const int player, Frame* baseFrame, Frame* allyFrame
         {
             if ( !calloutFrame->isDisabled() )
             {
-                if ( auto icon = calloutFrame->findImage("icon") )
+                if ( auto icon = hud_t.calloutPromptWidgets.icon )
                 {
                     framePos.x = icon->pos.x + icon->pos.w + 16;
                 }
@@ -1244,9 +1366,9 @@ void updateVoicePromptFrame(const int player, Frame* baseFrame, Frame* allyFrame
 
     frame->setSize(framePos);
 
-    auto glyph = frame->findImage("glyph");
-    auto glyphPathUnpressed = Input::inputs[player].getGlyphPathForBinding(VoiceChat.getVoiceChatBindingName(player), false);
-    auto glyphPathPressed = Input::inputs[player].getGlyphPathForBinding(VoiceChat.getVoiceChatBindingName(player), true);
+    auto glyph = voiceWidgets.glyph;
+    auto glyphPathUnpressed = playerInput.getGlyphPathForBinding(VoiceChat.getVoiceChatBindingName(player), false);
+    auto glyphPathPressed = playerInput.getGlyphPathForBinding(VoiceChat.getVoiceChatBindingName(player), true);
     glyph->disabled = true;
 
     const int nominalGlyphHeight = 26;
@@ -1301,10 +1423,10 @@ void updateVoicePromptFrame(const int player, Frame* baseFrame, Frame* allyFrame
     int voice_pushtotalk = GameplayPreferences_t::getGameConfigValue(GameplayPreferences_t::GOPT_VOICE_PTT);
     int voice_no_recv = GameplayPreferences_t::getGameConfigValue(GameplayPreferences_t::GOPT_VOICE_NO_RECV);
 
-    auto icon = frame->findImage("icon");
+    auto icon = voiceWidgets.icon;
     icon->disabled = true;
 
-    auto icon2 = frame->findImage("icon2");
+    auto icon2 = voiceWidgets.icon2;
     icon2->disabled = true;
 
     if ( !glyph->disabled )
@@ -1576,6 +1698,8 @@ Frame* createAllyPlayerEntry(const int player, Frame* baseFrame)
             }
 
             const auto frame = static_cast<const Frame*>(&widget);
+            const Uint8 frameAlpha = static_cast<Uint8>(
+                255 * (frame->getOpacity() / 100.0));
             SDL_Rect pos = frame->getSize();
             pos.x = pos.x + pos.w - 4;
             pos.y = pos.y + 8;
@@ -1592,9 +1716,12 @@ Frame* createAllyPlayerEntry(const int player, Frame* baseFrame)
                     pos.h = img->getHeight();
 
                     img->drawColor(nullptr, pos, SDL_Rect{ 0, 0, Frame::virtualScreenX, Frame::virtualScreenY },
-                        makeColor(255, 255, 255, 255 * (frame->getOpacity() / 100.0)));
+                        makeColor(255, 255, 255, frameAlpha));
 
-                    if ( auto text = Text::get(std::to_string(stats[player]->MISC_FLAGS[STAT_FLAG_ASSISTANCE_PLAYER_PTS]).c_str(),
+                    char assistancePoints[16];
+                    snprintf(assistancePoints, sizeof(assistancePoints), "%d",
+                        stats[player]->MISC_FLAGS[STAT_FLAG_ASSISTANCE_PLAYER_PTS]);
+                    if ( auto text = Text::get(assistancePoints,
                         "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                     {
                         text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -1602,7 +1729,7 @@ Frame* createAllyPlayerEntry(const int player, Frame* baseFrame)
                             pos.y + pos.h / 2 - (int)text->getHeight() / 2 - 3 + *cvar_assist_icon_txt_y,
                             0, 0 },
                             SDL_Rect{ 0, 0, Frame::virtualScreenX, Frame::virtualScreenY },
-                            makeColor(255, 255, 255, 255 * (frame->getOpacity() / 100.0)));
+                            makeColor(255, 255, 255, frameAlpha));
                     }
 
                     pos.y -= 2;
@@ -1616,13 +1743,13 @@ Frame* createAllyPlayerEntry(const int player, Frame* baseFrame)
                 pos.w = img->getWidth();
                 pos.h = img->getHeight();
                 img->drawColor(nullptr, pos, SDL_Rect{ 0, 0, Frame::virtualScreenX, Frame::virtualScreenY }, 
-                    makeColor(255, 255, 255, 255 * (frame->getOpacity() / 100.0)));
+                    makeColor(255, 255, 255, frameAlpha));
 
                 if ( warningImg )
                 {
                     pos.y += 14;
                     warningImg->drawColor(nullptr, pos, SDL_Rect{ 0, 0, Frame::virtualScreenX, Frame::virtualScreenY },
-                        makeColor(255, 255, 255, 255 * (frame->getOpacity() / 100.0)));
+                        makeColor(255, 255, 255, frameAlpha));
                 }
 
                 if ( PingNetworkStatus_t::pingHUDShowNumericValue )
@@ -1636,7 +1763,7 @@ Frame* createAllyPlayerEntry(const int player, Frame* baseFrame)
                     {
                         textGet->drawColor(SDL_Rect{ 0,0,0,0 }, SDL_Rect{ pos.x, pos.y, 0, 0 },
                             SDL_Rect{ 0, 0, Frame::virtualScreenX, Frame::virtualScreenY }, 
-                            makeColor(255, 255, 255, 255 * (frame->getOpacity() / 100.0)));
+                            makeColor(255, 255, 255, frameAlpha));
                         pos.x += textGet->getWidth() + 4;
                         if ( pos.x % 2 == 1 )
                         {
@@ -1658,7 +1785,7 @@ Frame* createAllyPlayerEntry(const int player, Frame* baseFrame)
             if ( voiceState != VoiceChat_t::VOICE_STATE_NONE && !(voice_no_recv & (1 << clientnum)) )
             {
                 // icons only if clientnum is receiving and player wants to send
-                std::string imgPath = "";
+                const char* imgPath = nullptr;
 
                 switch ( voiceState )
                 {
@@ -1681,15 +1808,15 @@ Frame* createAllyPlayerEntry(const int player, Frame* baseFrame)
                 default:
                     break;
                 }
-                if ( imgPath != "" )
+                if ( imgPath )
                 {
-                    if ( auto img = Image::get(imgPath.c_str()) )
+                    if ( auto img = Image::get(imgPath) )
                     {
                         pos.w = img->getWidth();
                         pos.h = img->getHeight();
 
                         img->drawColor(nullptr, pos, SDL_Rect{ 0, 0, Frame::virtualScreenX, Frame::virtualScreenY },
-                            makeColor(255, 255, 255, 255 * (frame->getOpacity() / 100.0)));
+                            makeColor(255, 255, 255, frameAlpha));
 
                         pos.x += pos.w + 4;
                     }
@@ -1705,7 +1832,7 @@ Frame* createAllyPlayerEntry(const int player, Frame* baseFrame)
                     pos.h = img->getHeight();
 
                     img->drawColor(nullptr, pos, SDL_Rect{ 0, 0, Frame::virtualScreenX, Frame::virtualScreenY },
-                        makeColor(255, 255, 255, 255 * (frame->getOpacity() / 100.0)));
+                        makeColor(255, 255, 255, frameAlpha));
 
                     pos.x += pos.w + 4;
                 }
@@ -1941,24 +2068,40 @@ Frame* getAllyBarTitleFrameEntry(const int player)
 
 void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int realActiveBars, const bool bPlayerBars)
 {
+	static thread_local std::vector<Frame*> allyFrames;
+	static thread_local std::unordered_set<Uint32> followerUids;
+	Player* const playerObject = players[player];
+	Stat* const playerStats = stats[player];
+	allyFrames.clear();
+	followerUids.clear();
+	if ( activeBars > 0
+		&& allyFrames.capacity() < static_cast<std::size_t>(activeBars) )
+	{
+		allyFrames.reserve(static_cast<std::size_t>(activeBars));
+	}
+	if ( followerUids.bucket_count() == 0 )
+	{
+		followerUids.reserve(16);
+	}
+	const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
+
     Frame::image_t* selector = baseFrame->findImage("selector");
     if ( selector )
     {
         selector->disabled = true;
     }
-    Frame::image_t* titleSelector = !bPlayerBars ? players[player]->hud.allyFollowerTitleFrame->findImage("selector") : nullptr;
+    Frame::image_t* titleSelector = !bPlayerBars ? playerObject->hud.allyFollowerTitleFrame->findImage("selector") : nullptr;
     if ( titleSelector )
     {
         titleSelector->disabled = true;
     }
-    Frame::image_t* titleSelectorGlyph = !bPlayerBars ? players[player]->hud.allyFollowerTitleFrame->findImage("glyph selector") : nullptr;
+    Frame::image_t* titleSelectorGlyph = !bPlayerBars ? playerObject->hud.allyFollowerTitleFrame->findImage("glyph selector") : nullptr;
     if ( titleSelectorGlyph )
     {
         titleSelectorGlyph->disabled = true;
     }
 
-    std::vector<Frame*> allyFrames;
-    int barIndex = -1;
+	int barIndex = -1;
     for ( auto f : baseFrame->getFrames() )
     {
         if ( strcmp(f->getName(), "entry") || f->isToBeDeleted() )
@@ -1980,7 +2123,7 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
         allyFrames.push_back(bPlayerBars ? createAllyPlayerEntry(player, baseFrame) : createAllyFollowerEntry(player, baseFrame));
     }
 
-    auto& hud_t = players[player]->hud;
+	 auto& hud_t = playerObject->hud;
 
     Uint32 recentFollowerUID = 0;
     if ( FollowerMenu[player].recentEntity )
@@ -2005,6 +2148,7 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
     }
 
     const int kNumEntriesToShow = Player::HUD_t::FollowerDisplay_t::getNumEntriesToShow(player);
+    const real_t baseOpacity = baseFrame->getOpacity();
 
     int currentY = 0;
     int entryHeightForGlyphs = 0;
@@ -2014,11 +2158,13 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
     bool updateTitleFrame = false;
     bool doneTitleFrame = false;
     barIndex = -1;
-    bool halfWidthBars = (splitscreen && players[player]->bUseCompactGUIWidth()) 
+    bool halfWidthBars = (splitscreen && playerObject->bUseCompactGUIWidth()) 
         /*|| (enableDebugKeys && keystatus[SDLK_G])*/;
+    const bool fadeWhenMenuOpen = !bPlayerBars
+        && FollowerMenu[player].followerMenuIsOpen()
+        && halfWidthBars;
 
-    std::set<Uint32> followerUids;
-    for ( node_t* node = stats[player]->FOLLOWERS.first; node != nullptr; node = node->next )
+	for ( node_t* node = playerStats->FOLLOWERS.first; node != nullptr; node = node->next )
     {
         if ( (Uint32*)node->element )
         {
@@ -2036,7 +2182,7 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
         Frame* entryFrame = allyFrames[barIndex];
 
         bool doAnimation = true;
-        bool shortBars = players[player]->hud.followerDisplay.bCompact && infiniteScrolling && !bPlayerBars;
+        bool shortBars = playerObject->hud.followerDisplay.bCompact && infiniteScrolling && !bPlayerBars;
         if ( followerBar.dummy )
         {
             doAnimation = true;
@@ -2058,12 +2204,45 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
             doAnimation = false;
         }
 
+        auto& widgets = followerBar.widgets;
+        if ( widgets.entryFrame != entryFrame )
+        {
+            widgets = {};
+            widgets.entryFrame = entryFrame;
+            widgets.hpFrame = entryFrame->findFrame("hp");
+            widgets.hpMid = widgets.hpFrame->findImage("hp img mid");
+            widgets.hpEndcap = widgets.hpFrame->findImage("hp img endcap");
+            widgets.hpProgressBase = widgets.hpFrame->findImage("hp img progress base");
+            widgets.hpProgress = widgets.hpFrame->findImage("hp img progress");
+            widgets.hpProgressEndcap = widgets.hpFrame->findImage("hp img progress endcap");
+            widgets.hpProgressEndcapDamaged = widgets.hpFrame->findImage("hp img progress damaged");
+            widgets.hpProgressEndCapFlash = widgets.hpFrame->findImage("hp img progress endcap flash");
+            widgets.mpFrame = entryFrame->findFrame("mp");
+            if ( widgets.mpFrame )
+            {
+                widgets.mpMid = widgets.mpFrame->findImage("mp img mid");
+                widgets.mpEndcap = widgets.mpFrame->findImage("mp img endcap");
+                widgets.mpProgressBase = widgets.mpFrame->findImage("mp img progress base");
+                widgets.mpProgress = widgets.mpFrame->findImage("mp img progress");
+                widgets.mpProgressEndcap = widgets.mpFrame->findImage("mp img progress endcap");
+                widgets.mpProgressEndcapDamaged = widgets.mpFrame->findImage("mp img progress damaged");
+                widgets.mpProgressEndCapFlash = widgets.mpFrame->findImage("mp img progress endcap flash");
+            }
+            widgets.nameField = entryFrame->findField("name");
+            widgets.levelField = entryFrame->findField("level");
+            widgets.hpField = entryFrame->findField("hp");
+            widgets.portrait = entryFrame->findFrame("portrait");
+            widgets.portraitImg = widgets.portrait->findImage("portrait img");
+            widgets.bgImgLeft = entryFrame->findImage("bg img left");
+            widgets.bgImgMid = entryFrame->findImage("bg img mid");
+            widgets.bgImgRight = entryFrame->findImage("bg img right");
+        }
+
         auto& HPBar = followerBar.hpBar;
         auto& MPBar = followerBar.mpBar;
 
         if ( doAnimation )
         {
-            const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
             /*if ( !players[player]->shootmode && !FollowerMenu[player].followerMenuIsOpen() )
             {
                 real_t setpointDiffX = fpsScale * std::max(.01, (followerBar.animx)) / 2.0;
@@ -2142,14 +2321,13 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
                 }
             }
         }
-        entryFrame->setOpacity(baseFrame->getOpacity());
+        entryFrame->setOpacity(baseOpacity);
 
 
         if ( followerBar.expired && ((ticks - followerBar.expiredTicks) > TICKS_PER_SECOND / 2) )
         {
             if ( doAnimation )
             {
-                const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
                 real_t setpointDiffFade = fpsScale * std::max(.01, (1.0 - followerBar.animFade)) / 5.0;
                 followerBar.animFade += setpointDiffFade;
                 followerBar.animFade = std::min(1.0, followerBar.animFade);
@@ -2158,7 +2336,6 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
 
             if ( doAnimation && followerBar.animFade >= 0.9999 )
             {
-                const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
                 real_t setpointDiffY = fpsScale * std::max(.01, (1.0 - followerBar.animy)) / 2.0;
                 followerBar.animy += setpointDiffY;
                 followerBar.animy = std::min(1.0, followerBar.animy);
@@ -2195,7 +2372,6 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
                         && barIndex < (followerDisplay.scrollSetpoint + kNumEntriesToShow) )
                     {
                         // visible in list
-                        const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
                         real_t setpointDiffFade = fpsScale * std::max(.01, followerBar.animFadeScroll) / 1.0;
                         followerBar.animFadeScroll -= setpointDiffFade;
                         followerBar.animFadeScroll = std::max(0.0, followerBar.animFadeScroll);
@@ -2203,7 +2379,6 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
                     else
                     {
                         // not visible
-                        const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
                         real_t setpointDiffFade = fpsScale * std::max(.01, (1.0 - followerBar.animFadeScroll)) / 1.0;
                         followerBar.animFadeScroll += setpointDiffFade;
                         followerBar.animFadeScroll = std::min(1.0, followerBar.animFadeScroll);
@@ -2219,7 +2394,6 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
                     {
                         //followerBar.animFadeScroll = 1.0;
                         // not visible
-                        const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
                         if ( !followerBar.dummy )
                         {
                             real_t setpointDiffFade = fpsScale * std::max(.01, (1.0 - followerBar.animFadeScroll)) / 10.0;
@@ -2230,7 +2404,6 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
                     }
                     else
                     {
-                        const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
                         if ( !followerBar.dummy )
                         {
                             real_t setpointDiffFade = fpsScale * std::max(.01, followerBar.animFadeScroll) / 10.0;
@@ -2246,7 +2419,6 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
                             // otherwise fade in as the real bar is less than the current scroll
                             && !(barIndex + realActiveBars >= followerDisplay.scrollSetpoint + kNumEntriesToShow - 1)) )
                     {
-                        const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
                         if ( !followerBar.dummy )
                         {
                             real_t setpointDiffFade = fpsScale * std::max(.01, followerBar.animFadeScrollDummy) / 10.0;
@@ -2256,7 +2428,6 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
                     }
                     else
                     {
-                        const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
                         if ( !followerBar.dummy )
                         {
                             real_t setpointDiffFade = fpsScale * std::max(.01, (1.0 - followerBar.animFadeScrollDummy)) / 10.0;
@@ -2269,7 +2440,6 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
 
             if ( !updateTitleFrame )
             {
-                bool fadeWhenMenuOpen = FollowerMenu[player].followerMenuIsOpen() && halfWidthBars;
                 real_t dim = .5;
                 if ( followerBar.dummy )
                 {
@@ -2288,12 +2458,12 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
         }
         entryFrame->setSize(pos);
 
-        auto hpFrame = entryFrame->findFrame("hp");
-        auto hpMid = hpFrame->findImage("hp img mid");
-        auto hpEndcap = hpFrame->findImage("hp img endcap");
-        auto hpProgressBase = hpFrame->findImage("hp img progress base");
-        auto hpProgress = hpFrame->findImage("hp img progress");
-        auto hpProgressEndcap = hpFrame->findImage("hp img progress endcap");
+        auto hpFrame = widgets.hpFrame;
+        auto hpMid = widgets.hpMid;
+        auto hpEndcap = widgets.hpEndcap;
+        auto hpProgressBase = widgets.hpProgressBase;
+        auto hpProgress = widgets.hpProgress;
+        auto hpProgressEndcap = widgets.hpProgressEndcap;
 
         auto& hpBarSettings = bPlayerBars ? AllyStatusBarSettings_t::PlayerBars_t::hpBar : AllyStatusBarSettings_t::FollowerBars_t::hpBar;
         auto& mpBarSettings = bPlayerBars ? AllyStatusBarSettings_t::PlayerBars_t::mpBar : AllyStatusBarSettings_t::FollowerBars_t::mpBar;
@@ -2335,7 +2505,7 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
         int HP = HPBar.animateSetpoint;
         int MAXMP = MPBar.maxValue;
         int MP = MPBar.animateSetpoint;
-        Field* nameField = entryFrame->findField("name");
+        Field* nameField = widgets.nameField;
         bool updateName = false;
         if ( followerBar.name == "" || followerDisplay.bHalfWidthBars != halfWidthBars || updateTitleFrame )
         {
@@ -2491,12 +2661,12 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
 
         char levelbuf[32];
         snprintf(levelbuf, sizeof(levelbuf), "Lv%d", followerBar.level);
-        auto levelField = entryFrame->findField("level");
+        auto levelField = widgets.levelField;
         levelField->setText(levelbuf);
 
         char buf[32];
         snprintf(buf, sizeof(buf), "%d/%d", HP, MAXHP);
-        auto hpField = entryFrame->findField("hp");
+        auto hpField = widgets.hpField;
         hpField->setText(buf);
         if ( bPlayerBars )
         {
@@ -2522,7 +2692,7 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
             hpWidth += hpBarSettings.barSplitscreenPixelWidthOffset;
         }
 
-        Frame* portrait = entryFrame->findFrame("portrait");
+        Frame* portrait = widgets.portrait;
         if ( shortBars )
         {
             portrait->setDisabled(true);
@@ -2558,7 +2728,7 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
             hpField->setDisabled(false);
 
             portrait->setSize(SDL_Rect{ hpFramePos.x + 4 - portrait->getSize().w, 0, portrait->getSize().w, portrait->getSize().h });
-            auto portraitImg = portrait->findImage("portrait img");
+            auto portraitImg = widgets.portraitImg;
             if ( followerBar.customPortraitPath != "" )
             {
                 portraitImg->path = followerBar.customPortraitPath;
@@ -2581,11 +2751,11 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
 
         if ( updateTitleFrame )
         {
-            auto bgImgLeft = entryFrame->findImage("bg img left");
+            auto bgImgLeft = widgets.bgImgLeft;
             bgImgLeft->disabled = false;
-            auto bgImgMid = entryFrame->findImage("bg img mid");
+            auto bgImgMid = widgets.bgImgMid;
             bgImgMid->disabled = false;
-            auto bgImgRight = entryFrame->findImage("bg img right");
+            auto bgImgRight = widgets.bgImgRight;
             bgImgRight->disabled = false;
 
             const int totalWidth = entryFrame->getSize().w - portrait->getSize().x;
@@ -2800,6 +2970,7 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
             HPBar.animatePreviousSetpoint = HPBar.animateSetpoint;
             real_t& hpForegroundValue = HPBar.animateValue;
             real_t& hpFadedValue = HPBar.animateValue2;
+            const real_t fpsScale144 = doAnimation ? getFPSScale(144.0) : 0.0;
 
             HPBar.animateSetpoint = HP;
             if ( HPBar.animateSetpoint < HPBar.animatePreviousSetpoint ) // insta-change as losing health
@@ -2836,8 +3007,7 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
                 if ( doAnimation )
                 {
                     real_t setpointDiff = std::max(0.0, HPBar.animateSetpoint - hpForegroundValue);
-                    real_t fpsScale = getFPSScale(144.0);
-                    hpForegroundValue += fpsScale * (setpointDiff / 20.0); // reach it in 20 intervals, scaled to FPS
+                    hpForegroundValue += fpsScale144 * (setpointDiff / 20.0); // reach it in 20 intervals, scaled to FPS
                 }
                 hpForegroundValue = std::min(static_cast<real_t>(HPBar.animateSetpoint), hpForegroundValue);
 
@@ -2875,8 +3045,7 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
                     if ( doAnimation )
                     {
                         real_t setpointDiff = std::max(0.01, hpFadedValue - HPBar.animateSetpoint);
-                        real_t fpsScale = getFPSScale(144.0);
-                        hpFadedValue -= fpsScale * (setpointDiff / 20.0); // reach it in 20 intervals, scaled to FPS
+                        hpFadedValue -= fpsScale144 * (setpointDiff / 20.0); // reach it in 20 intervals, scaled to FPS
                     }
                     hpFadedValue = std::max(static_cast<real_t>(HPBar.animateSetpoint), hpFadedValue);
                 }
@@ -2890,7 +3059,7 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
             hpProgress->pos.w = std::max(1, static_cast<int>((progressWidth)* foregroundPercent));
             hpProgressEndcap->pos.x = hpProgress->pos.x + hpProgress->pos.w;
 
-            auto hpProgressEndcapDamaged = hpFrame->findImage("hp img progress damaged");
+            auto hpProgressEndcapDamaged = widgets.hpProgressEndcapDamaged;
             hpProgressEndcapDamaged->disabled = true;
             hpProgressEndcapDamaged->pos.x = hpProgressEndcap->pos.x + (hpProgressEndcap->pos.w - hpProgressEndcapDamaged->pos.w);
             if ( hpForegroundValue < HPBar.maxValue ) // damaged
@@ -2915,7 +3084,7 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
                 hpProgressBase->disabled = false;
             }
 
-            auto hpProgressEndCapFlash = hpFrame->findImage("hp img progress endcap flash");
+            auto hpProgressEndCapFlash = widgets.hpProgressEndCapFlash;
             hpProgressEndCapFlash->disabled = true;
             const int framesPerAnimation = HPBar.flashType == Player::HUD_t::FLASH_ON_DAMAGE ? 1 : 2;
             const int numAnimationFrames = HPBar.flashType == Player::HUD_t::FLASH_ON_DAMAGE ? 20 : 2;
@@ -3023,18 +3192,18 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
             }
         }
 
-        auto mpFrame = entryFrame->findFrame("mp");
+        auto mpFrame = widgets.mpFrame;
         if ( audioSliderBars )
         {
             mpFrame->setDisabled(true);
         }
         else if ( mpFrame )
         { // MP
-            auto mpMid = mpFrame->findImage("mp img mid");
-            auto mpEndcap = mpFrame->findImage("mp img endcap");
-            auto mpProgressBase = mpFrame->findImage("mp img progress base");
-            auto mpProgress = mpFrame->findImage("mp img progress");
-            auto mpProgressEndcap = mpFrame->findImage("mp img progress endcap");
+            auto mpMid = widgets.mpMid;
+            auto mpEndcap = widgets.mpEndcap;
+            auto mpProgressBase = widgets.mpProgressBase;
+            auto mpProgress = widgets.mpProgress;
+            auto mpProgressEndcap = widgets.mpProgressEndcap;
 
             const int mpWidth = (shortBars ? mpBarSettings.barCompactPixelWidth : mpBarSettings.barPixelWidth);
             int backgroundWidth = mpWidth - 2;
@@ -3140,7 +3309,7 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
             mpProgress->pos.w = std::max(1, static_cast<int>((progressWidth)* foregroundPercent));
             mpProgressEndcap->pos.x = mpProgress->pos.x + mpProgress->pos.w;
 
-            auto mpProgressEndcapDamaged = mpFrame->findImage("mp img progress damaged");
+            auto mpProgressEndcapDamaged = widgets.mpProgressEndcapDamaged;
             mpProgressEndcapDamaged->disabled = true;
             mpProgressEndcapDamaged->pos.x = mpProgressEndcap->pos.x + (mpProgressEndcap->pos.w - mpProgressEndcapDamaged->pos.w);
             if ( mpForegroundValue < MPBar.maxValue ) // damaged
@@ -3165,7 +3334,7 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
                 mpProgressBase->disabled = false;
             }
 
-            auto mpProgressEndCapFlash = mpFrame->findImage("mp img progress endcap flash");
+            auto mpProgressEndCapFlash = widgets.mpProgressEndCapFlash;
             mpProgressEndCapFlash->disabled = true;
             const int framesPerAnimation = MPBar.flashType == Player::HUD_t::FLASH_ON_DAMAGE ? 1 : 2;
             const int numAnimationFrames = MPBar.flashType == Player::HUD_t::FLASH_ON_DAMAGE ? 30 : 2;
@@ -3341,8 +3510,8 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
                 if ( titleSelectorGlyph )
                 {
                     if ( halfWidthBars 
-                        || (!players[player]->shootmode && !FollowerMenu[player].followerMenuIsOpen() && !CalloutMenu[player].calloutMenuIsOpen())
-                        || followerDisplay.bCycleNextDisabled || list_Size(&stats[player]->FOLLOWERS) <= 1 )
+                        || (!playerObject->shootmode && !FollowerMenu[player].followerMenuIsOpen() && !CalloutMenu[player].calloutMenuIsOpen())
+                        || followerDisplay.bCycleNextDisabled || list_Size(&playerStats->FOLLOWERS) <= 1 )
                     {
                         titleSelectorGlyph->disabled = true;
                     }
@@ -3674,19 +3843,22 @@ Frame* createPauseMenuPlayerBars()
 
 void updateAllyFollowerFrame(const int player)
 {
-    if ( !players[player]->hud.allyFollowerFrame )
+    Player* const playerObject = players[player];
+    Stat* const playerStats = stats[player];
+
+    if ( !playerObject->hud.allyFollowerFrame )
     {
         return;
     }
 
-    auto& hud_t = players[player]->hud;
+    auto& hud_t = playerObject->hud;
     Frame* baseFrame = hud_t.allyFollowerFrame;
     Frame* titleFrame = hud_t.allyFollowerTitleFrame;
     Frame* glyphFrame = hud_t.allyFollowerGlyphFrame;
 
     static ConsoleVariable<bool> cvar_followerbars("/followerbars", true);
 
-    if ( !players[player]->isLocalPlayer() || !(*cvar_followerbars) )
+    if ( !playerObject->isLocalPlayer() || !(*cvar_followerbars) )
     {
         baseFrame->setDisabled(true);
         titleFrame->setDisabled(true);
@@ -3694,9 +3866,9 @@ void updateAllyFollowerFrame(const int player)
         return;
     }
 
-    if ( !players[player]->shootmode && !FollowerMenu[player].followerMenuIsOpen() 
+    if ( !playerObject->shootmode && !FollowerMenu[player].followerMenuIsOpen() 
         && !CalloutMenu[player].calloutMenuIsOpen()
-        && players[player]->gui_mode != GUI_MODE_NONE )
+        && playerObject->gui_mode != GUI_MODE_NONE )
     {
         baseFrame->setOpacity(0.0);
         baseFrame->setInheritParentFrameOpacity(false);
@@ -3712,7 +3884,7 @@ void updateAllyFollowerFrame(const int player)
     baseFrame->setDisabled(false);
     SDL_Rect baseFramePos = baseFrame->getSize();
     baseFramePos.x = hud_t.hudFrame->getSize().w - baseFramePos.w;
-    const int baseY = baseFramePos.y = players[player]->bUseCompactGUIWidth() ? AllyStatusBarSettings_t::FollowerBars_t::entrySettings.baseYSplitscreen : AllyStatusBarSettings_t::FollowerBars_t::entrySettings.baseY;
+    const int baseY = baseFramePos.y = playerObject->bUseCompactGUIWidth() ? AllyStatusBarSettings_t::FollowerBars_t::entrySettings.baseYSplitscreen : AllyStatusBarSettings_t::FollowerBars_t::entrySettings.baseY;
     baseFramePos.y = baseY + (infiniteScrolling ? AllyStatusBarSettings_t::FollowerBars_t::entrySettings.entryHeight : 0);
     baseFrame->setSize(baseFramePos);
 
@@ -3740,8 +3912,13 @@ void updateAllyFollowerFrame(const int player)
         }
     }*/
 
-    std::vector<Uint32> sortedUids;
-    for ( node_t* node = stats[player]->FOLLOWERS.first; node != nullptr; node = node->next )
+	static thread_local std::vector<Uint32> sortedUids;
+	sortedUids.clear();
+	if ( sortedUids.capacity() < 16 )
+	{
+		sortedUids.reserve(16);
+	}
+    for ( node_t* node = playerStats->FOLLOWERS.first; node != nullptr; node = node->next )
     {
         Entity* follower = nullptr;
         if ( (Uint32*)node->element )
@@ -3811,8 +3988,8 @@ void updateAllyFollowerFrame(const int player)
                         }
                     }
                 }
-                ++index;
-            }
+				++index;
+					}
         }
         else if ( hud_t.followerBars.size() > kNumEntriesToShow )
         {
@@ -3882,8 +4059,8 @@ void updateAllyFollowerFrame(const int player)
         }
     }
 
-    if ( selectedFollower && (players[player]->shootmode || FollowerMenu[player].followerMenuIsOpen()) &&
-        list_Size(&stats[player]->FOLLOWERS) > 0 && !players[player]->bUseCompactGUIWidth() )
+    if ( selectedFollower && (playerObject->shootmode || FollowerMenu[player].followerMenuIsOpen()) &&
+        list_Size(&playerStats->FOLLOWERS) > 0 && !playerObject->bUseCompactGUIWidth() )
     {
         glyphFrame->setDisabled(false);
     }
@@ -4049,8 +4226,13 @@ void updateAllyFollowerFrame(const int player)
                     followerDisplay.scrollAnimateX = followerDisplay.scrollSetpoint - 1;
 
                     int index = 0;
-                    std::vector<real_t> oldAnimFadeScrolls;
-                    for ( auto& pair : hud_t.followerBars )
+					static thread_local std::vector<real_t> oldAnimFadeScrolls;
+					oldAnimFadeScrolls.clear();
+					if ( oldAnimFadeScrolls.capacity() < hud_t.followerBars.size() )
+					{
+						oldAnimFadeScrolls.reserve(hud_t.followerBars.size());
+					}
+					for ( auto& pair : hud_t.followerBars )
                     {
                         if ( index >= oldSetpoint )
                         {
@@ -4058,23 +4240,22 @@ void updateAllyFollowerFrame(const int player)
                         }
                         ++index;
                     }
-                    index = 0;
-                    for ( auto& pair : hud_t.followerBars )
-                    {
-                        if ( oldAnimFadeScrolls.size() > 0 )
-                        {
-                            if ( pair.second.dummy )
-                            {
-                                pair.second.animFadeScrollDummy = oldAnimFadeScrolls[0];
-                            }
-                            else
-                            {
-                                pair.second.animFadeScroll = oldAnimFadeScrolls[0];
-                            }
-                            oldAnimFadeScrolls.erase(oldAnimFadeScrolls.begin());
-                        }
-                        ++index;
-                    }
+					std::size_t oldAnimFadeScrollIndex = 0;
+					for ( auto& pair : hud_t.followerBars )
+					{
+						if ( oldAnimFadeScrollIndex < oldAnimFadeScrolls.size() )
+						{
+							if ( pair.second.dummy )
+							{
+								pair.second.animFadeScrollDummy = oldAnimFadeScrolls[oldAnimFadeScrollIndex];
+							}
+							else
+							{
+								pair.second.animFadeScroll = oldAnimFadeScrolls[oldAnimFadeScrollIndex];
+							}
+							++oldAnimFadeScrollIndex;
+						}
+					}
 
                     for ( int i = 0; i < realActiveBars; ++i )
                     {
@@ -4197,21 +4378,22 @@ void updateAllyPlayerFrame(const int player, Frame* baseFrame)
         return;
     }
 
-    auto& hud_t = players[player]->hud;
+    Player* const playerObject = players[player];
+    auto& hud_t = playerObject->hud;
 
     static ConsoleVariable<bool> cvar_playerbars("/playerbars", true);
     static ConsoleVariable<int> cvar_playerbars_debug("/playerbars_debug", -1);
 
-    if ( !players[player]->isLocalPlayer() || !(*cvar_playerbars) )
+    if ( !playerObject->isLocalPlayer() || !(*cvar_playerbars) )
     {
         baseFrame->setDisabled(true);
         return;
     }
 
-    if ( baseFrame == players[player]->hud.allyPlayerFrame
-        && !players[player]->shootmode && !FollowerMenu[player].followerMenuIsOpen()
+    if ( baseFrame == playerObject->hud.allyPlayerFrame
+        && !playerObject->shootmode && !FollowerMenu[player].followerMenuIsOpen()
         && !CalloutMenu[player].calloutMenuIsOpen()
-        && players[player]->gui_mode != GUI_MODE_NONE )
+        && playerObject->gui_mode != GUI_MODE_NONE )
     {
         baseFrame->setOpacity(0.0);
         baseFrame->setInheritParentFrameOpacity(false);
@@ -4225,10 +4407,10 @@ void updateAllyPlayerFrame(const int player, Frame* baseFrame)
     baseFrame->setDisabled(false);
     SDL_Rect baseFramePos = baseFrame->getSize();
     baseFramePos.x = 8;
-    baseFramePos.y = players[player]->bUseCompactGUIWidth() ? AllyStatusBarSettings_t::PlayerBars_t::entrySettings.baseYSplitscreen : AllyStatusBarSettings_t::PlayerBars_t::entrySettings.baseY;
+    baseFramePos.y = playerObject->bUseCompactGUIWidth() ? AllyStatusBarSettings_t::PlayerBars_t::entrySettings.baseYSplitscreen : AllyStatusBarSettings_t::PlayerBars_t::entrySettings.baseY;
     baseFrame->setSize(baseFramePos);
 
-    if ( baseFrame == players[player]->hud.allyPlayerFrame )
+    if ( baseFrame == playerObject->hud.allyPlayerFrame )
     {
         if ( *cvar_playerbars_debug >= 0 )
         {
@@ -4307,9 +4489,10 @@ void updateAllyPlayerFrame(const int player, Frame* baseFrame)
     updateAllyBarFrame(player, baseFrame, activeBars, activeBars, true);
 }
 
-void createEnemyBar(const int player, Frame*& frame)
+void createEnemyBar(const int player, Frame*& frame, Player::HUD_t::EnemyBarWidgetCache_t& widgets)
 {
     auto& hud_t = players[player]->hud;
+    widgets = {};
     frame = hud_t.hudFrame->addFrame("enemy bar");
     frame->setHollow(true);
     frame->setInheritParentFrameOpacity(false);
@@ -4385,6 +4568,13 @@ void createEnemyBar(const int player, Frame*& frame)
     skull = skullFrame->addImage(skullFrame->getSize(), 0xFFFFFFFF, "*#images/ui/HUD/enemybar/HUD_EnemyHP_Face3_00.png", "skull 25 img");
     skull = skullFrame->addImage(skullFrame->getSize(), 0xFFFFFFFF, "*#images/ui/HUD/enemybar/HUD_EnemyHP_Face2_00.png", "skull 50 img");
     skull = skullFrame->addImage(skullFrame->getSize(), 0xFFFFFFFF, "*#images/ui/HUD/enemybar/HUD_EnemyHP_Face1_00.png", "skull 100 img");
+    widgets.skullFrame = skullFrame;
+    widgets.skullImages = {
+        skullFrame->findImage("skull 0 img"),
+        skullFrame->findImage("skull 25 img"),
+        skullFrame->findImage("skull 50 img"),
+        skullFrame->findImage("skull 100 img")
+    };
 
     std::string font = "fonts/pixel_maz.ttf#32#2";
     Uint32 color = makeColor(235, 191, 140, 255);
@@ -4405,6 +4595,21 @@ void createEnemyBar(const int player, Frame*& frame)
     dmgText->setVJustify(Field::justify_t::TOP);
     dmgText->setText("0");
     dmgText->setOntop(true);
+
+    widgets.progressFrame = progressFrame;
+    widgets.damageFrame = dmgFrame;
+    widgets.skullFrame = skullFrame;
+    widgets.background = bg;
+    widgets.backgroundEndCap = bgEndCap;
+    widgets.progress = fg;
+    widgets.progressEndCap = fgEndCap;
+    widgets.damage = dmg;
+    widgets.damageEndCap = dmgEndCap;
+    widgets.nameText = enemyName;
+    if ( !hud_t.enemyBarDamageText )
+    {
+        hud_t.enemyBarDamageText = dmgText;
+    }
 }
 
 std::vector<std::vector<std::string>> playerXPCapPaths = {
@@ -4448,6 +4653,7 @@ std::vector<std::vector<std::string>> playerXPCapPaths = {
 void createXPBar(const int player)
 {
     auto& hud_t = players[player]->hud;
+    hud_t.xpWidgets = {};
     hud_t.xpFrame = hud_t.hudFrame->addFrame("xp bar");
     hud_t.xpFrame->setHollow(true);
 
@@ -4581,6 +4787,20 @@ void createXPBar(const int player)
     textClass->setVJustify(Field::justify_t::CENTER);
     textClass->setHJustify(Field::justify_t::LEFT);
     textClass->setColor(makeColor(255, 255, 255, 255));
+
+    hud_t.xpWidgets = {
+        bg,
+        bgFlair,
+        progressClipFrame,
+        progressClipImg,
+        xpProgress,
+        xpProgressEndCap,
+        endCapRight,
+        textStatic,
+        text,
+        textLevel,
+        textClass
+    };
 }
 
 void createHotbar(const int player)
@@ -4591,6 +4811,7 @@ void createHotbar(const int player)
     {
         return;
     }
+    hotbar_t.widgets = {};
     Uint32 color = makeColor( 255, 255, 255, hotbarSlotOpacity);
     SDL_Rect slotPos{ 0, 0, hotbar_t.getSlotSize(), hotbar_t.getSlotSize() };
     std::array<int, NUM_HOTBAR_SLOTS> slotCreationOrder = {
@@ -4885,6 +5106,26 @@ void createUINavigation(const int player)
         auto questsButtonGlyph = uiNavFrame->addImage(SDL_Rect{ 0, 0, glyphSize, glyphSize },
             0xFFFFFFFF, "images/system/white.png", "quests button glyph")->disabled = true;
 
+        // This is deliberately a regular Frame button, rather than a VR-only
+        // shortcut.  The OpenXR tablet captures the same UI, so mouse, Touch
+        // ray and desktop users all open the one existing map window.
+        auto mapButton = uiNavFrame->addButton("map button");
+        mapButton->setText("Map");
+        mapButton->setFont(buttonFont);
+        mapButton->setBackground("*#images/ui/HUD/HUD_Button_Base_Small_00.png");
+        mapButton->setBackgroundActivated("*#images/ui/HUD/HUD_Button_Base_SmallPress_00.png");
+        mapButton->setBackgroundHighlighted("*#images/ui/HUD/HUD_Button_Base_SmallHigh_00.png");
+        mapButton->setSize(SDL_Rect{ 0, 0, 98, 38 });
+        mapButton->setHideGlyphs(true);
+        mapButton->setHideKeyboardGlyphs(true);
+        mapButton->setHideSelectors(true);
+        mapButton->setMenuConfirmControlType(0);
+        mapButton->setColor(makeColor(255, 255, 255, 255));
+        mapButton->setHighlightColor(makeColor(255, 255, 255, 255));
+        mapButton->setCallback([](Button& button) {
+            openMapWindow(button.getOwner());
+        });
+
         auto questsButtonHint = uiNavFrame->addField("quests button hint", 16);
         questsButtonHint->setFont("fonts/pixel_maz.ttf#16#2");
         questsButtonHint->setHJustify(Field::justify_t::CENTER);
@@ -4941,6 +5182,23 @@ void createUINavigation(const int player)
         auto additionalNavigationImg = uiNavFrame->addImage(SDL_Rect{ 0, 0, glyphSize, glyphSize },
             0xFFFFFFFF, "images/system/white.png", "additional img");
         additionalNavigationImg->disabled = true;
+
+        hud_t.uiNavWidgets = {
+            {
+                leftBumperNavigationTxt,
+                rightBumperNavigationTxt,
+                leftTriggerNavigationTxt,
+                rightTriggerNavigationTxt,
+                additionalNavigationTxt
+            },
+            {
+                leftBumperNavigationImg,
+                rightBumperNavigationImg,
+                leftTriggerNavigationImg,
+                rightTriggerNavigationImg,
+                additionalNavigationImg
+            }
+        };
     }
 }
 
@@ -4957,12 +5215,18 @@ void Player::HUD_t::updateUINavigation()
         if ( !uiNavFrame )
         {
             return;
-        }
-    }
+		}
+	}
 
-    bool leftTriggerPressed = Input::inputs[player.playernum].consumeBinaryToggle("UINavLeftTrigger")
-        && player.bControlEnabled && !gamePaused && !player.usingCommand();
-    bool rightTriggerPressed = Input::inputs[player.playernum].consumeBinaryToggle("UINavRightTrigger")
+	auto* virtualMouse = inputs.getVirtualMouse(player.playernum);
+	const bool hasController = inputs.hasController(player.playernum);
+	const bool usingKeyboardControl = inputs.bPlayerUsingKeyboardControl(player.playernum);
+	auto* uiInteraction = inputs.getUIInteraction(player.playernum);
+	Input& playerInput = Input::inputs[player.playernum];
+
+	bool leftTriggerPressed = playerInput.consumeBinaryToggle("UINavLeftTrigger")
+		&& player.bControlEnabled && !gamePaused && !player.usingCommand();
+    bool rightTriggerPressed = playerInput.consumeBinaryToggle("UINavRightTrigger")
         && player.bControlEnabled && !gamePaused && !player.usingCommand();
 
     bShowUINavigation = false;
@@ -4998,30 +5262,30 @@ void Player::HUD_t::updateUINavigation()
     }
 
     auto leftBumperModule = player.GUI.handleModuleNavigation(true, true);
-    auto leftBumperTxt = uiNavFrame->findField("left bumper txt");
+    auto leftBumperTxt = uiNavWidgets.texts[0];
     leftBumperTxt->setDisabled(true);
-    auto leftBumperGlyph = uiNavFrame->findImage("left bumper img");
+    auto leftBumperGlyph = uiNavWidgets.glyphs[0];
     leftBumperGlyph->disabled = true;
     auto rightBumperModule = player.GUI.handleModuleNavigation(true, false);
-    auto rightBumperTxt = uiNavFrame->findField("right bumper txt");
+    auto rightBumperTxt = uiNavWidgets.texts[1];
     rightBumperTxt->setDisabled(true);
-    auto rightBumperGlyph = uiNavFrame->findImage("right bumper img");
+    auto rightBumperGlyph = uiNavWidgets.glyphs[1];
     rightBumperGlyph->disabled = true;
 
-    auto leftTriggerTxt = uiNavFrame->findField("left trigger txt");
+    auto leftTriggerTxt = uiNavWidgets.texts[2];
     leftTriggerTxt->setDisabled(true);
-    auto leftTriggerGlyph = uiNavFrame->findImage("left trigger img");
+    auto leftTriggerGlyph = uiNavWidgets.glyphs[2];
     leftTriggerGlyph->disabled = true;
-    auto rightTriggerTxt = uiNavFrame->findField("right trigger txt");
+    auto rightTriggerTxt = uiNavWidgets.texts[3];
     rightTriggerTxt->setDisabled(true);
-    auto rightTriggerGlyph = uiNavFrame->findImage("right trigger img");
+    auto rightTriggerGlyph = uiNavWidgets.glyphs[3];
     rightTriggerGlyph->disabled = true;
 
-    auto additionalTxt = uiNavFrame->findField("additional txt");
+    auto additionalTxt = uiNavWidgets.texts[4];
     additionalTxt->setDisabled(true);
-    auto additionalGlyph = uiNavFrame->findImage("additional img");
+    auto additionalGlyph = uiNavWidgets.glyphs[4];
     additionalGlyph->disabled = true;
-    if ( inputs.hasController(player.playernum) && !inputs.getVirtualMouse(player.playernum)->draw_cursor
+	if ( hasController && !virtualMouse->draw_cursor
         && (!player.bUseCompactGUIHeight() && !player.bUseCompactGUIWidth()) )
     {
         if ( leftBumperModule != Player::GUI_t::MODULE_NONE )
@@ -5133,11 +5397,11 @@ void Player::HUD_t::updateUINavigation()
                 if ( selectedElement == Player::CharacterSheet_t::SHEET_GOLD
                     && player.GUI.isDropdownActive() )
                 {
-                    additionalGlyph->path = Input::inputs[player.playernum].getGlyphPathForBinding("MenuCancel");
+                    additionalGlyph->path = playerInput.getGlyphPathForBinding("MenuCancel");
                 }
                 else
                 {
-                    additionalGlyph->path = Input::inputs[player.playernum].getGlyphPathForBinding("MenuConfirm");
+                    additionalGlyph->path = playerInput.getGlyphPathForBinding("MenuConfirm");
                 }
             }
         }
@@ -5151,9 +5415,9 @@ void Player::HUD_t::updateUINavigation()
     PanelJustify_t justify = player.inventoryUI.inventoryPanelJustify;
     if ( player.inventoryUI.frame )
     {
-        auto inventoryBgFrame = player.inventoryUI.frame->findFrame("inventory base");
+        auto inventoryBgFrame = playerInventoryFrames[player.playernum].inventoryBaseImagesFrame;
 
-        Frame::image_t* invBaseImg = inventoryBgFrame->findImage("inventory base img");
+        Frame::image_t* invBaseImg = playerInventoryFrames[player.playernum].defaultInvImg;
 
         if ( justify == PANEL_JUSTIFY_LEFT )
         {
@@ -5171,7 +5435,7 @@ void Player::HUD_t::updateUINavigation()
         }
     }
 
-    if ( inputs.hasController(player.playernum) && !inputs.getVirtualMouse(player.playernum)->draw_cursor
+	if ( hasController && !virtualMouse->draw_cursor
         && (!player.bUseCompactGUIHeight() && !player.bUseCompactGUIWidth()) )
     {
         if ( (player.GUI.activeModule == Player::GUI_t::MODULE_INVENTORY
@@ -5189,7 +5453,7 @@ void Player::HUD_t::updateUINavigation()
             {
                 justify = PANEL_JUSTIFY_LEFT;
                 leftTriggerGlyph->disabled = false;
-                leftTriggerGlyph->path = Input::inputs[player.playernum].getGlyphPathForBinding("UINavLeftTrigger");
+                leftTriggerGlyph->path = playerInput.getGlyphPathForBinding("UINavLeftTrigger");
                 SDL_Rect textPos;
                 textPos.x = (justify == PANEL_JUSTIFY_LEFT) ? leftAnchorX : rightAnchorX;
                 textPos.y = 8;
@@ -5246,7 +5510,7 @@ void Player::HUD_t::updateUINavigation()
             {
                 justify = PANEL_JUSTIFY_RIGHT;
                 rightTriggerGlyph->disabled = false;
-                rightTriggerGlyph->path = Input::inputs[player.playernum].getGlyphPathForBinding("UINavRightTrigger");
+                rightTriggerGlyph->path = playerInput.getGlyphPathForBinding("UINavRightTrigger");
                 SDL_Rect textPos;
                 textPos.x = (justify == PANEL_JUSTIFY_LEFT) ? leftAnchorX : rightAnchorX;
                 textPos.y = 8;
@@ -5432,6 +5696,7 @@ void Player::HUD_t::updateUINavigation()
     auto skillsButtonGlyph = uiNavFrame->findImage("skills button glyph");
     auto questsButton = uiNavFrame->findButton("quests button");
     auto questsButtonGlyph = uiNavFrame->findImage("quests button glyph");
+    auto mapButton = uiNavFrame->findButton("map button");
     auto questsButtonHint = uiNavFrame->findField("quests button hint");
 
     static ConsoleVariable<bool> cvar_spell_unread_blink("/spell_unread_blink", true);
@@ -5466,19 +5731,16 @@ void Player::HUD_t::updateUINavigation()
         {
         }
     };
-    std::vector<ButtonsAndGlyphs> allButtonsAndGlyphs;
-    allButtonsAndGlyphs.emplace_back(
-        ButtonsAndGlyphs{ "magic button", magicButton, magicButtonGlyph, 
-        "UINavLeftTrigger", COMPACT_LAYOUT_INVENTORY });
-    allButtonsAndGlyphs.emplace_back(
-        ButtonsAndGlyphs{ "status button", statusButton, statusButtonGlyph, 
-        "UINavRightTrigger", COMPACT_LAYOUT_INVENTORY });
-    allButtonsAndGlyphs.emplace_back(
+    std::array<ButtonsAndGlyphs, 4> allButtonsAndGlyphs = {
+        ButtonsAndGlyphs{ "magic button", magicButton, magicButtonGlyph,
+            "UINavLeftTrigger", COMPACT_LAYOUT_INVENTORY },
+        ButtonsAndGlyphs{ "status button", statusButton, statusButtonGlyph,
+            "UINavRightTrigger", COMPACT_LAYOUT_INVENTORY },
         ButtonsAndGlyphs{ "items button", itemsButton, itemsButtonGlyph,
-        "UINavLeftTrigger", COMPACT_LAYOUT_CHARSHEET });
-    allButtonsAndGlyphs.emplace_back(
+            "UINavLeftTrigger", COMPACT_LAYOUT_CHARSHEET },
         ButtonsAndGlyphs{ "skills button", skillsButton, skillsButtonGlyph,
-        "UINavRightTrigger", COMPACT_LAYOUT_CHARSHEET });
+            "UINavRightTrigger", COMPACT_LAYOUT_CHARSHEET }
+    };
 
     int buttonWidth = 98;
     int buttonHeight = 38;
@@ -5492,6 +5754,8 @@ void Player::HUD_t::updateUINavigation()
 
     SDL_Rect questsButtonPos{ leftAnchorX, topAlignY + 46, buttonWidth, buttonHeight };
     bool showQuestsButton = false;
+    SDL_Rect mapButtonPos{ leftAnchorX, topAlignY + 92, buttonWidth, buttonHeight };
+    bool showMapButton = false;
 
     if ( questsButton )
     {
@@ -5502,6 +5766,11 @@ void Player::HUD_t::updateUINavigation()
     if ( questsButtonGlyph )
     {
         questsButtonGlyph->disabled = true;
+    }
+    if ( mapButton )
+    {
+        mapButton->setDisabled(true);
+        mapButton->setInvisible(true);
     }
 
     /*
@@ -5519,8 +5788,8 @@ void Player::HUD_t::updateUINavigation()
             || player.messageZone.logWindow
             || player.hud.statusFxFocusedWindowActive;
 
-        if ( inputs.bPlayerUsingKeyboardControl(player.playernum)
-            && inputs.getVirtualMouse(player.playernum)->draw_cursor
+        if ( usingKeyboardControl
+            && virtualMouse->draw_cursor
             && (!player.bUseCompactGUIHeight() && !player.bUseCompactGUIWidth())
             && !blockedByOtherUI )
         {
@@ -5542,7 +5811,7 @@ void Player::HUD_t::updateUINavigation()
                 questsButtonPos.y = bottomAlignY + 46;
             }
         }
-        else if ( inputs.hasController(player.playernum) )
+        else if ( hasController )
         {
             showQuestsButton = true;
             questsButtonPos.x = leftAnchorX;
@@ -5557,6 +5826,44 @@ void Player::HUD_t::updateUINavigation()
         }
     }
 
+    // Keep the map alongside the existing inventory navigation. It is
+    // especially important in VR because this same button is captured on the
+    // tablet and can be activated with the right-hand ray.
+    if ( mapButton )
+    {
+        const bool blockedByOtherUI =
+            GenericGUI[player.playernum].isGUIOpen()
+            || player.GUI.isDropdownActive()
+            || player.minimap.mapWindow
+            || player.messageZone.logWindow
+            || player.hud.statusFxFocusedWindowActive;
+        const bool inventoryContext =
+            player.GUI.activeModule == Player::GUI_t::MODULE_INVENTORY
+            || player.GUI.activeModule == Player::GUI_t::MODULE_SPELLS
+            || !player.shootmode;
+        if ( inventoryContext && !blockedByOtherUI
+            && !player.inventoryUI.chestGUI.bOpen && !player.shopGUI.bOpen )
+        {
+            showMapButton = true;
+            if ( player.bUseCompactGUIHeight() || player.bUseCompactGUIWidth() )
+            {
+                mapButtonPos.x = !player.bUseCompactGUIWidth() ? leftAnchorX : leftAlignX;
+                mapButtonPos.y = bottomAlignY + 92;
+            }
+            else
+            {
+                mapButtonPos.x = leftAnchorX;
+                mapButtonPos.y = 124;
+            }
+        }
+        if ( showMapButton )
+        {
+            mapButton->setDisabled(false);
+            mapButton->setInvisible(false);
+            mapButton->setSize(mapButtonPos);
+        }
+    }
+
     for ( auto& buttonAndGlyph : allButtonsAndGlyphs )
     {
         auto& button = buttonAndGlyph.button;
@@ -5565,14 +5872,7 @@ void Player::HUD_t::updateUINavigation()
         auto& glyph = buttonAndGlyph.glyph;
         glyph->disabled = true;
 
-        if ( !inputs.getVirtualMouse(player.playernum)->draw_cursor && inputs.hasController(player.playernum) )
-        {
-            button->setColor(makeColor(255, 255, 255, 255));
-        }
-        else
-        {
-            button->setColor(makeColor(255, 255, 255, 255));
-        }
+        button->setColor(makeColor(255, 255, 255, 255));
 
         if ( player.bUseCompactGUIHeight() || player.bUseCompactGUIWidth() )
         {
@@ -5587,7 +5887,7 @@ void Player::HUD_t::updateUINavigation()
             if ( player.shopGUI.bOpen )
             {
                 if ( buttonAndGlyph.inputName == "UINavRightTrigger" 
-                    || (inputs.getVirtualMouse(player.playernum)->draw_cursor && player.bUseCompactGUIWidth()) )
+                    || (virtualMouse->draw_cursor && player.bUseCompactGUIWidth()) )
                 {
                     button->setInvisible(true);
                     continue;
@@ -5603,8 +5903,8 @@ void Player::HUD_t::updateUINavigation()
 
         if ( buttonAndGlyph.name == "magic button" || buttonAndGlyph.name == "items button" )
         {
-            if ( inputs.bPlayerUsingKeyboardControl(player.playernum) 
-                && inputs.getVirtualMouse(player.playernum)->draw_cursor
+            if ( usingKeyboardControl
+                && virtualMouse->draw_cursor
                 && (!player.bUseCompactGUIHeight() && !player.bUseCompactGUIWidth())
                 && !GenericGUI[player.playernum].isGUIOpen()
                 && !player.minimap.mapWindow
@@ -5705,8 +6005,8 @@ void Player::HUD_t::updateUINavigation()
         }
         if ( buttonAndGlyph.name == "status button" || buttonAndGlyph.name == "skills button" )
         {
-            if ( inputs.bPlayerUsingKeyboardControl(player.playernum)
-                && inputs.getVirtualMouse(player.playernum)->draw_cursor
+            if ( usingKeyboardControl
+                && virtualMouse->draw_cursor
                 && (!player.bUseCompactGUIHeight() && !player.bUseCompactGUIWidth()) )
             {
                 // leave disabled
@@ -5762,7 +6062,7 @@ void Player::HUD_t::updateUINavigation()
         {
             glyph->path = Input::inputs[player.playernum].getGlyphPathForBinding(buttonAndGlyph.inputName.c_str());
             glyph->ontop = true;
-            if ( inputs.getVirtualMouse(player.playernum)->draw_cursor )
+            if ( virtualMouse->draw_cursor )
             {
                 glyph->disabled = false;
             }
@@ -5789,7 +6089,7 @@ void Player::HUD_t::updateUINavigation()
         if ( !button->isDisabled() && !button->isInvisible() )
         {
             if ( player.GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_INVENTORY)
-                && inputs.getVirtualMouse(player.playernum)->draw_cursor
+                && virtualMouse->draw_cursor
                 && button->isHighlighted() )
             {
                 player.GUI.setHoveringOverModuleButton(Player::GUI_t::MODULE_INVENTORY);
@@ -5798,7 +6098,7 @@ void Player::HUD_t::updateUINavigation()
                 pos.x -= player.camera_virtualx1();
                 pos.y -= player.camera_virtualy1();
                 player.hud.setCursorDisabled(false);
-                player.hud.updateCursorAnimation(pos.x - 1, pos.y - 1, pos.w, pos.h, inputs.getVirtualMouse(player.playernum)->draw_cursor);
+                player.hud.updateCursorAnimation(pos.x - 1, pos.y - 1, pos.w, pos.h, virtualMouse->draw_cursor);
             }
 
             if ( buttonAndGlyph.inputName == "UINavLeftTrigger" && leftTriggerPressed
@@ -5829,8 +6129,7 @@ void Player::HUD_t::updateUINavigation()
         && !questsButton->isDisabled()
         && !questsButton->isInvisible() )
     {
-        if ( inputs.hasController(player.playernum)
-            && !inputs.bPlayerUsingKeyboardControl(player.playernum) )
+        if ( hasController && !usingKeyboardControl )
         {
             questsButtonGlyph->path =
                 Input::inputs[player.playernum]
@@ -5881,7 +6180,7 @@ void Player::HUD_t::updateUINavigation()
 
             if ( Input::inputs[player.playernum].binaryToggle("MenuAlt2")
                 && !controllerItemFocused
-                && !inputs.getUIInteraction(player.playernum)->selectedItem )
+                && !uiInteraction->selectedItem )
             {
                 Input::inputs[player.playernum].consumeBinaryToggle("MenuAlt2");
                 questsButton->activate();
@@ -6588,66 +6887,91 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
     Frame* frame = (Frame*)&widget;
     if ( auto parent = frame->getParent() )
     {
-        int player = parent->getOwner();
-        if ( player >= 0 && player < MAXPLAYERS )
-        {
-            if ( stats[player]->MISC_FLAGS[STAT_FLAG_ASSISTANCE_PLAYER_PTS] > 0
-                || stats[player]->getEffectActive(EFF_ENSEMBLE_FLUTE)
-                || stats[player]->getEffectActive(EFF_ENSEMBLE_LUTE) 
-                || stats[player]->getEffectActive(EFF_ENSEMBLE_LYRE) 
-                || stats[player]->getEffectActive(EFF_ENSEMBLE_DRUM) 
-                || stats[player]->getEffectActive(EFF_ENSEMBLE_HORN)
-                || stats[player]->getEffectActive(EFF_GUARD_SPIRIT)
-                || stats[player]->getEffectActive(EFF_GUARD_BODY)
-                || stats[player]->getEffectActive(EFF_DIVINE_GUARD)
-                || stats[player]->getEffectActive(EFF_DELAY_PAIN)
-                || stats[player]->getEffectActive(EFF_ABSORB_MAGIC)
-                || stats[player]->getEffectActive(EFF_STATIC)
-                || stats[player]->getEffectActive(EFF_MAGICIANS_ARMOR)
-                || stats[player]->getEffectActive(EFF_SACRED_PATH)
-                || stats[player]->getEffectActive(EFF_MAGIC_WELL)
-                || stats[player]->getEffectActive(EFF_FOCI_LIGHT_JUSTICE)
-                || stats[player]->getEffectActive(EFF_FOCI_LIGHT_PEACE)
-                || stats[player]->getEffectActive(EFF_FOCI_LIGHT_PROVIDENCE)
-                || stats[player]->getEffectActive(EFF_FOCI_LIGHT_PURITY)
-                || stats[player]->getEffectActive(EFF_FOCI_LIGHT_SANCTUARY)
-                || stats[player]->getEffectActive(EFF_NIMBLENESS)
-                || stats[player]->getEffectActive(EFF_GREATER_MIGHT)
-                || stats[player]->getEffectActive(EFF_COUNSEL)
-                || stats[player]->getEffectActive(EFF_STURDINESS)
-                || stats[player]->getEffectActive(EFF_GROWTH)
-                || stats[player]->getEffectActive(EFF_SIGIL)
-                || stats[player]->getEffectActive(EFF_SANCTUARY)
+		int player = parent->getOwner();
+		if ( player >= 0 && player < MAXPLAYERS )
+		{
+			Stat* const playerStats = stats[player];
+			Player* const playerData = players[player];
+			if ( !playerStats || !playerData )
+			{
+				return;
+			}
+			const bool storeMagicActive =
+				playerStats->getEffectActiveUnchecked(EFF_STORE_MAGIC) != 0;
+			if ( playerStats->MISC_FLAGS[STAT_FLAG_ASSISTANCE_PLAYER_PTS] > 0
+                || playerStats->getEffectActiveUnchecked(EFF_ENSEMBLE_FLUTE)
+                || playerStats->getEffectActiveUnchecked(EFF_ENSEMBLE_LUTE)
+                || playerStats->getEffectActiveUnchecked(EFF_ENSEMBLE_LYRE)
+                || playerStats->getEffectActiveUnchecked(EFF_ENSEMBLE_DRUM)
+                || playerStats->getEffectActiveUnchecked(EFF_ENSEMBLE_HORN)
+                || playerStats->getEffectActiveUnchecked(EFF_GUARD_SPIRIT)
+                || playerStats->getEffectActiveUnchecked(EFF_GUARD_BODY)
+                || playerStats->getEffectActiveUnchecked(EFF_DIVINE_GUARD)
+                || playerStats->getEffectActiveUnchecked(EFF_DELAY_PAIN)
+                || playerStats->getEffectActiveUnchecked(EFF_ABSORB_MAGIC)
+                || playerStats->getEffectActiveUnchecked(EFF_STATIC)
+                || playerStats->getEffectActiveUnchecked(EFF_MAGICIANS_ARMOR)
+                || playerStats->getEffectActiveUnchecked(EFF_SACRED_PATH)
+                || playerStats->getEffectActiveUnchecked(EFF_MAGIC_WELL)
+                || playerStats->getEffectActiveUnchecked(EFF_FOCI_LIGHT_JUSTICE)
+                || playerStats->getEffectActiveUnchecked(EFF_FOCI_LIGHT_PEACE)
+                || playerStats->getEffectActiveUnchecked(EFF_FOCI_LIGHT_PROVIDENCE)
+                || playerStats->getEffectActiveUnchecked(EFF_FOCI_LIGHT_PURITY)
+                || playerStats->getEffectActiveUnchecked(EFF_FOCI_LIGHT_SANCTUARY)
+                || playerStats->getEffectActiveUnchecked(EFF_NIMBLENESS)
+                || playerStats->getEffectActiveUnchecked(EFF_GREATER_MIGHT)
+                || playerStats->getEffectActiveUnchecked(EFF_COUNSEL)
+                || playerStats->getEffectActiveUnchecked(EFF_STURDINESS)
+                || playerStats->getEffectActiveUnchecked(EFF_GROWTH)
+                || playerStats->getEffectActiveUnchecked(EFF_SIGIL)
+                || playerStats->getEffectActiveUnchecked(EFF_SANCTUARY)
                 || (cast_animation[player].overcharge > 0 || cast_animation[player].overcharge_init > 0)
-                || (players[player]->mechanics.gremlinBreakableCounter > 0 && stats[player]->type == GREMLIN)
-                || players[player]->mechanics.getWealthTier() > 0
-                || stats[player]->getEffectActive(EFF_STORE_MAGIC) )
-            {
+                || (playerData->mechanics.gremlinBreakableCounter > 0 && playerStats->type == GREMLIN)
+                || playerData->mechanics.getWealthTier() > 0
+                || storeMagicActive )
+			{
+				const bool alignTextRight = *cvar_statusfx_align_text_right;
+				char statusEffectNumber[16];
+				char storeMagicVaultCount[32];
+				const auto getStatusEffectNumberText = [&](const int value) {
+					snprintf(statusEffectNumber, sizeof(statusEffectNumber), "%d", value);
+					return Text::get(statusEffectNumber,
+						"fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0);
+				};
+				bool storeMagicImageResolved = false;
+				bool storeMagicImageAvailable = false;
+				std::string storeMagicImagePath;
                 for ( auto img : frame->getImages() )
                 {
-                    bool alignRight = *cvar_statusfx_align_text_right;
+                    bool alignRight = alignTextRight;
                     if ( !img->disabled )
                     {
                         bool drewStoreVaultCount = false;
-                        if ( players[player] && players[player]->entity
-                            && stats[player]->getEffectActive(EFF_STORE_MAGIC)
-                            && StatusEffectQueue_t::StatusEffectDefinitions_t::
-                                sustainedSpellDefinitionExists(SPELL_STORE_MAGIC) )
+						if ( playerData->entity && storeMagicActive )
                         {
-                            auto& storeDefinition = StatusEffectQueue_t::
-                                StatusEffectDefinitions_t::getSustainedSpell(
-                                    SPELL_STORE_MAGIC);
-                            const std::string storePath = StatusEffectQueue_t::
-                                StatusEffectDefinitions_t::getEffectImgPath(
-                                    storeDefinition);
-                            if ( img->path == storePath )
+							if ( !storeMagicImageResolved )
+							{
+								storeMagicImageResolved = true;
+								if ( StatusEffectQueue_t::StatusEffectDefinitions_t::
+									sustainedSpellDefinitionExists(SPELL_STORE_MAGIC) )
+								{
+									auto& storeDefinition = StatusEffectQueue_t::
+										StatusEffectDefinitions_t::getSustainedSpell(
+											SPELL_STORE_MAGIC);
+									storeMagicImagePath = StatusEffectQueue_t::
+										StatusEffectDefinitions_t::getEffectImgPath(
+											storeDefinition);
+									storeMagicImageAvailable = true;
+								}
+							}
+							if ( storeMagicImageAvailable
+								&& img->path == storeMagicImagePath )
                             {
-                                const std::string value = std::to_string(
-                                    IllusionMagic::vaultSize(
-                                        *players[player]->entity)) + "/"
-                                    + std::to_string(IllusionMagic::vaultLimit(
-                                        *players[player]->entity));
-                                if ( auto text = Text::get(value.c_str(),
+                                snprintf(storeMagicVaultCount,
+                                    sizeof(storeMagicVaultCount), "%zu/%zu",
+                                    IllusionMagic::vaultSize(*playerData->entity),
+                                    IllusionMagic::vaultLimit(*playerData->entity));
+                                if ( auto text = Text::get(storeMagicVaultCount,
                                     "fonts/pixel_maz_multiline.ttf#16#2",
                                     0xFFFFFFFF, 0) )
                                 {
@@ -6670,7 +6994,10 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         }
                         if ( img->path.find("assistance.png") != std::string::npos )
                         {
-                            if ( auto text = Text::get(std::to_string(stats[player]->MISC_FLAGS[STAT_FLAG_ASSISTANCE_PLAYER_PTS]).c_str(), 
+                            char assistancePoints[16];
+                            snprintf(assistancePoints, sizeof(assistancePoints), "%d",
+                                stats[player]->MISC_FLAGS[STAT_FLAG_ASSISTANCE_PLAYER_PTS]);
+                            if ( auto text = Text::get(assistancePoints,
                                 "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                             {
                                 text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -6684,8 +7011,8 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         else if ( img->path.find("ensemble_flute.png") != std::string::npos )
                         {
                             alignRight = true;
-                            std::string val = "I";
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_ENSEMBLE_FLUTE);
+                            const char* val = "I";
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_ENSEMBLE_FLUTE);
                             if ( effectStrength >= 1 )
                             {
                                 if ( effectStrength - 1 >= Stat::kEnsembleBreakPointTier4 )
@@ -6701,7 +7028,7 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                                     val = "II";
                                 }
                             }
-                            if ( auto text = Text::get(val.c_str(),
+                            if ( auto text = Text::get(val,
                                 "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                             {
                                 text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -6715,8 +7042,8 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         else if ( img->path.find("ensemble_lute.png") != std::string::npos )
                         {
                             alignRight = true;
-                            std::string val = "I";
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_ENSEMBLE_LUTE);
+                            const char* val = "I";
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_ENSEMBLE_LUTE);
                             if ( effectStrength >= 1 )
                             {
                                 if ( effectStrength - 1 >= Stat::kEnsembleBreakPointTier4 )
@@ -6732,7 +7059,7 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                                     val = "II";
                                 }
                             }
-                            if ( auto text = Text::get(val.c_str(),
+                            if ( auto text = Text::get(val,
                                 "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                             {
                                 text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -6746,8 +7073,8 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         else if ( img->path.find("ensemble_lyre.png") != std::string::npos )
                         {
                             alignRight = true;
-                            std::string val = "I";
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_ENSEMBLE_LYRE);
+                            const char* val = "I";
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_ENSEMBLE_LYRE);
                             if ( effectStrength >= 1 )
                             {
                                 if ( effectStrength - 1 >= Stat::kEnsembleBreakPointTier4 )
@@ -6763,7 +7090,7 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                                     val = "II";
                                 }
                             }
-                            if ( auto text = Text::get(val.c_str(),
+                            if ( auto text = Text::get(val,
                                 "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                             {
                                 text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -6777,8 +7104,8 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         else if ( img->path.find("ensemble_drum.png") != std::string::npos )
                         {
                             alignRight = true;
-                            std::string val = "I";
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_ENSEMBLE_DRUM);
+                            const char* val = "I";
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_ENSEMBLE_DRUM);
                             if ( effectStrength >= 1 )
                             {
                                 if ( effectStrength - 1 >= Stat::kEnsembleBreakPointTier4 )
@@ -6794,7 +7121,7 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                                     val = "II";
                                 }
                             }
-                            if ( auto text = Text::get(val.c_str(),
+                            if ( auto text = Text::get(val,
                                 "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                             {
                                 text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -6808,8 +7135,8 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         else if ( img->path.find("ensemble_horn.png") != std::string::npos )
                         {
                             alignRight = true;
-                            std::string val = "I";
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_ENSEMBLE_HORN);
+                            const char* val = "I";
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_ENSEMBLE_HORN);
                             if ( effectStrength >= 1 )
                             {
                                 if ( effectStrength - 1 >= Stat::kEnsembleBreakPointTier4 )
@@ -6825,7 +7152,7 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                                     val = "II";
                                 }
                             }
-                            if ( auto text = Text::get(val.c_str(),
+                            if ( auto text = Text::get(val,
                                 "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                             {
                                 text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -6838,9 +7165,8 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         }
                         else if ( img->path.find("battle_guard.png") != std::string::npos )
                         {
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_GUARD_BODY);
-                            if ( auto text = Text::get(std::to_string(effectStrength).c_str(),
-                                "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_GUARD_BODY);
+                            if ( auto text = getStatusEffectNumberText(effectStrength) )
                             {
                                 text->drawColor(SDL_Rect{ 0,0,0,0 },
                                     SDL_Rect{ pos.x + img->pos.x + (alignRight ? (img->pos.w - (int)text->getWidth()) : (img->pos.w / 2 - (int)text->getWidth() / 2 + *cvar_assist_icon_txt_x)),
@@ -6852,9 +7178,8 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         }
                         else if ( img->path.find("missile_guard.png") != std::string::npos )
                         {
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_DIVINE_GUARD);
-                            if ( auto text = Text::get(std::to_string(effectStrength).c_str(),
-                                "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_DIVINE_GUARD);
+                            if ( auto text = getStatusEffectNumberText(effectStrength) )
                             {
                                 text->drawColor(SDL_Rect{ 0,0,0,0 },
                                     SDL_Rect{ pos.x + img->pos.x + (alignRight ? (img->pos.w - (int)text->getWidth()) : (img->pos.w / 2 - (int)text->getWidth() / 2 + *cvar_assist_icon_txt_x)),
@@ -6866,9 +7191,8 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         }
                         else if ( img->path.find("spell_guard.png") != std::string::npos )
                         {
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_GUARD_SPIRIT);
-                            if ( auto text = Text::get(std::to_string(effectStrength).c_str(),
-                                "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_GUARD_SPIRIT);
+                            if ( auto text = getStatusEffectNumberText(effectStrength) )
                             {
                                 text->drawColor(SDL_Rect{ 0,0,0,0 },
                                     SDL_Rect{ pos.x + img->pos.x + (alignRight ? (img->pos.w - (int)text->getWidth()) : (img->pos.w / 2 - (int)text->getWidth() / 2 + *cvar_assist_icon_txt_x)),
@@ -6880,9 +7204,8 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         }
                         else if ( img->path.find("sacred_path.png") != std::string::npos )
                         {
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_SACRED_PATH);
-                            if ( auto text = Text::get(std::to_string(effectStrength).c_str(),
-                                "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_SACRED_PATH);
+                            if ( auto text = getStatusEffectNumberText(effectStrength) )
                             {
                                 text->drawColor(SDL_Rect{ 0,0,0,0 },
                                     SDL_Rect{ pos.x + img->pos.x + (alignRight ? (img->pos.w - (int)text->getWidth()) : (img->pos.w / 2 - (int)text->getWidth() / 2 + *cvar_assist_icon_txt_x)),
@@ -6894,11 +7217,10 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         }
                         else if ( img->path.find("delay_pain.png") != std::string::npos )
                         {
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_DELAY_PAIN);
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_DELAY_PAIN);
                             if ( effectStrength > 1 )
                             {
-                                if ( auto text = Text::get(std::to_string(effectStrength - 1).c_str(),
-                                    "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
+                                if ( auto text = getStatusEffectNumberText(effectStrength - 1) )
                                 {
                                     text->drawColor(SDL_Rect{ 0,0,0,0 },
                                         SDL_Rect{ pos.x + img->pos.x + (alignRight ? (img->pos.w - (int)text->getWidth()) : (img->pos.w / 2 - (int)text->getWidth() / 2 + *cvar_assist_icon_txt_x)),
@@ -6911,11 +7233,10 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         }
                         else if ( img->path.find("asborb_magic.png") != std::string::npos )
                         {
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_ABSORB_MAGIC);
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_ABSORB_MAGIC);
                             if ( effectStrength > 1 )
                             {
-                                if ( auto text = Text::get(std::to_string(effectStrength - 1).c_str(),
-                                    "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
+                                if ( auto text = getStatusEffectNumberText(effectStrength - 1) )
                                 {
                                     text->drawColor(SDL_Rect{ 0,0,0,0 },
                                         SDL_Rect{ pos.x + img->pos.x + (alignRight ? (img->pos.w - (int)text->getWidth()) : (img->pos.w / 2 - (int)text->getWidth() / 2 + *cvar_assist_icon_txt_x)),
@@ -6928,11 +7249,10 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         }
                         else if ( img->path.find("static.png") != std::string::npos )
                         {
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_STATIC);
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_STATIC);
                             if ( effectStrength >= 1 )
                             {
-                                if ( auto text = Text::get(std::to_string(effectStrength).c_str(),
-                                    "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
+                                if ( auto text = getStatusEffectNumberText(effectStrength) )
                                 {
                                     text->drawColor(SDL_Rect{ 0,0,0,0 },
                                         SDL_Rect{ pos.x + img->pos.x + (alignRight ? (img->pos.w - (int)text->getWidth()) : (img->pos.w / 2 - (int)text->getWidth() / 2 + *cvar_assist_icon_txt_x)),
@@ -6945,11 +7265,10 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         }
                         else if ( img->path.find("magicians_armor.png") != std::string::npos )
                         {
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_MAGICIANS_ARMOR);
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_MAGICIANS_ARMOR);
                             if ( effectStrength >= 1 )
                             {
-                                if ( auto text = Text::get(std::to_string(effectStrength).c_str(),
-                                    "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
+                                if ( auto text = getStatusEffectNumberText(effectStrength) )
                                 {
                                     text->drawColor(SDL_Rect{ 0,0,0,0 },
                                         SDL_Rect{ pos.x + img->pos.x + (alignRight ? (img->pos.w - (int)text->getWidth()) : (img->pos.w / 2 - (int)text->getWidth() / 2 + *cvar_assist_icon_txt_x)),
@@ -6962,11 +7281,10 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         }
                         else if ( img->path.find("magic_well.png") != std::string::npos )
                         {
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_MAGIC_WELL);
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_MAGIC_WELL);
                             if ( effectStrength > 1 )
                             {
-                                if ( auto text = Text::get(std::to_string(effectStrength - 1).c_str(),
-                                    "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
+                                if ( auto text = getStatusEffectNumberText(effectStrength - 1) )
                                 {
                                     text->drawColor(SDL_Rect{ 0,0,0,0 },
                                         SDL_Rect{ pos.x + img->pos.x + (alignRight ? (img->pos.w - (int)text->getWidth()) : (img->pos.w / 2 - (int)text->getWidth() / 2 + *cvar_assist_icon_txt_x)),
@@ -6980,10 +7298,10 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         else if ( img->path.find("symbol_justice.png") != std::string::npos )
                         {
                             alignRight = true;
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_FOCI_LIGHT_JUSTICE);
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_FOCI_LIGHT_JUSTICE);
                             if ( effectStrength >= 1 )
                             {
-                                std::string val = "I";
+                                const char* val = "I";
                                 if ( effectStrength >= 4 )
                                 {
                                     val = "IV";
@@ -6996,7 +7314,7 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                                 {
                                     val = "II";
                                 }
-                                if ( auto text = Text::get(val.c_str(),
+                                if ( auto text = Text::get(val,
                                     "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                                 {
                                     text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -7011,10 +7329,10 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         else if ( img->path.find("symbol_peace.png") != std::string::npos )
                         {
                             alignRight = true;
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_FOCI_LIGHT_PEACE);
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_FOCI_LIGHT_PEACE);
                             if ( effectStrength >= 1 )
                             {
-                                std::string val = "I";
+                                const char* val = "I";
                                 if ( effectStrength >= 4 )
                                 {
                                     val = "IV";
@@ -7027,7 +7345,7 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                                 {
                                     val = "II";
                                 }
-                                if ( auto text = Text::get(val.c_str(),
+                                if ( auto text = Text::get(val,
                                     "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                                 {
                                     text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -7042,10 +7360,10 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         else if ( img->path.find("symbol_providence.png") != std::string::npos )
                         {
                             alignRight = true;
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_FOCI_LIGHT_PROVIDENCE);
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_FOCI_LIGHT_PROVIDENCE);
                             if ( effectStrength >= 1 )
                             {
-                                std::string val = "I";
+                                const char* val = "I";
                                 if ( effectStrength >= 4 )
                                 {
                                     val = "IV";
@@ -7058,7 +7376,7 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                                 {
                                     val = "II";
                                 }
-                                if ( auto text = Text::get(val.c_str(),
+                                if ( auto text = Text::get(val,
                                     "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                                 {
                                     text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -7073,10 +7391,10 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         else if ( img->path.find("symbol_purity.png") != std::string::npos )
                         {
                             alignRight = true;
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_FOCI_LIGHT_PURITY);
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_FOCI_LIGHT_PURITY);
                             if ( effectStrength >= 1 )
                             {
-                                std::string val = "I";
+                                const char* val = "I";
                                 if ( effectStrength >= 4 )
                                 {
                                     val = "IV";
@@ -7089,7 +7407,7 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                                 {
                                     val = "II";
                                 }
-                                if ( auto text = Text::get(val.c_str(),
+                                if ( auto text = Text::get(val,
                                     "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                                 {
                                     text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -7104,10 +7422,10 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         else if ( img->path.find("symbol_sanctuary.png") != std::string::npos )
                         {
                             alignRight = true;
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_FOCI_LIGHT_SANCTUARY);
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_FOCI_LIGHT_SANCTUARY);
                             if ( effectStrength >= 1 )
                             {
-                                std::string val = "I";
+                                const char* val = "I";
                                 if ( effectStrength >= 4 )
                                 {
                                     val = "IV";
@@ -7120,7 +7438,7 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                                 {
                                     val = "II";
                                 }
-                                if ( auto text = Text::get(val.c_str(),
+                                if ( auto text = Text::get(val,
                                     "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                                 {
                                     text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -7135,10 +7453,10 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         else if ( img->path.find("divine_sanctuary.png") != std::string::npos )
                         {
                             alignRight = true;
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_SANCTUARY) & 0xF;
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_SANCTUARY) & 0xF;
                             if ( effectStrength >= 1 )
                             {
-                                std::string val = "I";
+                                const char* val = "I";
                                 if ( effectStrength >= 4 )
                                 {
                                     val = "IV";
@@ -7151,7 +7469,7 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                                 {
                                     val = "II";
                                 }
-                                if ( auto text = Text::get(val.c_str(),
+                                if ( auto text = Text::get(val,
                                     "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                                 {
                                     text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -7166,10 +7484,10 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         else if ( img->path.find("sigil.png") != std::string::npos )
                         {
                             alignRight = true;
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_SIGIL) & 0xF;
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_SIGIL) & 0xF;
                             if ( effectStrength >= 1 )
                             {
-                                std::string val = "I";
+                                const char* val = "I";
                                 if ( effectStrength >= 4 )
                                 {
                                     val = "IV";
@@ -7182,7 +7500,7 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                                 {
                                     val = "II";
                                 }
-                                if ( auto text = Text::get(val.c_str(),
+                                if ( auto text = Text::get(val,
                                     "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                                 {
                                     text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -7197,10 +7515,10 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         else if ( img->path.find("greater_might.png") != std::string::npos )
                         {
                             alignRight = true;
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_GREATER_MIGHT) & 0xF;
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_GREATER_MIGHT) & 0xF;
                             if ( effectStrength >= 1 )
                             {
-                                std::string val = "I";
+                                const char* val = "I";
                                 if ( effectStrength >= 4 )
                                 {
                                     val = "IV";
@@ -7213,7 +7531,7 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                                 {
                                     val = "II";
                                 }
-                                if ( auto text = Text::get(val.c_str(),
+                                if ( auto text = Text::get(val,
                                     "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                                 {
                                     text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -7228,10 +7546,10 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         else if ( img->path.find("counsel.png") != std::string::npos )
                         {
                             alignRight = true;
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_COUNSEL) & 0xF;
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_COUNSEL) & 0xF;
                             if ( effectStrength >= 1 )
                             {
-                                std::string val = "I";
+                                const char* val = "I";
                                 if ( effectStrength >= 4 )
                                 {
                                     val = "IV";
@@ -7244,7 +7562,7 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                                 {
                                     val = "II";
                                 }
-                                if ( auto text = Text::get(val.c_str(),
+                                if ( auto text = Text::get(val,
                                     "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                                 {
                                     text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -7259,10 +7577,10 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         else if ( img->path.find("nimbleness.png") != std::string::npos )
                         {
                             alignRight = true;
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_NIMBLENESS) & 0xF;
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_NIMBLENESS) & 0xF;
                             if ( effectStrength >= 1 )
                             {
-                                std::string val = "I";
+                                const char* val = "I";
                                 if ( effectStrength >= 4 )
                                 {
                                     val = "IV";
@@ -7275,7 +7593,7 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                                 {
                                     val = "II";
                                 }
-                                if ( auto text = Text::get(val.c_str(),
+                                if ( auto text = Text::get(val,
                                     "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                                 {
                                     text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -7290,10 +7608,10 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         else if ( img->path.find("sturdiness.png") != std::string::npos )
                         {
                             alignRight = true;
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_STURDINESS) & 0xF;
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_STURDINESS) & 0xF;
                             if ( effectStrength >= 1 )
                             {
-                                std::string val = "I";
+                                const char* val = "I";
                                 if ( effectStrength >= 4 )
                                 {
                                     val = "IV";
@@ -7306,7 +7624,7 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                                 {
                                     val = "II";
                                 }
-                                if ( auto text = Text::get(val.c_str(),
+                                if ( auto text = Text::get(val,
                                     "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                                 {
                                     text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -7322,10 +7640,10 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                             || img->path.find("growth_myconid") != std::string::npos )
                         {
                             alignRight = true;
-                            Uint8 effectStrength = stats[player]->getEffectActive(EFF_GROWTH);
+                            Uint8 effectStrength = playerStats->getEffectActiveUnchecked(EFF_GROWTH);
                             if ( effectStrength >= 1 )
                             {
-                                std::string val = "I";
+                                const char* val = "I";
                                 if ( effectStrength >= 4 )
                                 {
                                     val = "III";
@@ -7334,7 +7652,7 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                                 {
                                     val = "II";
                                 }
-                                if ( auto text = Text::get(val.c_str(),
+                                if ( auto text = Text::get(val,
                                     "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                                 {
                                     text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -7349,10 +7667,10 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         else if ( img->path.find("vandal.png") != std::string::npos )
                         {
                             alignRight = true;
-                            int effectStrength = players[player]->mechanics.getBreakableCounterTier();
+                            int effectStrength = playerData->mechanics.getBreakableCounterTier();
                             if ( effectStrength > 0 )
                             {
-                                std::string val = "I";
+                                const char* val = "I";
                                 if ( effectStrength >= 5 )
                                 {
                                     val = "V";
@@ -7369,7 +7687,7 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                                 {
                                     val = "II";
                                 }
-                                if ( auto text = Text::get(val.c_str(),
+                                if ( auto text = Text::get(val,
                                     "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                                 {
                                     text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -7384,10 +7702,10 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                         else if ( img->path.find("wealth") != std::string::npos )
                         {
                             alignRight = true;
-                            int effectStrength = players[player]->mechanics.getWealthTier();
+                            int effectStrength = playerData->mechanics.getWealthTier();
                             if ( effectStrength > 0 )
                             {
-                                std::string val = "I";
+                                const char* val = "I";
                                 if ( effectStrength >= 4 )
                                 {
                                     val = "IV";
@@ -7400,7 +7718,7 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                                 {
                                     val = "II";
                                 }
-                                if ( auto text = Text::get(val.c_str(),
+                                if ( auto text = Text::get(val,
                                     "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
                                 {
                                     text->drawColor(SDL_Rect{ 0,0,0,0 },
@@ -7417,8 +7735,7 @@ void draw_status_effect_numbers_fn(const Widget& widget, SDL_Rect pos) {
                             int charges = std::max(cast_animation[player].overcharge, cast_animation[player].overcharge_init);
                             if ( charges > 0 )
                             {
-                                if ( auto text = Text::get(std::to_string(charges).c_str(),
-                                    "fonts/pixel_maz_multiline.ttf#16#2", 0xFFFFFFFF, 0) )
+                                if ( auto text = getStatusEffectNumberText(charges) )
                                 {
                                     text->drawColor(SDL_Rect{ 0,0,0,0 },
                                         SDL_Rect{ pos.x + img->pos.x + (alignRight ? (img->pos.w - (int)text->getWidth()) : (img->pos.w / 2 - (int)text->getWidth() / 2 + *cvar_assist_icon_txt_x)),
@@ -7476,6 +7793,13 @@ void createStatusEffectQueue(const int player)
     innerFrame->setDrawCallback([](const Widget& widget, SDL_Rect pos) {
         draw_status_effect_numbers_fn(widget, pos);
     });
+
+    statusEffectQueue.automatonHungerFrame = automatonHungerFrame;
+    statusEffectQueue.automatonFlameImg = automaton_flame_img;
+    statusEffectQueue.notificationFrame = notif_frame;
+    statusEffectQueue.notificationImg = notif;
+    statusEffectQueue.notificationText = notif_txt;
+    statusEffectQueue.effectsFrame = innerFrame;
 }
 
 const int breadStatusEffectHeight = 60;
@@ -7581,6 +7905,8 @@ void Player::HUD_t::closeStatusFxWindow()
 
 void Player::HUD_t::updateStatusEffectFocusedWindow()
 {
+    auto& focusedWidgets = this->statusEffectFocusedWidgets;
+    auto& statusQueue = StatusEffectQueue[player.playernum];
     if ( !statusEffectFocusedWindow )
     {
         char name[32];
@@ -7658,6 +7984,22 @@ void Player::HUD_t::updateStatusEffectFocusedWindow()
             noEffectTxt->setColor(makeColor(255, 255, 255, 255));
             noEffectTxt->setVJustify(Field::justify_t::CENTER);
             noEffectTxt->setHJustify(Field::justify_t::CENTER);
+
+            focusedWidgets = {};
+            focusedWidgets.backgroundFrame = backgroundFrame;
+            focusedWidgets.dismissButton = dismiss;
+            focusedWidgets.backgroundImages = {
+                backgroundFrame->findImage(Player::GUI_t::tooltipEffectBackgroundImages[Player::GUI_t::TOP_LEFT].c_str()),
+                backgroundFrame->findImage(Player::GUI_t::tooltipEffectBackgroundImages[Player::GUI_t::TOP_RIGHT].c_str()),
+                backgroundFrame->findImage(Player::GUI_t::tooltipEffectBackgroundImages[Player::GUI_t::TOP].c_str()),
+                backgroundFrame->findImage(Player::GUI_t::tooltipEffectBackgroundImages[Player::GUI_t::MIDDLE_LEFT].c_str()),
+                backgroundFrame->findImage(Player::GUI_t::tooltipEffectBackgroundImages[Player::GUI_t::MIDDLE_RIGHT].c_str()),
+                backgroundFrame->findImage(Player::GUI_t::tooltipEffectBackgroundImages[Player::GUI_t::MIDDLE].c_str()),
+                backgroundFrame->findImage(Player::GUI_t::tooltipEffectBackgroundImages[Player::GUI_t::BOTTOM_LEFT].c_str()),
+                backgroundFrame->findImage(Player::GUI_t::tooltipEffectBackgroundImages[Player::GUI_t::BOTTOM_RIGHT].c_str()),
+                backgroundFrame->findImage(Player::GUI_t::tooltipEffectBackgroundImages[Player::GUI_t::BOTTOM].c_str())
+            };
+            focusedWidgets.noEffectText = noEffectTxt;
         }
 
         auto automatonHungerFrame = statusEffectFocusedWindow->addFrame("automaton hunger notification");
@@ -7688,7 +8030,7 @@ void Player::HUD_t::updateStatusEffectFocusedWindow()
         });
     }
 
-    auto& animBackground = StatusEffectQueue[player.playernum].focusedWindowAnim;
+    auto& animBackground = statusQueue.focusedWindowAnim;
     if ( player.shootmode
         || player.inventory_mode != INVENTORY_MODE_ITEM
         || (player.inventoryUI.bCompactView && compactLayoutMode != COMPACT_LAYOUT_INVENTORY) )
@@ -7701,12 +8043,14 @@ void Player::HUD_t::updateStatusEffectFocusedWindow()
         statusFxFocusedWindowActive = true;
     }*/
     statusEffectFocusedWindow->setDisabled(true);
-    if ( StatusEffectQueue[player.playernum].statusEffectFrame && statusFxFocusedWindowActive )
+    if ( statusQueue.statusEffectFrame && statusFxFocusedWindowActive )
     {
         statusEffectFocusedWindow->setDisabled(false);
-        StatusEffectQueue[player.playernum].statusEffectFrame->setDisabled(true);
+        statusQueue.statusEffectFrame->setDisabled(true);
+        auto* virtualMouse = inputs.getVirtualMouse(player.playernum);
+        Input& playerInput = Input::inputs[player.playernum];
 
-        Frame* srcFrame = StatusEffectQueue[player.playernum].statusEffectFrame;
+        Frame* srcFrame = statusQueue.statusEffectFrame;
         Frame* destFrame = statusEffectFocusedWindow;
         destFrame->setSize(SDL_Rect{ player.camera_virtualx1(),
                 player.camera_virtualy1(),
@@ -7752,7 +8096,7 @@ void Player::HUD_t::updateStatusEffectFocusedWindow()
                 }
                 while ( destf->getImages().size() > numFrameImages )
                 {
-                    destf->getImages().erase(destf->getImages().begin());
+                    destf->getImages().pop_back();
                     numFrameImages = destf->getImages().size();
                 }
             }
@@ -7779,12 +8123,12 @@ void Player::HUD_t::updateStatusEffectFocusedWindow()
             ++f;
         }
 
-        auto& effectQueue = StatusEffectQueue[player.playernum].effectQueue;
-        auto bgFrame = destFrame->findFrame("background frame");
+        auto& effectQueue = statusQueue.effectQueue;
+        auto bgFrame = focusedWidgets.backgroundFrame;
         SDL_Rect bgPos{ 0, 0, 
-            std::max(126, StatusEffectQueue[player.playernum].effectsBoundingBox.w), 
-            std::max(32, StatusEffectQueue[player.playernum].effectsBoundingBox.y - 
-                StatusEffectQueue[player.playernum].effectsBoundingBox.h)};
+            std::max(126, statusQueue.effectsBoundingBox.w), 
+            std::max(32, statusQueue.effectsBoundingBox.y - 
+                statusQueue.effectsBoundingBox.h)};
         if ( effectQueue.size() == 0 )
         {
             bgPos.w = std::max(bgPos.w, 126 + 18);
@@ -7803,10 +8147,10 @@ void Player::HUD_t::updateStatusEffectFocusedWindow()
             int maxHeight = bgPos.h;
             int interimHeight = 0;
             {
-                auto tl = bgFrame->findImage(Player::GUI_t::tooltipEffectBackgroundImages[Player::GUI_t::TOP_LEFT].c_str());
-                auto tmid = bgFrame->findImage(Player::GUI_t::tooltipEffectBackgroundImages[Player::GUI_t::TOP].c_str());
+                auto tl = focusedWidgets.backgroundImages[Player::GUI_t::TOP_LEFT];
+                auto tmid = focusedWidgets.backgroundImages[Player::GUI_t::TOP];
                 tmid->pos.w = bgPos.w - tl->pos.w * 2;
-                auto tr = bgFrame->findImage(Player::GUI_t::tooltipEffectBackgroundImages[Player::GUI_t::TOP_RIGHT].c_str());
+                auto tr = focusedWidgets.backgroundImages[Player::GUI_t::TOP_RIGHT];
                 tr->pos.x = tmid->pos.x + tmid->pos.w;
 
                 interimHeight = tmid->pos.y + tmid->pos.h;
@@ -7814,25 +8158,25 @@ void Player::HUD_t::updateStatusEffectFocusedWindow()
             }
             {
                 const int middleOffsetY = 12;
-                auto ml = bgFrame->findImage(Player::GUI_t::tooltipEffectBackgroundImages[Player::GUI_t::MIDDLE_LEFT].c_str());
+                auto ml = focusedWidgets.backgroundImages[Player::GUI_t::MIDDLE_LEFT];
                 ml->pos.h = maxHeight - interimHeight - middleOffsetY;
-                auto mmid = bgFrame->findImage(Player::GUI_t::tooltipEffectBackgroundImages[Player::GUI_t::MIDDLE].c_str());
+                auto mmid = focusedWidgets.backgroundImages[Player::GUI_t::MIDDLE];
                 mmid->pos.h = ml->pos.h;
                 mmid->pos.w = bgPos.w - (ml->pos.w) * 2;
                 mmid->color = hudColors.itemContextMenuOptionImg;
-                auto mr = bgFrame->findImage(Player::GUI_t::tooltipEffectBackgroundImages[Player::GUI_t::MIDDLE_RIGHT].c_str());
+                auto mr = focusedWidgets.backgroundImages[Player::GUI_t::MIDDLE_RIGHT];
                 mr->pos.h = ml->pos.h;
                 mr->pos.x = mmid->pos.x + mmid->pos.w;
 
                 interimHeight = mmid->pos.y + mmid->pos.h;
             }
             {
-                auto bl = bgFrame->findImage(Player::GUI_t::tooltipEffectBackgroundImages[Player::GUI_t::BOTTOM_LEFT].c_str());
+                auto bl = focusedWidgets.backgroundImages[Player::GUI_t::BOTTOM_LEFT];
                 bl->pos.y = interimHeight;
-                auto bmid = bgFrame->findImage(Player::GUI_t::tooltipEffectBackgroundImages[Player::GUI_t::BOTTOM].c_str());
+                auto bmid = focusedWidgets.backgroundImages[Player::GUI_t::BOTTOM];
                 bmid->pos.y = interimHeight;
                 bmid->pos.w = bgPos.w - bl->pos.w * 2;
-                auto br = bgFrame->findImage(Player::GUI_t::tooltipEffectBackgroundImages[Player::GUI_t::BOTTOM_RIGHT].c_str());
+                auto br = focusedWidgets.backgroundImages[Player::GUI_t::BOTTOM_RIGHT];
                 br->pos.y = interimHeight;
                 br->pos.x = bmid->pos.x + bmid->pos.w;
 
@@ -7843,20 +8187,20 @@ void Player::HUD_t::updateStatusEffectFocusedWindow()
             bgFrame->setSize(bgPos);
         }
 
-        auto dismiss = bgFrame->findButton("dismiss button");
+        auto dismiss = focusedWidgets.dismissButton;
         dismiss->setDisabled(true);
-        auto noEffectTxt = bgFrame->findField("no effect txt");
+        auto noEffectTxt = focusedWidgets.noEffectText;
         noEffectTxt->setDisabled(true);
         if ( effectQueue.size() == 0 )
         {
             dismiss->setDisabled(false);
             noEffectTxt->setDisabled(false);
         }
-        if ( inputs.getVirtualMouse(player.playernum)->draw_cursor )
+        if ( virtualMouse->draw_cursor )
         {
-            if ( Input::inputs[player.playernum].binaryToggle("MenuLeftClick") && inputs.bPlayerUsingKeyboardControl(player.playernum) )
+            if ( playerInput.binaryToggle("MenuLeftClick") && inputs.bPlayerUsingKeyboardControl(player.playernum) )
             {
-                Input::inputs[player.playernum].consumeBinaryToggle("MenuLeftClick");
+                playerInput.consumeBinaryToggle("MenuLeftClick");
                 if ( !bgFrame->capturesMouse() )
                 {
                     closeStatusFxWindow();
@@ -7867,11 +8211,11 @@ void Player::HUD_t::updateStatusEffectFocusedWindow()
         }
         else
         {
-            if ( StatusEffectQueue[player.playernum].statusEffectTooltipFrame )
+            if ( statusQueue.statusEffectTooltipFrame )
             {
-                SDL_Rect tooltipPos = StatusEffectQueue[player.playernum].statusEffectTooltipFrame->getSize();
+                SDL_Rect tooltipPos = statusQueue.statusEffectTooltipFrame->getSize();
 
-                SDL_Rect tooltipAbsoluteSize = StatusEffectQueue[player.playernum].statusEffectTooltipFrame->getAbsoluteSize();
+                SDL_Rect tooltipAbsoluteSize = statusQueue.statusEffectTooltipFrame->getAbsoluteSize();
                 SDL_Rect bgAbsoluteSize = bgFrame->getAbsoluteSize();
 
                 int positionDiffX = tooltipAbsoluteSize.x;
@@ -7887,14 +8231,14 @@ void Player::HUD_t::updateStatusEffectFocusedWindow()
                     tooltipPos.y -= overflow;
                 }
 
-                StatusEffectQueue[player.playernum].statusEffectTooltipFrame->setSize(tooltipPos);
+                statusQueue.statusEffectTooltipFrame->setSize(tooltipPos);
             }
         }
 
 		if ( inputs.hasController(player.playernum)
 			|| inputs.bPlayerUsingKeyboardControl(player.playernum) )
         {
-            auto& queue = StatusEffectQueue[player.playernum];
+            auto& queue = statusQueue;
             StatusEffectQueueEntry_t* selected = nullptr;
             for ( auto& entry : queue.effectQueue )
             {
@@ -7907,7 +8251,7 @@ void Player::HUD_t::updateStatusEffectFocusedWindow()
             }
             const bool selectedStore = selected && selected->effect
                 == StatusEffectQueue_t::kSpellEffectOffset + SPELL_STORE_MAGIC;
-            if ( Input::inputs[player.playernum].consumeBinaryToggle("MenuCancel") )
+            if ( playerInput.consumeBinaryToggle("MenuCancel") )
             {
                 closeStatusFxWindow();
                 Player::soundCancel();
@@ -7919,7 +8263,7 @@ void Player::HUD_t::updateStatusEffectFocusedWindow()
                 const int proficiency =
                     IllusionMagic::effectiveProficiency(player.entity);
                 if ( !entries.empty()
-                    && Input::inputs[player.playernum].consumeBinaryToggle(
+                    && playerInput.consumeBinaryToggle(
                         "MenuPageRightAlt") )
                 {
                     if ( proficiency >= 60 )
@@ -7935,7 +8279,7 @@ void Player::HUD_t::updateStatusEffectFocusedWindow()
                     Player::soundMovement();
                 }
                 if ( proficiency >= 60 && !entries.empty()
-                    && Input::inputs[player.playernum].consumeBinaryToggle(
+                    && playerInput.consumeBinaryToggle(
                         "MenuAlt2") )
                 {
                     IllusionMagic::requestVaultAction(player.playernum, true,
@@ -7944,7 +8288,7 @@ void Player::HUD_t::updateStatusEffectFocusedWindow()
                     Player::soundActivate();
                 }
                 if ( !entries.empty()
-                    && Input::inputs[player.playernum].consumeBinaryToggle(
+                    && playerInput.consumeBinaryToggle(
                         "MenuConfirm") )
                 {
                     IllusionMagic::VaultSelection selection =
@@ -7964,7 +8308,7 @@ void Player::HUD_t::updateStatusEffectFocusedWindow()
                     Player::soundActivate();
                 }
             }
-            else if ( Input::inputs[player.playernum].consumeBinaryToggle(
+            else if ( playerInput.consumeBinaryToggle(
                 "MenuConfirm") )
             {
                 closeStatusFxWindow();
@@ -7975,7 +8319,7 @@ void Player::HUD_t::updateStatusEffectFocusedWindow()
 
         if ( player.GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_STATUS_EFFECTS) )
         {
-            if ( (dismiss->isHighlighted() || !inputs.getVirtualMouse(player.playernum)->draw_cursor )
+            if ( (dismiss->isHighlighted() || !virtualMouse->draw_cursor )
                 && !dismiss->isDisabled() && animBackground >= 0.99 )
             {
                 player.GUI.setHoveringOverModuleButton(Player::GUI_t::MODULE_STATUS_EFFECTS);
@@ -7989,7 +8333,7 @@ void Player::HUD_t::updateStatusEffectFocusedWindow()
                 pos.y -= player.camera_virtualy1();
                 
                 player.hud.setCursorDisabled(false);
-                player.hud.updateCursorAnimation(pos.x - 1, pos.y - 1, pos.w, pos.h, inputs.getVirtualMouse(player.playernum)->draw_cursor);
+                player.hud.updateCursorAnimation(pos.x - 1, pos.y - 1, pos.w, pos.h, virtualMouse->draw_cursor);
             }
         }
 
@@ -8038,12 +8382,13 @@ void StatusEffectQueue_t::animateStatusEffectTooltip(bool showTooltip)
         return;
     }
     auto tooltipFrame = statusEffectTooltipFrame;
+    auto* virtualMouse = inputs.getVirtualMouse(player);
     if ( static_cast<int>(tooltipFrame->getOpacity()) != tooltipOpacitySetpoint )
     {
         const real_t fpsScale = getFPSScale(144.0);
         if ( tooltipOpacitySetpoint == 0 )
         {
-            if ( !inputs.getVirtualMouse(player)->draw_cursor )
+            if ( !virtualMouse->draw_cursor )
             {
                 tooltipOpacityAnimate = 0.0;
             }
@@ -8189,32 +8534,34 @@ bool StatusEffectQueue_t::doStatusEffectTooltip(StatusEffectQueueEntry_t& entry,
                     int variation = 2;
                     if ( players[player] && players[player]->entity )
                     {
-                        if ( players[player]->entity->creatureShadowTaggedThisUid != 0
-                            && uidToEntity(players[player]->entity->creatureShadowTaggedThisUid) )
+                        if ( players[player]->entity->creatureShadowTaggedThisUid != 0 )
                         {
-                            variation = 1;
-                            std::string formatString = definition.getName(variation).c_str();
-                            char buf[256] = "";
                             Entity* tagged = uidToEntity(players[player]->entity->creatureShadowTaggedThisUid);
-                            if ( tagged->behavior == &actMonster )
+                            if ( tagged )
                             {
-                                int type = tagged->getMonsterTypeFromSprite();
-                                if ( type != NOTHING )
+                                variation = 1;
+                                std::string formatString = definition.getName(variation).c_str();
+                                char buf[256] = "";
+                                if ( tagged->behavior == &actMonster )
                                 {
-                                    snprintf(buf, sizeof(buf), formatString.c_str(), getMonsterLocalizedName((Monster)type).c_str());
+                                    int type = tagged->getMonsterTypeFromSprite();
+                                    if ( type != NOTHING )
+                                    {
+                                        snprintf(buf, sizeof(buf), formatString.c_str(), getMonsterLocalizedName((Monster)type).c_str());
+                                    }
+                                    else
+                                    {
+                                        strcpy(buf, "");
+                                    }
                                 }
-                                else
+                                else if ( tagged->behavior == &actPlayer )
                                 {
-                                    strcpy(buf, "");
+                                    snprintf(buf, sizeof(buf), formatString.c_str(), stats[tagged->skill[2]]->name);
                                 }
+                                std::string formattedName = buf;
+                                uppercaseString(formattedName);
+                                tooltipHeader->setText(formattedName.c_str());
                             }
-                            else if ( tagged->behavior == &actPlayer )
-                            {
-                                snprintf(buf, sizeof(buf), formatString.c_str(), stats[tagged->skill[2]]->name);
-                            }
-                            std::string formattedName = buf;
-                            uppercaseString(formattedName);
-                            tooltipHeader->setText(formattedName.c_str());
                         }
                     }
                     if ( variation == 2 )
@@ -8443,19 +8790,27 @@ bool StatusEffectQueue_t::doStatusEffectTooltip(StatusEffectQueueEntry_t& entry,
                 else if ( effectID == StatusEffectQueue_t::kEffectBread
                     || effectID == StatusEffectQueue_t::kEffectBloodHunger )
                 {
-                    if ( entry.customVariable >= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_OVERSATIATED) )
+                    const int hungerOversatiated = getEntityHungerInterval(
+                        player, nullptr, stats[player], HUNGER_INTERVAL_OVERSATIATED);
+                    const int hungerStarving = getEntityHungerInterval(
+                        player, nullptr, stats[player], HUNGER_INTERVAL_STARVING);
+                    const int hungerWeak = getEntityHungerInterval(
+                        player, nullptr, stats[player], HUNGER_INTERVAL_WEAK);
+                    const int hungerHungry = getEntityHungerInterval(
+                        player, nullptr, stats[player], HUNGER_INTERVAL_HUNGRY);
+                    if ( entry.customVariable >= hungerOversatiated )
                     {
                         variation = 0;
                     }
-                    else if ( entry.customVariable <= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_STARVING) )
+                    else if ( entry.customVariable <= hungerStarving )
                     {
                         variation = 3;
                     }
-                    else if ( entry.customVariable <= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_WEAK) )
+                    else if ( entry.customVariable <= hungerWeak )
                     {
                         variation = 2;
                     }
-                    else if ( entry.customVariable <= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_HUNGRY) )
+                    else if ( entry.customVariable <= hungerHungry )
                     {
                         variation = 1;
                     }
@@ -8464,12 +8819,16 @@ bool StatusEffectQueue_t::doStatusEffectTooltip(StatusEffectQueueEntry_t& entry,
                 {
                     int nameVariation = 1;
                     int descVariation = 1;
-                    if ( entry.customVariable >= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_AUTOMATON_SUPERHEATED) )
+                    const int hungerSuperheated = getEntityHungerInterval(
+                        player, nullptr, stats[player], HUNGER_INTERVAL_AUTOMATON_SUPERHEATED);
+                    const int hungerCritical = getEntityHungerInterval(
+                        player, nullptr, stats[player], HUNGER_INTERVAL_AUTOMATON_CRITICAL);
+                    if ( entry.customVariable >= hungerSuperheated )
                     {
                         nameVariation = 3;
                         descVariation = 0;
                     }
-                    else if ( entry.customVariable <= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_AUTOMATON_CRITICAL) )
+                    else if ( entry.customVariable <= hungerCritical )
                     {
                         nameVariation = 5;
                         if ( svFlags & SV_FLAG_HUNGER )
@@ -8778,12 +9137,15 @@ Frame* StatusEffectQueue_t::getStatusEffectFrame()
     return statusEffectFrame;
 }
 
-void StatusEffectQueue_t::handleNavigation(std::map<int, StatusEffectQueueEntry_t*>& grid, 
+void StatusEffectQueue_t::handleNavigation(std::unordered_map<int, StatusEffectQueueEntry_t*>& grid,
     bool& tooltipShowing, const bool hungerEffectInEffectQueue)
 {
-    if ( !inputs.hasController(player) 
-        || inputs.getVirtualMouse(player)->draw_cursor 
-        || players[player]->shootmode )
+    if ( !inputs.hasController(player) )
+    {
+        return;
+    }
+    auto* virtualMouse = inputs.getVirtualMouse(player);
+    if ( virtualMouse->draw_cursor || players[player]->shootmode )
     {
         return;
     }
@@ -8844,15 +9206,12 @@ void StatusEffectQueue_t::handleNavigation(std::map<int, StatusEffectQueueEntry_
 
     StatusEffectQueueEntry_t* selectedEntry = nullptr;
 
-    int miny = 10;
-    int maxy = 0;
-    std::vector<int>minx;
-    std::vector<int>maxx;
-    for ( int i = 0; i < 32; ++i )
-    {
-        maxx.push_back(0);
-        minx.push_back(32);
-    }
+	int miny = 10;
+	int maxy = 0;
+	std::array<int, 32> minx;
+	std::array<int, 32> maxx;
+	minx.fill(32);
+	maxx.fill(0);
     for ( auto& slot : grid )
     {
         int x = slot.first % 10000;
@@ -8880,10 +9239,9 @@ void StatusEffectQueue_t::handleNavigation(std::map<int, StatusEffectQueueEntry_
             selectedEntry = slot.second;
         }
 
-        if ( grid.find((x + 1) + y * 10000) != grid.end() )
+        if ( auto destination = grid.find((x + 1) + y * 10000); destination != grid.end() )
         {
-            auto dest = grid[(x + 1) + y * 10000];
-            slot.second->navigation[StatusEffectQueueEntry_t::Dir_t::RIGHT] = dest->index;
+            slot.second->navigation[StatusEffectQueueEntry_t::Dir_t::RIGHT] = destination->second->index;
         }
         else
         {
@@ -8898,10 +9256,9 @@ void StatusEffectQueue_t::handleNavigation(std::map<int, StatusEffectQueueEntry_
                 slot.second->navigation[StatusEffectQueueEntry_t::Dir_t::RIGHT] = dest->index;
             }
         }
-        if ( grid.find((x - 1) + y * 10000) != grid.end() )
+        if ( auto destination = grid.find((x - 1) + y * 10000); destination != grid.end() )
         {
-            auto dest = grid[(x - 1) + y * 10000];
-            slot.second->navigation[StatusEffectQueueEntry_t::Dir_t::LEFT] = dest->index;
+            slot.second->navigation[StatusEffectQueueEntry_t::Dir_t::LEFT] = destination->second->index;
         }
         else
         {
@@ -8916,10 +9273,9 @@ void StatusEffectQueue_t::handleNavigation(std::map<int, StatusEffectQueueEntry_
                 slot.second->navigation[StatusEffectQueueEntry_t::Dir_t::LEFT] = dest->index;
             }
         }
-        if ( grid.find(x + (y + 1) * 10000) != grid.end() )
+        if ( auto destination = grid.find(x + (y + 1) * 10000); destination != grid.end() )
         {
-            auto dest = grid[x + (y + 1) * 10000];
-            slot.second->navigation[StatusEffectQueueEntry_t::Dir_t::UP] = dest->index;
+            slot.second->navigation[StatusEffectQueueEntry_t::Dir_t::UP] = destination->second->index;
         }
         else
         {
@@ -8927,20 +9283,18 @@ void StatusEffectQueue_t::handleNavigation(std::map<int, StatusEffectQueueEntry_
             auto dest = grid[destx + (0) * 10000];
             slot.second->navigation[StatusEffectQueueEntry_t::Dir_t::UP] = dest->index;
         }
-        if ( grid.find(x + (y - 1) * 10000) != grid.end() )
+        if ( auto destination = grid.find(x + (y - 1) * 10000); destination != grid.end() )
         {
-            auto dest = grid[x + (y - 1) * 10000];
-            slot.second->navigation[StatusEffectQueueEntry_t::Dir_t::DOWN] = dest->index;
+            slot.second->navigation[StatusEffectQueueEntry_t::Dir_t::DOWN] = destination->second->index;
         }
         else
         {
             int desty = maxy;
             while ( desty > 0 )
             {
-                if ( grid.find(x + (desty) * 10000) != grid.end() )
+                if ( auto destination = grid.find(x + (desty) * 10000); destination != grid.end() )
                 {
-                    auto dest = grid[x + (desty) * 10000];
-                    slot.second->navigation[StatusEffectQueueEntry_t::Dir_t::DOWN] = dest->index;
+                    slot.second->navigation[StatusEffectQueueEntry_t::Dir_t::DOWN] = destination->second->index;
                     break;
                 }
                 --desty;
@@ -8958,7 +9312,7 @@ void StatusEffectQueue_t::handleNavigation(std::map<int, StatusEffectQueueEntry_
         }
     }
 
-    auto innerFrame = statusEffectFrame->findFrame("effects");
+    auto innerFrame = effectsFrame;
     auto& frameImages = innerFrame->getImages();
     auto frameImagesIterator = frameImages.begin();
     for ( auto it = effectQueue.rbegin(); it != effectQueue.rend(); )
@@ -8995,7 +9349,7 @@ void StatusEffectQueue_t::handleNavigation(std::map<int, StatusEffectQueueEntry_
             size.y -= players[player]->camera_virtualy1();
 
             players[player]->hud.updateCursorAnimation(size.x - 1 + mouseDetectionPadding, size.y - 1 + mouseDetectionPadding,
-                frameImgPos.w + mouseDetectionPadding * 2, frameImgPos.h + mouseDetectionPadding * 2, inputs.getVirtualMouse(player)->draw_cursor);
+                frameImgPos.w + mouseDetectionPadding * 2, frameImgPos.h + mouseDetectionPadding * 2, virtualMouse->draw_cursor);
             break;
         }
 
@@ -9011,28 +9365,93 @@ const bool kAllowGhostStatusEffects = false;
 
 void StatusEffectQueue_t::updateAllQueuedEffects()
 {
+	constexpr int kNegativeEffectSlots = 32;
+	constexpr int kNegativeEffectBase = NUMEFFECTS;
+	constexpr int kSpellEffectBase = kNegativeEffectBase + kNegativeEffectSlots;
+	constexpr int kEffectSetSize = kSpellEffectBase + NUM_SPELLS;
+	static thread_local std::bitset<kEffectSetSize> effectSet;
+	static thread_local std::unordered_set<int> outOfRangeEffectSet;
+	static thread_local std::vector<int> activeEffectIDs;
+	static thread_local std::vector<int> effectsToSkipAnimThisFrame;
+	static thread_local std::bitset<kEffectSetSize> effectsToSkipAnim;
+	static thread_local std::bitset<NUM_SPELLS> spellsActive;
+	effectSet.reset();
+	outOfRangeEffectSet.clear();
+	activeEffectIDs.clear();
+	effectsToSkipAnimThisFrame.clear();
+	effectsToSkipAnim.reset();
+	spellsActive.reset();
+	const auto getEffectSetIndex = [=](const int effect) {
+		if ( effect >= 0 && effect < NUMEFFECTS )
+		{
+			return effect;
+		}
+		if ( effect < 0 && effect >= -kNegativeEffectSlots )
+		{
+			return kNegativeEffectBase + (-effect - 1);
+		}
+		if ( effect >= kSpellEffectOffset
+			&& effect < kSpellEffectOffset + NUM_SPELLS )
+		{
+			return kSpellEffectBase + (effect - kSpellEffectOffset);
+		}
+		return -1;
+	};
+	const auto effectSetContains = [&](const int effect) {
+		const int index = getEffectSetIndex(effect);
+		return index >= 0
+			? effectSet.test(static_cast<std::size_t>(index))
+			: outOfRangeEffectSet.find(effect) != outOfRangeEffectSet.end();
+	};
+	const auto markEffectToSkipAnimation = [&](const int effect) {
+		const int index = getEffectSetIndex(effect);
+		if ( index >= 0 )
+		{
+			effectsToSkipAnim.set(static_cast<std::size_t>(index));
+		}
+	};
+	Player* const playerData = players[player];
+	Stat* const playerStats = stats[player];
+	auto* const virtualMouse = inputs.getVirtualMouse(player);
+	auto* const uiInteraction = inputs.getUIInteraction(player);
+	const Uint32 shadowTaggedUid = playerData && playerData->entity
+		? playerData->entity->creatureShadowTaggedThisUid
+		: 0;
+	Entity* const shadowTaggedEntity = shadowTaggedUid != 0
+		? uidToEntity(shadowTaggedUid)
+		: nullptr;
+
     bool effectsEnabled = true;
-    if ( !players[player]->entity && ((multiplayer == SINGLE && splitscreen) || multiplayer != SINGLE) )
+    if ( !playerData->entity && ((multiplayer == SINGLE && splitscreen) || multiplayer != SINGLE) )
     {
         effectsEnabled = false;
         resetQueue();
     }
-    if ( players[player]->ghost.isActive() && !kAllowGhostStatusEffects && !players[player]->entity )
+    if ( playerData->ghost.isActive() && !kAllowGhostStatusEffects && !playerData->entity )
     {
         effectsEnabled = false;
         resetQueue();
     }
 
-    std::unordered_set<int> effectSet;
-    for ( auto it = effectQueue.rbegin(); it != effectQueue.rend(); ++it )
+	for ( auto it = effectQueue.rbegin(); it != effectQueue.rend(); ++it )
     {
-        effectSet.insert((*it).effect);
+        const int effect = (*it).effect;
+        const int index = getEffectSetIndex(effect);
+        if ( index >= 0 )
+        {
+            if ( !effectSet.test(static_cast<std::size_t>(index)) )
+            {
+                effectSet.set(static_cast<std::size_t>(index));
+                activeEffectIDs.push_back(effect);
+            }
+        }
+        else if ( outOfRangeEffectSet.insert(effect).second )
+        {
+            activeEffectIDs.push_back(effect);
+        }
     }
 
-    std::vector<int> effectsToSkipAnimThisFrame;
-    std::set<int> effectsToSkipAnim;
-    std::unordered_set<int> spellsActive;
-    int count = 0; //This is just for debugging purposes.
+	int count = 0; //This is just for debugging purposes.
     for ( node_t* node = channeledSpells[player].first; node && effectsEnabled; node = node->next, count++ )
     {
         spell_t* spell = (spell_t*)node->element;
@@ -9040,14 +9459,17 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
         {
             break;
         }
-        spellsActive.insert(spell->ID);
+        if ( spell->ID >= 0 && spell->ID < NUM_SPELLS )
+        {
+            spellsActive.set(static_cast<std::size_t>(spell->ID));
+        }
         if ( StatusEffectDefinitions_t::sustainedSpellDefinitionExists(spell->ID) )
         {
             if ( StatusEffectDefinitions_t::getSustainedSpell(spell->ID).effect_id == -1 )
             {
                 // unique sustained effect
                 int effectID = spell->ID + kSpellEffectOffset;
-                if ( effectSet.find(effectID) == effectSet.end() )
+                if ( !effectSetContains(effectID) )
                 {
                     insertEffect(-1, spell->ID);
                 }
@@ -9055,20 +9477,18 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
         }
     }
 
-    for ( auto& eff : effectSet )
+    for ( const int eff : activeEffectIDs )
     {
         if ( eff >= kSpellEffectOffset && (eff - kSpellEffectOffset) == SPELL_SHADOW_TAG )
         {
-            if ( players[player] && players[player]->entity
-                && players[player]->entity->creatureShadowTaggedThisUid != 0
-                && uidToEntity(players[player]->entity->creatureShadowTaggedThisUid) )
+            if ( shadowTaggedEntity )
             {
                 // shadow tag still active, check uid
                 for ( auto it = effectQueue.rbegin(); it != effectQueue.rend(); ++it )
                 {
                     if ( (*it).effect == kSpellEffectOffset + SPELL_SHADOW_TAG )
                     {
-                        if ( (*it).customVariable != players[player]->entity->creatureShadowTaggedThisUid )
+                        if ( (*it).customVariable != shadowTaggedUid )
                         {
                             deleteEffect(eff);
                             break;
@@ -9081,7 +9501,10 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
                 deleteEffect(eff);
             }
         }
-        else if ( eff >= kSpellEffectOffset && spellsActive.find(eff - kSpellEffectOffset) == spellsActive.end() )
+        else if ( eff >= kSpellEffectOffset
+            && (eff - kSpellEffectOffset < 0
+                || eff - kSpellEffectOffset >= NUM_SPELLS
+                || !spellsActive.test(static_cast<std::size_t>(eff - kSpellEffectOffset))) )
         {
             // effect has expired.
             deleteEffect(eff);
@@ -9092,15 +9515,14 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
     {
         if ( i == NUMEFFECTS )
         {
-            if ( players[player] && players[player]->entity )
+            if ( playerData && playerData->entity )
             {
-                if ( players[player]->entity->creatureShadowTaggedThisUid != 0
-                    && uidToEntity(players[player]->entity->creatureShadowTaggedThisUid) )
+                if ( shadowTaggedEntity )
                 {
                     if ( insertEffect(-1, SPELL_SHADOW_TAG) )
                     {
-                        effectQueue.back().customVariable = players[player]->entity->creatureShadowTaggedThisUid;
-                        notificationQueue.back().customVariable = players[player]->entity->creatureShadowTaggedThisUid;
+                        effectQueue.back().customVariable = shadowTaggedUid;
+                        notificationQueue.back().customVariable = shadowTaggedUid;
                     }
                 }
             }
@@ -9108,59 +9530,62 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
         else
         {
             bool skipAnim = false;
-            bool effectActive = stats[player]->getEffectActive(i) > 0;
+            bool effectActive = playerStats->getEffectActiveUnchecked(i) > 0;
             if ( i == EFF_LEVITATING && !effectActive )
             {
-                Uint8 tmp = stats[player]->getEffectActive(EFF_FLUTTER);
-                stats[player]->clearEffect(EFF_FLUTTER);
-                effectActive = isLevitating(stats[player]);
-                stats[player]->setEffectValueUnsafe(EFF_FLUTTER, tmp);
+                Uint8 tmp = playerStats->getEffectActiveUnchecked(EFF_FLUTTER);
+                playerStats->clearEffect(EFF_FLUTTER);
+				effectActive = isLevitating(
+					playerStats,
+					playerData ? playerData->entity : nullptr);
+                playerStats->setEffectValueUnsafe(EFF_FLUTTER, tmp);
             }
             else if ( i == EFF_MAGICREFLECT && !effectActive )
             {
-                if ( stats[player]->amulet )
+                if ( playerStats->amulet )
                 {
-                    if ( stats[player]->amulet->type == AMULET_MAGICREFLECTION )
+                    if ( playerStats->amulet->type == AMULET_MAGICREFLECTION )
                     {
                         effectActive = true;
                     }
                 }
-                if ( stats[player]->cloak )
+                if ( playerStats->cloak )
                 {
-                    if ( stats[player]->cloak->type == CLOAK_MAGICREFLECTION )
+                    if ( playerStats->cloak->type == CLOAK_MAGICREFLECTION )
                     {
                         effectActive = true;
                     }
                 }
             }
-            else if ( i == EFF_INVISIBLE && !effectActive && players[player]->entity )
+            else if ( i == EFF_INVISIBLE && !effectActive && playerData->entity )
             {
-                bool oldSneaking = stats[player]->sneaking;
-                stats[player]->sneaking = false;
-                bool activeWithoutSneak = players[player]->entity->isInvisible();
-                stats[player]->sneaking = oldSneaking;
-                effectActive = players[player]->entity->isInvisible();
+                bool oldSneaking = playerStats->sneaking;
+                playerStats->sneaking = false;
+                bool activeWithoutSneak = playerData->entity->isInvisible();
+                playerStats->sneaking = oldSneaking;
+                effectActive = playerData->entity->isInvisible();
                 if ( !activeWithoutSneak )
                 {
                     skipAnim = true;
-                    effectsToSkipAnim.insert(i);
+                    markEffectToSkipAnimation(i);
                 }
             }
             else if ( i == EFF_TELEPATH )
             {
                 skipAnim = true;
-                effectsToSkipAnim.insert(i);
+                markEffectToSkipAnimation(i);
             }
             else if ( i == EFF_GROWTH )
             {
-                if ( !(stats[player]->type == MYCONID || stats[player]->type == DRYAD)
-                    || stats[player]->helmet )
+                if ( !(playerStats->type == MYCONID || playerStats->type == DRYAD)
+                    || playerStats->helmet )
                 {
                     effectActive = false;
                 }
                 else
                 {
-                    if ( stats[player]->getEffectActive(i) <= 1 )
+                    const Uint8 growthEffect = playerStats->getEffectActiveUnchecked(i);
+                    if ( growthEffect <= 1 )
                     {
                         effectActive = false;
                     }
@@ -9170,7 +9595,7 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
                         {
                             if ( (*it).effect == EFF_GROWTH )
                             {
-                                if ( (*it).customVariable != stats[player]->getEffectActive(i) )
+                                if ( (*it).customVariable != growthEffect )
                                 {
                                     deleteEffect(EFF_GROWTH);
                                     break;
@@ -9182,22 +9607,23 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
             }
             else if ( i == EFF_SALAMANDER_HEART )
             {
-                if ( !(stats[player]->type == SALAMANDER) )
+                if ( !(playerStats->type == SALAMANDER) )
                 {
                     effectActive = false;
                 }
                 else
                 {
+                    const Uint8 salamanderHeartEffect = playerStats->getEffectActiveUnchecked(i);
                     for ( auto it = effectQueue.rbegin(); it != effectQueue.rend(); ++it )
                     {
                         if ( (*it).effect == EFF_SALAMANDER_HEART )
                         {
-                            if ( (*it).customVariable != stats[player]->getEffectActive(i) )
+                            if ( (*it).customVariable != salamanderHeartEffect )
                             {
-                                if ( stats[player]->getEffectActive(i) == 1 || stats[player]->getEffectActive(i) == 3 )
+                                if ( salamanderHeartEffect == 1 || salamanderHeartEffect == 3 )
                                 {
                                     // don't re-trigger
-                                    (*it).customVariable = stats[player]->getEffectActive(i);
+                                    (*it).customVariable = salamanderHeartEffect;
                                 }
                                 else
                                 {
@@ -9211,10 +9637,10 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
             }
             else if ( i == EFF_BLIND )
             {
-                if ( stats[player]->mask && stats[player]->mask->type == TOOL_BLINDFOLD_TELEPATHY )
+                if ( playerStats->mask && playerStats->mask->type == TOOL_BLINDFOLD_TELEPATHY )
                 {
                     skipAnim = true;
-                    effectsToSkipAnim.insert(i);
+                    markEffectToSkipAnimation(i);
                 }
             }
             else if ( i == EFF_ENSEMBLE_DRUM
@@ -9224,25 +9650,25 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
                 || i == EFF_ENSEMBLE_LYRE )
             {
                 skipAnim = true;
-                effectsToSkipAnim.insert(i);
+                markEffectToSkipAnimation(i);
             }
-            else if ( i == EFF_DRUNK && stats[player]->type == GOATMAN )
+            else if ( i == EFF_DRUNK && playerStats->type == GOATMAN )
             {
                 effectActive = false;
             }
             
-            if ( !players[player]->entity )
+            if ( !playerData->entity )
             {
                 skipAnim = true;
             }
 
             if ( effectActive )
             {
-                if ( effectSet.find(i) == effectSet.end() )
+                if ( !effectSetContains(i) )
                 {
                     if ( i == EFF_SHAPESHIFT )
                     {
-                        if ( players[player] && players[player]->entity )
+                        if ( playerData && playerData->entity )
                         {
                             insertEffect(i, -1);
                         }
@@ -9251,16 +9677,16 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
                     {
                         if ( insertEffect(i, -1) )
                         {
-                            effectQueue.back().customVariable = stats[player]->getEffectActive(EFF_GROWTH);
-                            notificationQueue.back().customVariable = stats[player]->getEffectActive(EFF_GROWTH);
+                            effectQueue.back().customVariable = playerStats->getEffectActiveUnchecked(EFF_GROWTH);
+                            notificationQueue.back().customVariable = playerStats->getEffectActiveUnchecked(EFF_GROWTH);
                         }
                     }
                     else if ( i == EFF_SALAMANDER_HEART )
                     {
                         if ( insertEffect(i, -1) )
                         {
-                            effectQueue.back().customVariable = stats[player]->getEffectActive(EFF_SALAMANDER_HEART);
-                            notificationQueue.back().customVariable = stats[player]->getEffectActive(EFF_SALAMANDER_HEART);
+                            effectQueue.back().customVariable = playerStats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART);
+                            notificationQueue.back().customVariable = playerStats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART);
                         }
                     }
                     else
@@ -9274,7 +9700,7 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
                 }
                 else if ( i == EFF_SHAPESHIFT )
                 {
-                    if ( !players[player] || !players[player]->entity )
+                    if ( !playerData || !playerData->entity )
                     {
                         deleteEffect(i);
                     }
@@ -9282,7 +9708,7 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
             }
             else
             {
-                if ( effectSet.find(i) != effectSet.end() )
+                if ( effectSetContains(i) )
                 {
                     deleteEffect(i);
                 }
@@ -9295,88 +9721,89 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
     bool wantedInsideShop = false;
     bool inshop = false;
 
-    std::map<int, bool> miscEffects;
+    // These special effects occupy the fixed negative-ID range -7 through -31.
+    std::array<bool, 32> miscEffects{};
     for ( int i = kEffectBurning; i >= kEffectEnd; --i )
     {
-        miscEffects[i] = false;
+        miscEffects[-i] = false;
     }
-    if ( players[player] && players[player]->ghost.isActive() && kAllowGhostStatusEffects )
+    if ( playerData && playerData->ghost.isActive() && kAllowGhostStatusEffects )
     {
-        if ( players[player]->ghost.my->skill[3] == 1 ) // ghost sneaking
+        if ( playerData->ghost.my->skill[3] == 1 ) // ghost sneaking
         {
-            miscEffects[kEffectSneak] = true;
+            miscEffects[-kEffectSneak] = true;
         }
     }
-    if ( players[player] && players[player]->entity )
+    if ( playerData && playerData->entity )
     {
-        if ( players[player]->entity->flags[BURNING] )
+        if ( playerData->entity->flags[BURNING] )
         {
-            miscEffects[kEffectBurning] = true;
+            miscEffects[-kEffectBurning] = true;
         }
         if ( !(svFlags & SV_FLAG_HUNGER) )
         {
-            miscEffects[kEffectDisabledHPRegen] = true;
+            miscEffects[-kEffectDisabledHPRegen] = true;
         }
-        if ( stats[player] )
+        if ( playerStats )
         {
-            bool cursedItemIsBuff = shouldInvertEquipmentBeatitude(stats[player]);
-            if ( ((stats[player]->mask && stats[player]->mask->type == TOOL_BLINDFOLD_FOCUS)
-                || (stats[player]->type == GOATMAN && stats[player]->getEffectActive(EFF_DRUNK))) )
+            bool cursedItemIsBuff = shouldInvertEquipmentBeatitude(playerStats);
+            if ( ((playerStats->mask && playerStats->mask->type == TOOL_BLINDFOLD_FOCUS)
+                || (playerStats->type == GOATMAN && playerStats->getEffectActiveUnchecked(EFF_DRUNK))) )
             {
-                miscEffects[kEffectFreeAction] = true;
+                miscEffects[-kEffectFreeAction] = true;
             }
-            if ( stats[player]->type == GOATMAN && stats[player]->getEffectActive(EFF_DRUNK) )
+            if ( playerStats->type == GOATMAN && playerStats->getEffectActiveUnchecked(EFF_DRUNK) )
             {
-                miscEffects[kEffectDrunkGoatman] = true;
+                miscEffects[-kEffectDrunkGoatman] = true;
             }
-            if ( stats[player]->helmet && stats[player]->helmet->type == HAT_BOUNTYHUNTER )
+            if ( playerStats->helmet && playerStats->helmet->type == HAT_BOUNTYHUNTER )
             {
                 for ( auto target : achievementObserver.playerAchievements[player].bountyTargets )
                 {
                     if ( uidToEntity(target) )
                     {
-                        miscEffects[kEffectBountyTarget] = true;
+                        miscEffects[-kEffectBountyTarget] = true;
                         break;
                     }
                 }
             }
-            if ( stats[player]->mask && stats[player]->mask->type == MASK_MOUTHKNIFE )
+            if ( playerStats->mask && playerStats->mask->type == MASK_MOUTHKNIFE )
             {
-                miscEffects[kEffectRetaliation] = true;
+                miscEffects[-kEffectRetaliation] = true;
             }
-            if ( stats[player]->MISC_FLAGS[STAT_FLAG_ASSISTANCE_PLAYER_PTS] > 0 )
+            if ( playerStats->MISC_FLAGS[STAT_FLAG_ASSISTANCE_PLAYER_PTS] > 0 )
             {
-                miscEffects[kEffectAssistance] = true;
+                miscEffects[-kEffectAssistance] = true;
             }
-            if ( stats[player]->helmet && 
-                (stats[player]->helmet->type == HAT_LAURELS
-                    || stats[player]->helmet->type == HAT_TURBAN
-                    || stats[player]->helmet->type == HAT_CROWN) )
+            if ( playerStats->helmet &&
+                (playerStats->helmet->type == HAT_LAURELS
+                    || playerStats->helmet->type == HAT_TURBAN
+                    || playerStats->helmet->type == HAT_CROWN) )
             {
-                miscEffects[kEffectInspiration] = true;
+                miscEffects[-kEffectInspiration] = true;
             }
-            if ( stats[player]->shoes && stats[player]->shoes->type == ARTIFACT_BOOTS )
+            if ( playerStats->shoes && playerStats->shoes->type == ARTIFACT_BOOTS )
             {
-                miscEffects[kEffectLesserWarning] = true;
+                miscEffects[-kEffectLesserWarning] = true;
             }
-            if ( stats[player]->shoes && stats[player]->shoes->type == CLEAT_BOOTS
-                && players[player]->entity && players[player]->entity->effectShapeshift == NOTHING )
+            if ( playerStats->shoes && playerStats->shoes->type == CLEAT_BOOTS
+                && playerData->entity && playerData->entity->effectShapeshift == NOTHING )
             {
-                miscEffects[kEffectStability] = true;
+                miscEffects[-kEffectStability] = true;
             }
-            if ( stats[player]->type == GREMLIN && players[player]->mechanics.gremlinBreakableCounter >= 0 )
+            if ( playerStats->type == GREMLIN && playerData->mechanics.gremlinBreakableCounter >= 0 )
             {
-                miscEffects[kEffectVandal] = true;
+                miscEffects[-kEffectVandal] = true;
             }
-            if ( players[player]->mechanics.getWealthTier() > 0 )
+            if ( playerData->mechanics.getWealthTier() > 0 )
             {
-                miscEffects[kEffectWealth] = true;
+                miscEffects[-kEffectWealth] = true;
 
                 for ( auto it = effectQueue.rbegin(); it != effectQueue.rend(); ++it )
                 {
                     if ( (*it).effect == kEffectWealth )
                     {
-                        if ( (*it).customVariable != players[player]->mechanics.getWealthTier() )
+                        if ( (*it).customVariable != playerData->mechanics.getWealthTier() )
                         {
                             deleteEffect(kEffectWealth);
                             break;
@@ -9386,78 +9813,78 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
             }
             if ( cast_animation[player].overcharge_init > 0 || cast_animation[player].overcharge > 0 )
             {
-                miscEffects[kEffectOvercharge] = true;
+                miscEffects[-kEffectOvercharge] = true;
             }
-            if ( stats[player]->breastplate && stats[player]->breastplate->type == VAMPIRE_DOUBLET )
+            if ( playerStats->breastplate && playerStats->breastplate->type == VAMPIRE_DOUBLET )
             {
                 if ( (svFlags & SV_FLAG_HUNGER) )
                 {
-                    miscEffects[kEffectDisabledHPRegen] = true;
+                    miscEffects[-kEffectDisabledHPRegen] = true;
                 }
             }
-            if ( stats[player]->breastplate && stats[player]->breastplate->type == MACHINIST_APRON )
+            if ( playerStats->breastplate && playerStats->breastplate->type == MACHINIST_APRON )
             {
-                miscEffects[kEffectResistBurning] = true;
+                miscEffects[-kEffectResistBurning] = true;
             }
-            if ( stats[player]->amulet && stats[player]->amulet->type == AMULET_BURNINGRESIST )
+            if ( playerStats->amulet && playerStats->amulet->type == AMULET_BURNINGRESIST )
             {
-                miscEffects[kEffectResistBurning] = true;
+                miscEffects[-kEffectResistBurning] = true;
             }
-            if ( stats[player]->amulet && stats[player]->amulet->type == AMULET_POISONRESISTANCE )
+            if ( playerStats->amulet && playerStats->amulet->type == AMULET_POISONRESISTANCE )
             {
-                miscEffects[kEffectResistPoison] = true;
+                miscEffects[-kEffectResistPoison] = true;
             }
-            if ( stats[player]->ring && stats[player]->ring->type == RING_SLOWDIGESTION
-                && (stats[player]->ring->beatitude >= 0 || cursedItemIsBuff) )
+            if ( playerStats->ring && playerStats->ring->type == RING_SLOWDIGESTION
+                && (playerStats->ring->beatitude >= 0 || cursedItemIsBuff) )
             {
                 if ( (svFlags & SV_FLAG_HUNGER) )
                 {
-                    miscEffects[kEffectSlowDigestion] = true;
+                    miscEffects[-kEffectSlowDigestion] = true;
                 }
             }
-            if ( stats[player]->amulet && stats[player]->amulet->type == AMULET_STRANGULATION
-                && stats[player]->type != SKELETON )
+            if ( playerStats->amulet && playerStats->amulet->type == AMULET_STRANGULATION
+                && playerStats->type != SKELETON )
             {
-                miscEffects[kEffectStrangulation] = true;
+                miscEffects[-kEffectStrangulation] = true;
             }
-            if ( stats[player]->amulet && stats[player]->amulet->type == AMULET_WATERBREATHING )
+            if ( playerStats->amulet && playerStats->amulet->type == AMULET_WATERBREATHING )
             {
-                miscEffects[kEffectWaterBreathing] = true;
+                miscEffects[-kEffectWaterBreathing] = true;
             }
-            if ( stats[player]->ring && stats[player]->ring->type == RING_WARNING )
+            if ( playerStats->ring && playerStats->ring->type == RING_WARNING )
             {
-                miscEffects[kEffectWarning] = true;
+                miscEffects[-kEffectWarning] = true;
             }
-            if ( stats[player]->ring && stats[player]->ring->type == RING_CONFLICT )
+            if ( playerStats->ring && playerStats->ring->type == RING_CONFLICT )
             {
-                miscEffects[kEffectConflict] = true;
+                miscEffects[-kEffectConflict] = true;
             }
-            if ( (stats[player]->ring && stats[player]->ring->type == RING_STRENGTH)
-                || (stats[player]->gloves && stats[player]->gloves->type == GAUNTLETS_STRENGTH)
-                || stats[player]->getEffectActive(EFF_GREATER_MIGHT)
-                || stats[player]->getEffectActive(EFF_POTION_STR) )
+            if ( (playerStats->ring && playerStats->ring->type == RING_STRENGTH)
+                || (playerStats->gloves && playerStats->gloves->type == GAUNTLETS_STRENGTH)
+                || playerStats->getEffectActiveUnchecked(EFF_GREATER_MIGHT)
+                || playerStats->getEffectActiveUnchecked(EFF_POTION_STR) )
             {
-                miscEffects[kEffectPush] = true;
+                miscEffects[-kEffectPush] = true;
             }
-            if ( (stats[player]->shoes && stats[player]->shoes->type == IRON_BOOTS_WATERWALKING)
+            if ( (playerStats->shoes && playerStats->shoes->type == IRON_BOOTS_WATERWALKING)
                 /*|| skillCapstoneUnlocked(player, PRO_LEGACY_SWIMMING)*/ )
             {
-                miscEffects[kEffectWaterWalking] = true;
+                miscEffects[-kEffectWaterWalking] = true;
             }
-            if ( (stats[player]->amulet && stats[player]->amulet->type == AMULET_LIFESAVING)
-                || (((stats[player]->playerRace == RACE_SKELETON && stats[player]->stat_appearance == 0) 
-                    || stats[player]->type == SKELETON) && stats[player]->MP >= 75) )
+            if ( (playerStats->amulet && playerStats->amulet->type == AMULET_LIFESAVING)
+                || (((playerStats->playerRace == RACE_SKELETON && playerStats->stat_appearance == 0)
+                    || playerStats->type == SKELETON) && playerStats->MP >= 75) )
             {
-                miscEffects[kEffectLifesaving] = true;
+                miscEffects[-kEffectLifesaving] = true;
             }
-            if ( stats[player]->sneaking == 1 && !stats[player]->defending && !skillCapstoneUnlocked(player, PRO_STEALTH) )
+            if ( playerStats->sneaking == 1 && !playerStats->defending && !skillCapstoneUnlocked(player, PRO_STEALTH) )
             {
-                miscEffects[kEffectSneak] = true;
+                miscEffects[-kEffectSneak] = true;
             }
         }
 
-        int playerx = static_cast<int>(players[player]->entity->x) >> 4;
-        int playery = static_cast<int>(players[player]->entity->y) >> 4;
+        int playerx = static_cast<int>(playerData->entity->x) >> 4;
+        int playery = static_cast<int>(playerData->entity->y) >> 4;
         if ( playerx >= 0 && playerx < map.width && playery >= 0 && playery < map.height )
         {
             // if the criminal was inside a shop
@@ -9470,20 +9897,20 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
         {
             /*if ( inshop ) // if we want a re-notify while in the shop
             {
-                if ( effectSet.find(kEffectWantedInShop) == effectSet.end() )
+                if ( !effectSetContains(kEffectWantedInShop) )
                 {
                     insertEffect(kEffectWantedInShop, -1);
                 }
-                if ( effectSet.find(kEffectWanted) != effectSet.end() )
+                if ( effectSetContains(kEffectWanted) )
                 {
                     deleteEffect(kEffectWanted);
                 }
             }
             else*/
             {
-                if ( effectSet.find(kEffectWantedInShop) != effectSet.end() )
+                if ( effectSetContains(kEffectWantedInShop) )
                 {
-                    if ( effectSet.find(kEffectWanted) != effectSet.end() )
+                    if ( effectSetContains(kEffectWanted) )
                     {
                         deleteEffect(kEffectWanted);
                     }
@@ -9497,7 +9924,7 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
                         ++it;
                     }
                 }
-                else if ( effectSet.find(kEffectWanted) == effectSet.end() )
+                else if ( !effectSetContains(kEffectWanted) )
                 {
                     insertEffect(kEffectWanted, -1);
                 }
@@ -9507,24 +9934,24 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
 
     for ( int i = kEffectBurning; i >= kEffectEnd; --i )
     {
-        if ( miscEffects[i] == false )
+        if ( miscEffects[-i] == false )
         {
-            if ( effectSet.find(i) != effectSet.end() )
+            if ( effectSetContains(i) )
             {
                 deleteEffect(i);
             }
         }
         else
         {
-            if ( players[player] && !players[player]->entity )
+            if ( playerData && !playerData->entity )
             {
-                effectsToSkipAnim.insert(i);
+                markEffectToSkipAnimation(i);
             }
             if ( i == kEffectSneak )
             {
-                effectsToSkipAnim.insert(i);
+                markEffectToSkipAnimation(i);
             }
-            if ( effectSet.find(i) == effectSet.end() )
+            if ( !effectSetContains(i) )
             {
                 bool inserted = insertEffect(i, -1);
 
@@ -9536,8 +9963,8 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
                 {
                     if ( inserted )
                     {
-                        effectQueue.back().customVariable = players[player]->mechanics.getWealthTier();
-                        notificationQueue.back().customVariable = players[player]->mechanics.getWealthTier();
+                        effectQueue.back().customVariable = playerData->mechanics.getWealthTier();
+                        notificationQueue.back().customVariable = playerData->mechanics.getWealthTier();
                     }
                 }
             }
@@ -9546,46 +9973,47 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
 
     if ( wantedLevel == ShopkeeperPlayerHostility_t::NO_WANTED_LEVEL )
     {
-        if ( effectSet.find(kEffectWanted) != effectSet.end() )
+        if ( effectSetContains(kEffectWanted) )
         {
             deleteEffect(kEffectWanted);
         }
-        if ( effectSet.find(kEffectWantedInShop) != effectSet.end() )
+        if ( effectSetContains(kEffectWantedInShop) )
         {
             deleteEffect(kEffectWantedInShop);
         }
     }
 
-    bool hungerIconActive = (effectSet.find(kEffectBread) != effectSet.end() 
-        || effectSet.find(kEffectBloodHunger) != effectSet.end()
-        || effectSet.find(kEffectAutomatonHunger) != effectSet.end());
-    if ( !players[player]->entity )
+    const bool breadEffectActive = effectSetContains(kEffectBread);
+    const bool bloodHungerEffectActive = effectSetContains(kEffectBloodHunger);
+    const bool automatonHungerEffectActive = effectSetContains(kEffectAutomatonHunger);
+    bool hungerIconActive = breadEffectActive || bloodHungerEffectActive || automatonHungerEffectActive;
+    if ( !playerData->entity )
     {
-        if ( effectSet.find(kEffectBread) != effectSet.end() )
+        if ( breadEffectActive )
         {
             effectsToSkipAnimThisFrame.push_back(kEffectBread);
         }
-        if ( effectSet.find(kEffectBloodHunger) != effectSet.end() )
+        if ( bloodHungerEffectActive )
         {
             effectsToSkipAnimThisFrame.push_back(kEffectBloodHunger);
         }
-        if ( effectSet.find(kEffectAutomatonHunger) != effectSet.end() )
+        if ( automatonHungerEffectActive )
         {
             effectsToSkipAnimThisFrame.push_back(kEffectAutomatonHunger);
         }
     }
 
     Frame* statusEffectFrame = getStatusEffectFrame();
-    auto automatonHungerFrame = statusEffectFrame->findFrame("automaton hunger notification");
+    auto automatonHungerFrame = this->automatonHungerFrame;
     automatonHungerFrame->setDisabled(true);
-    auto automatonFlameImg = automatonHungerFrame->findImage("flame");
+    auto automatonFlameImg = this->automatonFlameImg;
 
     static ConsoleVariable<int> cvar_statusfx_iconsize("/statusfx_iconsize", 36);
     int iconSize = *cvar_statusfx_iconsize;
     int movex = splitscreen ? 4 : 0;
     if ( hungerIconActive )
     {
-        if ( effectSet.find(kEffectBread) != effectSet.end() )
+        if ( breadEffectActive )
         {
             movex += 76;
         }
@@ -9636,11 +10064,11 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
         }
     }
 
-    auto notificationFrame = statusEffectFrame->findFrame("notification frame");
+    auto notificationFrame = this->notificationFrame;
     notificationFrame->setDisabled(true);
-    auto notificationImg = notificationFrame->findImage("notification img");
+    auto notificationImg = this->notificationImg;
     notificationImg->disabled = true;
-    auto notificationTxt = notificationFrame->findField("notification txt");
+    auto notificationTxt = this->notificationText;
     notificationTxt->setDisabled(true);
     notificationTxt->setFont(StatusEffectDefinitions_t::notificationFont.c_str());
     notificationTxt->setColor(StatusEffectDefinitions_t::notificationTextColor);
@@ -9665,33 +10093,29 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
                         {
                             variation = 0;
                             notificationTxt->setText("");
-                            if ( players[player] && players[player]->entity )
+                            if ( shadowTaggedEntity )
                             {
-                                if ( players[player]->entity->creatureShadowTaggedThisUid != 0
-                                    && uidToEntity(players[player]->entity->creatureShadowTaggedThisUid) )
+                                Entity* tagged = shadowTaggedEntity;
+                                std::string formatString = definition.getName(variation).c_str();
+                                char buf[256] = "";
+                                if ( tagged->behavior == &actMonster )
                                 {
-                                    std::string formatString = definition.getName(variation).c_str();
-                                    char buf[256] = "";
-                                    Entity* tagged = uidToEntity(players[player]->entity->creatureShadowTaggedThisUid);
-                                    if ( tagged->behavior == &actMonster )
+                                    int type = tagged->getMonsterTypeFromSprite();
+                                    if ( type != NOTHING )
                                     {
-                                        int type = tagged->getMonsterTypeFromSprite();
-                                        if ( type != NOTHING )
-                                        {
-                                            snprintf(buf, sizeof(buf), formatString.c_str(), getMonsterLocalizedName((Monster)type).c_str());
-                                        }
-                                        else
-                                        {
-                                            strcpy(buf, "");
-                                        }
+                                        snprintf(buf, sizeof(buf), formatString.c_str(), getMonsterLocalizedName((Monster)type).c_str());
                                     }
-                                    else if ( tagged->behavior == &actPlayer )
+                                    else
                                     {
-                                        snprintf(buf, sizeof(buf), formatString.c_str(), stats[tagged->skill[2]]->name);
+                                        strcpy(buf, "");
                                     }
-                                    std::string formattedName = buf;
-                                    notificationTxt->setText(formattedName.c_str());
                                 }
+                                else if ( tagged->behavior == &actPlayer )
+                                {
+                                    snprintf(buf, sizeof(buf), formatString.c_str(), stats[tagged->skill[2]]->name);
+                                }
+                                std::string formattedName = buf;
+                                notificationTxt->setText(formattedName.c_str());
                             }
                         }
                         else
@@ -9713,9 +10137,9 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
                         int variation = -1;
                         if ( effectID == EFF_SHAPESHIFT )
                         {
-                            if ( players[player] && players[player]->entity )
+                            if ( playerData && playerData->entity )
                             {
-                                switch ( players[player]->entity->effectShapeshift )
+                                switch ( playerData->entity->effectShapeshift )
                                 {
                                     case RAT:
                                         variation = 0;
@@ -9737,30 +10161,42 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
                         else if ( effectID == StatusEffectQueue_t::kEffectBread
                             || effectID == StatusEffectQueue_t::kEffectBloodHunger )
                         {
-                            if ( notif.customVariable >= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_OVERSATIATED) )
+                            const int hungerOversatiated = getEntityHungerInterval(
+                                player, nullptr, playerStats, HUNGER_INTERVAL_OVERSATIATED);
+                            const int hungerStarving = getEntityHungerInterval(
+                                player, nullptr, playerStats, HUNGER_INTERVAL_STARVING);
+                            const int hungerWeak = getEntityHungerInterval(
+                                player, nullptr, playerStats, HUNGER_INTERVAL_WEAK);
+                            const int hungerHungry = getEntityHungerInterval(
+                                player, nullptr, playerStats, HUNGER_INTERVAL_HUNGRY);
+                            if ( notif.customVariable >= hungerOversatiated )
                             {
                                 variation = 0;
                             }
-                            else if ( notif.customVariable <= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_STARVING) )
+                            else if ( notif.customVariable <= hungerStarving )
                             {
                                 variation = 3;
                             }
-                            else if ( notif.customVariable <= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_WEAK) )
+                            else if ( notif.customVariable <= hungerWeak )
                             {
                                 variation = 2;
                             }
-                            else if ( notif.customVariable <= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_HUNGRY) )
+                            else if ( notif.customVariable <= hungerHungry )
                             {
                                 variation = 1;
                             }
                         }
                         else if ( effectID == StatusEffectQueue_t::kEffectAutomatonHunger )
                         {
-                            if ( notif.customVariable >= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_AUTOMATON_SUPERHEATED) )
+                            const int hungerSuperheated = getEntityHungerInterval(
+                                player, nullptr, playerStats, HUNGER_INTERVAL_AUTOMATON_SUPERHEATED);
+                            const int hungerCritical = getEntityHungerInterval(
+                                player, nullptr, playerStats, HUNGER_INTERVAL_AUTOMATON_CRITICAL);
+                            if ( notif.customVariable >= hungerSuperheated )
                             {
                                 variation = 0;
                             }
-                            else if ( notif.customVariable <= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_AUTOMATON_CRITICAL) )
+                            else if ( notif.customVariable <= hungerCritical )
                             {
                                 variation = 2;
                             }
@@ -9849,8 +10285,44 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
         notificationFrame->setSize(SDL_Rect{ 0, 0, statusEffectFrame->getSize().w, statusEffectFrame->getSize().h });
     }
 
+    static thread_local std::array<StatusEffectQueueEntry_t*, kEffectSetSize> notificationEntryByEffect{};
+    static thread_local std::vector<int> notificationEntryIndices;
+    static thread_local std::unordered_map<int, StatusEffectQueueEntry_t*> outOfRangeNotificationEntries;
+    for ( const int index : notificationEntryIndices )
+    {
+        notificationEntryByEffect[static_cast<std::size_t>(index)] = nullptr;
+    }
+    notificationEntryIndices.clear();
+    outOfRangeNotificationEntries.clear();
+    for ( auto& notification : notificationQueue )
+    {
+        const int index = getEffectSetIndex(notification.effect);
+        if ( index >= 0 )
+        {
+            auto& entry = notificationEntryByEffect[static_cast<std::size_t>(index)];
+            if ( !entry )
+            {
+                entry = &notification;
+                notificationEntryIndices.push_back(index);
+            }
+        }
+        else if ( outOfRangeNotificationEntries.find(notification.effect)
+            == outOfRangeNotificationEntries.end() )
+        {
+            outOfRangeNotificationEntries.emplace(notification.effect, &notification);
+        }
+    }
+    const auto findNotificationEntry = [&](const int effect) -> StatusEffectQueueEntry_t* {
+        const int index = getEffectSetIndex(effect);
+        if ( index >= 0 )
+        {
+            return notificationEntryByEffect[static_cast<std::size_t>(index)];
+        }
+        const auto found = outOfRangeNotificationEntries.find(effect);
+        return found != outOfRangeNotificationEntries.end() ? found->second : nullptr;
+    };
 
-    auto innerFrame = statusEffectFrame->findFrame("effects");
+    auto innerFrame = this->effectsFrame;
     int numFrameImages = innerFrame->getImages().size();
     while ( effectQueue.size() > numFrameImages )
     {
@@ -9860,7 +10332,7 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
     }
     while ( effectQueue.size() < numFrameImages )
     {
-        innerFrame->getImages().erase(innerFrame->getImages().begin());
+        innerFrame->getImages().pop_back();
         numFrameImages = innerFrame->getImages().size();
     }
     auto& frameImages = innerFrame->getImages();
@@ -9871,16 +10343,16 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
 
     auto frameImagesIterator = frameImages.begin();
     bool bFrameCapturesMouse = false;
-    if ( !players[player]->shootmode && inputs.getVirtualMouse(player)->draw_cursor 
-        && !players[player]->skillSheet.bSkillSheetOpen
-        && !players[player]->bookGUI.bBookOpen
-        && !players[player]->signGUI.bSignOpen
-        && !(players[player]->bUseCompactGUIHeight() && !players[player]->hud.statusFxFocusedWindowActive)
-        && !inputs.getUIInteraction(player)->selectedItem && !players[player]->GUI.isDropdownActive() )
+    if ( !playerData->shootmode && virtualMouse->draw_cursor
+        && !playerData->skillSheet.bSkillSheetOpen
+        && !playerData->bookGUI.bBookOpen
+        && !playerData->signGUI.bSignOpen
+        && !(playerData->bUseCompactGUIHeight() && !playerData->hud.statusFxFocusedWindowActive)
+        && !uiInteraction->selectedItem && !playerData->GUI.isDropdownActive() )
     {
         if ( bFrameCapturesMouse = statusEffectFrame->capturesMouse() )
         {
-            if ( !players[player]->hud.statusFxFocusedWindowActive )
+            if ( !playerData->hud.statusFxFocusedWindowActive )
             {
                 if ( (playerInventoryFrames[player].backpackFrame
                     && !playerInventoryFrames[player].backpackFrame->isDisabled() 
@@ -9898,16 +10370,16 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
     Sint32 mousey = (inputs.getMouse(player, Inputs::Y) / (float)yres) * (float)Frame::virtualScreenY;
     bool lowDurationFlash = !((ticks % 50) - (ticks % 25));
 
-    if ( bCompactWidth != players[player]->bUseCompactGUIWidth() )
+    if ( bCompactWidth != playerData->bUseCompactGUIWidth() )
     {
         requiresAnimUpdate = true;
     }
-    if ( bCompactHeight != players[player]->bUseCompactGUIHeight() )
+    if ( bCompactHeight != playerData->bUseCompactGUIHeight() )
     {
         requiresAnimUpdate = true;
     }
-    bCompactWidth = players[player]->bUseCompactGUIWidth();
-    bCompactHeight = players[player]->bUseCompactGUIHeight();
+    bCompactWidth = playerData->bUseCompactGUIWidth();
+    bCompactHeight = playerData->bUseCompactGUIHeight();
     effectsPerRow = 4;
     if ( bCompactWidth )
     {
@@ -9916,10 +10388,12 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
 
     int gridx = 1;
     int gridy = 0;
-    std::map<int, StatusEffectQueueEntry_t*> grid;
+    static thread_local std::unordered_map<int, StatusEffectQueueEntry_t*> grid;
+    grid.clear();
+    grid.reserve(effectQueue.size());
     size_t index = 0;
     bool hungerEffectInEffectQueue = false;
-    bool moduleActive = players[player]->GUI.activeModule == Player::GUI_t::MODULE_STATUS_EFFECTS;
+    bool moduleActive = playerData->GUI.activeModule == Player::GUI_t::MODULE_STATUS_EFFECTS;
     effectsBoundingBox = SDL_Rect{ 0, 0, 0, 0 };
     for ( auto it = effectQueue.rbegin(); it != effectQueue.rend(); )
     {
@@ -9934,20 +10408,16 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
             frameImg = *frameImagesIterator;
         }
 
-        bool existsInNotifications = false;
-        for ( auto it2 = notificationQueue.begin(); it2 != notificationQueue.end(); ++it2 )
+        if ( auto* notification = findNotificationEntry(q.effect) )
         {
-            if ( (*it2).effect == q.effect )
+            const int effectIndex = getEffectSetIndex(q.effect);
+            if ( effectIndex >= 0
+                && effectsToSkipAnim.test(static_cast<std::size_t>(effectIndex)) )
             {
-                existsInNotifications = true;
-                if ( effectsToSkipAnim.find(q.effect) != effectsToSkipAnim.end() )
-                {
-                    updateEntryImage(q, frameImg);
-                }
-                break;
+                updateEntryImage(q, frameImg);
             }
         }
-        if ( !existsInNotifications )
+        else
         {
             updateEntryImage(q, frameImg);
 
@@ -9967,30 +10437,30 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
                 size.h = frameImg->pos.h + (mouseDetectionPadding * 2);
                 if ( rectContainsPoint(size, mousex, mousey) )
                 {
-                    const bool moduleWasActive = players[player]->GUI.activeModule
+                    const bool moduleWasActive = playerData->GUI.activeModule
                         == Player::GUI_t::MODULE_STATUS_EFFECTS;
-                    if ( players[player]->GUI.activeModule == Player::GUI_t::MODULE_STATUS_EFFECTS )
+                    if ( playerData->GUI.activeModule == Player::GUI_t::MODULE_STATUS_EFFECTS )
                     {
                         tooltipShowing = doStatusEffectTooltip(q, size);
                     }
-                    players[player]->GUI.activateModule(Player::GUI_t::MODULE_STATUS_EFFECTS);
-                    players[player]->hud.setCursorDisabled(false);
+                    playerData->GUI.activateModule(Player::GUI_t::MODULE_STATUS_EFFECTS);
+                    playerData->hud.setCursorDisabled(false);
 
                     // make sure to adjust absolute size to camera viewport
-                    size.x -= players[player]->camera_virtualx1();
-                    size.y -= players[player]->camera_virtualy1();
+                    size.x -= playerData->camera_virtualx1();
+                    size.y -= playerData->camera_virtualy1();
 
-                    players[player]->hud.updateCursorAnimation(size.x - 1, size.y - 1, 
-                        frameImg->pos.w + mouseDetectionPadding * 2, frameImg->pos.h + mouseDetectionPadding * 2, inputs.getVirtualMouse(player)->draw_cursor);
+                    playerData->hud.updateCursorAnimation(size.x - 1, size.y - 1,
+                        frameImg->pos.w + mouseDetectionPadding * 2, frameImg->pos.h + mouseDetectionPadding * 2, virtualMouse->draw_cursor);
 
-                    if ( moduleWasActive && players[player]->entity
+                    if ( moduleWasActive && playerData->entity
                         && q.effect == kSpellEffectOffset + SPELL_STORE_MAGIC )
                     {
                         const auto entries = IllusionMagic::vaultEntries(
-                            *players[player]->entity);
+                            *playerData->entity);
                         const int proficiency =
                             IllusionMagic::effectiveProficiency(
-                                players[player]->entity);
+                                playerData->entity);
                         if ( !entries.empty()
                             && Input::inputs[player].consumeBinaryToggle(
                                 "MenuRightClick") )
@@ -10071,7 +10541,9 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
             auto& definition = StatusEffectDefinitions_t::getEffect(q.effect);
             if ( definition.sustainedSpellID >= 0 )
             {
-                if ( spellsActive.find(definition.sustainedSpellID) != spellsActive.end() )
+                if ( definition.sustainedSpellID >= 0
+                    && definition.sustainedSpellID < NUM_SPELLS
+                    && spellsActive.test(static_cast<std::size_t>(definition.sustainedSpellID)) )
                 {
                     effectIsSustained = true;
                 }
@@ -10081,21 +10553,21 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
         q.lowDuration = false;
         if ( !effectIsSustained && q.effect >= 0 && q.effect < NUMEFFECTS )
         {
-            bool lowDuration = stats[player]->EFFECTS_TIMERS[q.effect] > 0 &&
-                (stats[player]->EFFECTS_TIMERS[q.effect] < TICKS_PER_SECOND * 5);
+            bool lowDuration = playerStats->EFFECTS_TIMERS[q.effect] > 0 &&
+                (playerStats->EFFECTS_TIMERS[q.effect] < TICKS_PER_SECOND * 5);
             if ( q.effect == EFF_NAUSEA_PROTECTION )
             {
                 lowDuration = false;
             }
-            else if ( q.effect == EFF_BLIND && stats[player]->mask
-                && (stats[player]->mask->type == TOOL_BLINDFOLD
-                    || stats[player]->mask->type == TOOL_BLINDFOLD_FOCUS
-                    || stats[player]->mask->type == TOOL_BLINDFOLD_TELEPATHY) )
+            else if ( q.effect == EFF_BLIND && playerStats->mask
+                && (playerStats->mask->type == TOOL_BLINDFOLD
+                    || playerStats->mask->type == TOOL_BLINDFOLD_FOCUS
+                    || playerStats->mask->type == TOOL_BLINDFOLD_TELEPATHY) )
             {
                 lowDuration = false;
             }
-            else if ( q.effect == EFF_TELEPATH && stats[player]->mask
-                && (stats[player]->mask->type == TOOL_BLINDFOLD_TELEPATHY) )
+            else if ( q.effect == EFF_TELEPATH && playerStats->mask
+                && (playerStats->mask->type == TOOL_BLINDFOLD_TELEPATHY) )
             {
                 lowDuration = false;
             }
@@ -10109,7 +10581,7 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
         {
             if ( q.effect == kEffectAutomatonHunger )
             {
-                if ( q.customVariable <= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_AUTOMATON_CRITICAL) )
+                if ( q.customVariable <= getEntityHungerInterval(player, nullptr, playerStats, HUNGER_INTERVAL_AUTOMATON_CRITICAL) )
                 {
                     q.lowDuration = true;
                     if ( lowDurationFlash )
@@ -10121,7 +10593,7 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
             }
             else
             {
-                if ( q.customVariable <= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_WEAK) )
+                if ( q.customVariable <= getEntityHungerInterval(player, nullptr, playerStats, HUNGER_INTERVAL_WEAK) )
                 {
                     q.lowDuration = true;
                     if ( lowDurationFlash )
@@ -10142,11 +10614,11 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
         else if ( q.effect == kEffectPush )
         {
             q.lowDuration = false;
-            if ( !((stats[player]->ring && stats[player]->ring->type == RING_STRENGTH)
-                || (stats[player]->gloves && stats[player]->gloves->type == GAUNTLETS_STRENGTH)) )
+            if ( !((playerStats->ring && playerStats->ring->type == RING_STRENGTH)
+                || (playerStats->gloves && playerStats->gloves->type == GAUNTLETS_STRENGTH)) )
             {
-                bool lowDuration = stats[player]->EFFECTS_TIMERS[EFF_POTION_STR] > 0 &&
-                    (stats[player]->EFFECTS_TIMERS[EFF_POTION_STR] < TICKS_PER_SECOND * 5);
+                bool lowDuration = playerStats->EFFECTS_TIMERS[EFF_POTION_STR] > 0 &&
+                    (playerStats->EFFECTS_TIMERS[EFF_POTION_STR] < TICKS_PER_SECOND * 5);
                 q.lowDuration = lowDuration;
                 if ( lowDurationFlash && lowDuration )
                 {
@@ -10159,14 +10631,10 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
         {
             q.setAnimatePosition(animatePosX, animatePosY);
         }
-        for ( auto it2 = notificationQueue.begin(); it2 != notificationQueue.end(); ++it2 )
+        if ( auto* notification = findNotificationEntry(q.effect) )
         {
-            if ( (*it2).effect == q.effect )
-            {
-                (*it2).notificationTargetPosition.x = animatePosX;
-                (*it2).notificationTargetPosition.y = animatePosY;
-                break;
-            }
+            notification->notificationTargetPosition.x = animatePosX;
+            notification->notificationTargetPosition.y = animatePosY;
         }
 
         ++it;
@@ -10205,15 +10673,15 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
 
     handleNavigation(grid, tooltipShowing, hungerEffectInEffectQueue);
 
-    if ( stats[player] && stats[player]->type == AUTOMATON && !automatonHungerFrame->isDisabled() )
+    if ( playerStats && playerStats->type == AUTOMATON && !automatonHungerFrame->isDisabled() )
     {
         SDL_Rect automatonHungerFramePos = automatonHungerFrame->getSize();
         SDL_Rect boilerFlamePos = automatonHungerFramePos;
         boilerFlamePos.x = 0;
         boilerFlamePos.y = 0;
-        if ( stats[player]->HUNGER > 300 )
+        if ( playerStats->HUNGER > 300 )
         {
-            if ( stats[player]->HUNGER > 1200 )
+            if ( playerStats->HUNGER > 1200 )
             {
                 automatonFlameImg->path = "images/system/Hunger_boiler_hotfire.png";
                 automatonFlameImg->pos = boilerFlamePos;
@@ -10221,13 +10689,13 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
             else
             {
                 automatonFlameImg->path = "images/system/Hunger_boiler_fire.png";
-                if ( stats[player]->HUNGER > 600 )
+                if ( playerStats->HUNGER > 600 )
                 {
                     automatonFlameImg->pos = boilerFlamePos;
                 }
                 else
                 {
-                    float percent = (stats[player]->HUNGER - 200) / 400.f; // always show a little bit more at the bottom (10-20%)
+                    float percent = (playerStats->HUNGER - 200) / 400.f; // always show a little bit more at the bottom (10-20%)
                     automatonFlameImg->pos = boilerFlamePos;
                     int newHeight = boilerFlamePos.h * percent;
                     int heightDiff = boilerFlamePos.h - newHeight;
@@ -10248,9 +10716,9 @@ void StatusEffectQueue_t::updateAllQueuedEffects()
 
     if ( moduleActive && inputs.getVirtualMouse(player)->draw_cursor )
     {
-        if ( !tooltipShowing /*&& !players[player]->hud.statusFxFocusedWindowActive*/ )
+        if ( !tooltipShowing /*&& !playerData->hud.statusFxFocusedWindowActive*/ )
         {
-            players[player]->GUI.activateModule(Player::GUI_t::MODULE_NONE);
+            playerData->GUI.activateModule(Player::GUI_t::MODULE_NONE);
         }
     }
 
@@ -10261,25 +10729,64 @@ void StatusEffectQueue_t::updateEntryImage(StatusEffectQueueEntry_t& entry, Fram
 {
     if ( img )
     {
-        img->path = "";
+        int shapeshift = -1;
+        if ( entry.effect == EFF_SHAPESHIFT
+            && players[player]
+            && players[player]->entity )
+        {
+            shapeshift = players[player]->entity->effectShapeshift;
+        }
+
+        const Uint32 definitionGeneration =
+            StatusEffectDefinitions_t::definitionGeneration;
+        const bool reuseImagePath =
+            entry.imagePathResolved
+            && entry.imagePathEffect == entry.effect
+            && entry.imagePathCustomVariable == entry.customVariable
+            && entry.imagePathShapeshift == shapeshift
+            && entry.imagePathDefinitionGeneration
+                == definitionGeneration;
+
+        if ( reuseImagePath )
+        {
+            img->path = entry.imagePath;
+        }
+        else
+        {
+            entry.imagePathResolved = true;
+            entry.imagePathEffect = entry.effect;
+            entry.imagePathCustomVariable = entry.customVariable;
+            entry.imagePathShapeshift = shapeshift;
+            entry.imagePathDefinitionGeneration =
+                definitionGeneration;
+
+            img->path = "";
         if ( entry.effect == kEffectBread || entry.effect == kEffectBloodHunger )
         {
             if ( StatusEffectDefinitions_t::effectDefinitionExists(entry.effect) )
             {
                 int variation = -1;
-                if ( entry.customVariable >= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_OVERSATIATED) )
+                const int hungerOversatiated = getEntityHungerInterval(
+                    player, nullptr, stats[player], HUNGER_INTERVAL_OVERSATIATED);
+                const int hungerStarving = getEntityHungerInterval(
+                    player, nullptr, stats[player], HUNGER_INTERVAL_STARVING);
+                const int hungerWeak = getEntityHungerInterval(
+                    player, nullptr, stats[player], HUNGER_INTERVAL_WEAK);
+                const int hungerHungry = getEntityHungerInterval(
+                    player, nullptr, stats[player], HUNGER_INTERVAL_HUNGRY);
+                if ( entry.customVariable >= hungerOversatiated )
                 {
                     variation = 0;
                 }
-                else if ( entry.customVariable <= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_STARVING) )
+                else if ( entry.customVariable <= hungerStarving )
                 {
                     variation = 3;
                 }
-                else if ( entry.customVariable <= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_WEAK) )
+                else if ( entry.customVariable <= hungerWeak )
                 {
                     variation = 2;
                 }
-                else if ( entry.customVariable <= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_HUNGRY) )
+                else if ( entry.customVariable <= hungerHungry )
                 {
                     variation = 1;
                 }
@@ -10296,11 +10803,15 @@ void StatusEffectQueue_t::updateEntryImage(StatusEffectQueueEntry_t& entry, Fram
         else if ( entry.effect == kEffectAutomatonHunger )
         {
             int variation = 1;
-            if ( entry.customVariable >= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_AUTOMATON_SUPERHEATED) )
+            const int hungerSuperheated = getEntityHungerInterval(
+                player, nullptr, stats[player], HUNGER_INTERVAL_AUTOMATON_SUPERHEATED);
+            const int hungerCritical = getEntityHungerInterval(
+                player, nullptr, stats[player], HUNGER_INTERVAL_AUTOMATON_CRITICAL);
+            if ( entry.customVariable >= hungerSuperheated )
             {
                 variation = 0;
             }
-            else if ( entry.customVariable <= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_AUTOMATON_CRITICAL) )
+            else if ( entry.customVariable <= hungerCritical )
             {
                 variation = 2;
             }
@@ -10371,6 +10882,9 @@ void StatusEffectQueue_t::updateEntryImage(StatusEffectQueueEntry_t& entry, Fram
             }
         }
 
+            entry.imagePath = img->path;
+        }
+
         SDL_Rect dest{ 0, 0, entry.pos.w, entry.pos.h };
         dest.x = entry.pos.x;
         dest.y = entry.pos.y;
@@ -10404,43 +10918,45 @@ void updateStatusEffectQueue(const int player)
     {
         return;
     }
-    auto& hud_t = players[player]->hud;
-    SDL_Rect mainFramePos{ 0, 0, players[player]->camera_virtualWidth(), players[player]->camera_virtualHeight() / 2 };
+    Player* const playerObject = players[player];
+    Stat* const playerStats = stats[player];
+    auto& hud_t = playerObject->hud;
+    SDL_Rect mainFramePos{ 0, 0, playerObject->camera_virtualWidth(), playerObject->camera_virtualHeight() / 2 };
     mainFramePos.x = hud_t.hpFrame->getSize().x;
     mainFramePos.y = hud_t.hpFrame->getSize().y - mainFramePos.h;
     mainFramePos.w -= mainFramePos.x;
-    if ( players[player]->hud.statusFxFocusedWindowActive )
+    if ( playerObject->hud.statusFxFocusedWindowActive )
     {
         mainFramePos.x += 8 * statusEffectQueue.focusedWindowAnim;
         mainFramePos.y -= 8 * statusEffectQueue.focusedWindowAnim;
     }
     statusEffectFrame->setSize(mainFramePos);
-    auto innerFrame = statusEffectFrame->findFrame("effects");
+    auto innerFrame = statusEffectQueue.effectsFrame;
     innerFrame->setSize(SDL_Rect{ 0, 0, statusEffectFrame->getSize().w, statusEffectFrame->getSize().h });
 
-    const int hungerEffectID = ((stats[player] && stats[player]->type == AUTOMATON) ? StatusEffectQueue_t::kEffectAutomatonHunger
+    const int hungerEffectID = ((playerStats && playerStats->type == AUTOMATON) ? StatusEffectQueue_t::kEffectAutomatonHunger
         : (playerRequiresBloodToSustain(player) ? StatusEffectQueue_t::kEffectBloodHunger : StatusEffectQueue_t::kEffectBread));
 
     // hunger icon
-    if ( stats[player] && stats[player]->type != AUTOMATON )
+    if ( playerStats && playerStats->type != AUTOMATON )
     {
         statusEffectQueue.deleteEffect(StatusEffectQueue_t::kEffectAutomatonHunger);
     }
 
     bool effectsEnabled = true;
-    if ( !players[player]->entity && ((multiplayer == SINGLE && splitscreen) || multiplayer != SINGLE) )
+    if ( !playerObject->entity && ((multiplayer == SINGLE && splitscreen) || multiplayer != SINGLE) )
     {
         effectsEnabled = false;
     }
-    if ( players[player]->ghost.isActive() && !kAllowGhostStatusEffects )
+    if ( playerObject->ghost.isActive() && !kAllowGhostStatusEffects )
     {
         effectsEnabled = false;
     }
 
-    if ( effectsEnabled && stats[player] && stats[player]->type != AUTOMATON
+    if ( effectsEnabled && playerStats && playerStats->type != AUTOMATON
         && (svFlags & SV_FLAG_HUNGER) 
-        && (stats[player]->HUNGER <= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_HUNGRY) 
-            || stats[player]->HUNGER >= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_OVERSATIATED)) )
+        && (playerStats->HUNGER <= getEntityHungerInterval(player, nullptr, playerStats, HUNGER_INTERVAL_HUNGRY) 
+            || playerStats->HUNGER >= getEntityHungerInterval(player, nullptr, playerStats, HUNGER_INTERVAL_OVERSATIATED)) )
     {
         statusEffectQueue.deleteEffect(StatusEffectQueue_t::kEffectAutomatonHunger);
         if ( hungerEffectID == StatusEffectQueue_t::kEffectBloodHunger )
@@ -10453,24 +10969,24 @@ void updateStatusEffectQueue(const int player)
         }
 
         const int HUNGER_NONE = 1000;
-        const int HUNGER_OVERSATIATED = getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_OVERSATIATED);
-        const int HUNGER_HUNGRY = getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_HUNGRY);
-        const int HUNGER_WEAK = getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_WEAK);
-        const int HUNGER_STARVING = getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_STARVING);
+        const int HUNGER_OVERSATIATED = getEntityHungerInterval(player, nullptr, playerStats, HUNGER_INTERVAL_OVERSATIATED);
+        const int HUNGER_HUNGRY = getEntityHungerInterval(player, nullptr, playerStats, HUNGER_INTERVAL_HUNGRY);
+        const int HUNGER_WEAK = getEntityHungerInterval(player, nullptr, playerStats, HUNGER_INTERVAL_WEAK);
+        const int HUNGER_STARVING = getEntityHungerInterval(player, nullptr, playerStats, HUNGER_INTERVAL_STARVING);
         int hungerStateToSet = HUNGER_NONE;
-        if ( stats[player]->HUNGER >= HUNGER_OVERSATIATED )
+        if ( playerStats->HUNGER >= HUNGER_OVERSATIATED )
         {
             hungerStateToSet = HUNGER_OVERSATIATED;
         }
-        else if ( stats[player]->HUNGER <= HUNGER_STARVING )
+        else if ( playerStats->HUNGER <= HUNGER_STARVING )
         {
             hungerStateToSet = HUNGER_STARVING;
         }
-        else if ( stats[player]->HUNGER <= HUNGER_WEAK )
+        else if ( playerStats->HUNGER <= HUNGER_WEAK )
         {
             hungerStateToSet = HUNGER_WEAK;
         }
-        else if ( stats[player]->HUNGER <= HUNGER_HUNGRY )
+        else if ( playerStats->HUNGER <= HUNGER_HUNGRY )
         {
             hungerStateToSet = HUNGER_HUNGRY;
         }
@@ -10515,7 +11031,7 @@ void updateStatusEffectQueue(const int player)
 
                 // fall back if notificationTargetPosition doesn't have an effect to go to.
                 statusEffectQueue.notificationQueue.back().notificationTargetPosition.x = 0;
-                statusEffectQueue.notificationQueue.back().notificationTargetPosition.y = statusEffectQueue.statusEffectFrame->getSize().h 
+                statusEffectQueue.notificationQueue.back().notificationTargetPosition.y = statusEffectFrame->getSize().h 
                     - statusEffectQueue.notificationQueue.back().notificationTargetPosition.h;
                 statusEffectQueue.requiresAnimUpdate = true;
                 entry->customVariable = hungerStateToSet;
@@ -10556,14 +11072,14 @@ void updateStatusEffectQueue(const int player)
         if ( hungerEffectID == StatusEffectQueue_t::kEffectAutomatonHunger )
         {
             const int HUNGER_NONE = 1000;
-            const int HUNGER_SUPERHEATED = getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_AUTOMATON_SUPERHEATED);
-            const int HUNGER_CRITICAL = getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_AUTOMATON_CRITICAL);
+            const int HUNGER_SUPERHEATED = getEntityHungerInterval(player, nullptr, playerStats, HUNGER_INTERVAL_AUTOMATON_SUPERHEATED);
+            const int HUNGER_CRITICAL = getEntityHungerInterval(player, nullptr, playerStats, HUNGER_INTERVAL_AUTOMATON_CRITICAL);
             int hungerStateToSet = HUNGER_NONE;
-            if ( stats[player]->HUNGER >= HUNGER_SUPERHEATED )
+            if ( playerStats->HUNGER >= HUNGER_SUPERHEATED )
             {
                 hungerStateToSet = HUNGER_SUPERHEATED;
             }
-            else if ( stats[player]->HUNGER <= HUNGER_CRITICAL )
+            else if ( playerStats->HUNGER <= HUNGER_CRITICAL )
             {
                 hungerStateToSet = HUNGER_CRITICAL;
             }
@@ -10732,7 +11248,7 @@ void Player::Inventory_t::updateInventoryMiscTooltip()
     }
     else
     {
-        autosortBtn = playerInventoryFrames[player.playernum].autosortFrame->findButton("autosort button");
+        autosortBtn = playerInventoryFrames[player.playernum].autosortButton;
         if ( !autosortBtn || !autosortBtn->isHighlighted() || !autosortBtn->isSelected() || autosortBtn->isDisabled() )
         {
             return;
@@ -10840,6 +11356,8 @@ void Player::Inventory_t::updateInventoryMiscTooltip()
 void createWorldTooltipPrompts(const int player)
 {
     auto& hud_t = players[player]->hud;
+    auto& widgets = hud_t.worldTooltipWidgets;
+    widgets = {};
     auto& worldTooltipFrame = hud_t.worldTooltipFrame;
     worldTooltipFrame = hud_t.hudFrame->addFrame("world tooltip");
     worldTooltipFrame->setHollow(true);
@@ -10914,11 +11432,27 @@ void createWorldTooltipPrompts(const int player)
         textSpellCancelTarget->setText("");
         textSpellCancelTarget->setDisabled(true);
         textSpellCancelTarget->setSize(SDL_Rect{ 0, 0, 0, 0 });
+
+        widgets.glyphSpellTarget = glyphSpellTarget;
+        widgets.glyphSpellCancel = glyphSpellCancel;
+        widgets.iconSpellTarget = iconSpellTarget;
+        widgets.textSpellTarget = textSpellTarget;
+        widgets.textSpellCancelTarget = textSpellCancelTarget;
     }
 
     auto cursor = worldTooltipFrame->addImage(SDL_Rect{ 0, 0, 0, 0 },
         0xFFFFFFFF, "images/system/white.png", "cursor img");
     cursor->disabled = true;
+
+    widgets.icon = icon;
+    widgets.glyph = glyph;
+    widgets.glyphAdditional = glyphAdditional;
+    widgets.cursor = cursor;
+    widgets.glyphCycle = glyphAdditional2;
+    widgets.glyphCallout = glyphAdditional3;
+    widgets.text = text;
+    widgets.textCycle = text2;
+    widgets.textCallout = text3;
 }
 
 const char* Player::HUD_t::getCrosshairPath()
@@ -10992,35 +11526,39 @@ void Player::HUD_t::updateWorldTooltipPrompts()
 
     FollowerRadialMenu& followerMenu = FollowerMenu[player.playernum];
     CalloutRadialMenu& calloutMenu = CalloutMenu[player.playernum];
+    Input& playerInput = Input::inputs[player.playernum];
+    Stat* const playerStats = stats[player.playernum];
+    auto& castAnimation = cast_animation[player.playernum];
 
-    auto icon = worldTooltipFrame->findImage("icon img");
+    auto& widgets = worldTooltipWidgets;
+    auto icon = widgets.icon;
     icon->disabled = true;
-    auto glyph = worldTooltipFrame->findImage("glyph img");
+    auto glyph = widgets.glyph;
     glyph->disabled = true;
-    auto glyphAdditional = worldTooltipFrame->findImage("glyph img 2");
+    auto glyphAdditional = widgets.glyphAdditional;
     glyphAdditional->disabled = true;
-    auto cursor = worldTooltipFrame->findImage("cursor img");
+    auto cursor = widgets.cursor;
     cursor->disabled = true;
-    auto text = worldTooltipFrame->findField("prompt text");
+    auto text = widgets.text;
     text->setDisabled(true);
-    auto textCycle = worldTooltipFrame->findField("prompt cycle text");
+    auto textCycle = widgets.textCycle;
     textCycle->setDisabled(true);
-    auto textCallout = worldTooltipFrame->findField("prompt callout text");
+    auto textCallout = widgets.textCallout;
     textCallout->setDisabled(true);
-    auto glyphCycle = worldTooltipFrame->findImage("glyph img 3");
+    auto glyphCycle = widgets.glyphCycle;
     glyphCycle->disabled = true;
-    auto glyphCallout = worldTooltipFrame->findImage("glyph img 4");
+    auto glyphCallout = widgets.glyphCallout;
     glyphCallout->disabled = true;
 
-    auto textSpellTarget = worldTooltipFrame->findField("prompt spell target text");
+    auto textSpellTarget = widgets.textSpellTarget;
     textSpellTarget->setDisabled(true);
-    auto textSpellCancelTarget = worldTooltipFrame->findField("prompt spell cancel text");
+    auto textSpellCancelTarget = widgets.textSpellCancelTarget;
     textSpellCancelTarget->setDisabled(true);
-    auto glyphSpellTarget = worldTooltipFrame->findImage("glyph img spell");
+    auto glyphSpellTarget = widgets.glyphSpellTarget;
     glyphSpellTarget->disabled = true;
-    auto iconSpellTarget = worldTooltipFrame->findImage("spell icon img");
+    auto iconSpellTarget = widgets.iconSpellTarget;
     iconSpellTarget->disabled = true;
-    auto glyphSpellCancel = worldTooltipFrame->findImage("glyph img spell cancel");
+    auto glyphSpellCancel = widgets.glyphSpellCancel;
     glyphSpellCancel->disabled = true;
 
     SDL_Rect textPos{ 0, 0, 0, 0 };
@@ -11038,24 +11576,24 @@ void Player::HUD_t::updateWorldTooltipPrompts()
             useSneakingReticle = true;
         }
     }
-    else if ( player.entity && stats[player.playernum] ) {
-        if ( stats[player.playernum]->defending ) {
-            auto shield = stats[player.playernum]->shield;
+    else if ( player.entity && playerStats ) {
+        if ( playerStats->defending ) {
+            auto shield = playerStats->shield;
             if ( shield && shield->type == TOOL_TINKERING_KIT ) {
                 useBracketsReticle = true;
                 usingTinkeringKit = true;
             }
         }
-        if ( stats[player.playernum]->sneaking ) {
+        if ( playerStats->sneaking ) {
             useBracketsReticle = true;
             useSneakingReticle = true;
         }
     }
 
-    bool spellTarget = cast_animation[player.playernum].spellWaitingAttackInput();
+    bool spellTarget = castAnimation.spellWaitingAttackInput();
     if ( spellTarget )
     {
-        if ( cast_animation[player.playernum].rangefinder == SpellRangefinderType::RANGEFINDER_NONE )
+        if ( castAnimation.rangefinder == SpellRangefinderType::RANGEFINDER_NONE )
         {
             spellTarget = false;
         }
@@ -11100,7 +11638,7 @@ void Player::HUD_t::updateWorldTooltipPrompts()
 
                 textPos.x = cursor->pos.x + cursor->pos.w / 2;
                 textPos.y = cursor->pos.y + cursor->pos.h / 2;
-                if ( auto imgGet = Image::get("images/system/selectedcursor.png") )
+                if ( auto imgGet = getSelectedCursorImage() )
                 {
                     textPos.x -= (int)imgGet->getWidth() / 2;
                     textPos.y -= (int)imgGet->getHeight() / 2;
@@ -11138,7 +11676,7 @@ void Player::HUD_t::updateWorldTooltipPrompts()
 
                     textPos.x = cursor->pos.x + cursor->pos.w / 2;
                     textPos.y = cursor->pos.y + cursor->pos.h / 2;
-                    if ( auto imgGet = Image::get("images/system/selectedcursor.png") )
+                    if ( auto imgGet = getSelectedCursorImage() )
                     {
                         textPos.x -= (int)imgGet->getWidth() / 2;
                         textPos.y -= (int)imgGet->getHeight() / 2;
@@ -11176,10 +11714,10 @@ void Player::HUD_t::updateWorldTooltipPrompts()
             textPos.y += 20;
         }
 
-        auto glyphPathPressed = Input::inputs[player.playernum].getGlyphPathForBinding("Use", true);
-        auto glyphPathUnpressed = Input::inputs[player.playernum].getGlyphPathForBinding("Use", false);
-        auto glyphAdditionalPathPressed = Input::inputs[player.playernum].getGlyphPathForBinding("Defend", true);
-        auto glyphAdditionalPathUnpressed = Input::inputs[player.playernum].getGlyphPathForBinding("Defend", false);
+        auto glyphPathPressed = playerInput.getGlyphPathForBinding("Use", true);
+        auto glyphPathUnpressed = playerInput.getGlyphPathForBinding("Use", false);
+        auto glyphAdditionalPathPressed = playerInput.getGlyphPathForBinding("Defend", true);
+        auto glyphAdditionalPathUnpressed = playerInput.getGlyphPathForBinding("Defend", false);
         if ( ticks % 50 < 25 )
         {
             glyph->path = glyphPathPressed;
@@ -11223,7 +11761,7 @@ void Player::HUD_t::updateWorldTooltipPrompts()
 
         textPos.x += skillIconToGlyphPadding;
 
-        if ( Input::inputs[player.playernum].binary("Defend") )
+        if ( playerInput.binary("Defend") )
         {
             glyphAdditional->path = glyphAdditionalPathUnpressed;
             if ( auto imgGet = Image::get(glyphAdditional->path.c_str()) )
@@ -11283,15 +11821,18 @@ void Player::HUD_t::updateWorldTooltipPrompts()
 
         if ( followerInteract && optionSelected == ALLY_CMD_MOVETO_SELECT )
         {
-            if ( followerMenu.followerToCommand
-                && (followerMenu.followerToCommand->getMonsterTypeFromSprite() == SENTRYBOT
-                    || followerMenu.followerToCommand->getMonsterTypeFromSprite() == SPELLBOT)
-                )
+            int followerMonsterType = NOTHING;
+            if ( followerMenu.followerToCommand )
+            {
+                followerMonsterType = followerMenu.followerToCommand->getMonsterTypeFromSprite();
+            }
+            if ( followerMonsterType == SENTRYBOT || followerMonsterType == SPELLBOT )
             {
                 text->setDisabled(false);
                 if ( !glyphAdditional->disabled )
                 {
-                    std::string txt = Language::get(4201);
+                    static thread_local std::string txt;
+                    txt = Language::get(4201);
                     txt += Language::get(3650);
                     text->setText(txt.c_str());
                 }
@@ -11305,7 +11846,8 @@ void Player::HUD_t::updateWorldTooltipPrompts()
                 text->setDisabled(false);
                 if ( !glyphAdditional->disabled )
                 {
-                    std::string txt = Language::get(4201);
+                    static thread_local std::string txt;
+                    txt = Language::get(4201);
                     txt += Language::get(3039);
                     text->setText(txt.c_str());
                 }
@@ -11401,7 +11943,7 @@ void Player::HUD_t::updateWorldTooltipPrompts()
 
         textPos.x = cursor->pos.x + cursor->pos.w / 2;
         textPos.y = cursor->pos.y + cursor->pos.h / 2;
-        if ( auto imgGet = Image::get("images/system/selectedcursor.png") )
+        if ( auto imgGet = getSelectedCursorImage() )
         {
             textPos.x -= (int)imgGet->getWidth() / 2;
             textPos.y -= (int)imgGet->getHeight() / 2;
@@ -11480,7 +12022,8 @@ void Player::HUD_t::updateWorldTooltipPrompts()
         }*/
         if ( target )
         {
-            std::string interactText = Language::get(6500);
+            static thread_local std::string interactText;
+            interactText = Language::get(6500);
             if ( target->behavior == &actMonster )
             {
                 if ( target->isInertMimic() )
@@ -11555,19 +12098,22 @@ void Player::HUD_t::updateWorldTooltipPrompts()
                 {
                     char shortname[32];
                     stringCopy(shortname, stats[playernum]->name, sizeof(shortname), 22);
-                    std::string nameStr = shortname;
+                    static thread_local std::string nameStr;
+                    nameStr = shortname;
                     nameStr = messageSanitizePercentSign(nameStr, nullptr);
                     interactText += nameStr;
                 }
             }
             else
             {
-                std::string txt = CalloutMenu[player.playernum].interactText;
+                static thread_local std::string txt;
+                txt = CalloutMenu[player.playernum].interactText;
                 auto prevCmd = CalloutMenu[player.playernum].optionSelected;
                 CalloutMenu[player.playernum].optionSelected = CalloutRadialMenu::CALLOUT_CMD_SELECT;
                 if ( CalloutMenu[player.playernum].allowedInteractEntity(*target) )
                 {
-                    std::string str = CalloutMenu[player.playernum].interactText;
+                    static thread_local std::string str;
+                    str = CalloutMenu[player.playernum].interactText;
                     if ( str.length() > strlen(Language::get(4347)) )
                     {
                         str.erase(str.begin(), str.begin() + strlen(Language::get(4347)));
@@ -11793,7 +12339,7 @@ void Player::HUD_t::updateWorldTooltipPrompts()
                 {
                     textPos.x = cursor->pos.x + cursor->pos.w / 2;
                     textPos.y = cursor->pos.y + cursor->pos.h / 2;
-                    if ( auto imgGet = Image::get("images/system/selectedcursor.png") )
+                    if ( auto imgGet = getSelectedCursorImage() )
                     {
                         textPos.x -= (int)imgGet->getWidth() / 2;
                         textPos.y -= (int)imgGet->getHeight() / 2;
@@ -12087,6 +12633,7 @@ void Player::HUD_t::updateWorldTooltipPrompts()
                     }
                 }
 
+                const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
                 if ( !glyphCycle->disabled )
                 {
                     //glyphCycle->pos.x += 16;
@@ -12110,8 +12657,9 @@ void Player::HUD_t::updateWorldTooltipPrompts()
                         textPos.y += (glyphCycle->pos.h - nominalGlyphHeight) / 2;
                     }
                     textPos.w = textCycle->getTextObject()->getWidth();
-                    glyphCycle->pos.y += 4 * sin(interactPrompt.cycleAnim * PI);
-                    textPos.y += 4 * sin(interactPrompt.cycleAnim * PI);
+                    const real_t cycleOffset = 4 * sin(interactPrompt.cycleAnim * PI);
+                    glyphCycle->pos.y += cycleOffset;
+                    textPos.y += cycleOffset;
                     textCycle->setSize(textPos);
                     textCycle->setDisabled(false);
 
@@ -12128,14 +12676,12 @@ void Player::HUD_t::updateWorldTooltipPrompts()
 
                     if ( interactPrompt.activeTicks > TICKS_PER_SECOND / 10 )
                     {
-                        const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
                         real_t setpointDiff = fpsScale * std::max(.1, (1.0 - interactPrompt.promptAnim)) / 2.5;
                         interactPrompt.promptAnim += setpointDiff;
                         interactPrompt.promptAnim = std::min(1.0, interactPrompt.promptAnim);
                     }
                 }
 
-                const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
                 real_t setpointDiff = fpsScale * 0.15;
                 interactPrompt.cycleAnim += setpointDiff;
                 interactPrompt.cycleAnim = std::min(1.0, interactPrompt.cycleAnim);
@@ -12244,6 +12790,33 @@ void createActionPrompts(const int player)
     sneakText->setFont(promptFont);
     sneakText->setText(Language::get(5964));
     sneakText->setHJustify(Field::justify_t::CENTER);
+
+    hud_t.actionPromptWidgets = {};
+    hud_t.actionPromptWidgets.prompts = { mainHand, offHand, magic, sneak };
+    hud_t.actionPromptWidgets.images = {
+        mainHand->findImage("action img"),
+        offHand->findImage("action img"),
+        magic->findImage("action img"),
+        sneak->findImage("action img")
+    };
+    hud_t.actionPromptWidgets.backingImages = {
+        mainHand->findImage("action img backing"),
+        offHand->findImage("action img backing"),
+        magic->findImage("action img backing"),
+        sneak->findImage("action img backing")
+    };
+    hud_t.actionPromptWidgets.glyphs = {
+        actionPromptFrame->findImage("action mainhand glyph"),
+        actionPromptFrame->findImage("action offhand glyph"),
+        actionPromptFrame->findImage("action magic glyph"),
+        actionPromptFrame->findImage("action sneak glyph")
+    };
+    hud_t.actionPromptWidgets.texts = {
+        mainHandText,
+        offHandText,
+        magicText,
+        sneakText
+    };
 }
 
 void drawActionPromptCooldownCallback(const Widget& widget, SDL_Rect rect)
@@ -12368,6 +12941,8 @@ void Player::HUD_t::updateActionPrompts()
 
     bool ghostPrompts = player.ghost.isActive();
     static ConsoleVariable<int> actionPromptCompactHeightY("/actionpromptcompactheighty", 16);
+    Input& playerInput = Input::inputs[player.playernum];
+    Stat* const playerStats = stats[player.playernum];
     bShowActionPrompts = *disableActionPrompts;
     bShortHPMPForActionBars = false;
 
@@ -12452,36 +13027,33 @@ void Player::HUD_t::updateActionPrompts()
         iconBackingSize };
 
     struct PromptInfo {
-        std::string name;
         ActionPrompts promptType;
-        std::string inputName;
+        const char* inputName = nullptr;
     };
 
-    std::vector<PromptInfo> allPrompts;
-    const std::string blockBinding = Input::inputs[player.playernum].binding("Defend");
-    const std::string sneakBinding = Input::inputs[player.playernum].binding("Sneak");
-    bool sneakingSeparateFromBlock = false;// blockBinding != sneakBinding;
+    std::array<PromptInfo, 4> allPrompts{};
+    bool sneakingSeparateFromBlock = false;
     if ( ghostPrompts )
     {
         sneakingSeparateFromBlock = true;
-        allPrompts.emplace_back(PromptInfo{ "action sneak", ACTION_PROMPT_SNEAK, "Sneak" });
-        allPrompts.emplace_back(PromptInfo{ "action offhand", ACTION_PROMPT_OFFHAND, "Use" });
-        allPrompts.emplace_back(PromptInfo{ "action magic", ACTION_PROMPT_MAGIC, "Cast Spell" });
-        allPrompts.emplace_back(PromptInfo{ "action mainhand", ACTION_PROMPT_MAINHAND, "Attack" });
+        allPrompts[0] = PromptInfo{ ACTION_PROMPT_SNEAK, "Sneak" };
+        allPrompts[1] = PromptInfo{ ACTION_PROMPT_OFFHAND, "Use" };
+        allPrompts[2] = PromptInfo{ ACTION_PROMPT_MAGIC, "Cast Spell" };
+        allPrompts[3] = PromptInfo{ ACTION_PROMPT_MAINHAND, "Attack" };
     }
     else if ( sneakingSeparateFromBlock )
     {
-        allPrompts.emplace_back(PromptInfo{ "action offhand", ACTION_PROMPT_OFFHAND, "Defend" });
-        allPrompts.emplace_back(PromptInfo{ "action sneak", ACTION_PROMPT_SNEAK, "Sneak" });
-        allPrompts.emplace_back(PromptInfo{ "action magic", ACTION_PROMPT_MAGIC, "Cast Spell" });
-        allPrompts.emplace_back(PromptInfo{ "action mainhand", ACTION_PROMPT_MAINHAND, "Attack" });
+        allPrompts[0] = PromptInfo{ ACTION_PROMPT_OFFHAND, "Defend" };
+        allPrompts[1] = PromptInfo{ ACTION_PROMPT_SNEAK, "Sneak" };
+        allPrompts[2] = PromptInfo{ ACTION_PROMPT_MAGIC, "Cast Spell" };
+        allPrompts[3] = PromptInfo{ ACTION_PROMPT_MAINHAND, "Attack" };
     }
     else
     {
-        allPrompts.emplace_back(PromptInfo{ "action offhand", ACTION_PROMPT_OFFHAND, "Defend" });
-        allPrompts.emplace_back(PromptInfo{ "action sneak", ACTION_PROMPT_SNEAK, "Sneak" });
-        allPrompts.emplace_back(PromptInfo{ "action magic", ACTION_PROMPT_MAGIC, "Cast Spell" });
-        allPrompts.emplace_back(PromptInfo{ "action mainhand", ACTION_PROMPT_MAINHAND, "Attack" });
+        allPrompts[0] = PromptInfo{ ACTION_PROMPT_OFFHAND, "Defend" };
+        allPrompts[1] = PromptInfo{ ACTION_PROMPT_SNEAK, "Sneak" };
+        allPrompts[2] = PromptInfo{ ACTION_PROMPT_MAGIC, "Cast Spell" };
+        allPrompts[3] = PromptInfo{ ACTION_PROMPT_MAINHAND, "Attack" };
     }
 
     Uint32 iconBackingColor = makeColor(255, 255, 255, Player::HUD_t::actionPromptIconBackingOpacity);
@@ -12489,17 +13061,17 @@ void Player::HUD_t::updateActionPrompts()
     Uint32 iconFadedColor = makeColor(255, 255, 255, Player::HUD_t::actionPromptIconOpacity * .5);
     Uint32 iconFadedBackingColor = makeColor(255, 255, 255, Player::HUD_t::actionPromptIconBackingOpacity * .5);
 
+    auto* virtualMouse = inputs.getVirtualMouse(player.playernum);
     int index = 0;
     for ( auto& promptInfo : allPrompts )
     {
-        if ( auto prompt = actionPromptsFrame->findFrame(promptInfo.name.c_str()) )
+        if ( auto prompt = actionPromptWidgets.prompts[promptInfo.promptType] )
         {
             prompt->setDisabled(false);
 
-            std::string glyphName = promptInfo.name + " glyph";
-            auto img = prompt->findImage("action img");
-            auto glyph = actionPromptsFrame->findImage(glyphName.c_str());
-            auto imgBacking = prompt->findImage("action img backing");
+            auto img = actionPromptWidgets.images[promptInfo.promptType];
+            auto glyph = actionPromptWidgets.glyphs[promptInfo.promptType];
+            auto imgBacking = actionPromptWidgets.backingImages[promptInfo.promptType];
 
             SDL_Rect promptPos = prompt->getSize();
             promptPos.w = maxWidth;
@@ -12558,16 +13130,16 @@ void Player::HUD_t::updateActionPrompts()
             switch ( promptInfo.promptType )
             {
                 case ACTION_PROMPT_MAINHAND:
-                    promptText = actionPromptsFrame->findField("action mainhand text");
+                    promptText = actionPromptWidgets.texts[ACTION_PROMPT_MAINHAND];
                     break;
                 case ACTION_PROMPT_OFFHAND:
-                    promptText = actionPromptsFrame->findField("action offhand text");
+                    promptText = actionPromptWidgets.texts[ACTION_PROMPT_OFFHAND];
                     break;
                 case ACTION_PROMPT_MAGIC:
-                    promptText = actionPromptsFrame->findField("action magic text");
+                    promptText = actionPromptWidgets.texts[ACTION_PROMPT_MAGIC];
                     break;
                 case ACTION_PROMPT_SNEAK:
-                    promptText = actionPromptsFrame->findField("action sneak text");
+                    promptText = actionPromptWidgets.texts[ACTION_PROMPT_SNEAK];
                     break;
                 default:
                     break;
@@ -12582,7 +13154,8 @@ void Player::HUD_t::updateActionPrompts()
                 continue;
             }
 
-            std::string textForPrompt = "";
+            static thread_local std::string textForPrompt;
+            textForPrompt.clear();
             int skillForPrompt = getActionIconForPlayer(promptInfo.promptType, textForPrompt);
             if ( promptInfo.promptType == ACTION_PROMPT_OFFHAND && sneakingSeparateFromBlock && !ghostPrompts
                 && skillForPrompt == PRO_STEALTH )
@@ -12618,7 +13191,8 @@ void Player::HUD_t::updateActionPrompts()
                 promptText->setSize(textPos);
             }
 
-            std::string skillImg = "";
+            static thread_local std::string skillImg;
+            skillImg.clear();
             if ( skillForPrompt >= 0 && skillForPrompt < NUMPROFICIENCIES )
             {
                 for ( auto& skill : player.skillSheet.skillSheetData.skillEntries )
@@ -12632,19 +13206,20 @@ void Player::HUD_t::updateActionPrompts()
                         else
                         {
                             skillImg = skill.skillIconPath32px;
-                        }
-                        break;
-                    }
-                }
-                if ( stats[player.playernum]->getModifiedProficiency(skillForPrompt) >= SKILL_LEVEL_LEGENDARY )
-                {
-                    imgBacking->path = actionPromptBackingIconPath100;
-                }
-                else if ( stats[player.playernum]->getModifiedProficiency(skillForPrompt) >= SKILL_LEVEL_EXPERT )
-                {
-                    imgBacking->path = actionPromptBackingIconPath60;
-                }
-                else if ( stats[player.playernum]->getModifiedProficiency(skillForPrompt) >= SKILL_LEVEL_BASIC )
+							}
+							break;
+						}
+				}
+                const int skillProficiency = playerStats->getModifiedProficiency(skillForPrompt);
+				if ( skillProficiency >= SKILL_LEVEL_LEGENDARY )
+				{
+					imgBacking->path = actionPromptBackingIconPath100;
+				}
+				else if ( skillProficiency >= SKILL_LEVEL_EXPERT )
+				{
+					imgBacking->path = actionPromptBackingIconPath60;
+				}
+				else if ( skillProficiency >= SKILL_LEVEL_BASIC )
                 {
                     imgBacking->path = actionPromptBackingIconPath20;
                 }
@@ -12740,7 +13315,7 @@ void Player::HUD_t::updateActionPrompts()
                     break;
                 }
             }
-            if ( skillImg == "" )
+            if ( skillImg.empty() )
             {
                 prompt->setDisabled(true);
             }
@@ -12750,7 +13325,7 @@ void Player::HUD_t::updateActionPrompts()
                 img->path = skillImg;
                 if ( img->path[0] != '*' )
                 {
-                    img->path = '*' + img->path;
+                    img->path.insert(img->path.begin(), '*');
                 }
             }
 
@@ -12765,7 +13340,7 @@ void Player::HUD_t::updateActionPrompts()
                 pressed = true;
             }*/
 
-            std::string bindingName = promptInfo.inputName.c_str();
+            const char* bindingName = promptInfo.inputName;
             if ( !ghostPrompts )
             {
                 if ( skillForPrompt == PRO_STEALTH && promptInfo.promptType == ACTION_PROMPT_OFFHAND )
@@ -12773,7 +13348,7 @@ void Player::HUD_t::updateActionPrompts()
                     bindingName = "Sneak";
                 }
             }
-            glyph->path = Input::inputs[player.playernum].getGlyphPathForBinding(bindingName.c_str(), pressed);
+            glyph->path = playerInput.getGlyphPathForBinding(bindingName, pressed);
             glyph->disabled = prompt->isDisabled();
             if ( !player.shootmode || player.gui_mode == GUI_MODE_FOLLOWERMENU 
                 || player.gui_mode == GUI_MODE_SIGN
@@ -12781,7 +13356,7 @@ void Player::HUD_t::updateActionPrompts()
             {
                 glyph->disabled = true;
             }
-            else if ( inputs.getVirtualMouse(player.playernum)->draw_cursor )
+            else if ( virtualMouse->draw_cursor )
             {
                 glyph->disabled = false;
             }
@@ -12796,7 +13371,7 @@ void Player::HUD_t::updateActionPrompts()
             }
             glyph->pos.x = prompt->getSize().x + prompt->getSize().w / 2 - glyph->pos.w / 2; // center the x for the glyph
             int glyphToImgPadY = 0;
-            if ( Input::inputs[player.playernum].input(bindingName.c_str()).type == Input::binding_t::bindtype_t::MOUSE_BUTTON )
+            if ( playerInput.input(bindingName).type == Input::binding_t::bindtype_t::MOUSE_BUTTON )
             {
                 glyphToImgPadY += 4;
             }
@@ -12818,7 +13393,7 @@ void Player::HUD_t::updateActionPrompts()
             {
                 if ( promptInfo.promptType == ACTION_PROMPT_SNEAK )
                 {
-                    if ( !(!stats[player.playernum]->defending && stats[player.playernum]->sneaking) )
+                    if ( !(!playerStats->defending && playerStats->sneaking) )
                     {
                         //glyph->disabled = true;
                         img->color = iconFadedColor;
@@ -12828,7 +13403,7 @@ void Player::HUD_t::updateActionPrompts()
                 if ( promptInfo.promptType == ACTION_PROMPT_OFFHAND && skillForPrompt == PRO_SHIELD
                     && sneakingSeparateFromBlock )
                 {
-                    if ( !stats[player.playernum]->defending )
+                    if ( !playerStats->defending )
                     {
                         //glyph->disabled = true;
                         img->color = iconFadedColor;
@@ -12846,6 +13421,7 @@ static Frame* createMinimap(int player);
 void createGameTimerFrame(const int player)
 {
     auto& hud_t = players[player]->hud;
+    hud_t.gameTimerWidgets = {};
     hud_t.gameTimerFrame = hud_t.hudFrame->addFrame("timer");
     hud_t.gameTimerFrame->setHollow(true);
     hud_t.gameTimerFrame->setDisabled(true);
@@ -12867,6 +13443,8 @@ void createGameTimerFrame(const int player)
     seed->setHJustify(Field::justify_t::RIGHT);
     seed->setColor(makeColor(255, 255, 255, 255));
     seed->setDisabled(true);
+
+    hud_t.gameTimerWidgets = { txt, seed };
 }
 
 void createMapPromptFrame(const int player)
@@ -12892,6 +13470,16 @@ void createMapPromptFrame(const int player)
         0xFFFFFFFF, "*#images/ui/MapAndLog/HUD_Map_Scale_00.png", "expand img");
     auto expandPrompt = imgPromptFrame->addImage(SDL_Rect{ 0, 0, 0, 0 },
         0xFFFFFFFF, "*#images/system/white.png", "expand prompt");
+
+    hud_t.minimapPromptWidgets = {
+        hud_t.mapPromptFrame,
+        imgPromptFrame,
+        promptBg,
+        scaleImg,
+        scalePrompt,
+        expandImg,
+        expandPrompt
+    };
 }
 
 static void checkControllerState(int player) {
@@ -13211,11 +13799,11 @@ void Player::HUD_t::processHUD()
     }
     if ( !enemyBarFrame )
     {
-        createEnemyBar(player.playernum, enemyBarFrame);
+        createEnemyBar(player.playernum, enemyBarFrame, enemyBarWidgets);
     }
     if ( !enemyBarFrameHUD )
     {
-        createEnemyBar(player.playernum, enemyBarFrameHUD);
+        createEnemyBar(player.playernum, enemyBarFrameHUD, enemyBarHUDWidgets);
     }
     if ( !StatusEffectQueue[player.playernum].statusEffectFrame )
     {
@@ -13785,9 +14373,10 @@ static Frame* createMinimap(int player) {
         auto& scale_ang = minimap.scale_ang;
         auto& scale = minimap.scale;
         minimap.animating = true;
+        const real_t minimapAnimationStep = ((PI / 144.0) * 2.0) * getFPSScale(144.0);
         if (minimap.big) {
             if (scale_ang < PI / 2.0) {
-                scale_ang += ((PI / 144.0) * 2.0) * getFPSScale(144.0);
+                scale_ang += minimapAnimationStep;
                 if (scale_ang > PI / 2.0) {
                     scale_ang = PI / 2.0;
                 }
@@ -13798,7 +14387,7 @@ static Frame* createMinimap(int player) {
             }
         } else {
             if (scale_ang > 0.0) {
-                scale_ang -= ((PI / 144.0) * 2.0) * getFPSScale(144.0);
+                scale_ang -= minimapAnimationStep;
                 if (scale_ang < 0.0) {
                     scale_ang = 0.0;
                 }
@@ -13809,8 +14398,9 @@ static Frame* createMinimap(int player) {
             }
         }
 
-        real_t factor0 = 1.0 - sin(scale_ang);
-        real_t factor1 = sin(scale_ang);
+        const real_t scaleSin = sin(scale_ang);
+        real_t factor0 = 1.0 - scaleSin;
+        real_t factor1 = scaleSin;
         //real_t scale_small = std::min(reducedSize ? 25.0 : 50.0, minimap.real_scale);
         //real_t scale_big = std::min(reducedSize ? 75.0 : 100.0, minimap.real_scale);
         real_t scale_small = 50.0;
@@ -14141,6 +14731,7 @@ void openMapWindow(int player) {
 
     minimap->setDrawCallback([](const Widget& widget, SDL_Rect rect){
         int player = widget.getOwner();
+        auto* virtualMouse = inputs.getVirtualMouse(player);
         if ( ::minimapFrame && !::minimapFrame->isInvisible() )
         {
             drawMinimap(0, rect, true); // use the same texture
@@ -14149,7 +14740,7 @@ void openMapWindow(int player) {
         {
             drawMinimap(player, rect, false);
         }
-        if (!inputs.getVirtualMouse(player)->draw_cursor) {
+        if (!virtualMouse->draw_cursor) {
             auto& cursor = minimap_cursor[player];
             auto image = Image::get("*#images/ui/MapAndLog/cursor.png");
             SDL_Rect pos;
@@ -14176,7 +14767,7 @@ void openMapWindow(int player) {
                     pos.x -= players[player]->camera_virtualx1();
                     pos.y -= players[player]->camera_virtualy1();
                     players[player]->hud.setCursorDisabled(false);
-                    players[player]->hud.updateCursorAnimation(pos.x - 1, pos.y - 1, pos.w, pos.h, inputs.getVirtualMouse(player)->draw_cursor);
+                    players[player]->hud.updateCursorAnimation(pos.x - 1, pos.y - 1, pos.w, pos.h, virtualMouse->draw_cursor);
                 }
             }
         }
@@ -14185,13 +14776,14 @@ void openMapWindow(int player) {
     minimap->setTickCallback([](Widget& widget){
         int player = widget.getOwner();
         auto& input = Input::inputs[player];
+        auto* virtualMouse = inputs.getVirtualMouse(player);
         auto minimap = static_cast<Frame*>(&widget);
 
         auto frame = ((Frame*)(widget.getParent()))->getParent();
         if ( Frame::image_t* closeGlyph = frame->findImage("close glyph") )
         {
             closeGlyph->disabled = true;
-            if ( inputs.hasController(player) && !inputs.getVirtualMouse(player)->draw_cursor )
+            if ( inputs.hasController(player) && !virtualMouse->draw_cursor )
             {
                 Button* closeBtn = frame->findButton("close");
                 SDL_Rect closeBtnPos = closeBtn->getSize();
@@ -14218,8 +14810,12 @@ void openMapWindow(int player) {
         // gamepad moves cursor with right stick
         auto& cursor = minimap_cursor[player];
         const real_t fpsScale = getFPSScale(60.0); // ported from 60Hz
-        float leftright = (input.analog("MinimapRight") - input.analog("MinimapLeft"));
-        float updown = (input.analog("MinimapDown") - input.analog("MinimapUp"));
+        const float minimapRight = input.analog("MinimapRight");
+        const float minimapLeft = input.analog("MinimapLeft");
+        const float minimapDown = input.analog("MinimapDown");
+        const float minimapUp = input.analog("MinimapUp");
+        float leftright = (minimapRight - minimapLeft);
+        float updown = (minimapDown - minimapUp);
         cursor.x += (leftright) * (*speed * fpsScale);
         cursor.y += (updown) * (*speed * fpsScale);
         cursor.x = std::min(std::max((real_t)0, cursor.x), (real_t)minimap->getSize().w);
@@ -14249,7 +14845,7 @@ void openMapWindow(int player) {
         // minimap pings
         if (minimapPingGimpTimer[player] <= 0 || !*minimapGimpEnabled) {
             if (input.consumeBinaryToggle("MinimapPing")) {
-                auto mouse_position = inputs.getVirtualMouse(player)->draw_cursor ?
+                auto mouse_position = virtualMouse->draw_cursor ?
                     minimap->getRelativeMousePosition(false):
                     SDL_Rect{(int)cursor.x, (int)cursor.y, minimap->getSize().w, minimap->getSize().h};
                 messagePlayer(clientnum, MESSAGE_DEBUG, "[Minimap] Clicked %d %d %d %d",
@@ -14547,7 +15143,8 @@ void openLogWindow(int player) {
             Field* div;
             Field* text;
         };
-        std::vector<TextAndGlyphs> textAndGlyphs;
+        std::array<TextAndGlyphs, 3> textAndGlyphs{};
+        size_t textAndGlyphCount = 0;
         if ( twoPrompts )
         {
             help_left->setText(Language::get(4315));
@@ -14555,8 +15152,8 @@ void openLogWindow(int player) {
             help_center_div->setDisabled(true);
             help_right->setText(Language::get(4316));
 
-            textAndGlyphs.push_back(TextAndGlyphs{ LogPageUp, LogPageDown, help_left_div, help_left});
-            textAndGlyphs.push_back(TextAndGlyphs{ LogScrollUp, LogScrollDown, help_right_div, help_right });
+            textAndGlyphs[textAndGlyphCount++] = TextAndGlyphs{ LogPageUp, LogPageDown, help_left_div, help_left};
+            textAndGlyphs[textAndGlyphCount++] = TextAndGlyphs{ LogScrollUp, LogScrollDown, help_right_div, help_right };
         }
         else
         {
@@ -14564,13 +15161,14 @@ void openLogWindow(int player) {
             help_center->setText(Language::get(4315));
             help_right->setText(Language::get(4316));
 
-            textAndGlyphs.push_back(TextAndGlyphs{ LogHome, LogEnd, help_left_div, help_left });
-            textAndGlyphs.push_back(TextAndGlyphs{ LogPageUp, LogPageDown, help_center_div, help_center });
-            textAndGlyphs.push_back(TextAndGlyphs{ LogScrollUp, LogScrollDown, help_right_div, help_right });
+            textAndGlyphs[textAndGlyphCount++] = TextAndGlyphs{ LogHome, LogEnd, help_left_div, help_left };
+            textAndGlyphs[textAndGlyphCount++] = TextAndGlyphs{ LogPageUp, LogPageDown, help_center_div, help_center };
+            textAndGlyphs[textAndGlyphCount++] = TextAndGlyphs{ LogScrollUp, LogScrollDown, help_right_div, help_right };
         }
 
-        for ( auto& entry : textAndGlyphs )
+        for ( size_t i = 0; i < textAndGlyphCount; ++i )
         {
+            auto& entry = textAndGlyphs[i];
             entry.div->setDisabled(entry.text->isDisabled());
 
             entry.img1->disabled = entry.text->isDisabled();
@@ -14871,7 +15469,8 @@ void openLogWindow(int player) {
     {
         Button* button = (Button*)(&widget);
         const int player = button->getOwner();
-        if ( inputs.getVirtualMouse(player)->draw_cursor )
+        auto* virtualMouse = inputs.getVirtualMouse(player);
+        if ( virtualMouse->draw_cursor )
         {
             if ( button->isHighlighted() )
             {
@@ -14885,7 +15484,7 @@ void openLogWindow(int player) {
                 pos.x -= players[player]->camera_virtualx1();
                 pos.y -= players[player]->camera_virtualy1();
                 players[player]->hud.setCursorDisabled(false);
-                players[player]->hud.updateCursorAnimation(pos.x - 1, pos.y - 1, pos.w, pos.h, inputs.getVirtualMouse(player)->draw_cursor);
+                players[player]->hud.updateCursorAnimation(pos.x - 1, pos.y - 1, pos.w, pos.h, virtualMouse->draw_cursor);
             }
         }
     });
@@ -14953,7 +15552,7 @@ void openLogWindow(int player) {
 
 std::map<std::string, std::pair<std::string, std::string>> Player::CharacterSheet_t::mapDisplayNamesDescriptions;
 std::string Player::CharacterSheet_t::defaultString = "";
-std::map<std::string, std::string> Player::CharacterSheet_t::hoverTextStrings;
+std::map<std::string, std::string, std::less<>> Player::CharacterSheet_t::hoverTextStrings;
 void Player::CharacterSheet_t::loadCharacterSheetJSON()
 {
     if ( !PHYSFS_getRealDir("/data/charsheet.json") )
@@ -15060,7 +15659,8 @@ void Player::CharacterSheet_t::createCharacterSheet()
             players[player.playernum]->camera_virtualy1(),
             Frame::virtualScreenX,
             Frame::virtualScreenY });
-        this->sheetFrame = sheetFrame;
+		this->sheetFrame = sheetFrame;
+		timerDisplayInitialized = false;
 
         const int bgWidth = 208;
         const int leftAlignX = sheetFrame->getSize().w - bgWidth;
@@ -16271,6 +16871,8 @@ void Player::CharacterSheet_t::processCharacterSheet()
         return;
     }
 
+    auto* virtualMouse = inputs.getVirtualMouse(player.playernum);
+
     bool bCompactView = false;
     if ( (keystatus[SDLK_u] && enableDebugKeys) || player.bUseCompactGUIHeight() || player.bUseCompactGUIWidth() )
     {
@@ -16523,7 +17125,7 @@ void Player::CharacterSheet_t::processCharacterSheet()
             sheetTimer->setDisabled(false);
         }
 
-        bool mouseHighlightActive = inputs.getVirtualMouse(player.playernum)->draw_cursor
+        bool mouseHighlightActive = virtualMouse->draw_cursor
             && (!player.GUI.isDropdownActive())
             && isInteractable;
 
@@ -16627,7 +17229,7 @@ void Player::CharacterSheet_t::processCharacterSheet()
         }
         else
         {
-            if ( inputs.getVirtualMouse(player.playernum)->draw_cursor )
+            if ( virtualMouse->draw_cursor )
             {
                 if ( player.GUI.activeModule == Player::GUI_t::MODULE_CHARACTERSHEET
                     && !player.GUI.isDropdownActive() && !player.GUI.dropdownMenu.bClosedThisTick )
@@ -16692,19 +17294,21 @@ void Player::GUIDropdown_t::process()
         dropdownFrame->setDisabled(false);
     }
 
-    auto highlightImageMid = dropdownFrame->findImage("interact selected highlight mid");
+    auto* virtualMouse = inputs.getVirtualMouse(player.playernum);
+
+    auto highlightImageMid = widgets.highlightImageMid;
     highlightImageMid->disabled = true;
     highlightImageMid->color = hudColors.itemContextMenuOptionSelectedImg;
-    auto highlightImageLeft = dropdownFrame->findImage("interact selected highlight left");
+    auto highlightImageLeft = widgets.highlightImageLeft;
     highlightImageLeft->disabled = true;
     highlightImageLeft->color = hudColors.itemContextMenuOptionSelectedImg;
-    auto highlightImageRight = dropdownFrame->findImage("interact selected highlight right");
+    auto highlightImageRight = widgets.highlightImageRight;
     highlightImageRight->disabled = true;
     highlightImageRight->color = hudColors.itemContextMenuOptionSelectedImg;
 
     size_t index = 0;
     unsigned int maxWidth = 0;
-    if ( auto interactText = dropdownFrame->findField("interact text") )
+    if ( auto interactText = widgets.interactText )
     {
         interactText->setColor(hudColors.itemContextMenuHeadingText);
         if ( auto textGet = Text::get(interactText->getText(), interactText->getFont(),
@@ -16716,8 +17320,20 @@ void Player::GUIDropdown_t::process()
     int maxHeight = 0;
     const int textPaddingX = 8;
 
-    auto dropDown = allDropDowns[currentName];
-    std::vector<ItemContextMenuPrompts> contextOptions;
+    const auto& dropDown = allDropDowns[currentName];
+    static thread_local std::vector<ItemContextMenuPrompts> contextOptions;
+    static thread_local std::vector<DropdownOption_t> dynamicDropDownOptions;
+    contextOptions.clear();
+    dynamicDropDownOptions.clear();
+    if ( contextOptions.capacity() < 8 )
+    {
+        contextOptions.reserve(8);
+    }
+    if ( dynamicDropDownOptions.capacity() < 8 )
+    {
+        dynamicDropDownOptions.reserve(8);
+    }
+    const std::vector<DropdownOption_t>* availableOptions = &dropDown.options;
     Item* item = uidToItem(dropDownItem);
     if ( currentName == "chest_interact" )
     {
@@ -16763,8 +17379,7 @@ void Player::GUIDropdown_t::process()
     {
         if ( item )
         {
-            dropDown.options.clear();
-            contextOptions = getContextMenuOptionsForItem(player.playernum, item);
+            getContextMenuOptionsForItem(player.playernum, item, contextOptions);
             if ( currentName == "hotbar_interact" )
             {
                 contextOptions.push_back(PROMPT_CLEAR_HOTBAR_SLOT);
@@ -16805,8 +17420,10 @@ void Player::GUIDropdown_t::process()
             }
             for ( auto option : contextOptions )
             {
-                dropDown.options.push_back(DropdownOption_t(getContextMenuLangEntry(player.playernum, option, *item), "", "", ""));
+                dynamicDropDownOptions.emplace_back(
+                    getContextMenuLangEntry(player.playernum, option, *item), "", "", "");
             }
+            availableOptions = &dynamicDropDownOptions;
         }
     }
     if ( dropDown.module != Player::GUI_t::MODULE_NONE )
@@ -16818,7 +17435,7 @@ void Player::GUIDropdown_t::process()
         }
     }
 
-    if ( !inputs.getVirtualMouse(player.playernum)->draw_cursor )
+    if ( !virtualMouse->draw_cursor )
     {
         bool pressedDown = Input::inputs[player.playernum].consumeBinaryToggle("InventoryMoveDown");
         pressedDown = Input::inputs[player.playernum].consumeBinaryToggle("InventoryMoveDownAnalog") || pressedDown;
@@ -16829,7 +17446,7 @@ void Player::GUIDropdown_t::process()
         if ( pressedDown && player.bControlEnabled && !gamePaused && !player.usingCommand() )
         {
             ++dropDownOptionSelected;
-            if ( dropDownOptionSelected >= dropDown.options.size() )
+            if ( dropDownOptionSelected >= availableOptions->size() )
             {
                 dropDownOptionSelected = 0;
             }
@@ -16840,30 +17457,50 @@ void Player::GUIDropdown_t::process()
             --dropDownOptionSelected;
             if ( dropDownOptionSelected < 0 )
             {
-                dropDownOptionSelected = dropDown.options.size() - 1;
+                dropDownOptionSelected = availableOptions->size() - 1;
             }
             Player::soundMovement();
         }
     }
 
-    std::vector<std::tuple<Frame::image_t*, Field*, Frame::image_t*>> optionFrames;
-    index = 1;
-    for ( auto& option : dropDown.options )
+    static thread_local std::vector<std::tuple<Frame::image_t*, Field*, Frame::image_t*>> optionFrames;
+    optionFrames.clear();
+    if ( optionFrames.capacity() < 5 )
     {
-        char glyphname[32] = "";
-        snprintf(glyphname, sizeof(glyphname), "glyph %d", (int)index);
-        char optionname[32] = "";
-        snprintf(optionname, sizeof(optionname), "interact option %d", (int)index);
-
-        auto img = dropdownFrame->findImage(glyphname);
-        auto txt = dropdownFrame->findField(optionname);
+        optionFrames.reserve(5);
+    }
+    size_t optionFrameCount = 0;
+    index = 1;
+    for ( auto& option : *availableOptions )
+    {
+        Frame::image_t* img = nullptr;
+        Field* txt = nullptr;
+        if ( index <= widgets.optionGlyphs.size() && index <= widgets.optionFields.size() )
+        {
+            img = widgets.optionGlyphs[index - 1];
+            txt = widgets.optionFields[index - 1];
+        }
+        else
+        {
+            char glyphname[32] = "";
+            snprintf(glyphname, sizeof(glyphname), "glyph %d", (int)index);
+            char optionname[32] = "";
+            snprintf(optionname, sizeof(optionname), "interact option %d", (int)index);
+            img = dropdownFrame->findImage(glyphname);
+            txt = dropdownFrame->findField(optionname);
+        }
+        if ( !img || !txt )
+        {
+            continue;
+        }
         optionFrames.push_back(std::make_tuple(img, txt, nullptr));
+        ++optionFrameCount;
         txt->setColor(hudColors.itemContextMenuOptionText);
         //txt->setColor(makeColor(148, 82, 3, 255));
         txt->setDisabled(false);
         img->disabled = true;
 
-        if ( !inputs.getVirtualMouse(player.playernum)->draw_cursor )
+        if ( !virtualMouse->draw_cursor )
         {
             if ( dropDownOptionSelected + 1 == index )
             {
@@ -16921,8 +17558,9 @@ void Player::GUIDropdown_t::process()
 
     index = 0;
     bool alignRight = getDropDownAlignRight(currentName);
-    for ( auto& optionGlyphTextBacking : optionFrames )
+    for ( size_t i = 0; i < optionFrameCount; ++i )
     {
+        auto& optionGlyphTextBacking = optionFrames[i];
         auto img = std::get<0>(optionGlyphTextBacking);
         auto txt = std::get<1>(optionGlyphTextBacking);
 
@@ -16933,9 +17571,9 @@ void Player::GUIDropdown_t::process()
             txt->setSize(size);
         }
 
-        if ( inputs.getVirtualMouse(player.playernum)->draw_cursor )
+        if ( virtualMouse->draw_cursor )
         {
-            auto ml = dropdownFrame->findImage("interact middle left");
+            auto ml = widgets.middleLeft;
             SDL_Rect absoluteSize = txt->getAbsoluteSize();
             absoluteSize.x -= (4 + ml->pos.w) + (alignRight ? rightClickProtectBuffer : 0);
             absoluteSize.w += ((4 + ml->pos.w) * 2 + rightClickProtectBuffer);
@@ -16965,10 +17603,10 @@ void Player::GUIDropdown_t::process()
     // position the frame elements
     int interimHeight = 0;
     {
-        auto tl = dropdownFrame->findImage("interact top left");
-        auto tmid = dropdownFrame->findImage("interact top background");
+        auto tl = widgets.topLeft;
+        auto tmid = widgets.topBackground;
         tmid->pos.w = frameWidth - tl->pos.w * 2;
-        auto tr = dropdownFrame->findImage("interact top right");
+        auto tr = widgets.topRight;
         tr->pos.x = tmid->pos.x + tmid->pos.w;
 
         interimHeight = tmid->pos.y + tmid->pos.h;
@@ -16976,32 +17614,32 @@ void Player::GUIDropdown_t::process()
     }
     {
         const int middleOffsetY = 13;
-        auto ml = dropdownFrame->findImage("interact middle left");
+        auto ml = widgets.middleLeft;
         ml->pos.h = maxHeight - interimHeight - middleOffsetY;
-        auto mmid = dropdownFrame->findImage("interact middle background");
+        auto mmid = widgets.middleBackground;
         mmid->pos.h = ml->pos.h;
         mmid->pos.w = frameWidth - (ml->pos.w) * 2;
         mmid->color = hudColors.itemContextMenuOptionImg;
-        auto mr = dropdownFrame->findImage("interact middle right");
+        auto mr = widgets.middleRight;
         mr->pos.h = ml->pos.h;
         mr->pos.x = mmid->pos.x + mmid->pos.w;
 
         interimHeight = mmid->pos.y + mmid->pos.h;
     }
     {
-        auto bl = dropdownFrame->findImage("interact bottom left");
+        auto bl = widgets.bottomLeft;
         bl->pos.y = interimHeight;
-        auto bmid = dropdownFrame->findImage("interact bottom background");
+        auto bmid = widgets.bottomBackground;
         bmid->pos.y = interimHeight;
         bmid->pos.w = frameWidth - bl->pos.w * 2;
-        auto br = dropdownFrame->findImage("interact bottom right");
+        auto br = widgets.bottomRight;
         br->pos.y = interimHeight;
         br->pos.x = bmid->pos.x + bmid->pos.w;
 
         frameSize.h = br->pos.y + br->pos.h;
     }
 
-    if ( auto interactText = dropdownFrame->findField("interact text") )
+    if ( auto interactText = widgets.interactText )
     {
         SDL_Rect size = interactText->getSize();
         size.x = 0;
@@ -17019,7 +17657,7 @@ void Player::GUIDropdown_t::process()
     }
     dropdownFrame->setSize(frameSize);
 
-    if ( inputs.getVirtualMouse(player.playernum)->draw_cursor )
+    if ( virtualMouse->draw_cursor )
     {
         SDL_Rect absoluteSize = dropdownFrame->getAbsoluteSize();
         // right click protect uses exact border, else there is 10 px buffer
@@ -17032,7 +17670,7 @@ void Player::GUIDropdown_t::process()
     }
     }
 
-    if ( dropDownOptionSelected >= 0 && dropDownOptionSelected < dropDown.options.size() )
+    if ( dropDownOptionSelected >= 0 && dropDownOptionSelected < availableOptions->size() )
     {
         auto txt = std::get<1>(optionFrames[dropDownOptionSelected]);
         txt->setColor(hudColors.itemContextMenuOptionSelectedText);
@@ -17058,7 +17696,7 @@ void Player::GUIDropdown_t::process()
     if ( !dropDownToggleClick && !Input::inputs[player.playernum].binary("MenuRightClick") )
     {
         activate = true;
-        if ( dropDownOptionSelected >= 0 && dropDownOptionSelected < dropDown.options.size() )
+        if ( dropDownOptionSelected >= 0 && dropDownOptionSelected < availableOptions->size() )
         {
             Player::soundActivate();
         }
@@ -17072,7 +17710,7 @@ void Player::GUIDropdown_t::process()
         else if ( Input::inputs[player.playernum].consumeBinaryToggle("MenuConfirm") )
         {
             activate = true;
-            if ( dropDownOptionSelected >= 0 && dropDownOptionSelected < dropDown.options.size() )
+            if ( dropDownOptionSelected >= 0 && dropDownOptionSelected < availableOptions->size() )
             {
                 Player::soundActivate();
             }
@@ -17090,7 +17728,7 @@ void Player::GUIDropdown_t::process()
     }
     else if ( activate )
     {
-        if ( dropDownOptionSelected >= 0 && dropDownOptionSelected < dropDown.options.size() )
+        if ( dropDownOptionSelected >= 0 && dropDownOptionSelected < availableOptions->size() )
         {
             if ( currentName == "item_interact" || currentName == "hotbar_interact" 
                 || currentName == "chest_interact" || currentName == "spell_interact" )
@@ -17213,7 +17851,7 @@ void Player::GUIDropdown_t::open(const std::string name)
     {
         dropDownX = (inputs.getMouse(player.playernum, Inputs::X) / (float)xres) * (float)Frame::virtualScreenX + (getDropDownAlignRight(name) ? 8 : -8);
         dropDownY = (inputs.getMouse(player.playernum, Inputs::Y) / (float)yres) * (float)Frame::virtualScreenY;
-        if ( auto interactMenuTop = dropdownFrame->findImage("interact top background") )
+        if ( auto interactMenuTop = widgets.topBackground )
         {
             // 10px is slot half height, minus the top interact text height
             // mouse will be situated halfway in first menu option
@@ -17231,21 +17869,22 @@ void Player::GUIDropdown_t::open(const std::string name)
     dropDownOptionSelected = 0;
     if ( allDropDowns[name].defaultOption > 0 && allDropDowns[name].options.size() > allDropDowns[name].defaultOption )
     {
-        if ( auto txt = dropdownFrame->findField("interact option 1") )
+        if ( !widgets.optionFields.empty() )
         {
+			Field* txt = widgets.optionFields.front();
             dropDownY -= txt->getSize().h;
             dropDownOptionSelected = allDropDowns[name].defaultOption;
         }
     }
-    if ( auto highlightImageMid = dropdownFrame->findImage("interact selected highlight mid") )
+    if ( auto highlightImageMid = widgets.highlightImageMid )
     {
         highlightImageMid->disabled = true;
     }
-    if ( auto highlightImageLeft = dropdownFrame->findImage("interact selected highlight left") )
+    if ( auto highlightImageLeft = widgets.highlightImageLeft )
     {
         highlightImageLeft->disabled = true;
     }
-    if ( auto highlightImageRight = dropdownFrame->findImage("interact selected highlight right") )
+    if ( auto highlightImageRight = widgets.highlightImageRight )
     {
         highlightImageRight->disabled = true;
     }
@@ -17261,6 +17900,7 @@ void Player::GUIDropdown_t::open(const std::string name)
 
 void Player::GUIDropdown_t::create(const std::string name)
 {
+    widgets.reset();
     if ( dropdownFrame )
     {
         dropdownFrame->removeSelf();
@@ -17295,40 +17935,41 @@ void Player::GUIDropdown_t::create(const std::string name)
     const int topBackgroundHeight = 30;
     const int optionHeight = 20;
 
-    dropdownFrame->addImage(SDL_Rect{ 24, 0, 0, 30 },
+    widgets.topBackground = dropdownFrame->addImage(SDL_Rect{ 24, 0, 0, 30 },
         color, "*#images/ui/Inventory/tooltips/HoverItemMenu_T03.png", "interact top background");
-    dropdownFrame->addImage(SDL_Rect{ 0, 0, 24, 30 },
+    widgets.topLeft = dropdownFrame->addImage(SDL_Rect{ 0, 0, 24, 30 },
         color, "*#images/ui/Inventory/tooltips/HoverItemMenu_TL03.png", "interact top left");
-    dropdownFrame->addImage(SDL_Rect{ 0, 0, 24, 30 },
+    widgets.topRight = dropdownFrame->addImage(SDL_Rect{ 0, 0, 24, 30 },
         color, "*#images/ui/Inventory/tooltips/HoverItemMenu_TR03.png", "interact top right");
 
-    dropdownFrame->addImage(SDL_Rect{ 24, 30, 0, 12 },
+    widgets.middleBackground = dropdownFrame->addImage(SDL_Rect{ 24, 30, 0, 12 },
         color, "*#images/ui/Inventory/tooltips/HoverItemMenu_C03.png", "interact middle background");
-    auto ml = dropdownFrame->addImage(SDL_Rect{ 0, 30, 24, 12 },
+    auto ml = widgets.middleLeft = dropdownFrame->addImage(SDL_Rect{ 0, 30, 24, 12 },
         color, "*#images/ui/Inventory/tooltips/HoverItemMenu_L03.png", "interact middle left");
     ml->tiled = true;
-    auto mr = dropdownFrame->addImage(SDL_Rect{ 0, 30, 24, 12 },
+    auto mr = widgets.middleRight = dropdownFrame->addImage(SDL_Rect{ 0, 30, 24, 12 },
         color, "*#images/ui/Inventory/tooltips/HoverItemMenu_R03.png", "interact middle right");
     mr->tiled = true;
 
-    dropdownFrame->addImage(SDL_Rect{ 24, 96, 0, 14 },
+    widgets.bottomBackground = dropdownFrame->addImage(SDL_Rect{ 24, 96, 0, 14 },
         color, "*#images/ui/Inventory/tooltips/HoverItemMenu_B03.png", "interact bottom background");
-    dropdownFrame->addImage(SDL_Rect{ 0, 96, 24, 14 },
+    widgets.bottomLeft = dropdownFrame->addImage(SDL_Rect{ 0, 96, 24, 14 },
         color, "*#images/ui/Inventory/tooltips/HoverItemMenu_BL03.png", "interact bottom left");
-    dropdownFrame->addImage(SDL_Rect{ 0, 96, 24, 14 },
+    widgets.bottomRight = dropdownFrame->addImage(SDL_Rect{ 0, 96, 24, 14 },
         color, "*#images/ui/Inventory/tooltips/HoverItemMenu_BR03.png", "interact bottom right");
 
-    auto selectmid = dropdownFrame->addImage(SDL_Rect{ 6, optionHeight - 16, interactWidth, 22 },
+    auto selectmid = widgets.highlightImageMid = dropdownFrame->addImage(SDL_Rect{ 6, optionHeight - 16, interactWidth, 22 },
         hudColors.itemContextMenuOptionSelectedImg, "*#images/ui/Inventory/tooltips/HoverItemMenu_SelectBack_M03.png", "interact selected highlight mid");
     selectmid->tiled = true;
-    dropdownFrame->addImage(SDL_Rect{ 6, optionHeight - 16, 20, 22 },
+    widgets.highlightImageLeft = dropdownFrame->addImage(SDL_Rect{ 6, optionHeight - 16, 20, 22 },
         hudColors.itemContextMenuOptionSelectedImg, "*#images/ui/Inventory/tooltips/HoverItemMenu_SelectBack_L03.png", "interact selected highlight left");
-    dropdownFrame->addImage(SDL_Rect{ 6, optionHeight - 16, 20, 22 },
+    widgets.highlightImageRight = dropdownFrame->addImage(SDL_Rect{ 6, optionHeight - 16, 20, 22 },
         hudColors.itemContextMenuOptionSelectedImg, "*#images/ui/Inventory/tooltips/HoverItemMenu_SelectBack_R03.png", "interact selected highlight right");
 
     const char* interactFont = "fonts/pixel_maz.ttf#32#2";
 
     auto interactText = dropdownFrame->addField("interact text", 32);
+    widgets.interactText = interactText;
     interactText->setText(dropDown.title.c_str());
     interactText->setSize(SDL_Rect{ 0, 2, 0, topBackgroundHeight });
     interactText->setFont(interactFont);
@@ -17384,6 +18025,8 @@ void Player::GUIDropdown_t::create(const std::string name)
         interactText->setHJustify(Field::justify_t::LEFT);
         interactText->setVJustify(Field::justify_t::CENTER);
         interactText->setColor(textColor);
+		widgets.optionGlyphs.push_back(interactGlyph);
+		widgets.optionFields.push_back(interactText);
 
         prevGlyphPos = interactGlyph->pos;
     }
@@ -17392,6 +18035,7 @@ void Player::GUIDropdown_t::create(const std::string name)
 void Player::CharacterSheet_t::selectElement(SheetElements element, bool usingMouse, bool moveCursor)
 {
     selectedElement = element;
+    auto* virtualMouse = inputs.getVirtualMouse(player.playernum);
 
     Frame* elementFrame = nullptr;
     Frame::image_t* img = nullptr;
@@ -17403,7 +18047,7 @@ void Player::CharacterSheet_t::selectElement(SheetElements element, bool usingMo
         case SHEET_OPEN_LOG:
             if ( elementFrame = sheetFrame->findFrame("log map buttons") )
             {
-                if ( !inputs.getVirtualMouse(player.playernum)->draw_cursor )
+                if ( !virtualMouse->draw_cursor )
                 {
                     elementFrame->findButton("log button")->select();
                     selectedAButton = true;
@@ -17415,7 +18059,7 @@ void Player::CharacterSheet_t::selectElement(SheetElements element, bool usingMo
         case SHEET_OPEN_MAP:
             if ( elementFrame = sheetFrame->findFrame("log map buttons") )
             {
-                if ( !inputs.getVirtualMouse(player.playernum)->draw_cursor )
+                if ( !virtualMouse->draw_cursor )
                 {
                     elementFrame->findButton("map button")->select();
                     selectedAButton = true;
@@ -17426,7 +18070,7 @@ void Player::CharacterSheet_t::selectElement(SheetElements element, bool usingMo
             break;
         case SHEET_SKILL_LIST:
             elementFrame = sheetFrame->findFrame("skills button frame");
-            if ( !inputs.getVirtualMouse(player.playernum)->draw_cursor )
+            if ( !virtualMouse->draw_cursor )
             {
                 elementFrame->findButton("skills button")->select();
                 selectedAButton = true;
@@ -17434,7 +18078,7 @@ void Player::CharacterSheet_t::selectElement(SheetElements element, bool usingMo
             break;
         case SHEET_TIMER:
             elementFrame = sheetFrame->findFrame("game timer");
-            if ( !inputs.getVirtualMouse(player.playernum)->draw_cursor )
+            if ( !virtualMouse->draw_cursor )
             {
                 elementFrame->findButton("timer selector")->select();
                 selectedAButton = true;
@@ -17629,7 +18273,7 @@ void Player::CharacterSheet_t::selectElement(SheetElements element, bool usingMo
             player.hud.updateCursorAnimation(pos.x - 1, pos.y - 1, pos.w, pos.h, usingMouse);
         }
     }
-    if ( !selectedAButton && elementFrame && !inputs.getVirtualMouse(player.playernum)->draw_cursor )
+    if ( !selectedAButton && elementFrame && !virtualMouse->draw_cursor )
     {
         if ( elementButton )
         {
@@ -17647,14 +18291,20 @@ void Player::CharacterSheet_t::updateGameTimer()
     auto characterInfoFrame = sheetFrame->findFrame("character info");
     auto timerFrame = sheetFrame->findFrame("game timer");
     auto timerText = timerFrame->findField("timer text");
-    char buf[32];
+	char buf[32];
 
-    Uint32 sec = (completionTime / TICKS_PER_SECOND) % 60;
-    Uint32 min = ((completionTime / TICKS_PER_SECOND) / 60) % 60;
-    Uint32 hour = (((completionTime / TICKS_PER_SECOND) / 60) / 60) % 24;
-    Uint32 day = ((completionTime / TICKS_PER_SECOND) / 60) / 60 / 24;
-    snprintf(buf, sizeof(buf), "%02d:%02d:%02d:%02d", day, hour, min, sec);
-    timerText->setText(buf);
+	const Uint32 displaySeconds = completionTime / TICKS_PER_SECOND;
+	if ( !timerDisplayInitialized || timerDisplaySeconds != displaySeconds )
+	{
+		timerDisplayInitialized = true;
+		timerDisplaySeconds = displaySeconds;
+		const Uint32 sec = displaySeconds % 60;
+		const Uint32 min = (displaySeconds / 60) % 60;
+		const Uint32 hour = (displaySeconds / 3600) % 24;
+		const Uint32 day = displaySeconds / 86400;
+		snprintf(buf, sizeof(buf), "%02d:%02d:%02d:%02d", day, hour, min, sec);
+		timerText->setText(buf);
+	}
 
     bool enableTooltips = !player.GUI.isDropdownActive() && !player.GUI.dropdownMenu.bClosedThisTick && inputs.getVirtualMouse(player.playernum)->draw_cursor;
 
@@ -17678,11 +18328,26 @@ void Player::CharacterSheet_t::updateGameTimer()
     }
 }
 
-std::string& Player::CharacterSheet_t::getHoverTextString(std::string key)
+std::string& Player::CharacterSheet_t::getHoverTextString(const char* key)
 {
-    if ( hoverTextStrings.find(key) != hoverTextStrings.end() )
+	if ( !key )
+	{
+		return defaultString;
+	}
+    auto found = hoverTextStrings.find(key);
+    if ( found != hoverTextStrings.end() )
     {
-        return hoverTextStrings[key];
+        return found->second;
+    }
+    return defaultString;
+}
+
+std::string& Player::CharacterSheet_t::getHoverTextString(const std::string& key)
+{
+    auto found = hoverTextStrings.find(key);
+    if ( found != hoverTextStrings.end() )
+    {
+        return found->second;
     }
     return defaultString;
 }
@@ -18689,7 +19354,7 @@ void Player::CharacterSheet_t::updateCharacterSheetTooltip(SheetElements element
         tooltipPos.w = (txtPos.w + padx * 2);
 
         unsigned int longestValue = 0;
-        std::map<int, std::pair<Field*, SDL_Rect>> valueSizes;
+        std::array<std::pair<Field*, SDL_Rect>, NUM_CHARSHEET_TOOLTIP_BACKING_FRAMES + 1> valueSizes{};
 
         int currentHeight = txtPos.y + (actualFont->height(true) * 1) + 2;
         const int extraTextHeightForLowerCharacters = 4;
@@ -19105,8 +19770,9 @@ void Player::CharacterSheet_t::updateCharacterSheetTooltip(SheetElements element
                 {
                     Sint32 STR = statGetSTR(stats[player.playernum], players[player.playernum]->entity);
                     Sint32 DEX = statGetDEX(stats[player.playernum], players[player.playernum]->entity);
-                    real_t weightratio1 = player.movement.getWeightRatio(player.movement.getCharacterModifiedWeight(), 0);
-                    real_t weightratio2 = player.movement.getWeightRatio(player.movement.getCharacterModifiedWeight(), STR);
+                    const int modifiedWeight = player.movement.getCharacterModifiedWeight();
+                    real_t weightratio1 = player.movement.getWeightRatio(modifiedWeight, 0);
+                    real_t weightratio2 = player.movement.getWeightRatio(modifiedWeight, STR);
                     real_t speedFactor1 = player.movement.getSpeedFactor(weightratio1, DEX);
                     real_t speedFactor2 = player.movement.getSpeedFactor(weightratio2, DEX);
                     real_t maxSpeed = player.movement.getMaximumSpeed();
@@ -19401,7 +20067,7 @@ void Player::CharacterSheet_t::updateCharacterSheetTooltip(SheetElements element
             {
                 continue;
             }
-            if ( valueSizes.find(index) == valueSizes.end() )
+            if ( valueSizes[index].first == nullptr )
             {
                 continue;
             }
@@ -19736,7 +20402,7 @@ void Player::CharacterSheet_t::updateCharacterSheetTooltip(SheetElements element
         tooltipPos.w = (txtPos.w + padx * 2);
 
         unsigned int longestValue = 0;
-        std::map<int, std::pair<Field*, SDL_Rect>> valueSizes;
+        std::array<std::pair<Field*, SDL_Rect>, NUM_CHARSHEET_TOOLTIP_BACKING_FRAMES + 1> valueSizes{};
 
         int currentHeight = txtPos.y + (actualFont->height(true) * 1) + 2;
         const int extraTextHeightForLowerCharacters = 4;
@@ -19882,18 +20548,19 @@ void Player::CharacterSheet_t::updateCharacterSheetTooltip(SheetElements element
                                 {
                                     glyphIcon->path = skill.skillIconPath;
                                 }
-                                break;
-                            }
-                        }
-                        if ( stats[player.playernum]->getModifiedProficiency(attackHoverTextInfo.proficiency) >= SKILL_LEVEL_LEGENDARY )
-                        {
-                            glyphBacking->path = actionPromptBackingIconPath100;
-                        }
-                        else if ( stats[player.playernum]->getModifiedProficiency(attackHoverTextInfo.proficiency) >= SKILL_LEVEL_EXPERT )
-                        {
-                            glyphBacking->path = actionPromptBackingIconPath60;
-                        }
-                        else if ( stats[player.playernum]->getModifiedProficiency(attackHoverTextInfo.proficiency) >= SKILL_LEVEL_BASIC )
+								break;
+							}
+						}
+						const int proficiency = stats[player.playernum]->getModifiedProficiency(attackHoverTextInfo.proficiency);
+						if ( proficiency >= SKILL_LEVEL_LEGENDARY )
+						{
+							glyphBacking->path = actionPromptBackingIconPath100;
+						}
+						else if ( proficiency >= SKILL_LEVEL_EXPERT )
+						{
+							glyphBacking->path = actionPromptBackingIconPath60;
+						}
+						else if ( proficiency >= SKILL_LEVEL_BASIC )
                         {
                             glyphBacking->path = actionPromptBackingIconPath20;
                         }
@@ -19915,7 +20582,8 @@ void Player::CharacterSheet_t::updateCharacterSheetTooltip(SheetElements element
                         }
                     }
                     break;
-                case SHEET_AC:
+				case SHEET_AC:
+				{
                     glyphIcon->path = getHoverTextString("icon_ac_path");
                     for ( auto& skill : player.skillSheet.skillSheetData.skillEntries )
                     {
@@ -19932,23 +20600,25 @@ void Player::CharacterSheet_t::updateCharacterSheetTooltip(SheetElements element
                             break;
                         }
                     }
-                    if ( stats[player.playernum]->getModifiedProficiency(PRO_SHIELD) >= SKILL_LEVEL_LEGENDARY )
+					const int proficiency = stats[player.playernum]->getModifiedProficiency(PRO_SHIELD);
+					if ( proficiency >= SKILL_LEVEL_LEGENDARY )
                     {
                         glyphBacking->path = actionPromptBackingIconPath100;
                     }
-                    else if ( stats[player.playernum]->getModifiedProficiency(PRO_SHIELD) >= SKILL_LEVEL_EXPERT )
+					else if ( proficiency >= SKILL_LEVEL_EXPERT )
                     {
                         glyphBacking->path = actionPromptBackingIconPath60;
                     }
-                    else if ( stats[player.playernum]->getModifiedProficiency(PRO_SHIELD) >= SKILL_LEVEL_BASIC )
+					else if ( proficiency >= SKILL_LEVEL_BASIC )
                     {
                         glyphBacking->path = actionPromptBackingIconPath20;
                     }
                     else
                     {
-                        glyphBacking->path = actionPromptBackingIconPath00;
-                    }
-                    break;
+						glyphBacking->path = actionPromptBackingIconPath00;
+					}
+					break;
+				}
                 case SHEET_POW:
                     glyphIcon->path = getHoverTextString("icon_pwr_path");
                     break;
@@ -21052,7 +21722,7 @@ void Player::CharacterSheet_t::updateCharacterSheetTooltip(SheetElements element
                     int weight = player.movement.getCharacterModifiedWeight();
                     int equippedWeightTotal = player.movement.getCharacterEquippedWeight();
                     int equippedWeight = player.movement.getCharacterModifiedWeight(&equippedWeightTotal);
-                    int goldWeightTotal = stats[player.playernum]->getGoldWeight();
+                    int goldWeightTotal = stats[player.playernum]->getGoldWeight(true);
                     int goldWeight = player.movement.getCharacterModifiedWeight(&goldWeightTotal);
                     Sint32 STR = statGetSTR(stats[player.playernum], player.entity);
                     Sint32 DEX = statGetDEX(stats[player.playernum], player.entity);
@@ -21258,7 +21928,7 @@ void Player::CharacterSheet_t::updateCharacterSheetTooltip(SheetElements element
                     int weight = player.movement.getCharacterModifiedWeight();
                     int equippedWeightTotal = player.movement.getCharacterEquippedWeight();
                     int equippedWeight = player.movement.getCharacterModifiedWeight(&equippedWeightTotal);
-                    int goldWeightTotal = stats[player.playernum]->getGoldWeight();
+                    int goldWeightTotal = stats[player.playernum]->getGoldWeight(true);
                     int goldWeight = player.movement.getCharacterModifiedWeight(&goldWeightTotal);
                     Sint32 STR = statGetSTR(stats[player.playernum], player.entity);
                     Sint32 DEX = statGetDEX(stats[player.playernum], player.entity);
@@ -21481,7 +22151,7 @@ void Player::CharacterSheet_t::updateCharacterSheetTooltip(SheetElements element
                 continue;
             }
 
-            if ( valueSizes.find(index) == valueSizes.end() )
+            if ( valueSizes[index].first == nullptr )
             {
                 continue;
             }
@@ -21799,9 +22469,6 @@ void Player::CharacterSheet_t::updateCharacterSheetTooltip(SheetElements element
 
         tooltipPos.w = (txtPos.w + padx * 2);
 
-        unsigned int longestValue = 0;
-        std::map<int, std::pair<Field*, SDL_Rect>> valueSizes;
-
         int currentHeight = txtPos.y + (actualFont->height(true) * 1) + 2;
         const int extraTextHeightForLowerCharacters = 4;
         currentHeight += padyMid;
@@ -21949,8 +22616,6 @@ void Player::CharacterSheet_t::updateCharacterSheetTooltip(SheetElements element
 
         tooltipPos.w = (txtPos.w + padx * 2);
 
-        std::map<int, std::pair<Field*, SDL_Rect>> valueSizes;
-
         int currentHeight = txtPos.y + (actualFont->height(true) * 1) + 2;
         const int extraTextHeightForLowerCharacters = 4;
         currentHeight += padyMid;
@@ -22057,22 +22722,21 @@ void Player::CharacterSheet_t::updateCharacterSheetTooltip(SheetElements element
         const int padxMid = 4;
         SDL_Rect tooltipPos = SDL_Rect{ 400, 0, maxWidth, 100 };
         bool usingMouse = !inputs.getVirtualMouse(player.playernum)->lastMovementFromController;
+        static thread_local std::string tooltiptxt;
 
         if ( player.characterSheet.showGameTimerAlways )
         {
-            std::string tooltiptxt = getHoverTextString("game_timer_mouse") + getHoverTextString("game_timer_unpin");
-            if ( strcmp(tooltiptxt.c_str(), txt->getText()) )
-            {
-                txt->setText(tooltiptxt.c_str());
-            }
+            tooltiptxt = getHoverTextString("game_timer_mouse");
+            tooltiptxt += getHoverTextString("game_timer_unpin");
         }
         else
         {
-            std::string tooltiptxt = getHoverTextString("game_timer_mouse") + getHoverTextString("game_timer_pin");
-            if ( strcmp(tooltiptxt.c_str(), txt->getText()) )
-            {
-                txt->setText(tooltiptxt.c_str());
-            }
+            tooltiptxt = getHoverTextString("game_timer_mouse");
+            tooltiptxt += getHoverTextString("game_timer_pin");
+        }
+        if ( strcmp(tooltiptxt.c_str(), txt->getText()) )
+        {
+            txt->setText(tooltiptxt.c_str());
         }
 
         int currentHeight = padyMid;
@@ -22137,11 +22801,12 @@ void Player::CharacterSheet_t::updateCharacterInfo()
             name->setText(stats[player.playernum]->name);
         }
     }
-    Field* className = characterInnerFrame->findField("character class text");
-    int classNameWidth = 0;
-    if ( className )
-    {
-        std::string classname = playerClassLangEntry(client_classes[player.playernum], player.playernum);
+	Field* className = characterInnerFrame->findField("character class text");
+	int classNameWidth = 0;
+	if ( className )
+	{
+		static thread_local std::string classname;
+		classname = playerClassLangEntry(client_classes[player.playernum], player.playernum);
         if ( !classname.empty() )
         {
             capitalizeString(classname);
@@ -22222,10 +22887,11 @@ void Player::CharacterSheet_t::updateCharacterInfo()
             updateCharacterSheetTooltip(selectedElement, tooltipPos, tooltipJustify);
         }
     }
-    if ( auto raceText = characterInnerFrame->findField("character race text") )
-    {
-        Monster type = stats[player.playernum]->type;
-        std::string appearance = "";
+	if ( auto raceText = characterInnerFrame->findField("character race text") )
+	{
+		Monster type = stats[player.playernum]->type;
+		static thread_local std::string appearance;
+		appearance.clear();
         bool aestheticOnly = false;
         if ( player.entity )
         {
@@ -22239,7 +22905,8 @@ void Player::CharacterSheet_t::updateCharacterInfo()
                 }
             }
         }
-        std::string race = getMonsterLocalizedName(type).c_str();
+		static thread_local std::string race;
+		race = getMonsterLocalizedName(type);
         capitalizeString(race);
         if ( type == HUMAN )
         {
@@ -22381,11 +23048,12 @@ void Player::CharacterSheet_t::updateCharacterInfo()
         }
         if ( auto floorNameText = floorFrame->findField("dungeon name text") )
         {
-            if ( mapDisplayNamesDescriptions.find(map.name) != mapDisplayNamesDescriptions.end() )
+            auto mapDescription = mapDisplayNamesDescriptions.find(map.name);
+            if ( mapDescription != mapDisplayNamesDescriptions.end() )
             {
-                if ( strcmp(mapDisplayNamesDescriptions[map.name].first.c_str(), floorNameText->getText()) )
+                if ( strcmp(mapDescription->second.first.c_str(), floorNameText->getText()) )
                 {
-                    floorNameText->setText(mapDisplayNamesDescriptions[map.name].first.c_str());
+                    floorNameText->setText(mapDescription->second.first.c_str());
                     charsheetTooltipCache[player.playernum].manualUpdate = true;
                 }
 
@@ -23159,7 +23827,7 @@ void drawUnidentifiedItemEffectHotbarCallback(const Widget& widget, SDL_Rect rec
     }
 
     auto drawMesh = [](real_t x, real_t y, real_t size, SDL_Rect rect, Uint32 color) {
-        auto image = Image::get("images/ui/Inventory/Appraisal_Icon.png");
+		auto image = getAppraisalIconImage();
         const real_t sx = rect.w * size;
         const real_t sy = rect.h * size;
         image->drawColor(nullptr, SDL_Rect{(int)x, (int)y, (int)sx, (int)sy},
@@ -23171,13 +23839,15 @@ void drawUnidentifiedItemEffectHotbarCallback(const Widget& widget, SDL_Rect rec
         drawRect.x += 4 + (rect.w - 6) / 2 - imgSize / 2;
         drawRect.y += 4 + (rect.h - 6) / 2 - imgSize / 2;
         int offsetSize = 7;
-        int offsetx = offsetSize * cos(std::min(4 * PI, appraisal.animAppraisal));
-        int offsety = offsetSize * sin(std::min(4 * PI, appraisal.animAppraisal));
+        const real_t appraisalAngle = std::min(4 * PI, appraisal.animAppraisal);
+        const real_t appraisalAngleHalf = std::min(2 * PI, appraisal.animAppraisal) / 2;
+        int offsetx = offsetSize * cos(appraisalAngle);
+        int offsety = offsetSize * sin(appraisalAngle);
 
         drawRect.w = imgSize;
         drawRect.h = imgSize;
 
-        real_t opacity = 92 + 160 * fabs(sin(std::min(2 * PI, appraisal.animAppraisal) / 2));
+        real_t opacity = 92 + 160 * fabs(sin(appraisalAngleHalf));
         if ( parent && parent->getOpacity() < 100.0 )
         {
             opacity *= parent->getOpacity() / 100.0;
@@ -23226,7 +23896,7 @@ void drawUnidentifiedItemEffectCallback(const Widget& widget, SDL_Rect rect)
     }
     
     auto drawMesh = [](real_t x, real_t y, real_t size, SDL_Rect rect, Uint32 color) {
-        auto image = Image::get("images/ui/Inventory/Appraisal_Icon.png");
+		auto image = getAppraisalIconImage();
         const real_t sx = rect.w * size;
         const real_t sy = rect.h * size;
         image->drawColor(nullptr, SDL_Rect{(int)x, (int)y, (int)sx, (int)sy},
@@ -23238,13 +23908,15 @@ void drawUnidentifiedItemEffectCallback(const Widget& widget, SDL_Rect rect)
         drawRect.x += 4 + (rect.w - 6) / 2 - imgSize / 2;
         drawRect.y += 4 + (rect.h - 6) / 2 - imgSize / 2;
         int offsetSize = 7;
-        int offsetx = offsetSize * cos(std::min(4 * PI, appraisal.animAppraisal));
-        int offsety = offsetSize * sin(std::min(4 * PI, appraisal.animAppraisal));
+        const real_t appraisalAngle = std::min(4 * PI, appraisal.animAppraisal);
+        const real_t appraisalAngleHalf = std::min(2 * PI, appraisal.animAppraisal) / 2;
+        int offsetx = offsetSize * cos(appraisalAngle);
+        int offsety = offsetSize * sin(appraisalAngle);
 
         drawRect.w = imgSize;
         drawRect.h = imgSize;
 
-        real_t opacity = 92 + 160 * fabs(sin(std::min(2 * PI, appraisal.animAppraisal) / 2));
+        real_t opacity = 92 + 160 * fabs(sin(appraisalAngleHalf));
         if ( parent && parent->getOpacity() < 100.0 )
         {
             opacity *= parent->getOpacity() / 100.0;
@@ -24502,6 +25174,8 @@ void createInventoryTooltipFrame(const int player,
     snprintf(name, sizeof(name), "player interact %d", player);
     if ( interactFrame = (parentFrame ? parentFrame->addFrame(name) : gameUIFrame[player]->addFrame(name)) )
     {
+        auto& interactWidgets = players[player]->inventoryUI.interactWidgets;
+        interactWidgets.reset();
         const int interactWidth = 106;
         interactFrame->setSize(SDL_Rect{ 0, 0, interactWidth + 6 * 2, 100 });
         interactFrame->setDisabled(true);
@@ -24511,41 +25185,42 @@ void createInventoryTooltipFrame(const int player,
         const int topBackgroundHeight = 30;
         const int optionHeight = 20;
 
-        interactFrame->addImage(SDL_Rect{ 24, 0, 0, 30 },
+        interactWidgets.topBackground = interactFrame->addImage(SDL_Rect{ 24, 0, 0, 30 },
             color, "*#images/ui/Inventory/tooltips/HoverItemMenu_T03.png", "interact top background");
-        interactFrame->addImage(SDL_Rect{ 0, 0, 24, 30 },
+        interactWidgets.topLeft = interactFrame->addImage(SDL_Rect{ 0, 0, 24, 30 },
             color, "*#images/ui/Inventory/tooltips/HoverItemMenu_TL03.png", "interact top left");
-        interactFrame->addImage(SDL_Rect{ 0, 0, 24, 30 },
+        interactWidgets.topRight = interactFrame->addImage(SDL_Rect{ 0, 0, 24, 30 },
             color, "*#images/ui/Inventory/tooltips/HoverItemMenu_TR03.png", "interact top right");
 
-        interactFrame->addImage(SDL_Rect{ 24, 30, 0, 12 },
+        interactWidgets.middleBackground = interactFrame->addImage(SDL_Rect{ 24, 30, 0, 12 },
             color, "*#images/ui/Inventory/tooltips/HoverItemMenu_C03.png", "interact middle background");
-        auto ml = interactFrame->addImage(SDL_Rect{ 0, 30, 24, 12 },
+        auto ml = interactWidgets.middleLeft = interactFrame->addImage(SDL_Rect{ 0, 30, 24, 12 },
             color, "*#images/ui/Inventory/tooltips/HoverItemMenu_L03.png", "interact middle left");
         ml->tiled = true;
-        auto mr = interactFrame->addImage(SDL_Rect{ 0, 30, 24, 12 },
+        auto mr = interactWidgets.middleRight = interactFrame->addImage(SDL_Rect{ 0, 30, 24, 12 },
             color, "*#images/ui/Inventory/tooltips/HoverItemMenu_R03.png", "interact middle right");
         mr->tiled = true;
 
-        interactFrame->addImage(SDL_Rect{ 24, 96, 0, 14 },
+        interactWidgets.bottomBackground = interactFrame->addImage(SDL_Rect{ 24, 96, 0, 14 },
             color, "*#images/ui/Inventory/tooltips/HoverItemMenu_B03.png", "interact bottom background");
-        interactFrame->addImage(SDL_Rect{ 0, 96, 24, 14 },
+        interactWidgets.bottomLeft = interactFrame->addImage(SDL_Rect{ 0, 96, 24, 14 },
             color, "*#images/ui/Inventory/tooltips/HoverItemMenu_BL03.png", "interact bottom left");
-        interactFrame->addImage(SDL_Rect{ 0, 96, 24, 14 },
+        interactWidgets.bottomRight = interactFrame->addImage(SDL_Rect{ 0, 96, 24, 14 },
             color, "*#images/ui/Inventory/tooltips/HoverItemMenu_BR03.png", "interact bottom right");
 
-        auto selectmid = interactFrame->addImage(SDL_Rect{ 6, optionHeight - 16, interactWidth, 22 },
+        auto selectmid = interactWidgets.highlightImageMid = interactFrame->addImage(SDL_Rect{ 6, optionHeight - 16, interactWidth, 22 },
             hudColors.itemContextMenuOptionSelectedImg, "*#images/ui/Inventory/tooltips/HoverItemMenu_SelectBack_M03.png", "interact selected highlight mid");
         selectmid->tiled = true;
-        interactFrame->addImage(SDL_Rect{ 6, optionHeight - 16, 20, 22 },
+        interactWidgets.highlightImageLeft = interactFrame->addImage(SDL_Rect{ 6, optionHeight - 16, 20, 22 },
             hudColors.itemContextMenuOptionSelectedImg, "*#images/ui/Inventory/tooltips/HoverItemMenu_SelectBack_L03.png", "interact selected highlight left");
-        interactFrame->addImage(SDL_Rect{ 6, optionHeight - 16, 20, 22 },
+        interactWidgets.highlightImageRight = interactFrame->addImage(SDL_Rect{ 6, optionHeight - 16, 20, 22 },
             hudColors.itemContextMenuOptionSelectedImg, "*#images/ui/Inventory/tooltips/HoverItemMenu_SelectBack_R03.png", "interact selected highlight right");
 
 
         const char* interactFont = "fonts/pixel_maz.ttf#32#2";
 
         auto interactText = interactFrame->addField("interact text", 32);
+        interactWidgets.interactText = interactText;
         interactText->setText(Language::get(4040));
         interactText->setSize(SDL_Rect{ 0, 2, 0, topBackgroundHeight });
         interactText->setFont(interactFont);
@@ -24578,6 +25253,8 @@ void createInventoryTooltipFrame(const int player,
         interactText->setHJustify(Field::justify_t::LEFT);
         interactText->setVJustify(Field::justify_t::CENTER);
         interactText->setColor(textColor);
+		interactWidgets.optionGlyphs[0] = interactGlyph1;
+		interactWidgets.optionFields[0] = interactText;
 
         auto interactGlyph2 = interactFrame->addImage(
             SDL_Rect{  interactOptionStartX + 4, 
@@ -24596,6 +25273,8 @@ void createInventoryTooltipFrame(const int player,
         interactText->setHJustify(Field::justify_t::LEFT);
         interactText->setVJustify(Field::justify_t::CENTER);
         interactText->setColor(textColor);
+		interactWidgets.optionGlyphs[1] = interactGlyph2;
+		interactWidgets.optionFields[1] = interactText;
 
         auto interactGlyph3 = interactFrame->addImage(
             SDL_Rect{ interactOptionStartX + 4,
@@ -24614,6 +25293,8 @@ void createInventoryTooltipFrame(const int player,
         interactText->setHJustify(Field::justify_t::LEFT);
         interactText->setVJustify(Field::justify_t::CENTER);
         interactText->setColor(textColor);
+		interactWidgets.optionGlyphs[2] = interactGlyph3;
+		interactWidgets.optionFields[2] = interactText;
 
         auto interactGlyph4 = interactFrame->addImage(
             SDL_Rect{ interactOptionStartX + 4,
@@ -24632,6 +25313,8 @@ void createInventoryTooltipFrame(const int player,
         interactText->setHJustify(Field::justify_t::LEFT);
         interactText->setVJustify(Field::justify_t::CENTER);
         interactText->setColor(textColor);
+		interactWidgets.optionGlyphs[3] = interactGlyph4;
+		interactWidgets.optionFields[3] = interactText;
 
         auto interactGlyph5 = interactFrame->addImage(
             SDL_Rect{ interactOptionStartX + 4,
@@ -24650,6 +25333,8 @@ void createInventoryTooltipFrame(const int player,
         interactText->setHJustify(Field::justify_t::LEFT);
         interactText->setVJustify(Field::justify_t::CENTER);
         interactText->setColor(textColor);
+		interactWidgets.optionGlyphs[4] = interactGlyph5;
+		interactWidgets.optionFields[4] = interactText;
     }
 
     snprintf(name, sizeof(name), "player item prompt %d", player);
@@ -24804,9 +25489,10 @@ void drawItemPreview(Entity* item, SDL_Rect pos, real_t offsetyaw, bool dark)
         lookup = "spells_single";
     }
 
-    if ( CompendiumEntries.compendiumObjectLimbs.find(lookup) != CompendiumEntries.compendiumObjectLimbs.end() )
+    auto limbs = CompendiumEntries.compendiumObjectLimbs.find(lookup);
+    if ( limbs != CompendiumEntries.compendiumObjectLimbs.end() )
     {
-        auto& entry = CompendiumEntries.compendiumObjectLimbs[lookup];
+        auto& entry = limbs->second;
         limbsArray = &entry.entities;
         if ( limbsArray->size() == 0 )
         {
@@ -25031,9 +25717,10 @@ void drawSpritesPreview(std::string name, std::string modelsPath, SDL_Rect pos, 
     Entity* object = nullptr;
     Compendium_t::CompendiumView_t* camera = &CompendiumEntries.defaultCamera;
 
-    if ( CompendiumEntries.compendiumObjectLimbs.find(modelsPath) != CompendiumEntries.compendiumObjectLimbs.end() )
+    auto limbs = CompendiumEntries.compendiumObjectLimbs.find(modelsPath);
+    if ( limbs != CompendiumEntries.compendiumObjectLimbs.end() )
     {
-        auto& entry = CompendiumEntries.compendiumObjectLimbs[modelsPath];
+        auto& entry = limbs->second;
         limbsArray = &entry.entities;
         if ( limbsArray->size() == 0 )
         {
@@ -25216,15 +25903,10 @@ void glDrawWorldTile(view_t* camera, int mode, map_t& map)
         GL_CHECK_ERR(glUniform4fv(shader.uniform("uCameraPos"), 1, cameraPos));
     }
 
-    std::vector<Chunk> chunks;
-    chunks.emplace_back();
-    auto& chunk = chunks.back();
+    Chunk chunk;
     chunk.build(map, map.flags[MAP_FLAG_CEILINGTILE] > 0, 0, 0, map.width, map.height);
-    for ( auto& chunk : chunks )
-    {
-        worldShader.bind();
-        chunk.draw();
-    }
+    worldShader.bind();
+    chunk.draw();
 }
 
 void actObjectPreviewFlame(Entity* my)
@@ -25434,7 +26116,7 @@ void actObjectPreviewBoulder(Entity* my)
         {
             my->x += my->vel_x;
             my->y += my->vel_y;
-            double dist = sqrt(pow(my->vel_x, 2) + pow(my->vel_y, 2));
+            double dist = sqrt(my->vel_x * my->vel_x + my->vel_y * my->vel_y);
             my->pitch += dist * .06;
             my->roll = PI / 2;
         }
@@ -25474,7 +26156,7 @@ void actObjectPreviewBoulder(Entity* my)
         my->x = std::min(my->x, (real_t)CompendiumEntries.compendiumMap.width * 16.0 + 8.0);
         my->y = std::min(my->y, (real_t)CompendiumEntries.compendiumMap.height * 16.0 + 8.0);
 
-        double dist = sqrt(pow(my->vel_x, 2) + pow(my->vel_y, 2));
+        double dist = sqrt(my->vel_x * my->vel_x + my->vel_y * my->vel_y);
         if ( my->x != (ox + my->vel_x) || my->y != (oy + my->vel_y) )
         {
             BOULDER_STOPPED = 1;
@@ -25493,9 +26175,10 @@ void drawObjectPreview(std::string modelsPath, Entity* object, SDL_Rect pos, rea
     static int fov = 50;
     std::vector<Entity>* limbsArray = nullptr;
     Compendium_t::CompendiumView_t* camera = &CompendiumEntries.defaultCamera;
-    if ( CompendiumEntries.compendiumObjectLimbs.find(modelsPath) != CompendiumEntries.compendiumObjectLimbs.end() )
+    auto limbs = CompendiumEntries.compendiumObjectLimbs.find(modelsPath);
+    if ( limbs != CompendiumEntries.compendiumObjectLimbs.end() )
     {
-        auto& entry = CompendiumEntries.compendiumObjectLimbs[modelsPath];
+        auto& entry = limbs->second;
         limbsArray = &entry.entities;
         if ( limbsArray->size() == 0 )
         {
@@ -28178,7 +28861,10 @@ bool takeAllChestGUIAction(const int player)
         }
     }
     int numItems = (int)chestSlotOrder.size();
-    std::sort(chestSlotOrder.begin(), chestSlotOrder.end()); // sort ascending by position, left to right, then down
+    if ( chestSlotOrder.size() > 1 )
+    {
+        std::sort(chestSlotOrder.begin(), chestSlotOrder.end()); // sort ascending by position, left to right, then down
+    }
     int pickedUpItems = 0;
     for ( auto& keyValue : chestSlotOrder )
     {
@@ -29075,24 +29761,28 @@ void createPlayerInventory(const int player)
                         close = true;
                     }
 
-                    if ( Input::inputs[player].analog("InventoryCharacterRotateRight") )
+                    const real_t rotateRight = Input::inputs[player].analog("InventoryCharacterRotateRight");
+                    const real_t rotateLeft = Input::inputs[player].analog("InventoryCharacterRotateLeft");
+                    if ( rotateRight || rotateLeft )
                     {
-                        scrollInertia = 0.0;
-                        real_t delta = Input::inputs[player].analog("InventoryCharacterRotateRight");
-                        scrollPercent = (scrollPercent + .05 * (getFPSScale(60.0)) * delta);
-                        while ( scrollPercent >= 1.0 )
+                        const real_t fpsScale = getFPSScale(60.0);
+                        if ( rotateRight )
                         {
-                            scrollPercent -= 1.0;
+                            scrollInertia = 0.0;
+                            scrollPercent = (scrollPercent + .05 * fpsScale * rotateRight);
+                            while ( scrollPercent >= 1.0 )
+                            {
+                                scrollPercent -= 1.0;
+                            }
                         }
-                    }
-                    else if ( Input::inputs[player].analog("InventoryCharacterRotateLeft") )
-                    {
-                        scrollInertia = 0.0;
-                        real_t delta = Input::inputs[player].analog("InventoryCharacterRotateLeft");
-                        scrollPercent = scrollPercent - .05 * (getFPSScale(60.0)) * delta;
-                        while ( scrollPercent < 0.0 )
+                        else
                         {
-                            scrollPercent += 1.0;
+                            scrollInertia = 0.0;
+                            scrollPercent = scrollPercent - .05 * fpsScale * rotateLeft;
+                            while ( scrollPercent < 0.0 )
+                            {
+                                scrollPercent += 1.0;
+                            }
                         }
                     }
 
@@ -29200,6 +29890,7 @@ void createPlayerInventory(const int player)
             autosortFrame->setHollow(true);
             autosortFrame->setSize(charSize);
             auto autosortButton = autosortFrame->addButton("autosort button");
+            playerInventoryFrames[player].autosortButton = autosortButton;
             autosortButton->setSize(SDL_Rect{ charSize.w - 26,
                 charSize.h - 26 - 16, 26, 26 });
             autosortButton->setBackground("*#images/ui/Inventory/HUD_Button_AutosortUnselect.png");
@@ -29227,6 +29918,7 @@ void createPlayerInventory(const int player)
                 }
             });
             auto autosortImg = autosortFrame->addImage(SDL_Rect{ 0, 0, 0, 0 }, 0xFFFFFFFF, "", "autosort glyph");
+            playerInventoryFrames[player].autosortGlyph = autosortImg;
             autosortImg->disabled = true;
             autosortImg->ontop = true;
         }
@@ -29301,6 +29993,24 @@ void createPlayerInventory(const int player)
             color, "*#images/ui/Inventory/Selector_BL.png", "inventory selected cursor bottomleft");
         cursorFrame->addImage(SDL_Rect{ 0, 0, 14, 14 },
             color, "*#images/ui/Inventory/Selector_BR.png", "inventory selected cursor bottomright");
+
+        auto& cursorWidgets = players[player]->inventoryUI.cursorWidgets;
+        cursorWidgets = {};
+        cursorWidgets.oldCursorFrame = oldCursorFrame;
+        cursorWidgets.oldSelectedFrame = oldSelectedFrame;
+        cursorWidgets.oldHighlight = oldSelectedFrame->findImage("inventory old selected highlight");
+        cursorWidgets.oldCorners = {
+            oldCursorFrame->findImage("inventory old cursor topleft"),
+            oldCursorFrame->findImage("inventory old cursor topright"),
+            oldCursorFrame->findImage("inventory old cursor bottomleft"),
+            oldCursorFrame->findImage("inventory old cursor bottomright")
+        };
+        cursorWidgets.selectedCorners = {
+            cursorFrame->findImage("inventory selected cursor topleft"),
+            cursorFrame->findImage("inventory selected cursor topright"),
+            cursorFrame->findImage("inventory selected cursor bottomleft"),
+            cursorFrame->findImage("inventory selected cursor bottomright")
+        };
     }
 
     {
@@ -29370,10 +30080,11 @@ void Player::Inventory_t::updateSelectedSlotAnimation(int destx, int desty, int 
 
 void Player::Inventory_t::updateItemContextMenu()
 {
-    Uint32& itemMenuItem = inputs.getUIInteraction(player.playernum)->itemMenuItem;
-    bool& itemMenuOpen = inputs.getUIInteraction(player.playernum)->itemMenuOpen;
-    int& itemMenuSelected = inputs.getUIInteraction(player.playernum)->itemMenuSelected;
-    bool& itemMenuFromHotbar = inputs.getUIInteraction(player.playernum)->itemMenuFromHotbar;
+	auto* uiInteraction = inputs.getUIInteraction(player.playernum);
+	Uint32& itemMenuItem = uiInteraction->itemMenuItem;
+	bool& itemMenuOpen = uiInteraction->itemMenuOpen;
+	int& itemMenuSelected = uiInteraction->itemMenuSelected;
+	bool& itemMenuFromHotbar = uiInteraction->itemMenuFromHotbar;
 
     Item* item = uidToItem(itemMenuItem);
     if ( itemMenuItem != 0 && !item )
@@ -29423,27 +30134,29 @@ void Player::Inventory_t::updateItemContextMenu()
         return;
     }
 
-    bool& toggleclick = inputs.getUIInteraction(player.playernum)->toggleclick;
-    int& itemMenuX = inputs.getUIInteraction(player.playernum)->itemMenuX;
-    int& itemMenuY = inputs.getUIInteraction(player.playernum)->itemMenuY;
-    int& itemMenuOffsetDetectionY = inputs.getUIInteraction(player.playernum)->itemMenuOffsetDetectionY;
+	bool& toggleclick = uiInteraction->toggleclick;
+	int& itemMenuX = uiInteraction->itemMenuX;
+	int& itemMenuY = uiInteraction->itemMenuY;
+	int& itemMenuOffsetDetectionY = uiInteraction->itemMenuOffsetDetectionY;
     itemMenuOffsetDetectionY = 0;
     const Sint32 mousex = (inputs.getMouse(player.playernum, Inputs::X) / (float)xres) * (float)Frame::virtualScreenX;
     const Sint32 mousey = (inputs.getMouse(player.playernum, Inputs::Y) / (float)yres) * (float)Frame::virtualScreenY;
 
-    auto highlightImageMid = interactFrame->findImage("interact selected highlight mid");
+    auto& interactWidgets = this->player.inventoryUI.interactWidgets;
+    auto highlightImageMid = interactWidgets.highlightImageMid;
     highlightImageMid->disabled = true;
     highlightImageMid->color = hudColors.itemContextMenuOptionSelectedImg;
-    auto highlightImageLeft = interactFrame->findImage("interact selected highlight left");
+    auto highlightImageLeft = interactWidgets.highlightImageLeft;
     highlightImageLeft->disabled = true;
     highlightImageLeft->color = hudColors.itemContextMenuOptionSelectedImg;
-    auto highlightImageRight = interactFrame->findImage("interact selected highlight right");
+    auto highlightImageRight = interactWidgets.highlightImageRight;
     highlightImageRight->disabled = true;
     highlightImageRight->color = hudColors.itemContextMenuOptionSelectedImg;
 
     interactFrame->setDisabled(false);
 
-    auto options = getContextMenuOptionsForItem(player.playernum, item);
+    static thread_local std::vector<ItemContextMenuPrompts> options;
+    getContextMenuOptionsForItem(player.playernum, item, options);
     if ( itemMenuFromHotbar )
     {
         options.push_back(PROMPT_CLEAR_HOTBAR_SLOT);
@@ -29459,41 +30172,20 @@ void Player::Inventory_t::updateItemContextMenu()
             }
         }
     }
-    std::vector<std::pair<Frame::image_t*, Field*>> optionFrames;
-    auto glyph1 = interactFrame->findImage("glyph 1");
-    auto option1 = interactFrame->findField("interact option 1");
-    auto glyph2 = interactFrame->findImage("glyph 2");
-    auto option2 = interactFrame->findField("interact option 2");
-    auto glyph3 = interactFrame->findImage("glyph 3");
-    auto option3 = interactFrame->findField("interact option 3");
-    auto glyph4 = interactFrame->findImage("glyph 4");
-    auto option4 = interactFrame->findField("interact option 4");
-    auto glyph5 = interactFrame->findImage("glyph 5");
-    auto option5 = interactFrame->findField("interact option 5");
-    if ( glyph1 && option1 )
+    std::array<std::pair<Frame::image_t*, Field*>, 5> optionFrames{};
+    size_t optionFrameCount = 0;
+    for ( size_t i = 0; i < interactWidgets.optionGlyphs.size(); ++i )
     {
-        optionFrames.push_back(std::make_pair(glyph1, option1));
-    }
-    if ( glyph2 && option2 )
-    {
-        optionFrames.push_back(std::make_pair(glyph2, option2));
-    }
-    if ( glyph3 && option3 )
-    {
-        optionFrames.push_back(std::make_pair(glyph3, option3));
-    }
-    if ( glyph4 && option4 )
-    {
-        optionFrames.push_back(std::make_pair(glyph4, option4));
-    }
-    if ( glyph5 && option5 )
-    {
-        optionFrames.push_back(std::make_pair(glyph5, option5));
+        if ( interactWidgets.optionGlyphs[i] && interactWidgets.optionFields[i] )
+        {
+            optionFrames[optionFrameCount++] = std::make_pair(
+                interactWidgets.optionGlyphs[i], interactWidgets.optionFields[i]);
+        }
     }
 
     size_t index = 0;
     unsigned int maxWidth = 0;
-    if ( auto interactText = interactFrame->findField("interact text") )
+    if ( auto interactText = interactWidgets.interactText )
     {
         interactText->setColor(hudColors.itemContextMenuHeadingText);
         if ( auto textGet = Text::get(interactText->getText(), interactText->getFont(),
@@ -29505,8 +30197,9 @@ void Player::Inventory_t::updateItemContextMenu()
     int maxHeight = 0;
     const int textPaddingX = 8;
 
-    for ( auto& optionPair : optionFrames )
+    for ( size_t i = 0; i < optionFrameCount; ++i )
     {
+        auto& optionPair = optionFrames[i];
         auto& img = optionPair.first;
         auto& txt = optionPair.second;
         txt->setColor(hudColors.itemContextMenuOptionText);
@@ -29628,7 +30321,8 @@ void Player::Inventory_t::updateItemContextMenu()
         }
     }
 
-    const int textStartX = (glyph1->disabled ? 0 : glyph1->pos.x + glyph1->pos.w) + textPaddingX;
+    auto glyph1 = interactWidgets.optionGlyphs[0];
+    const int textStartX = (glyph1 && !glyph1->disabled ? glyph1->pos.x + glyph1->pos.w : 0) + textPaddingX;
     const int frameWidth = maxWidth + textStartX + textPaddingX;
 
     SDL_Rect frameSize = interactFrame->getSize();
@@ -29638,10 +30332,10 @@ void Player::Inventory_t::updateItemContextMenu()
     // position the frame elements
     int interimHeight = 0;
     {
-        auto tl = interactFrame->findImage("interact top left");
-        auto tmid = interactFrame->findImage("interact top background");
+        auto tl = interactWidgets.topLeft;
+        auto tmid = interactWidgets.topBackground;
         tmid->pos.w = frameWidth - tl->pos.w * 2;
-        auto tr = interactFrame->findImage("interact top right");
+        auto tr = interactWidgets.topRight;
         tr->pos.x = tmid->pos.x + tmid->pos.w;
 
         interimHeight = tmid->pos.y + tmid->pos.h;
@@ -29649,32 +30343,32 @@ void Player::Inventory_t::updateItemContextMenu()
     }
     {
         const int middleOffsetY = 13;
-        auto ml = interactFrame->findImage("interact middle left");
+        auto ml = interactWidgets.middleLeft;
         ml->pos.h = maxHeight - interimHeight - middleOffsetY;
-        auto mmid = interactFrame->findImage("interact middle background");
+        auto mmid = interactWidgets.middleBackground;
         mmid->pos.h = ml->pos.h;
         mmid->pos.w = frameWidth - (ml->pos.w) * 2;
         mmid->color = hudColors.itemContextMenuOptionImg;
-        auto mr = interactFrame->findImage("interact middle right");
+        auto mr = interactWidgets.middleRight;
         mr->pos.h = ml->pos.h;
         mr->pos.x = mmid->pos.x + mmid->pos.w;
 
         interimHeight = mmid->pos.y + mmid->pos.h;
     }
     {
-        auto bl = interactFrame->findImage("interact bottom left");
+        auto bl = interactWidgets.bottomLeft;
         bl->pos.y = interimHeight;
-        auto bmid = interactFrame->findImage("interact bottom background");
+        auto bmid = interactWidgets.bottomBackground;
         bmid->pos.y = interimHeight;
         bmid->pos.w = frameWidth - bl->pos.w * 2;
-        auto br = interactFrame->findImage("interact bottom right");
+        auto br = interactWidgets.bottomRight;
         br->pos.y = interimHeight;
         br->pos.x = bmid->pos.x + bmid->pos.w;
 
         frameSize.h = br->pos.y + br->pos.h;
     }
     
-    if ( auto interactText = interactFrame->findField("interact text") )
+    if ( auto interactText = interactWidgets.interactText )
     {
         SDL_Rect size = interactText->getSize();
         size.x = 0;
@@ -29696,8 +30390,9 @@ void Player::Inventory_t::updateItemContextMenu()
     interactFrame->setSize(frameSize);
 
     index = 0;
-    for ( auto& optionPair : optionFrames )
+    for ( size_t i = 0; i < optionFrameCount; ++i )
     {
+        auto& optionPair = optionFrames[i];
         auto& img = optionPair.first;
         auto& txt = optionPair.second;
 
@@ -29710,7 +30405,7 @@ void Player::Inventory_t::updateItemContextMenu()
 
         if ( index < options.size() )
         {
-            auto ml = interactFrame->findImage("interact middle left");
+            auto ml = interactWidgets.middleLeft;
             SDL_Rect absoluteSize = txt->getAbsoluteSize();
             absoluteSize.x -= (4 + ml->pos.w) + (alignRight ? rightClickProtectBuffer : 0);
             absoluteSize.w += ((4 + ml->pos.w) * 2 + rightClickProtectBuffer);
@@ -29814,8 +30509,10 @@ void Player::Inventory_t::activateItemContextMenuOption(Item* item, ItemContextM
     {
         return;
     }
-    const int player = this->player.playernum;
-    bool disableItemUsage = false;
+	const Category itemCategoryValue = itemCategory(item);
+	const int player = this->player.playernum;
+	auto* uiInteraction = inputs.getUIInteraction(player);
+	bool disableItemUsage = false;
     if ( players[player] && players[player]->entity )
     {
         if ( players[player]->entity->effectShapeshift != NOTHING )
@@ -30072,7 +30769,7 @@ void Player::Inventory_t::activateItemContextMenuOption(Item* item, ItemContextM
                 }
             }
         }
-        if ( !emptiedSlot && (inputs.getUIInteraction(player)->itemMenuOpen || players[player]->inventoryUI.bCompactView) )
+		if ( !emptiedSlot && (uiInteraction->itemMenuOpen || players[player]->inventoryUI.bCompactView) )
         {
             tooltipDelayTick = ticks + TICKS_PER_SECOND / 2;
         }
@@ -30232,7 +30929,7 @@ void Player::Inventory_t::activateItemContextMenuOption(Item* item, ItemContextM
             messagePlayer(player, MESSAGE_INVENTORY | MESSAGE_HINT | MESSAGE_EQUIPMENT, Language::get(3432)); // unable to use in current form message.
             playSoundPlayer(player, 90, 64);
         }
-        if ( !emptiedSlot && (inputs.getUIInteraction(player)->itemMenuOpen || players[player]->inventoryUI.bCompactView) )
+		if ( !emptiedSlot && (uiInteraction->itemMenuOpen || players[player]->inventoryUI.bCompactView) )
         {
             tooltipDelayTick = ticks + TICKS_PER_SECOND / 2;
         }
@@ -30240,14 +30937,14 @@ void Player::Inventory_t::activateItemContextMenuOption(Item* item, ItemContextM
     }
     else if ( prompt == PROMPT_GRAB )
     {
-        inputs.getUIInteraction(player)->selectedItemFromHotbar = -1;
+		uiInteraction->selectedItemFromHotbar = -1;
         if ( this->player.inventoryUI.isItemFromChest(item) )
         {
-            inputs.getUIInteraction(player)->selectedItemFromChest = item->uid;
+			uiInteraction->selectedItemFromChest = item->uid;
         }
-        inputs.getUIInteraction(player)->selectedItem = item;
+		uiInteraction->selectedItem = item;
         playSound(139, 64); // click sound
-        inputs.getUIInteraction(player)->toggleclick = true;
+		uiInteraction->toggleclick = true;
         Input::inputs[player].consumeBinaryToggle("MenuLeftClick");
         return;
     }
@@ -30393,7 +31090,7 @@ void Player::Inventory_t::activateItemContextMenuOption(Item* item, ItemContextM
         {
             if ( !disableItemUsage && prompt == PROMPT_INTERACT_SPELLBOOK_HOTBAR )
             {
-                if ( itemCategory(item) == SPELLBOOK || itemCategory(item) == TOME_SPELL )
+                if ( itemCategoryValue == SPELLBOOK || itemCategoryValue == TOME_SPELL )
                 {
                     players[player]->magic.spellbookUidFromHotbarSlot = item->uid;
                 }
@@ -30436,7 +31133,7 @@ void Player::Inventory_t::activateItemContextMenuOption(Item* item, ItemContextM
                 || prompt == PROMPT_UNEQUIP_FOR_DROP )
             {
                 if ( items[item->type].item_slot == ItemEquippableSlot::EQUIPPABLE_IN_SLOT_WEAPON
-                    || itemCategory(item) == SPELLBOOK )
+                    || itemCategoryValue == SPELLBOOK )
                 {
                     if ( prompt == PROMPT_UNEQUIP_FOR_DROP )
                     {
@@ -30500,7 +31197,7 @@ void Player::Hotbar_t::updateSelectedSlotAnimation(int destx, int desty, int wid
 {
     if ( hotbarFrame )
     {
-        if ( auto selectedSlotCursor = hotbarFrame->findFrame("shootmode selected item cursor") )
+        if ( auto selectedSlotCursor = widgets.shootmodeSelectedSlotCursor )
         {
             if ( usingMouse )
             {
@@ -30853,6 +31550,9 @@ void Player::Inventory_t::updateCursor()
         return;
     }
 
+    auto* virtualMouse = inputs.getVirtualMouse(player.playernum);
+    auto* uiInteraction = inputs.getUIInteraction(player.playernum);
+
     if ( cursor.queuedModule != Player::GUI_t::MODULE_NONE
         && !player.shootmode && !nohud )
     {
@@ -31064,18 +31764,19 @@ void Player::Inventory_t::updateCursor()
         cursor.queuedModule = Player::GUI_t::MODULE_NONE;
     }
 
-    if ( auto oldSelectedSlotCursor = frame->findFrame("inventory old item cursor") )
+    auto& cursorWidgets = this->cursorWidgets;
+    if ( auto oldSelectedSlotCursor = cursorWidgets.oldCursorFrame )
     {
-        if ( auto oldSelectedFrame = frame->findFrame("inventory old selected item") )
+        if ( auto oldSelectedFrame = cursorWidgets.oldSelectedFrame )
         {
             oldSelectedSlotCursor->setDisabled(oldSelectedFrame->isDisabled());
 
             if ( player.hotbar.hotbarFrame )
             {
-                if ( auto highlight = oldSelectedFrame->findImage("inventory old selected highlight") )
+                if ( auto highlight = cursorWidgets.oldHighlight )
                 {
                     highlight->disabled = false;
-                    if ( auto oldHotbarSelectedFrame = player.hotbar.hotbarFrame->findFrame("hotbar old selected item") )
+                    if ( auto oldHotbarSelectedFrame = player.hotbar.widgets.oldSelectedItemFrame )
                     {
                         if ( !oldHotbarSelectedFrame->isDisabled() )
                         {
@@ -31096,24 +31797,24 @@ void Player::Inventory_t::updateCursor()
                 int offset = 8;// ((ticks - cursor.lastUpdateTick) % 50 < 25) ? largeOffset : smallOffset;
 
                 Uint8 r, g, b, a;
-                if ( auto tl = oldSelectedSlotCursor->findImage("inventory old cursor topleft") )
+                if ( auto tl = cursorWidgets.oldCorners[0] )
                 {
                     tl->pos = SDL_Rect{ offset, offset, tl->pos.w, tl->pos.h };
                     getColor(tl->color, &r, &g, &b, &a);
                     a = oldSelectedCursorOpacity;
                     tl->color = makeColor( r, g, b, a);
                 }
-                if ( auto tr = oldSelectedSlotCursor->findImage("inventory old cursor topright") )
+                if ( auto tr = cursorWidgets.oldCorners[1] )
                 {
                     tr->pos = SDL_Rect{ -offset + cursorSize.w - tr->pos.w, offset, tr->pos.w, tr->pos.h };
                     tr->color = makeColor( r, g, b, a);
                 }
-                if ( auto bl = oldSelectedSlotCursor->findImage("inventory old cursor bottomleft") )
+                if ( auto bl = cursorWidgets.oldCorners[2] )
                 {
                     bl->pos = SDL_Rect{ offset, -offset + cursorSize.h - bl->pos.h, bl->pos.w, bl->pos.h };
                     bl->color = makeColor( r, g, b, a);
                 }
-                if ( auto br = oldSelectedSlotCursor->findImage("inventory old cursor bottomright") )
+                if ( auto br = cursorWidgets.oldCorners[3] )
                 {
                     br->pos = SDL_Rect{ -offset + cursorSize.w - br->pos.w, -offset + cursorSize.h - br->pos.h, br->pos.w, br->pos.h };
                     br->color = makeColor( r, g, b, a);
@@ -31130,10 +31831,9 @@ void Player::Inventory_t::updateCursor()
         const int largeOffset = 4;
 
         int offset = ((ticks - cursor.lastUpdateTick) % TICKS_PER_SECOND < TICKS_PER_SECOND / 2) ? largeOffset : smallOffset;
-        if ( inputs.getVirtualMouse(player.playernum)->draw_cursor )
+        if ( virtualMouse->draw_cursor )
         {
-            if ( inputs.getUIInteraction(player.playernum)->selectedItem 
-                || inputs.getUIInteraction(player.playernum)->itemMenuOpen )
+            if ( uiInteraction->selectedItem || uiInteraction->itemMenuOpen )
             {
                 // animate cursor
             }
@@ -31144,24 +31844,24 @@ void Player::Inventory_t::updateCursor()
         }
 
         Uint8 r, g, b, a;
-        if ( auto tl = selectedItemCursorFrame->findImage("inventory selected cursor topleft") )
+        if ( auto tl = cursorWidgets.selectedCorners[0] )
         {
             tl->pos = SDL_Rect{ offset, offset, tl->pos.w, tl->pos.h };
             getColor(tl->color, &r, &g, &b, &a);
             a = selectedCursorOpacity;
             tl->color = makeColor( r, g, b, a);
         }
-        if ( auto tr = selectedItemCursorFrame->findImage("inventory selected cursor topright") )
+        if ( auto tr = cursorWidgets.selectedCorners[1] )
         {
             tr->pos = SDL_Rect{ -offset + cursorSize.w - tr->pos.w, offset, tr->pos.w, tr->pos.h };
             tr->color = makeColor( r, g, b, a);
         }
-        if ( auto bl = selectedItemCursorFrame->findImage("inventory selected cursor bottomleft") )
+        if ( auto bl = cursorWidgets.selectedCorners[2] )
         {
             bl->pos = SDL_Rect{ offset, -offset + cursorSize.h - bl->pos.h, bl->pos.w, bl->pos.h };
             bl->color = makeColor( r, g, b, a);
         }
-        if ( auto br = selectedItemCursorFrame->findImage("inventory selected cursor bottomright") )
+        if ( auto br = cursorWidgets.selectedCorners[3] )
         {
             br->pos = SDL_Rect{ -offset + cursorSize.w - br->pos.w, -offset + cursorSize.h - br->pos.h, br->pos.w, br->pos.h };
             br->color = makeColor( r, g, b, a);
@@ -31193,9 +31893,10 @@ void Player::Inventory_t::updateCursor()
 
 void Player::HUD_t::updateCursorAnimation(int destx, int desty, int width, int height, bool usingMouse)
 {
+    auto& cursorWidgets = this->cursorWidgets;
     if ( cursorFrame )
     {
-        if ( auto hudCursor = cursorFrame->findFrame("hud cursor") )
+        if ( auto hudCursor = cursorWidgets.frame )
         {
             if ( usingMouse )
             {
@@ -31247,6 +31948,7 @@ void Player::HUD_t::updateCursorAnimation(int destx, int desty, int width, int h
 
 void Player::HUD_t::updateCursor()
 {
+    auto& cursorWidgets = this->cursorWidgets;
     if ( !cursorFrame )
     {
         char name[32];
@@ -31268,6 +31970,14 @@ void Player::HUD_t::updateCursor()
             color, "*#images/ui/Inventory/Selector_BL.png", "hud cursor bottomleft");
         cursor->addImage(SDL_Rect{ 0, 0, 14, 14 },
             color, "*#images/ui/Inventory/Selector_BR.png", "hud cursor bottomright");
+        cursorWidgets = {};
+        cursorWidgets.frame = cursor;
+        cursorWidgets.corners = {
+            cursor->findImage("hud cursor topleft"),
+            cursor->findImage("hud cursor topright"),
+            cursor->findImage("hud cursor bottomleft"),
+            cursor->findImage("hud cursor bottomright")
+        };
     }
 
     cursorFrame->setSize(SDL_Rect{ players[player.playernum]->camera_virtualx1(),
@@ -31288,14 +31998,16 @@ void Player::HUD_t::updateCursor()
         cursorFrame->setDisabled(false);
     }
 
-    if ( auto hudCursor = cursorFrame->findFrame("hud cursor") )
+    auto* virtualMouse = inputs.getVirtualMouse(player.playernum);
+
+    if ( auto hudCursor = cursorWidgets.frame )
     {
         SDL_Rect cursorSize = hudCursor->getSize();
         const int smallOffset = 2;
         const int largeOffset = 4;
 
         int offset = ((ticks - cursor.lastUpdateTick) % TICKS_PER_SECOND < TICKS_PER_SECOND / 2) ? largeOffset : smallOffset;
-        if ( inputs.getVirtualMouse(player.playernum)->draw_cursor )
+        if ( virtualMouse->draw_cursor )
         {
             if ( player.GUI.dropdownMenu.bOpen || player.GUI.activeModule == Player::GUI_t::MODULE_PORTRAIT )
             {
@@ -31308,24 +32020,24 @@ void Player::HUD_t::updateCursor()
         }
 
         Uint8 r, g, b, a;
-        if ( auto tl = hudCursor->findImage("hud cursor topleft") )
+        if ( auto tl = cursorWidgets.corners[0] )
         {
             tl->pos = SDL_Rect{ offset, offset, tl->pos.w, tl->pos.h };
             getColor(tl->color, &r, &g, &b, &a);
             a = selectedCursorOpacity;
             tl->color = makeColor( r, g, b, a);
         }
-        if ( auto tr = hudCursor->findImage("hud cursor topright") )
+        if ( auto tr = cursorWidgets.corners[1] )
         {
             tr->pos = SDL_Rect{ -offset + cursorSize.w - tr->pos.w, offset, tr->pos.w, tr->pos.h };
             tr->color = makeColor( r, g, b, a);
         }
-        if ( auto bl = hudCursor->findImage("hud cursor bottomleft") )
+        if ( auto bl = cursorWidgets.corners[2] )
         {
             bl->pos = SDL_Rect{ offset, -offset + cursorSize.h - bl->pos.h, bl->pos.w, bl->pos.h };
             bl->color = makeColor( r, g, b, a);
         }
-        if ( auto br = hudCursor->findImage("hud cursor bottomright") )
+        if ( auto br = cursorWidgets.corners[3] )
         {
             br->pos = SDL_Rect{ -offset + cursorSize.w - br->pos.w, -offset + cursorSize.h - br->pos.h, br->pos.w, br->pos.h };
             br->color = makeColor( r, g, b, a);
@@ -31378,9 +32090,13 @@ void Player::Hotbar_t::updateCursor()
         return;
     }
 
-    if ( auto oldSelectedSlotCursor = hotbarFrame->findFrame("hotbar old item cursor") )
+    auto* virtualMouse = inputs.getVirtualMouse(player.playernum);
+    auto* uiInteraction = inputs.getUIInteraction(player.playernum);
+    auto& widgets = this->widgets;
+
+    if ( auto oldSelectedSlotCursor = widgets.oldItemCursorFrame )
     {
-        if ( auto oldSelectedFrame = hotbarFrame->findFrame("hotbar old selected item") )
+        if ( auto oldSelectedFrame = widgets.oldSelectedItemFrame )
         {
             oldSelectedSlotCursor->setDisabled(oldSelectedFrame->isDisabled());
 
@@ -31394,24 +32110,24 @@ void Player::Hotbar_t::updateCursor()
                 int offset = 8;// ((ticks - shootmodeCursor.lastUpdateTick) % TICKS_PER_SECOND < 25) ? largeOffset : smallOffset;
 
                 Uint8 r, g, b, a;
-                if ( auto tl = oldSelectedSlotCursor->findImage("hotbar old cursor topleft") )
+                if ( auto tl = widgets.oldItemCursorImages[0] )
                 {
                     tl->pos = SDL_Rect{ offset, offset, tl->pos.w, tl->pos.h };
                     getColor(tl->color, &r, &g, &b, &a);
                     a = oldSelectedCursorOpacity;
                     tl->color = makeColor( r, g, b, a);
                 }
-                if ( auto tr = oldSelectedSlotCursor->findImage("hotbar old cursor topright") )
+                if ( auto tr = widgets.oldItemCursorImages[1] )
                 {
                     tr->pos = SDL_Rect{ -offset + cursorSize.w - tr->pos.w, offset, tr->pos.w, tr->pos.h };
                     tr->color = makeColor( r, g, b, a);
                 }
-                if ( auto bl = oldSelectedSlotCursor->findImage("hotbar old cursor bottomleft") )
+                if ( auto bl = widgets.oldItemCursorImages[2] )
                 {
                     bl->pos = SDL_Rect{ offset, -offset + cursorSize.h - bl->pos.h, bl->pos.w, bl->pos.h };
                     bl->color = makeColor( r, g, b, a);
                 }
-                if ( auto br = oldSelectedSlotCursor->findImage("hotbar old cursor bottomright") )
+                if ( auto br = widgets.oldItemCursorImages[3] )
                 {
                     br->pos = SDL_Rect{ -offset + cursorSize.w - br->pos.w, -offset + cursorSize.h - br->pos.h, br->pos.w, br->pos.h };
                     br->color = makeColor( r, g, b, a);
@@ -31420,7 +32136,7 @@ void Player::Hotbar_t::updateCursor()
         }
     }
 
-    if ( auto selectedSlotCursor = hotbarFrame->findFrame("shootmode selected item cursor") )
+    if ( auto selectedSlotCursor = widgets.shootmodeSelectedSlotCursor )
     {
         SDL_Rect cursorSize = selectedSlotCursor->getSize();
 
@@ -31428,9 +32144,9 @@ void Player::Hotbar_t::updateCursor()
         const int largeOffset = 4;
 
         int offset = ((ticks - shootmodeCursor.lastUpdateTick) % TICKS_PER_SECOND < TICKS_PER_SECOND / 2) ? largeOffset : smallOffset;
-        if ( inputs.getVirtualMouse(player.playernum)->draw_cursor )
+        if ( virtualMouse->draw_cursor )
         {
-            if ( inputs.getUIInteraction(player.playernum)->selectedItem )
+            if ( uiInteraction->selectedItem )
             {
                 //offset = largeOffset;
             }
@@ -31441,24 +32157,24 @@ void Player::Hotbar_t::updateCursor()
         }
 
         Uint8 r, g, b, a;
-        if ( auto tl = selectedSlotCursor->findImage("shootmode selected cursor topleft") )
+        if ( auto tl = widgets.shootmodeSelectedCursorImages[0] )
         {
             tl->pos = SDL_Rect{ offset, offset, tl->pos.w, tl->pos.h };
             getColor(tl->color, &r, &g, &b, &a);
             a = selectedCursorOpacity;
             tl->color = makeColor( r, g, b, a);
         }
-        if ( auto tr = selectedSlotCursor->findImage("shootmode selected cursor topright") )
+        if ( auto tr = widgets.shootmodeSelectedCursorImages[1] )
         {
             tr->pos = SDL_Rect{ -offset + cursorSize.w - tr->pos.w, offset, tr->pos.w, tr->pos.h };
             tr->color = makeColor( r, g, b, a);
         }
-        if ( auto bl = selectedSlotCursor->findImage("shootmode selected cursor bottomleft") )
+        if ( auto bl = widgets.shootmodeSelectedCursorImages[2] )
         {
             bl->pos = SDL_Rect{ offset, -offset + cursorSize.h - bl->pos.h, bl->pos.w, bl->pos.h };
             bl->color = makeColor( r, g, b, a);
         }
-        if ( auto br = selectedSlotCursor->findImage("shootmode selected cursor bottomright") )
+        if ( auto br = widgets.shootmodeSelectedCursorImages[3] )
         {
             br->pos = SDL_Rect{ -offset + cursorSize.w - br->pos.w, -offset + cursorSize.h - br->pos.h, br->pos.w, br->pos.h };
             br->color = makeColor( r, g, b, a);
@@ -31542,6 +32258,15 @@ namespace CustomDialogueQuestJournalUI
         std::vector<CustomDialogueQuestJournalEntry>
             visibleEntries;
 
+        std::vector<CustomDialogueQuestJournalEntry>
+            allEntries;
+
+        Sint32 activeCount = 0;
+        Sint32 completedCount = 0;
+        Sint32 failedCount = 0;
+
+        bool allEntriesValid = false;
+
         /*
          * Runtime-only journal update snapshots. These prevent an
          * existing quest from producing a notification on first scan,
@@ -31550,6 +32275,9 @@ namespace CustomDialogueQuestJournalUI
         std::unordered_map<std::string, std::string>
             questSnapshots;
 
+        std::unordered_map<std::string, std::string>
+            notificationSnapshots;
+
         bool snapshotsInitialized = false;
 
         std::string trackedQuestID;
@@ -31557,6 +32285,11 @@ namespace CustomDialogueQuestJournalUI
 
         bool keyLatch = false;
         bool openedStatusScreen = false;
+
+        Sint32 layoutCameraX = -1;
+        Sint32 layoutCameraY = -1;
+        Sint32 layoutCameraWidth = -1;
+        Sint32 layoutCameraHeight = -1;
     };
 
     static void synchronizeCachedFrames(
@@ -31623,11 +32356,23 @@ namespace CustomDialogueQuestJournalUI
          * the custom dialogue story registry and will be queried again.
          */
         state.visibleEntries.clear();
+        state.allEntries.clear();
+        state.allEntriesValid = false;
         state.questSnapshots.clear();
+        state.notificationSnapshots.clear();
         state.snapshotsInitialized = false;
+
+        state.activeCount = 0;
+        state.completedCount = 0;
+        state.failedCount = 0;
 
         state.selectedQuest = 0;
         state.scrollOffset = 0;
+
+        state.layoutCameraX = -1;
+        state.layoutCameraY = -1;
+        state.layoutCameraWidth = -1;
+        state.layoutCameraHeight = -1;
 
         state.trackedQuestID.clear();
 
@@ -31659,6 +32404,25 @@ namespace CustomDialogueQuestJournalUI
         "quest journal inner bottom left",
         "quest journal inner bottom right",
         "quest journal inner bottom"
+    };
+
+    static const char* const tabButtonNames[3] =
+    {
+        "quest journal tab 0",
+        "quest journal tab 1",
+        "quest journal tab 2"
+    };
+
+    static const char* const entryButtonNames[MAX_VISIBLE_QUESTS] =
+    {
+        "quest journal entry 0",
+        "quest journal entry 1",
+        "quest journal entry 2",
+        "quest journal entry 3",
+        "quest journal entry 4",
+        "quest journal entry 5",
+        "quest journal entry 6",
+        "quest journal entry 7"
     };
 
     static bool isOpen(
@@ -31851,6 +32615,46 @@ namespace CustomDialogueQuestJournalUI
         );
     }
 
+    static bool rebuildAllEntries(
+        const int player,
+        State& state
+    )
+    {
+        state.allEntries.clear();
+        state.allEntriesValid =
+            getCustomDialogueQuestJournalEntries(
+                player,
+                state.allEntries
+            );
+
+        state.activeCount = 0;
+        state.completedCount = 0;
+        state.failedCount = 0;
+
+        if ( state.allEntriesValid )
+        {
+            for ( const auto& entry : state.allEntries )
+            {
+                switch ( entry.status )
+                {
+                    case CustomDialogueQuestJournalStatus::Active:
+                        ++state.activeCount;
+                        break;
+
+                    case CustomDialogueQuestJournalStatus::Completed:
+                        ++state.completedCount;
+                        break;
+
+                    case CustomDialogueQuestJournalStatus::Failed:
+                        ++state.failedCount;
+                        break;
+                }
+            }
+        }
+
+        return state.allEntriesValid;
+    }
+
     static void refresh(
         const int player
     )
@@ -31858,13 +32662,23 @@ namespace CustomDialogueQuestJournalUI
         State& state =
             states[player];
 
+        if ( !state.allEntriesValid )
+        {
+            rebuildAllEntries(player, state);
+        }
+
         state.visibleEntries.clear();
 
-        getCustomDialogueQuestJournalEntriesByStatus(
-            player,
-            state.selectedStatus,
-            state.visibleEntries
-        );
+        if ( state.allEntriesValid )
+        {
+            for ( const auto& entry : state.allEntries )
+            {
+                if ( entry.status == state.selectedStatus )
+                {
+                    state.visibleEntries.push_back(entry);
+                }
+            }
+        }
 
         applySortAndFilter(state);
 
@@ -31968,25 +32782,27 @@ namespace CustomDialogueQuestJournalUI
         State& state =
             states[player];
 
-        std::vector<CustomDialogueQuestJournalEntry>
-            entries;
-
-        if ( !getCustomDialogueQuestJournalEntries(
-                player,
-                entries
-            ) )
+        if ( !rebuildAllEntries(player, state) )
         {
             return;
         }
 
-        std::unordered_map<std::string, std::string>
-            currentSnapshots;
-
-        for ( const auto& entry :
-            entries )
+        state.notificationSnapshots.clear();
+        if ( state.notificationSnapshots.bucket_count() == 0 )
         {
-            currentSnapshots[entry.questID] =
+            state.notificationSnapshots.reserve(32);
+        }
+
+        for ( const auto& entry : state.allEntries )
+        {
+            std::string snapshot =
                 buildQuestSnapshot(entry);
+
+            const auto current =
+                state.notificationSnapshots.emplace(
+                    entry.questID,
+                    std::move(snapshot)
+                );
 
             if ( state.snapshotsInitialized )
             {
@@ -31998,7 +32814,7 @@ namespace CustomDialogueQuestJournalUI
                 if ( previous
                         == state.questSnapshots.end()
                     || previous->second
-                        != currentSnapshots[entry.questID] )
+                        != current.first->second )
                 {
                     messagePlayer(
                         player,
@@ -32012,8 +32828,9 @@ namespace CustomDialogueQuestJournalUI
             }
         }
 
-        state.questSnapshots =
-            std::move(currentSnapshots);
+        state.questSnapshots.swap(
+            state.notificationSnapshots
+        );
 
         state.snapshotsInitialized = true;
     }
@@ -32079,6 +32896,7 @@ namespace CustomDialogueQuestJournalUI
     )
     {
         std::string result;
+        char numberBuffer[32];
         Sint32 displayed = 0;
 
         for ( const auto& objective : entry.objectives )
@@ -32094,11 +32912,13 @@ namespace CustomDialogueQuestJournalUI
                 break;
             }
 
-            result += "- "
-                + std::to_string(objective.current)
-                + "/"
-                + std::to_string(objective.target)
-                + "  ";
+            result += "- ";
+            snprintf(numberBuffer, sizeof(numberBuffer), "%d", objective.current);
+            result += numberBuffer;
+            result += "/";
+            snprintf(numberBuffer, sizeof(numberBuffer), "%d", objective.target);
+            result += numberBuffer;
+            result += "  ";
             if ( objective.optional )
             {
                 result += "(Optional) ";
@@ -32205,13 +33025,26 @@ namespace CustomDialogueQuestJournalUI
             return;
         }
 
-        CustomDialogueQuestJournalEntry entry;
-        if ( !getCustomDialogueQuestJournalEntry(
-                player,
-                state.trackedQuestID,
-                entry
-            )
-            || entry.status
+        if ( !state.allEntriesValid )
+        {
+            rebuildAllEntries(player, state);
+        }
+
+        const CustomDialogueQuestJournalEntry* entry = nullptr;
+        if ( state.allEntriesValid )
+        {
+            for ( const auto& candidate : state.allEntries )
+            {
+                if ( candidate.questID == state.trackedQuestID )
+                {
+                    entry = &candidate;
+                    break;
+                }
+            }
+        }
+
+        if ( !entry
+            || entry->status
                 != CustomDialogueQuestJournalStatus::Active )
         {
             state.trackerFrame->setDisabled(true);
@@ -32246,23 +33079,27 @@ namespace CustomDialogueQuestJournalUI
 
         state.trackerFrame->findField(
             "quest tracker title"
-        )->setText(entry.title.c_str());
+        )->setText(entry->title.c_str());
 
         const Sint32 completedCount =
-            completedObjectiveCount(entry);
+            completedObjectiveCount(*entry);
         const Sint32 objectiveCount =
-            static_cast<Sint32>(entry.objectives.size());
-        const std::string progressText =
-            std::to_string(completedCount)
-            + "/"
-            + std::to_string(objectiveCount);
+            static_cast<Sint32>(entry->objectives.size());
+        char progressText[64];
+        snprintf(
+            progressText,
+            sizeof(progressText),
+            "%d/%d",
+            completedCount,
+            objectiveCount
+        );
 
         state.trackerFrame->findField(
             "quest tracker progress"
-        )->setText(progressText.c_str());
+        )->setText(progressText);
 
         const std::string objectives =
-            buildTrackerObjectiveText(entry);
+            buildTrackerObjectiveText(*entry);
 
         state.trackerFrame->findField(
             "quest tracker objectives"
@@ -32684,13 +33521,9 @@ namespace CustomDialogueQuestJournalUI
             tab < 3;
             ++tab )
         {
-            std::string buttonName =
-                "quest journal tab "
-                + std::to_string(tab);
-
             auto button =
                 state.frame->addButton(
-                    buttonName.c_str()
+                    tabButtonNames[tab]
                 );
 
             button->setOwner(player);
@@ -32740,13 +33573,9 @@ namespace CustomDialogueQuestJournalUI
             index < MAX_VISIBLE_QUESTS;
             ++index )
         {
-            std::string buttonName =
-                "quest journal entry "
-                + std::to_string(index);
-
             auto button =
                 state.frame->addButton(
-                    buttonName.c_str()
+                    entryButtonNames[index]
                 );
 
             button->setOwner(player);
@@ -32886,13 +33715,30 @@ namespace CustomDialogueQuestJournalUI
         const Sint32 cameraHeight =
             players[player]->camera_virtualHeight();
 
+        const Sint32 cameraX =
+            players[player]->camera_virtualx1();
+
+        const Sint32 cameraY =
+            players[player]->camera_virtualy1();
+
+        if ( state.layoutCameraX == cameraX
+            && state.layoutCameraY == cameraY
+            && state.layoutCameraWidth == cameraWidth
+            && state.layoutCameraHeight == cameraHeight )
+        {
+            return;
+        }
+
+        state.layoutCameraX = cameraX;
+        state.layoutCameraY = cameraY;
+        state.layoutCameraWidth = cameraWidth;
+        state.layoutCameraHeight = cameraHeight;
+
         state.frame->setSize(
             SDL_Rect
             {
-                players[player]->camera_virtualx1()
-                    + (cameraWidth - width) / 2,
-                players[player]->camera_virtualy1()
-                    + (cameraHeight - height) / 2,
+                cameraX + (cameraWidth - width) / 2,
+                cameraY + (cameraHeight - height) / 2,
                 width,
                 height
             }
@@ -32996,7 +33842,7 @@ namespace CustomDialogueQuestJournalUI
             SDL_Rect{ 292, 92, 382, 326 }
         );
 
-        const std::vector<std::string> detailImages =
+        static const std::vector<std::string> detailImages =
         {
             "quest detail top left",
             "quest detail top right",
@@ -33019,13 +33865,9 @@ namespace CustomDialogueQuestJournalUI
             tab < 3;
             ++tab )
         {
-            std::string name =
-                "quest journal tab "
-                + std::to_string(tab);
-
             auto button =
                 state.frame->findButton(
-                    name.c_str()
+                    tabButtonNames[tab]
                 );
 
             button->setSize(
@@ -33043,13 +33885,9 @@ namespace CustomDialogueQuestJournalUI
             index < MAX_VISIBLE_QUESTS;
             ++index )
         {
-            std::string name =
-                "quest journal entry "
-                + std::to_string(index);
-
             auto button =
                 state.frame->findButton(
-                    name.c_str()
+                    entryButtonNames[index]
                 );
 
             button->setSize(
@@ -33127,22 +33965,11 @@ namespace CustomDialogueQuestJournalUI
 
         refresh(player);
 
-        Sint32 activeCount = 0;
-        Sint32 completedCount = 0;
-        Sint32 failedCount = 0;
-
-        getCustomDialogueQuestJournalCounts(
-            player,
-            activeCount,
-            completedCount,
-            failedCount
-        );
-
         const Sint32 counts[3] =
         {
-            activeCount,
-            completedCount,
-            failedCount
+            state.activeCount,
+            state.completedCount,
+            state.failedCount
         };
 
 
@@ -33209,13 +34036,9 @@ namespace CustomDialogueQuestJournalUI
             tab < 3;
             ++tab )
         {
-            std::string name =
-                "quest journal tab "
-                + std::to_string(tab);
-
             auto button =
                 state.frame->findButton(
-                    name.c_str()
+                    tabButtonNames[tab]
                 );
 
             std::string tabText =
@@ -33249,13 +34072,9 @@ namespace CustomDialogueQuestJournalUI
             index < MAX_VISIBLE_QUESTS;
             ++index )
         {
-            std::string name =
-                "quest journal entry "
-                + std::to_string(index);
-
             auto button =
                 state.frame->findButton(
-                    name.c_str()
+                    entryButtonNames[index]
                 );
 
             const Sint32 absoluteIndex =
@@ -33932,9 +34751,11 @@ void Player::HUD_t::updateMinimapPrompts()
 
     int maxHeight1 = 0;
     int maxHeight2 = 0;
-    auto imgPromptFrame = mapPromptFrame->findFrame("img prompt frame");
-    auto scalePrompt = imgPromptFrame->findImage("scale prompt");
-    scalePrompt->path = Input::inputs[player.playernum].getGlyphPathForBinding("Minimap Scale");
+    Input& playerInput = Input::inputs[player.playernum];
+    auto& promptWidgets = minimapPromptWidgets;
+    auto imgPromptFrame = promptWidgets.imagePromptFrame;
+    auto scalePrompt = promptWidgets.scalePrompt;
+    scalePrompt->path = playerInput.getGlyphPathForBinding("Minimap Scale");
     scalePrompt->disabled = true;
     /*if ( auto imgGet = Image::get(scalePrompt->path.c_str()) )
     {
@@ -33943,7 +34764,7 @@ void Player::HUD_t::updateMinimapPrompts()
         maxHeight1 = std::max(maxHeight1, scalePrompt->pos.h);
         scalePrompt->disabled = false;
     }*/
-    auto scaleImg = imgPromptFrame->findImage("scale img");
+    auto scaleImg = promptWidgets.scaleImage;
     scaleImg->disabled = true;
     /*if ( !scalePrompt->disabled )
     {
@@ -33955,9 +34776,9 @@ void Player::HUD_t::updateMinimapPrompts()
             scaleImg->disabled = false;
         }
     }*/
-    auto expandPrompt = imgPromptFrame->findImage("expand prompt");
+    auto expandPrompt = promptWidgets.expandPrompt;
     expandPrompt->disabled = true;
-    expandPrompt->path = Input::inputs[player.playernum].getGlyphPathForBinding("Toggle Minimap");
+    expandPrompt->path = playerInput.getGlyphPathForBinding("Toggle Minimap");
     if ( auto imgGet = Image::get(expandPrompt->path.c_str()) )
     {
         expandPrompt->pos.w = imgGet->getWidth();
@@ -33965,7 +34786,7 @@ void Player::HUD_t::updateMinimapPrompts()
         maxHeight2 = std::max(maxHeight2, expandPrompt->pos.h);
         expandPrompt->disabled = false;
     }
-    auto expandImg = imgPromptFrame->findImage("expand img");
+    auto expandImg = promptWidgets.expandImage;
     expandImg->disabled = true;
     if ( !expandPrompt->disabled )
     {
@@ -33977,18 +34798,19 @@ void Player::HUD_t::updateMinimapPrompts()
             expandImg->disabled = false;
         }
     }
-    std::vector<Frame::image_t*> imgs;
+    std::array<Frame::image_t*, 4> imgs{};
+    size_t imgCount = 0;
     if ( !expandPrompt->disabled )
     {
-        imgs.push_back(expandPrompt);
-        imgs.push_back(expandImg);
+        imgs[imgCount++] = expandPrompt;
+        imgs[imgCount++] = expandImg;
     }
     if ( !scalePrompt->disabled )
     {
-        imgs.push_back(scalePrompt);
-        imgs.push_back(scaleImg);
+        imgs[imgCount++] = scalePrompt;
+        imgs[imgCount++] = scaleImg;
     }
-    if ( imgs.empty() )
+    if ( imgCount == 0 )
     {
         mapPromptFrame->setDisabled(true);
         return;
@@ -34000,8 +34822,9 @@ void Player::HUD_t::updateMinimapPrompts()
     int lowestY = 0;
     int rightX = 0;
 
-    for ( auto img : imgs )
+    for ( size_t i = 0; i < imgCount; ++i )
     {
+        auto img = imgs[i];
         ++index;
         if ( img->disabled ) 
         {
@@ -34060,7 +34883,7 @@ void Player::HUD_t::updateMinimapPrompts()
 
     mapPromptFrame->setDisabled(false);
 
-    auto promptBg = mapPromptFrame->findImage("prompt bg");
+    auto promptBg = promptWidgets.promptBackground;
     promptBg->disabled = true;
 
     SDL_Rect pos = mapPromptFrame->getSize();
@@ -34070,7 +34893,7 @@ void Player::HUD_t::updateMinimapPrompts()
         {
             if ( auto imgGet = Image::get(promptBg->path.c_str()) )
             {
-                if ( imgs.size() > 2 )
+                if ( imgCount > 2 )
                 {
                     promptBg->path = "*#images/ui/MapAndLog/HUD_MapPromptBase_00.png";
                 }
@@ -34102,7 +34925,7 @@ void Player::HUD_t::updateMinimapPrompts()
             pos.x = hudFrame->getSize().w - pos.w;
             if ( player.bUseCompactGUIHeight() || player.bUseCompactGUIWidth() )
             {
-                if ( imgs.size() > 2 )
+                if ( imgCount > 2 )
                 {
                     pos.x += 16;
                 }
@@ -34170,7 +34993,8 @@ void Player::HUD_t::updateGameTimer()
     SDL_Rect pos = gameTimerFrame->getSize();
     pos.x = hudFrame->getSize().w - pos.w - 6;
 
-    Field* timerText = gameTimerFrame->findField("timer txt");
+    auto& timerWidgets = gameTimerWidgets;
+    Field* timerText = timerWidgets.timerText;
     SDL_Rect timerTextPos = timerText->getSize();
     timerTextPos.x = 72;
     timerTextPos.y = 1;
@@ -34182,7 +35006,7 @@ void Player::HUD_t::updateGameTimer()
     Uint32 hour = (((completionTime / TICKS_PER_SECOND) / 60) / 60) % 24;
     Uint32 day = ((completionTime / TICKS_PER_SECOND) / 60) / 60 / 24;
 
-    auto seed = gameTimerFrame->findField("seed txt");
+    auto seed = timerWidgets.seedText;
     seed->setDisabled(true);
     if ( *cvar_showmapseed )
     {
@@ -34299,13 +35123,14 @@ void Player::HUD_t::updateXPBar()
     xpFrame->setOpacity((1.0 - animHideXP) * 100.0);
     xpFrame->setSize(pos);
 
-    auto xpBg = xpFrame->findImage("xp img base");
-    auto xpProgress = xpFrame->findImage("xp img progress");
+    auto& xpWidgets = this->xpWidgets;
+    auto xpBg = xpWidgets.background;
+    auto xpProgress = xpWidgets.progress;
     xpProgress->disabled = true;
-    auto xpProgressEndCap = xpFrame->findImage("xp img progress endcap");
-    auto endCapRight = xpFrame->findImage("xp img endcap right");
+    auto xpProgressEndCap = xpWidgets.progressEndCap;
+    auto endCapRight = xpWidgets.endCapRight;
     xpBg->pos.w = pos.w;
-    if ( auto xpBgFlair = xpFrame->findImage("xp img base flair") )
+    if ( auto xpBgFlair = xpWidgets.backgroundFlair )
     {
         xpBgFlair->pos.w = pos.w - 8;
     }
@@ -34352,8 +35177,6 @@ void Player::HUD_t::updateXPBar()
     }
     else
     {
-        int increment = 3;
-        double scaledIncrement = (increment * (getFPSScale(144.0)));
         if ( xpBar.animateValue < xpBar.animateSetpoint * 10 )
         {
             //real_t diff = std::max(.1, (xpBar.animateSetpoint * 10 - xpBar.animateValue) / 200.0); // 0.1-5 value
@@ -34455,7 +35278,7 @@ void Player::HUD_t::updateXPBar()
     {
         char playerXPText[16];
         
-        auto xpTextStatic = xpFrame->findField("xp text static");
+        auto xpTextStatic = xpWidgets.textStatic;
         SDL_Rect xpTextStaticPos = xpTextStatic->getSize();
 
         int offsetx = pos.w / 2 - xpTextStaticPos.w - 24 - 4;
@@ -34472,7 +35295,7 @@ void Player::HUD_t::updateXPBar()
 
         xpTextStaticPos.x = pos.w / 2 - 4 + offsetx;
         xpTextStatic->setSize(xpTextStaticPos);
-        auto xpText = xpFrame->findField("xp text current");
+        auto xpText = xpWidgets.textCurrent;
         xpText->setText(playerXPText);
         SDL_Rect xpTextPos = xpText->getSize();
         if ( bCompactWidth )
@@ -34508,7 +35331,7 @@ void Player::HUD_t::updateXPBar()
     }
 
     {
-        auto textLevel = xpFrame->findField("xp text lvl");
+        auto textLevel = xpWidgets.textLevel;
         textLevel->setDisabled(false);
         char textLevelBuf[64];
         snprintf(textLevelBuf, sizeof(textLevelBuf), "LVL %d", stats[player.playernum]->LVL);
@@ -34539,11 +35362,12 @@ void Player::HUD_t::updateXPBar()
             }
         }
 
-        auto textClass = xpFrame->findField("xp text class");
+        auto textClass = xpWidgets.textClass;
         textClass->setDisabled(true);
         if ( !bCompactWidth )
         {
-            std::string classname = playerClassLangEntry(client_classes[player.playernum], player.playernum);
+            static thread_local std::string classname;
+            classname = playerClassLangEntry(client_classes[player.playernum], player.playernum);
             if ( !classname.empty() )
             {
                 capitalizeString(classname);
@@ -34605,7 +35429,7 @@ void Player::HUD_t::updateXPBar()
         xpProgressEndCap->pos.x = xpProgress->pos.x + xpProgress->pos.w;
     }
 
-    auto xpProgressClipFrame = xpFrame->findFrame("xp progress clipping frame");
+    auto xpProgressClipFrame = xpWidgets.progressClipFrame;
     SDL_Rect clipFramePos = xpProgressClipFrame->getSize();
     clipFramePos.w = std::max(1, static_cast<int>((xpBg->pos.w ) * percent));
     if ( xpProgress->disabled )
@@ -34616,22 +35440,6 @@ void Player::HUD_t::updateXPBar()
         if ( ticks % 5 == 0 )
         {
             bool moving = (xpBar.animateSetpoint * 10.0 - xpBar.animateValue != 0);
-            std::string playerStr = "00";
-            switch ( player.playernum )
-            {
-                case 0:
-                default:
-                    break;
-                case 1:
-                    playerStr = "01";
-                    break;
-                case 2:
-                    playerStr = "02";
-                    break;
-                case 3:
-                    playerStr = "03";
-                    break;
-            }
             int xpPathNum = player.playernum;
             if ( player.playernum >= playerXPCapPaths.size() )
             {
@@ -34660,7 +35468,7 @@ void Player::HUD_t::updateXPBar()
         }
     }
     xpProgressClipFrame->setSize(clipFramePos);
-    auto xpProgressClipFrameImg = xpProgressClipFrame->findImage("xp img progress clipped");
+    auto xpProgressClipFrameImg = xpWidgets.progressClipImage;
     xpProgressClipFrameImg->pos.x = -(xpProgressClipFrameImg->pos.w - pos.w) / 2;
 }
 
@@ -34720,51 +35528,29 @@ SDL_Surface* enemyBarEffectMapExists(Uint32 fx1, Uint32 fx2, Uint32 fx3, Uint32 
     Uint32 fx_lowDuration1, Uint32 fx_lowDuration2, Uint32 fx_lowDuration3, Uint32 fx_lowDuration4, Uint32 fx_lowDuration5,
     bool lowDurationTicks)
 {
-    if ( enemyBarEffectMap.m.find(fx1) != enemyBarEffectMap.m.end() )
-    {
-        auto& m1 = enemyBarEffectMap.m[fx1];
-        if ( m1.m.find(fx2) != m1.m.end() )
-        {
-            auto& m2 = m1.m[fx2];
-            if ( m2.m.find(fx3) != m2.m.end() )
-            {
-                auto& m3 = m2.m[fx3];
-                if ( m3.m.find(fx4) != m3.m.end() )
-                {
-                    auto& m4 = m3.m[fx4];
-                    if ( m4.m.find(fx5) != m4.m.end() )
-                    {
-                        auto& m5 = m4.m[fx5];
-                        if ( m5.m.find(fx_lowDuration1) != m5.m.end() )
-                        {
-                            auto& m6 = m5.m[fx_lowDuration1];
-                            if ( m6.m.find(fx_lowDuration2) != m6.m.end() )
-                            {
-                                auto& m7 = m6.m[fx_lowDuration2];
-                                if ( m7.m.find(fx_lowDuration3) != m7.m.end() )
-                                {
-                                    auto& m8 = m7.m[fx_lowDuration3];
-                                    if ( m8.m.find(fx_lowDuration4) != m8.m.end() )
-                                    {
-                                        auto& m9 = m8.m[fx_lowDuration4];
-                                        if ( m9.m.find(fx_lowDuration5) != m9.m.end() )
-                                        {
-                                            auto& m10 = m9.m[fx_lowDuration5];
-                                            if ( m10.m.find(lowDurationTicks) != m10.m.end() )
-                                            {
-                                                return m10.m[lowDurationTicks];
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    return nullptr;
+    auto m1 = enemyBarEffectMap.m.find(fx1);
+    if ( m1 == enemyBarEffectMap.m.end() ) { return nullptr; }
+    auto m2 = m1->second.m.find(fx2);
+    if ( m2 == m1->second.m.end() ) { return nullptr; }
+    auto m3 = m2->second.m.find(fx3);
+    if ( m3 == m2->second.m.end() ) { return nullptr; }
+    auto m4 = m3->second.m.find(fx4);
+    if ( m4 == m3->second.m.end() ) { return nullptr; }
+    auto m5 = m4->second.m.find(fx5);
+    if ( m5 == m4->second.m.end() ) { return nullptr; }
+    auto m6 = m5->second.m.find(fx_lowDuration1);
+    if ( m6 == m5->second.m.end() ) { return nullptr; }
+    auto m7 = m6->second.m.find(fx_lowDuration2);
+    if ( m7 == m6->second.m.end() ) { return nullptr; }
+    auto m8 = m7->second.m.find(fx_lowDuration3);
+    if ( m8 == m7->second.m.end() ) { return nullptr; }
+    auto m9 = m8->second.m.find(fx_lowDuration4);
+    if ( m9 == m8->second.m.end() ) { return nullptr; }
+    auto m10 = m9->second.m.find(fx_lowDuration5);
+    if ( m10 == m9->second.m.end() ) { return nullptr; }
+    auto result = m10->second.m.find(lowDurationTicks);
+    if ( result == m10->second.m.end() ) { return nullptr; }
+    return result->second;
 }
 void enemyBarEffectMapInsert(Uint32 fx1, Uint32 fx2, Uint32 fx3, Uint32 fx4, Uint32 fx5,
     Uint32 fx_lowDuration1, Uint32 fx_lowDuration2, Uint32 fx_lowDuration3, Uint32 fx_lowDuration4, Uint32 fx_lowDuration5,
@@ -34828,74 +35614,48 @@ struct enemybarMapTotalSize_k {
     std::map<Uint32, enemybarMapProgress_k> m;
 };
 struct enemybarMapName_k {
-    std::map<std::string, enemybarMapTotalSize_k> m;
+	std::map<std::string, enemybarMapTotalSize_k, std::less<>> m;
 };
 enemybarMapName_k enemyBarMap;
-SDL_Surface* enemyBarMapExists(std::string name, int baseWidth, int baseHeight,
+SDL_Surface* enemyBarMapExists(const char* name, int baseWidth, int baseHeight,
     int progressWidth, int damageWidth,
     Uint32 fx1, Uint32 fx2, Uint32 fx3, Uint32 fx4, Uint32 fx5,
     Uint32 fx_lowDuration1, Uint32 fx_lowDuration2, Uint32 fx_lowDuration3, Uint32 fx_lowDuration4, Uint32 fx_lowDuration5)
 {
-    if ( enemyBarMap.m.find(name) != enemyBarMap.m.end() )
-    {
-        auto& m1 = enemyBarMap.m[name];
-        Uint32 totalSizeKey = baseWidth & 0xFFFF;
-        totalSizeKey |= (baseHeight << 16) & 0xFF0000;
-        totalSizeKey |= (((ticks % 25) >= 12) << 24) & 0xFF000000;
-        if ( m1.m.find(totalSizeKey) != m1.m.end() )
-        {
-            auto& m2 = m1.m[totalSizeKey];
-            Uint32 progressDamageKey = progressWidth & 0xFFFF;
-            progressDamageKey |= (damageWidth << 16) & 0xFFFF0000;
-            if ( m2.m.find(progressDamageKey) != m2.m.end() )
-            {
-                auto& m3 = m2.m[progressDamageKey];
-                if ( m3.m.find(fx1) != m3.m.end() )
-                {
-                    auto& m4 = m3.m[fx1];
-                    if ( m4.m.find(fx2) != m4.m.end() )
-                    {
-                        auto& m5 = m4.m[fx2];
-                        if ( m5.m.find(fx3) != m5.m.end() )
-                        {
-                            auto& m6 = m5.m[fx3];
-                            if ( m6.m.find(fx4) != m6.m.end() )
-                            {
-                                auto& m7 = m6.m[fx4];
-                                if ( m7.m.find(fx5) != m7.m.end() )
-                                {
-                                    auto& m8 = m7.m[fx5];
-                                    if ( m8.m.find(fx_lowDuration1) != m8.m.end() )
-                                    {
-                                        auto& m9 = m8.m[fx_lowDuration1];
-                                        if ( m9.m.find(fx_lowDuration2) != m9.m.end() )
-                                        {
-                                            auto& m10 = m9.m[fx_lowDuration2];
-                                            if ( m10.m.find(fx_lowDuration3) != m10.m.end() )
-                                            {
-                                                auto& m11 = m10.m[fx_lowDuration3];
-                                                if ( m11.m.find(fx_lowDuration4) != m11.m.end() )
-                                                {
-                                                    auto& m12 = m11.m[fx_lowDuration4];
-                                                    if ( m12.m.find(fx_lowDuration5) != m12.m.end() )
-                                                    {
-                                                        return m12.m[fx_lowDuration5];
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    return nullptr;
+    auto m1 = enemyBarMap.m.find(name);
+    if ( m1 == enemyBarMap.m.end() ) { return nullptr; }
+    Uint32 totalSizeKey = baseWidth & 0xFFFF;
+    totalSizeKey |= (baseHeight << 16) & 0xFF0000;
+    totalSizeKey |= (((ticks % 25) >= 12) << 24) & 0xFF000000;
+    auto m2 = m1->second.m.find(totalSizeKey);
+    if ( m2 == m1->second.m.end() ) { return nullptr; }
+    Uint32 progressDamageKey = progressWidth & 0xFFFF;
+    progressDamageKey |= (damageWidth << 16) & 0xFFFF0000;
+    auto m3 = m2->second.m.find(progressDamageKey);
+    if ( m3 == m2->second.m.end() ) { return nullptr; }
+    auto m4 = m3->second.m.find(fx1);
+    if ( m4 == m3->second.m.end() ) { return nullptr; }
+    auto m5 = m4->second.m.find(fx2);
+    if ( m5 == m4->second.m.end() ) { return nullptr; }
+    auto m6 = m5->second.m.find(fx3);
+    if ( m6 == m5->second.m.end() ) { return nullptr; }
+    auto m7 = m6->second.m.find(fx4);
+    if ( m7 == m6->second.m.end() ) { return nullptr; }
+    auto m8 = m7->second.m.find(fx5);
+    if ( m8 == m7->second.m.end() ) { return nullptr; }
+    auto m9 = m8->second.m.find(fx_lowDuration1);
+    if ( m9 == m8->second.m.end() ) { return nullptr; }
+    auto m10 = m9->second.m.find(fx_lowDuration2);
+    if ( m10 == m9->second.m.end() ) { return nullptr; }
+    auto m11 = m10->second.m.find(fx_lowDuration3);
+    if ( m11 == m10->second.m.end() ) { return nullptr; }
+    auto m12 = m11->second.m.find(fx_lowDuration4);
+    if ( m12 == m11->second.m.end() ) { return nullptr; }
+    auto result = m12->second.m.find(fx_lowDuration5);
+    if ( result == m12->second.m.end() ) { return nullptr; }
+    return result->second;
 }
-static void  enemyBarMapInsert(std::string name, int baseWidth, int baseHeight, int progressWidth, int damageWidth,
+static void  enemyBarMapInsert(const char* name, int baseWidth, int baseHeight, int progressWidth, int damageWidth,
     Uint32 statusfx1, Uint32 statusfx2, Uint32 statusfx3, Uint32 statusfx4, Uint32 statusfx5,
     Uint32 statusfx_lowDuration1, Uint32 statusfx_lowDuration2, Uint32 statusfx_lowDuration3, Uint32 statusfx_lowDuration4, Uint32 statusfx_lowDuration5,
     SDL_Surface* surf)
@@ -34905,7 +35665,7 @@ static void  enemyBarMapInsert(std::string name, int baseWidth, int baseHeight, 
     totalSizeKey |= (((ticks % 25) >= 12) << 24) & 0xFF000000;
     Uint32 progressDamageKey = progressWidth & 0xFFFF;
     progressDamageKey |= ((damageWidth & 0xFFFF) << 16);
-    enemyBarMap.m[name].m[totalSizeKey].m[progressDamageKey]
+	enemyBarMap.m[std::string(name)].m[totalSizeKey].m[progressDamageKey]
         .m[statusfx1].m[statusfx2].m[statusfx3].m[statusfx4].m[statusfx5]
             .m[statusfx_lowDuration1].m[statusfx_lowDuration2].m[statusfx_lowDuration3].m[statusfx_lowDuration4].m[statusfx_lowDuration5] = surf;
 }
@@ -34918,8 +35678,9 @@ SDL_Surface* EnemyHPDamageBarHandler::EnemyHPDetails::blitEnemyBar(const int pla
         return nullptr;
     }
 
-    auto baseBg = frame->findImage("base img");
-    auto baseEndCap = frame->findImage("base img endcap");
+    auto& widgets = players[player]->hud.enemyBarWidgets;
+    auto baseBg = widgets.background;
+    auto baseEndCap = widgets.backgroundEndCap;
     real_t frameOpacity = frame->getOpacity() / 100.0;
     frameOpacity = 1.0;
     /*if ( EnemyHPDamageBarHandler::bEnemyBarSimpleBlit )
@@ -34927,17 +35688,17 @@ SDL_Surface* EnemyHPDamageBarHandler::EnemyHPDetails::blitEnemyBar(const int pla
         frameOpacity = 1.0;
     }*/
 
-    auto foregroundFrame = frame->findFrame("bar progress frame");
-    auto hpProgress = foregroundFrame->findImage("progress img");
-    auto hpProgressEndcap = foregroundFrame->findImage("progress img endcap");
+    auto foregroundFrame = widgets.progressFrame;
+    auto hpProgress = widgets.progress;
+    auto hpProgressEndcap = widgets.progressEndCap;
 
-    auto dmgFrame = frame->findFrame("bar dmg frame");
-    auto dmgProgress = dmgFrame->findImage("dmg img");
-    auto dmgEndCap = dmgFrame->findImage("dmg img endcap");
+    auto dmgFrame = widgets.damageFrame;
+    auto dmgProgress = widgets.damage;
+    auto dmgEndCap = widgets.damageEndCap;
 
-    auto nameField = frame->findField("enemy name txt");
+    auto nameField = widgets.nameText;
 
-    auto skullFrame = frame->findFrame("skull frame");
+    auto skullFrame = widgets.skullFrame;
     int totalWidth = baseBg->pos.x + baseBg->pos.w + baseEndCap->pos.w;
     int totalHeight = frame->getSize().h;
     int statusEffectOffsetY = 0;
@@ -35130,7 +35891,12 @@ SDL_Surface* EnemyHPDamageBarHandler::EnemyHPDetails::blitEnemyBarStatusEffects(
     int currentX = 0; // (maxWidth / 2);
     bool anyStatusEffect = false;
 
-    std::vector<std::pair<SDL_Surface*, bool>> statusEffectIcons;
+    static thread_local std::vector<std::pair<SDL_Surface*, bool>> statusEffectIcons;
+    statusEffectIcons.clear();
+    if ( statusEffectIcons.capacity() < 16 )
+    {
+        statusEffectIcons.reserve(16);
+    }
     if ( enemy_statusEffects1 != 0 )
     {
         for ( int i = 0; i < 32; ++i )
@@ -35535,6 +36301,8 @@ void Player::HUD_t::updateEnemyBar2(Frame* whichFrame, void* enemyHPDetails)
         return;
     }
 
+    auto& widgets = whichFrame == enemyBarFrameHUD ? enemyBarHUDWidgets : enemyBarWidgets;
+
     EnemyHPDamageBarHandler::EnemyHPDetails* enemyDetails = static_cast<EnemyHPDamageBarHandler::EnemyHPDetails*>(enemyHPDetails);
 
     Entity* entity = uidToEntity(enemyDetails->enemy_uid);
@@ -35596,8 +36364,11 @@ void Player::HUD_t::updateEnemyBar2(Frame* whichFrame, void* enemyHPDetails)
                     if ( i == player.playernum || players[i]->isLocalPlayerAlive() )
                     {
                         auto& camera = cameras[i];
-                        double playerdist = sqrt(pow(camera.x * 16.0 - enemyDetails->worldX, 2) + pow(camera.y * 16.0 - enemyDetails->worldY, 2));
-                        if ( playerdist <= EnemyHPDamageBarHandler::shortDistanceHPBarFadeDistance * 16.0 )
+						const double dx = camera.x * 16.0 - enemyDetails->worldX;
+						const double dy = camera.y * 16.0 - enemyDetails->worldY;
+						const double playerDistanceSquared = dx * dx + dy * dy;
+						const double fadeDistance = EnemyHPDamageBarHandler::shortDistanceHPBarFadeDistance * 16.0;
+						if ( playerDistanceSquared <= fadeDistance * fadeDistance )
                         {
                             enemyDetails->expired = true;
                             break;
@@ -35608,8 +36379,11 @@ void Player::HUD_t::updateEnemyBar2(Frame* whichFrame, void* enemyHPDetails)
             else
             {
                 auto& camera = cameras[player.playernum];
-                double playerdist = sqrt(pow(camera.x * 16.0 - enemyDetails->worldX, 2) + pow(camera.y * 16.0 - enemyDetails->worldY, 2));
-                if ( playerdist <= EnemyHPDamageBarHandler::shortDistanceHPBarFadeDistance * 16.0 )
+				const double dx = camera.x * 16.0 - enemyDetails->worldX;
+				const double dy = camera.y * 16.0 - enemyDetails->worldY;
+				const double playerDistanceSquared = dx * dx + dy * dy;
+				const double fadeDistance = EnemyHPDamageBarHandler::shortDistanceHPBarFadeDistance * 16.0;
+				if ( playerDistanceSquared <= fadeDistance * fadeDistance )
                 {
                     enemyDetails->expired = true;
                 }
@@ -35626,11 +36400,14 @@ void Player::HUD_t::updateEnemyBar2(Frame* whichFrame, void* enemyHPDetails)
         enemyDetails->animator.fadeOut = 100.0;
     }
 
+    const real_t fpsScale60 = doAnimation ? getFPSScale(60.0) : 0.0;
+    const real_t fpsScale144 = doAnimation ? getFPSScale(144.0) : 0.0;
+
     if ( doFadeout )
     {
         if ( doAnimation )
         {
-            enemyDetails->animator.fadeOut -= 10.0 * getFPSScale(60.0);
+            enemyDetails->animator.fadeOut -= 10.0 * fpsScale60;
             if ( enemyDetails->animator.fadeOut < 0.0 ) 
             { 
                 enemyDetails->animator.fadeOut = 0.0; 
@@ -35645,44 +36422,36 @@ void Player::HUD_t::updateEnemyBar2(Frame* whichFrame, void* enemyHPDetails)
         whichFrame->setOpacity(enemyDetails->animator.fadeIn);
     }
 
-    auto baseBg = whichFrame->findImage("base img");
-    auto baseEndCap = whichFrame->findImage("base img endcap");
+    auto baseBg = widgets.background;
+    auto baseEndCap = widgets.backgroundEndCap;
 
-    auto foregroundFrame = whichFrame->findFrame("bar progress frame");
-    auto hpProgress = foregroundFrame->findImage("progress img");
-    auto hpProgressEndcap = foregroundFrame->findImage("progress img endcap");
+    auto foregroundFrame = widgets.progressFrame;
+    auto hpProgress = widgets.progress;
+    auto hpProgressEndcap = widgets.progressEndCap;
 
-    auto dmgFrame = whichFrame->findFrame("bar dmg frame");
-    auto dmgProgress = dmgFrame->findImage("dmg img");
-    auto dmgEndCap = dmgFrame->findImage("dmg img endcap");
+    auto dmgFrame = widgets.damageFrame;
+    auto dmgProgress = widgets.damage;
+    auto dmgEndCap = widgets.damageEndCap;
     //auto bubblesImg = dmgFrame->findImage("img bubbles");
 
     real_t progressWidth = ENEMYBAR_BAR_WIDTH - hpProgressEndcap->pos.w;
     int backgroundWidth = ENEMYBAR_BAR_WIDTH - baseEndCap->pos.w;
 
-    auto nameTxt = whichFrame->findField("enemy name txt");
+    auto nameTxt = widgets.nameText;
 
     // handle bar size changing
     {
-        std::vector<std::pair<real_t, int>> widthHealthBreakpoints;
-        if ( enemyDetails->barType == EnemyHPDamageBarHandler::BAR_TYPE_CREATURE )
-        {
-            widthHealthBreakpoints = EnemyHPDamageBarHandler::widthHealthBreakpointsMonsters;
-        }
-        else
-        {
-            widthHealthBreakpoints = EnemyHPDamageBarHandler::widthHealthBreakpointsFurniture;
-        }
-        if ( widthHealthBreakpoints.empty() ) // width %, then HP value
-        {
-            // build some defaults
-            widthHealthBreakpoints.push_back(std::make_pair(0.5, 10));
-            widthHealthBreakpoints.push_back(std::make_pair(0.60, 20));
-            widthHealthBreakpoints.push_back(std::make_pair(0.70, 50));
-            widthHealthBreakpoints.push_back(std::make_pair(0.80, 100));
-            widthHealthBreakpoints.push_back(std::make_pair(0.90, 250));
-            widthHealthBreakpoints.push_back(std::make_pair(1.00, 1000));
-        }
+        static const std::vector<std::pair<real_t, int>> defaultWidthHealthBreakpoints = {
+            { 0.5, 10 }, { 0.60, 20 }, { 0.70, 50 },
+            { 0.80, 100 }, { 0.90, 250 }, { 1.00, 1000 }
+        };
+        const auto& configuredWidthHealthBreakpoints =
+            enemyDetails->barType == EnemyHPDamageBarHandler::BAR_TYPE_CREATURE
+            ? EnemyHPDamageBarHandler::widthHealthBreakpointsMonsters
+            : EnemyHPDamageBarHandler::widthHealthBreakpointsFurniture;
+        const auto& widthHealthBreakpoints = configuredWidthHealthBreakpoints.empty()
+            ? defaultWidthHealthBreakpoints
+            : configuredWidthHealthBreakpoints;
 
         enemyDetails->animator.widthMultiplier = 1.0;
         auto prevIt = widthHealthBreakpoints.end();
@@ -35770,8 +36539,7 @@ void Player::HUD_t::updateEnemyBar2(Frame* whichFrame, void* enemyHPDetails)
         if ( hpForegroundValue < enemyDetails->animator.setpoint ) // gaining HP, animate
         {
             real_t setpointDiff = std::max(0.01, enemyDetails->animator.setpoint - hpForegroundValue);
-            real_t fpsScale = getFPSScale(144.0);
-            hpForegroundValue += fpsScale * (setpointDiff / 20.0); // reach it in 20 intervals, scaled to FPS
+            hpForegroundValue += fpsScale144 * (setpointDiff / 20.0); // reach it in 20 intervals, scaled to FPS
             hpForegroundValue = std::min(static_cast<real_t>(enemyDetails->animator.setpoint), hpForegroundValue);
 
             if ( abs(enemyDetails->animator.setpoint) - abs(hpForegroundValue) <= .05 )
@@ -35794,13 +36562,12 @@ void Player::HUD_t::updateEnemyBar2(Frame* whichFrame, void* enemyHPDetails)
             if ( ticks - enemyDetails->animator.animateTicks > 30 || enemyDetails->animator.setpoint <= 0 ) // fall after x ticks
             {
                 real_t setpointDiff = std::max(0.01, hpFadedValue - enemyDetails->animator.setpoint);
-                real_t fpsScale = getFPSScale(144.0);
                 real_t intervals = 10.0;
                 if ( enemyDetails->animator.setpoint <= 0 )
                 {
                     intervals = 30.0; // dramatic
                 }
-                hpFadedValue -= fpsScale * (setpointDiff / intervals); // reach it in X intervals, scaled to FPS
+                hpFadedValue -= fpsScale144 * (setpointDiff / intervals); // reach it in X intervals, scaled to FPS
                 hpFadedValue = std::max(static_cast<real_t>(enemyDetails->animator.setpoint), hpFadedValue);
             }
         }
@@ -35810,12 +36577,12 @@ void Player::HUD_t::updateEnemyBar2(Frame* whichFrame, void* enemyHPDetails)
         }
     }
 
-    auto skullFrame = whichFrame->findFrame("skull frame");
-    std::vector<std::pair<Frame::image_t*, int>> allSkulls;
-    allSkulls.push_back(std::make_pair(skullFrame->findImage("skull 0 img"), 0));
-    allSkulls.push_back(std::make_pair(skullFrame->findImage("skull 25 img"), 25));
-    allSkulls.push_back(std::make_pair(skullFrame->findImage("skull 50 img"), 50));
-    allSkulls.push_back(std::make_pair(skullFrame->findImage("skull 100 img"), 75));
+    const std::array<std::pair<Frame::image_t*, int>, 4> allSkulls = {{
+        { widgets.skullImages[0], 0 },
+        { widgets.skullImages[1], 25 },
+        { widgets.skullImages[2], 50 },
+        { widgets.skullImages[3], 75 }
+    }};
     real_t healthPercentage = 100 * enemyDetails->animator.setpoint / std::max(1.0, enemyDetails->animator.maxValue);
     int skullIndex = 0;
     for ( auto& skull : allSkulls )
@@ -35830,7 +36597,7 @@ void Player::HUD_t::updateEnemyBar2(Frame* whichFrame, void* enemyHPDetails)
         {
             if ( (int)healthPercentage < skull.second )
             {
-                real_t opacityChange = 4 * getFPSScale(60.0); // change independent of fps
+                real_t opacityChange = 4 * fpsScale60; // change independent of fps
                 skullOpacity = std::max(0, (int)(skullOpacity - opacityChange));
             }
             else if ( (int)healthPercentage >= skull.second )
@@ -35891,7 +36658,7 @@ void Player::HUD_t::updateEnemyBar2(Frame* whichFrame, void* enemyHPDetails)
     // damage number on HUD
     if ( enemyDetails->displayOnHUD && whichFrame == enemyBarFrameHUD )
     {
-        auto dmgText = hudFrame->findField("enemy dmg txt");
+        auto dmgText = enemyBarDamageText;
         Sint32 damageNumber = enemyDetails->animator.damageTaken;
         enemyDetails->animator.damageTaken = -1;
         if ( damageNumber >= 0 )
@@ -36066,8 +36833,11 @@ void Player::HUD_t::updateEnemyBar(Frame* whichFrame)
     EnemyHPDamageBarHandler::EnemyHPDetails* enemyDetails = nullptr;
     Bar_t* enemyBar = nullptr;
     Sint32 damageNumber = -1;
+    const real_t fpsScale144 = getFPSScale(144.0);
+    const real_t fpsScale60 = getFPSScale(60.0);
     enemyDetails = enemyHPDamageBarHandler[player.playernum].getMostRecentHPBar();
     enemyBar = &this->enemyBar;
+    auto& widgets = whichFrame == enemyBarFrameHUD ? enemyBarHUDWidgets : enemyBarWidgets;
 
     if ( enemyDetails )
     {
@@ -36095,7 +36865,7 @@ void Player::HUD_t::updateEnemyBar(Frame* whichFrame)
 
     if ( doFadeout )
     {
-        enemyBar->fadeOut -= 10.0 * getFPSScale(60.0);
+        enemyBar->fadeOut -= 10.0 * fpsScale60;
         if ( enemyBar->fadeOut < 0.0 ) { enemyBar->fadeOut = 0.0; enemyBar->fadeIn = 0.0; }
         whichFrame->setOpacity(enemyBar->fadeOut);
     }
@@ -36105,32 +36875,29 @@ void Player::HUD_t::updateEnemyBar(Frame* whichFrame)
         whichFrame->setOpacity(enemyBar->fadeIn);
     }
 
-    auto baseBg = whichFrame->findImage("base img");
-    auto baseEndCap = whichFrame->findImage("base img endcap");
-    
-    auto foregroundFrame = whichFrame->findFrame("bar progress frame");
-    auto hpProgress = foregroundFrame->findImage("progress img");
-    auto hpProgressEndcap = foregroundFrame->findImage("progress img endcap");
+    auto baseBg = widgets.background;
+    auto baseEndCap = widgets.backgroundEndCap;
 
-    auto dmgFrame = whichFrame->findFrame("bar dmg frame");
-    auto dmgProgress = dmgFrame->findImage("dmg img");
-    auto dmgEndCap = dmgFrame->findImage("dmg img endcap");
+    auto foregroundFrame = widgets.progressFrame;
+    auto hpProgress = widgets.progress;
+    auto hpProgressEndcap = widgets.progressEndCap;
+
+    auto dmgFrame = widgets.damageFrame;
+    auto dmgProgress = widgets.damage;
+    auto dmgEndCap = widgets.damageEndCap;
     //auto bubblesImg = dmgFrame->findImage("img bubbles");
 
     real_t progressWidth = ENEMYBAR_BAR_WIDTH - hpProgressEndcap->pos.w;
     int backgroundWidth = ENEMYBAR_BAR_WIDTH - baseEndCap->pos.w;
 
-    auto nameTxt = whichFrame->findField("enemy name txt");
+    auto nameTxt = widgets.nameText;
 
     // handle bar size changing
     {
-        std::vector<std::pair<real_t, int>>widthHealthBreakpoints; // width %, then HP value
-        widthHealthBreakpoints.push_back(std::make_pair(0.5, 10));
-        widthHealthBreakpoints.push_back(std::make_pair(0.60, 20));
-        widthHealthBreakpoints.push_back(std::make_pair(0.70, 50));
-        widthHealthBreakpoints.push_back(std::make_pair(0.80, 100));
-        widthHealthBreakpoints.push_back(std::make_pair(0.90, 250));
-        widthHealthBreakpoints.push_back(std::make_pair(1.00, 1000));
+        static constexpr std::array<std::pair<real_t, int>, 6> widthHealthBreakpoints = {{
+            { 0.5, 10 }, { 0.60, 20 }, { 0.70, 50 },
+            { 0.80, 100 }, { 0.90, 250 }, { 1.00, 1000 }
+        }};
 
         enemyBar->widthMultiplier = 1.0;
         auto prevIt = widthHealthBreakpoints.end();
@@ -36222,8 +36989,7 @@ void Player::HUD_t::updateEnemyBar(Frame* whichFrame)
     if ( hpForegroundValue < enemyBar->animateSetpoint ) // gaining HP, animate
     {
         real_t setpointDiff = std::max(0.01, enemyBar->animateSetpoint - hpForegroundValue);
-        real_t fpsScale = getFPSScale(144.0);
-        hpForegroundValue += fpsScale * (setpointDiff / 20.0); // reach it in 20 intervals, scaled to FPS
+        hpForegroundValue += fpsScale144 * (setpointDiff / 20.0); // reach it in 20 intervals, scaled to FPS
         hpForegroundValue = std::min(static_cast<real_t>(enemyBar->animateSetpoint), hpForegroundValue);
 
         if ( abs(enemyBar->animateSetpoint) - abs(hpForegroundValue) <= .05 )
@@ -36246,13 +37012,12 @@ void Player::HUD_t::updateEnemyBar(Frame* whichFrame)
         if ( ticks - enemyBar->animateTicks > 30 || enemyBar->animateSetpoint <= 0 ) // fall after x ticks
         {
             real_t setpointDiff = std::max(0.01, hpFadedValue - enemyBar->animateSetpoint);
-            real_t fpsScale = getFPSScale(144.0);
             real_t intervals = 10.0;
             if ( enemyBar->animateSetpoint <= 0 )
             {
                 intervals = 30.0; // dramatic
             }
-            hpFadedValue -= fpsScale * (setpointDiff / intervals); // reach it in X intervals, scaled to FPS
+            hpFadedValue -= fpsScale144 * (setpointDiff / intervals); // reach it in X intervals, scaled to FPS
             hpFadedValue = std::max(static_cast<real_t>(enemyBar->animateSetpoint), hpFadedValue);
         }
     }
@@ -36261,12 +37026,12 @@ void Player::HUD_t::updateEnemyBar(Frame* whichFrame)
         enemyBar->animateTicks = ticks;
     }
 
-    auto skullFrame = whichFrame->findFrame("skull frame");
-    std::vector<std::pair<Frame::image_t*, int>> allSkulls;
-    allSkulls.push_back(std::make_pair(skullFrame->findImage("skull 0 img"), 0));
-    allSkulls.push_back(std::make_pair(skullFrame->findImage("skull 25 img"), 25));
-    allSkulls.push_back(std::make_pair(skullFrame->findImage("skull 50 img"), 50));
-    allSkulls.push_back(std::make_pair(skullFrame->findImage("skull 100 img"), 75));
+    const std::array<std::pair<Frame::image_t*, int>, 4> allSkulls = {{
+        { widgets.skullImages[0], 0 },
+        { widgets.skullImages[1], 25 },
+        { widgets.skullImages[2], 50 },
+        { widgets.skullImages[3], 75 }
+    }};
     real_t healthPercentage = 100 * enemyBar->animateSetpoint / std::max(1.0, enemyBar->maxValue);
     for ( auto& skull : allSkulls )
     {
@@ -36277,7 +37042,7 @@ void Player::HUD_t::updateEnemyBar(Frame* whichFrame)
 
         if ( (int)healthPercentage < skull.second )
         {
-            real_t opacityChange = 4 * getFPSScale(60.0); // change independent of fps
+            real_t opacityChange = 4 * fpsScale60; // change independent of fps
             a = std::max(0, a - (int)opacityChange);
         }
         else if ( (int)healthPercentage >= skull.second )
@@ -36310,7 +37075,7 @@ void Player::HUD_t::updateEnemyBar(Frame* whichFrame)
     {
         dmgProgress->disabled = true;
         real_t opacity = dmgFrame->getOpacity();
-        real_t opacityChange = .5 * getFPSScale(144.0); // change by .05% independent of fps
+        real_t opacityChange = .5 * fpsScale144; // change by .05% independent of fps
         dmgFrame->setOpacity(std::max(0.0, opacity - opacityChange));
         dmgFrame->setOpacity(dmgFrame->getOpacity() * whichFrame->getOpacity() / 100.0);
         // make this element fade out to the left
@@ -36337,7 +37102,7 @@ void Player::HUD_t::updateEnemyBar(Frame* whichFrame)
         hpProgressEndcap->disabled = false;
     }
 
-    auto dmgText = hudFrame->findField("enemy dmg txt");
+    auto dmgText = enemyBarDamageText;
     // damage number on HUD
     {
         if ( damageNumber >= 0 )
@@ -36423,6 +37188,8 @@ void Player::HUD_t::updateHPBar()
     {
         return;
     }
+    Stat* playerStats = stats[player.playernum];
+    auto& hpWidgets = hpBarWidgets;
 
     bool bCompactWidth = false;
     bool bCompactHeight = player.bUseCompactGUIHeight();
@@ -36445,26 +37212,26 @@ void Player::HUD_t::updateHPBar()
     pos.y -= player.hud.offsetHUDAboveHotbarHeight;
     hpFrame->setSize(pos);
 
-    auto hpForegroundFrame = hpFrame->findFrame("hp foreground frame");
+    auto hpForegroundFrame = hpWidgets.foregroundFrame;
     {
         auto _pos = hpForegroundFrame->getSize();
         _pos.w = pos.w;
         hpForegroundFrame->setSize(_pos);
     }
-    auto hpBg = hpFrame->findImage("hp img base");
-    auto hpEndcap = hpForegroundFrame->findImage("hp img endcap");
-    auto hpProgressBot = hpForegroundFrame->findImage("hp img progress bot");
-    auto hpProgress = hpForegroundFrame->findImage("hp img progress");
-    auto hpProgressEndCap = hpForegroundFrame->findImage("hp img progress endcap");
-    auto hpFadeFrame = hpFrame->findFrame("hp fade frame");
+    auto hpBg = hpWidgets.background;
+    auto hpEndcap = hpWidgets.endCap;
+    auto hpProgressBot = hpWidgets.progressBase;
+    auto hpProgress = hpWidgets.progress;
+    auto hpProgressEndCap = hpWidgets.progressEndCap;
+    auto hpFadeFrame = hpWidgets.fadeFrame;
     {
         auto _pos = hpFadeFrame->getSize();
         _pos.w = pos.w;
         hpFadeFrame->setSize(_pos);
     }
-    auto hpFadedBase = hpFadeFrame->findImage("hp img fade bot");
-    auto hpFaded = hpFadeFrame->findImage("hp img fade");
-    auto hpFadedEndCap = hpFadeFrame->findImage("hp img fade endcap");
+    auto hpFadedBase = hpWidgets.fadeBase;
+    auto hpFaded = hpWidgets.fade;
+    auto hpFadedEndCap = hpWidgets.fadeEndCap;
 
     real_t progressWidth = hpFrame->getSize().w - 74;
     int backgroundWidth = hpFrame->getSize().w - 54;
@@ -36473,14 +37240,14 @@ void Player::HUD_t::updateHPBar()
     {
         real_t multiplier = 1.0;
         const Sint32 maxHPWidth = (bCompactWidth ? hpmpbarCompactMaxWidthAmount : hpmpbarMaxWidthAmount);
-        if ( stats[player.playernum]->MAXHP < maxHPWidth )
+        if ( playerStats->MAXHP < maxHPWidth )
         {
             // start at 30%, increase 2.5% every 5 HP past 20 MAXHP
             multiplier = (bCompactWidth ? hpmpbarCompactBasePercentSize : hpmpbarBasePercentSize) / 100.0;
             real_t widthIntervalPercent = (bCompactWidth ? hpmpbarCompactWidthIncreasePercentOnInterval : hpmpbarWidthIncreasePercentOnInterval) / 100.0;
             int intervalThreshold = (bCompactWidth ? hpmpbarCompactIntervalToIncreaseWidth : hpmpbarIntervalToIncreaseWidth);
             int baseIntervalStart = (bCompactWidth ? hpmpbarCompactIntervalStartValue : hpmpbarIntervalStartValue);
-            multiplier += (widthIntervalPercent * ((std::max(0, stats[player.playernum]->MAXHP - baseIntervalStart) / intervalThreshold)));
+            multiplier += (widthIntervalPercent * ((std::max(0, playerStats->MAXHP - baseIntervalStart) / intervalThreshold)));
         }
 
         int diff = static_cast<int>(std::max(0.0, progressWidth - progressWidth * multiplier)); // how many pixels the progress bar shrinks
@@ -36493,7 +37260,7 @@ void Player::HUD_t::updateHPBar()
     real_t& hpForegroundValue = HPBar.animateValue;
     real_t& hpFadedValue = HPBar.animateValue2;
 
-    HPBar.animateSetpoint = stats[player.playernum]->HP;
+    HPBar.animateSetpoint = playerStats->HP;
     if ( HPBar.animateSetpoint < HPBar.animatePreviousSetpoint ) // insta-change as losing health
     {
         hpForegroundValue = HPBar.animateSetpoint;
@@ -36505,12 +37272,12 @@ void Player::HUD_t::updateHPBar()
         HPBar.flashType = FLASH_ON_DAMAGE;
     }
 
-    if ( HPBar.maxValue > stats[player.playernum]->MAXHP )
+    if ( HPBar.maxValue > playerStats->MAXHP )
     {
         hpFadedValue = HPBar.animateSetpoint; // resetting game etc, stop fade animation sticking out of frame
     }
 
-    HPBar.maxValue = stats[player.playernum]->MAXHP;
+    HPBar.maxValue = playerStats->MAXHP;
 
     if ( hpForegroundValue < HPBar.animateSetpoint ) // gaining HP, animate
     {
@@ -36570,9 +37337,9 @@ void Player::HUD_t::updateHPBar()
     }
 
     char playerHPText[16];
-    snprintf(playerHPText, sizeof(playerHPText), "%d", stats[player.playernum]->HP);
+    snprintf(playerHPText, sizeof(playerHPText), "%d", playerStats->HP);
 
-    auto hpText = hpForegroundFrame->findField("hp text");
+    auto hpText = hpWidgets.valueText;
     hpText->setText(playerHPText);
 
     real_t foregroundPercent = hpForegroundValue / HPBar.maxValue;
@@ -36582,7 +37349,7 @@ void Player::HUD_t::updateHPBar()
     real_t fadePercent = hpFadedValue / HPBar.maxValue;
     hpFaded->pos.w = std::max(1, static_cast<int>((progressWidth) * fadePercent));
     hpFadedEndCap->pos.x = hpFaded->pos.x + hpFaded->pos.w;
-    if ( hpFaded->pos.w == 1 && stats[player.playernum]->HP <= 0 )
+    if ( hpFaded->pos.w == 1 && playerStats->HP <= 0 )
     {
         hpFaded->disabled = true;
         real_t opacity = hpFadeFrame->getOpacity();
@@ -36602,7 +37369,7 @@ void Player::HUD_t::updateHPBar()
         hpFadedBase->pos.x = 54;
     }
 
-    if ( stats[player.playernum]->HP <= 0 ) 
+    if ( playerStats->HP <= 0 ) 
     {
         // hide all the progress elements when dead, as endcap/base don't shrink
         // hpProgress width 0px defaults to original size, so hide that too
@@ -36620,13 +37387,13 @@ void Player::HUD_t::updateHPBar()
     // dividers
     {
         const int fullBarWidth = hpProgressBot->pos.w + progressWidth + hpEndcap->pos.w / 2;
-        auto div25Percent = hpForegroundFrame->findImage("hp img div 25pc");
+        auto div25Percent = hpWidgets.divider25;
         div25Percent->disabled = false;
         div25Percent->pos.x = hpProgressBot->pos.x + fullBarWidth * .25 - 2;
-        auto div50Percent = hpForegroundFrame->findImage("hp img div 50pc");
+        auto div50Percent = hpWidgets.divider50;
         div50Percent->disabled = false;
         div50Percent->pos.x = hpProgressBot->pos.x + fullBarWidth * .5 - 2;
-        auto div75Percent = hpForegroundFrame->findImage("hp img div 75pc");
+        auto div75Percent = hpWidgets.divider75;
         div75Percent->disabled = false;
         div75Percent->pos.x = hpProgressBot->pos.x + fullBarWidth * .75 - 2;
 
@@ -36648,7 +37415,7 @@ void Player::HUD_t::updateHPBar()
     hpProgress->path = "*#images/ui/HUD/hpmpbars/HUD_Bars_HPMid_00.png";
     hpProgressBot->path = "*#images/ui/HUD/hpmpbars/HUD_Bars_HPBot_00.png";
     hpProgressEndCap->path = "*#images/ui/HUD/hpmpbars/HUD_Bars_HPEnd_00.png";
-    auto hpProgressEndCapFlash = hpForegroundFrame->findImage("hp img progress endcap flash");
+    auto hpProgressEndCapFlash = hpWidgets.progressEndCapFlash;
     hpProgressEndCapFlash->disabled = true;
     const int framesPerAnimation = (HPBar.flashType == FLASH_ON_DAMAGE ? 1 : 2)/* * *cvar_hpanimdebug*/;
     const int numAnimationFrames = (HPBar.flashType == FLASH_ON_DAMAGE ? 20 : 2)/* * *cvar_hpanimdebug*/;
@@ -36774,6 +37541,8 @@ void Player::HUD_t::updateMPBar()
     {
         return;
     }
+    Stat* playerStats = stats[player.playernum];
+    auto& mpWidgets = mpBarWidgets;
 
     bool bCompactWidth = false;
     bool bCompactHeight = player.bUseCompactGUIHeight();
@@ -36796,32 +37565,31 @@ void Player::HUD_t::updateMPBar()
     pos.y -= player.hud.offsetHUDAboveHotbarHeight;
     mpFrame->setSize(pos);
 
-    auto mpForegroundFrame = mpFrame->findFrame("mp foreground frame");
+    auto mpForegroundFrame = mpWidgets.foregroundFrame;
     {
         auto _pos = mpForegroundFrame->getSize();
         _pos.w = pos.w;
         mpForegroundFrame->setSize(_pos);
     }
 
-    std::vector<Frame::image_t*> allMPBarImages;
-    auto mpBg = mpFrame->findImage("mp img base");
-    auto mpEndcap = mpForegroundFrame->findImage("mp img endcap");
-    auto mpProgressBot = mpForegroundFrame->findImage("mp img progress bot");
-    auto mpProgress = mpForegroundFrame->findImage("mp img progress");
-    auto mpProgressEndCap = mpForegroundFrame->findImage("mp img progress endcap");
-    auto mpFadeFrame = mpFrame->findFrame("mp fade frame");
+    auto mpBg = mpWidgets.background;
+    auto mpEndcap = mpWidgets.endCap;
+    auto mpProgressBot = mpWidgets.progressBase;
+    auto mpProgress = mpWidgets.progress;
+    auto mpProgressEndCap = mpWidgets.progressEndCap;
+    auto mpFadeFrame = mpWidgets.fadeFrame;
     {
         auto _pos = mpFadeFrame->getSize();
         _pos.w = pos.w;
         mpFadeFrame->setSize(_pos);
     }
-    auto mpFadedBase = mpFadeFrame->findImage("mp img fade bot");
+    auto mpFadedBase = mpWidgets.fadeBase;
     mpFadedBase->path = MPBarPaths_t::get(player.playernum, "mp img fade bot");
-    auto mpFaded = mpFadeFrame->findImage("mp img fade");
+    auto mpFaded = mpWidgets.fade;
     mpFaded->path = MPBarPaths_t::get(player.playernum, "mp img fade");
-    auto mpFadedEndCap = mpFadeFrame->findImage("mp img fade endcap");
+    auto mpFadedEndCap = mpWidgets.fadeEndCap;
     mpFadedEndCap->path = MPBarPaths_t::get(player.playernum, "mp img fade endcap");
-    auto mpBase = mpForegroundFrame->findImage("mp img value");
+    auto mpBase = mpWidgets.valueBase;
     mpBase->path = MPBarPaths_t::get(player.playernum, "mp img value");
 
     real_t progressWidth = mpFrame->getSize().w - 74;
@@ -36831,14 +37599,14 @@ void Player::HUD_t::updateMPBar()
     {
         real_t multiplier = 1.0;
         const Sint32 maxMPWidth = (bCompactWidth ? hpmpbarCompactMaxWidthAmount : hpmpbarMaxWidthAmount);
-        if ( stats[player.playernum]->MAXMP < maxMPWidth )
+        if ( playerStats->MAXMP < maxMPWidth )
         {
             // start at 30%, increase 2.5% every 5 MP past 20 MAXMP
             multiplier = (bCompactWidth ? hpmpbarCompactBasePercentSize : hpmpbarBasePercentSize) / 100.0;
             real_t widthIntervalPercent = (bCompactWidth ? hpmpbarCompactWidthIncreasePercentOnInterval : hpmpbarWidthIncreasePercentOnInterval) / 100.0;
             int intervalThreshold = (bCompactWidth ? hpmpbarCompactIntervalToIncreaseWidth : hpmpbarIntervalToIncreaseWidth);
             int baseIntervalStart = (bCompactWidth ? hpmpbarCompactIntervalStartValue : hpmpbarIntervalStartValue);
-            multiplier += (widthIntervalPercent * ((std::max(0, stats[player.playernum]->MAXMP - baseIntervalStart) / intervalThreshold)));
+            multiplier += (widthIntervalPercent * ((std::max(0, playerStats->MAXMP - baseIntervalStart) / intervalThreshold)));
         }
 
         int diff = static_cast<int>(std::max(0.0, progressWidth - progressWidth * multiplier)); // how many pixels the progress bar shrinks
@@ -36851,7 +37619,7 @@ void Player::HUD_t::updateMPBar()
     real_t& mpForegroundValue = MPBar.animateValue;
     real_t& mpFadedValue = MPBar.animateValue2;
 
-    MPBar.animateSetpoint = stats[player.playernum]->MP;
+    MPBar.animateSetpoint = playerStats->MP;
 
     bool forceLoop = false;
     bool flashAnimationPreviouslyPlaying = MPBar.flashTicks > 0;
@@ -36869,7 +37637,7 @@ void Player::HUD_t::updateMPBar()
 
     if ( &MPBarPaths_t::getMPBar(player.playernum) == &MPBarPaths_t::automatonHTBars )
     {
-        if ( stats[player.playernum]->getEffectActive(EFF_SALAMANDER_HEART) == 2 )
+        if ( playerStats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART) == 2 )
         {
             forceLoop = true; 
             // flash for taking damage
@@ -36885,12 +37653,12 @@ void Player::HUD_t::updateMPBar()
         }
     }
 
-    if ( MPBar.maxValue > stats[player.playernum]->MAXMP )
+    if ( MPBar.maxValue > playerStats->MAXMP )
     {
         mpFadedValue = MPBar.animateSetpoint; // resetting game etc, stop fade animation sticking out of frame
     }
 
-    MPBar.maxValue = stats[player.playernum]->MAXMP;
+    MPBar.maxValue = playerStats->MAXMP;
     if ( mpForegroundValue < MPBar.animateSetpoint ) // gaining MP, animate
     {
         // flash for gaining MP, provided not already flashing
@@ -36937,9 +37705,9 @@ void Player::HUD_t::updateMPBar()
     }
 
     char playerMPText[16];
-    snprintf(playerMPText, sizeof(playerMPText), "%d", stats[player.playernum]->MP);
+    snprintf(playerMPText, sizeof(playerMPText), "%d", playerStats->MP);
 
-    auto mpText = mpForegroundFrame->findField("mp text");
+    auto mpText = mpWidgets.valueText;
     mpText->setText(playerMPText);
 
     real_t foregroundPercent = mpForegroundValue / MPBar.maxValue;
@@ -36949,7 +37717,7 @@ void Player::HUD_t::updateMPBar()
     real_t fadePercent = mpFadedValue / MPBar.maxValue;
     mpFaded->pos.w = std::max(1, static_cast<int>((progressWidth)* fadePercent));
     mpFadedEndCap->pos.x = mpFaded->pos.x + mpFaded->pos.w;
-    if ( mpFaded->pos.w == 1 && stats[player.playernum]->MP <= 0 )
+    if ( mpFaded->pos.w == 1 && playerStats->MP <= 0 )
     {
         mpFaded->disabled = true;
         real_t opacity = mpFadeFrame->getOpacity();
@@ -36969,7 +37737,7 @@ void Player::HUD_t::updateMPBar()
         mpFadedBase->pos.x = 54;
     }
 
-    if ( stats[player.playernum]->MP <= 0 )
+    if ( playerStats->MP <= 0 )
     {
         // hide all the progress elements when dead, as endcap/base don't shrink
         // mpProgress width 0px defaults to original size, so hide that too
@@ -36987,19 +37755,19 @@ void Player::HUD_t::updateMPBar()
     // dividers
     {
         const int fullBarWidth = mpProgressBot->pos.w + progressWidth + mpEndcap->pos.w / 2;
-        auto div25Percent = mpForegroundFrame->findImage("mp img div 25pc");
+        auto div25Percent = mpWidgets.divider25;
         div25Percent->disabled = false;
         div25Percent->pos.x = mpProgressBot->pos.x + fullBarWidth * .25 - 2;
-        auto div50Percent = mpForegroundFrame->findImage("mp img div 50pc");
+        auto div50Percent = mpWidgets.divider50;
         div50Percent->disabled = false;
         div50Percent->pos.x = mpProgressBot->pos.x + fullBarWidth * .5 - 2;
-        auto div75Percent = mpForegroundFrame->findImage("mp img div 75pc");
+        auto div75Percent = mpWidgets.divider75;
         div75Percent->disabled = false;
         div75Percent->pos.x = mpProgressBot->pos.x + fullBarWidth * .75 - 2;
 
-        auto div40Percent = mpForegroundFrame->findImage("mp img div 40pc");
+        auto div40Percent = mpWidgets.divider40;
         div40Percent->disabled = true;
-        auto div60Percent = mpForegroundFrame->findImage("mp img div 60pc");
+        auto div60Percent = mpWidgets.divider60;
         div60Percent->disabled = true;
         /*if ( stats[player.playernum]->type == SALAMANDER || (stats[player.playernum]->playerRace == RACE_SALAMANDER && stats[player.playernum]->stat_appearance == 0) )
         {
@@ -37056,7 +37824,7 @@ void Player::HUD_t::updateMPBar()
     mpProgress->path = MPBarPaths_t::get(player.playernum, "mp img progress");
     mpProgressBot->path = MPBarPaths_t::get(player.playernum, "mp img progress bot");
     mpProgressEndCap->path = MPBarPaths_t::get(player.playernum, "mp img progress endcap");
-    auto mpProgressEndCapFlash = mpForegroundFrame->findImage("mp img progress endcap flash");
+    auto mpProgressEndCapFlash = mpWidgets.progressEndCapFlash;
     mpProgressEndCapFlash->disabled = true;
     int framesPerAnimation = (MPBar.flashType == FLASH_ON_DAMAGE ? 1 : 2)/* * *cvar_hpanimdebug*/;
     if ( forceLoop )
@@ -37235,16 +38003,10 @@ void Player::HUD_t::updateMPBar()
         }
     }
 
-    //allMPBarImages.push_back(mpBg);
-    //allMPBarImages.push_back(mpEndcap);
-    allMPBarImages.push_back(mpProgressBot);
-    allMPBarImages.push_back(mpProgress);
-    allMPBarImages.push_back(mpProgressEndCap);
-    allMPBarImages.push_back(mpFadedBase);
-    allMPBarImages.push_back(mpFaded);
-    allMPBarImages.push_back(mpFadedEndCap);
-    allMPBarImages.push_back(mpBase);
-    allMPBarImages.push_back(mpProgressEndCapFlash);
+    const std::array<Frame::image_t*, 8> mpBarImages = {{
+        mpProgressBot, mpProgress, mpProgressEndCap, mpFadedBase,
+        mpFaded, mpFadedEndCap, mpBase, mpProgressEndCapFlash
+    }};
     static ConsoleVariable<Vector4> cvar_mp_color_ht("/mp_color_ht", { 0.85, 0.85, 1.0, 1.0 });
     static ConsoleVariable<Vector4> cvar_mp_color_ht_high("/mp_color_ht_high", { 1.0, 1.0, 1.0, 1.0 });
     static ConsoleVariable<Vector4> cvar_mp_color_default("/mp_color_default", { 1.0, 1.0, 1.0, 1.0 });
@@ -37252,7 +38014,7 @@ void Player::HUD_t::updateMPBar()
     if ( &MPBarPaths_t::getMPBar(player.playernum) == &MPBarPaths_t::automatonHTBars )
     {
         mpColor = *cvar_mp_color_ht;
-        if ( stats[player.playernum]->getEffectActive(EFF_SALAMANDER_HEART) == 2 )
+        if ( playerStats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART) == 2 )
         {
             mpColor = *cvar_mp_color_ht_high;
         }
@@ -37288,7 +38050,7 @@ void Player::HUD_t::updateMPBar()
         keystatus[SDLK_KP_6] = 0;
         cvar_mp_color->z = std::max(0.f, cvar_mp_color->z - 0.01f);
     }*/
-    for ( auto img : allMPBarImages )
+    for ( auto img : mpBarImages )
     {
         if ( img )
         {
@@ -37364,9 +38126,21 @@ void hotbar_slot_t::storeLastItem(Item* item)
     lastCategory = itemCategory(item);
 }
 
-std::string hotbarSlotBindingText(const int player, const int slotnum, const Input::binding_t& binding)
+static constexpr const char* hotbarSlotNumberNames[NUM_HOTBAR_SLOTS] =
 {
-    std::string inputName = "";
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"
+};
+
+static constexpr const char* hotbarSlotBindingNames[NUM_HOTBAR_SLOTS] =
+{
+    "Hotbar Slot 1", "Hotbar Slot 2", "Hotbar Slot 3", "Hotbar Slot 4",
+    "Hotbar Slot 5", "Hotbar Slot 6", "Hotbar Slot 7", "Hotbar Slot 8",
+    "Hotbar Slot 9", "Hotbar Slot 10"
+};
+
+const char* hotbarSlotBindingText(const int player, const int slotnum, const Input::binding_t& binding)
+{
+    const char* inputName = "";
     if ( binding.type == Input::binding_t::KEYBOARD && binding.keycode != SDLK_UNKNOWN )
     {
         if ( binding.keycode >= SDLK_0 && binding.keycode <= SDLK_9 )
@@ -37382,7 +38156,7 @@ std::string hotbarSlotBindingText(const int player, const int slotnum, const Inp
         }
         else
         {
-            inputName = std::to_string(slotnum + 1);
+            inputName = hotbarSlotNumberNames[slotnum];
         }
     }
     return inputName;
@@ -37394,8 +38168,23 @@ void Player::Hotbar_t::updateHotbar()
         "/magic_hotbar_toggle_mode",
         false
     );
-    bool inventoryMagicHotbarSwapPressed = false;
+	bool inventoryMagicHotbarSwapPressed = false;
     const bool hasMagicGrimoire = hasEquippedMagicGrimoire();
+	auto* virtualMouse = inputs.getVirtualMouse(player.playernum);
+	auto* uiInteraction = inputs.getUIInteraction(player.playernum);
+    Input& playerInput = Input::inputs[player.playernum];
+    GameController* playerController = inputs.getController(player.playernum);
+
+#ifdef AUTOMATIA_OPENXR
+    // Touch sticks still travel through SDL for movement, but the VR hotbar is
+    // a ten-key keyboard-style layout and its own radial selector. Never let
+    // the conventional three-cluster gamepad facebar leak into its captures.
+    if (automatiaVRModeRequested && AutomatiaVR::isActive())
+    {
+        useHotbarFaceMenu = false;
+        faceMenuButtonHeld = GROUP_NONE;
+    }
+#endif
 
     if (magicHotbarActive && !hasMagicGrimoire)
     {
@@ -37410,7 +38199,7 @@ void Player::Hotbar_t::updateHotbar()
         if ( inputs.hasController(player.playernum) )
         {
             if ( GameController* controller =
-                inputs.getController(player.playernum) )
+                playerController )
             {
                 if ( controller->binaryToggle(
                         SDL_CONTROLLER_BUTTON_RIGHTSTICK
@@ -37424,17 +38213,15 @@ void Player::Hotbar_t::updateHotbar()
             }
         }
 
-        const bool keyboardMouseInventoryInput =
-            !inputs.getVirtualMouse(
-                player.playernum
-            )->lastMovementFromController;
+		const bool keyboardMouseInventoryInput =
+			!virtualMouse->lastMovementFromController;
 
         if ( keyboardMouseInventoryInput
-            && Input::inputs[player.playernum].binaryToggle(
+            && playerInput.binaryToggle(
                 "Magic Hotbar"
             ) )
         {
-            Input::inputs[player.playernum].consumeBinaryToggle(
+            playerInput.consumeBinaryToggle(
                 "Magic Hotbar"
             );
             inventoryMagicHotbarSwapPressed = true;
@@ -37453,7 +38240,6 @@ void Player::Hotbar_t::updateHotbar()
         && player.entity
         && !player.ghost.isActive() )
     {
-        Input& playerInput = Input::inputs[player.playernum];
         const bool magicHotbarBindingHeld =
             playerInput.binary("Magic Hotbar");
         const bool magicHotbarBindingPressed =
@@ -37608,21 +38394,21 @@ void Player::Hotbar_t::updateHotbar()
     {
         if (player.hotbar.useHotbarFaceMenu)
         {
-            if ( Input::inputs[player.playernum].binaryToggle("Hotbar Down / Cancel") )
+            if ( playerInput.binaryToggle("Hotbar Down / Cancel") )
             {
-                Input::inputs[player.playernum].consumeBinaryToggle("Hotbar Down / Cancel");
+                playerInput.consumeBinaryToggle("Hotbar Down / Cancel");
             }
-            if ( Input::inputs[player.playernum].binaryToggle("Hotbar Left") )
+            if ( playerInput.binaryToggle("Hotbar Left") )
             {
-                Input::inputs[player.playernum].consumeBinaryToggle("Hotbar Left");
+                playerInput.consumeBinaryToggle("Hotbar Left");
             }
-            if ( Input::inputs[player.playernum].binaryToggle("Hotbar Up / Select") )
+            if ( playerInput.binaryToggle("Hotbar Up / Select") )
             {
-                Input::inputs[player.playernum].consumeBinaryToggle("Hotbar Up / Select");
+                playerInput.consumeBinaryToggle("Hotbar Up / Select");
             }
-            if ( Input::inputs[player.playernum].binaryToggle("Hotbar Right") )
+            if ( playerInput.binaryToggle("Hotbar Right") )
             {
-                Input::inputs[player.playernum].consumeBinaryToggle("Hotbar Right");
+                playerInput.consumeBinaryToggle("Hotbar Right");
             }
         }
         faceMenuButtonHeld = FaceMenuGroup::GROUP_NONE;
@@ -37660,34 +38446,80 @@ void Player::Hotbar_t::updateHotbar()
             current_hotbar = unlockedSlots - 1;
         }
     }
-    else if ( current_hotbar >= 9 )
-    {
-        current_hotbar = 8;
+	else if ( current_hotbar >= NUM_HOTBAR_SLOTS )
+	{
+		current_hotbar = NUM_HOTBAR_SLOTS - 1;
     }
 
-    auto highlightSlot = hotbarFrame->findFrame("hotbar highlight");
-    auto highlightSlotImg = highlightSlot->findImage("highlight img");
+    auto& widgets = this->widgets;
+    if ( widgets.sourceFrame != hotbarFrame )
+    {
+        widgets = {};
+        widgets.sourceFrame = hotbarFrame;
+        widgets.highlightSlot = hotbarFrame->findFrame("hotbar highlight");
+        widgets.highlightSlotImg = widgets.highlightSlot->findImage("highlight img");
+        widgets.highlightNumText = widgets.highlightSlot->findField("slot num text");
+        widgets.highlightSlotItem = widgets.highlightSlot->findFrame("hotbar slot item");
+        widgets.shootmodeSelectedSlotCursor = hotbarFrame->findFrame("shootmode selected item cursor");
+        widgets.oldSelectedItemFrame = hotbarFrame->findFrame("hotbar old selected item");
+        if ( widgets.oldSelectedItemFrame )
+        {
+            widgets.oldSelectedItemImage = widgets.oldSelectedItemFrame->findImage("hotbar old selected item");
+        }
+        widgets.oldItemCursorFrame = hotbarFrame->findFrame("hotbar old item cursor");
+        if ( widgets.oldItemCursorFrame )
+        {
+            widgets.oldItemCursorImages[0] = widgets.oldItemCursorFrame->findImage("hotbar old cursor topleft");
+            widgets.oldItemCursorImages[1] = widgets.oldItemCursorFrame->findImage("hotbar old cursor topright");
+            widgets.oldItemCursorImages[2] = widgets.oldItemCursorFrame->findImage("hotbar old cursor bottomleft");
+            widgets.oldItemCursorImages[3] = widgets.oldItemCursorFrame->findImage("hotbar old cursor bottomright");
+        }
+        if ( widgets.shootmodeSelectedSlotCursor )
+        {
+            widgets.shootmodeSelectedCursorImages[0] = widgets.shootmodeSelectedSlotCursor->findImage("shootmode selected cursor topleft");
+            widgets.shootmodeSelectedCursorImages[1] = widgets.shootmodeSelectedSlotCursor->findImage("shootmode selected cursor topright");
+            widgets.shootmodeSelectedCursorImages[2] = widgets.shootmodeSelectedSlotCursor->findImage("shootmode selected cursor bottomleft");
+            widgets.shootmodeSelectedCursorImages[3] = widgets.shootmodeSelectedSlotCursor->findImage("shootmode selected cursor bottomright");
+        }
+        widgets.cancelPromptTxt = hotbarFrame->findField("hotbar cancel prompt");
+        widgets.cancelPromptGlyph = hotbarFrame->findImage("hotbar cancel glyph");
+        for ( int slotIndex = 0; slotIndex < NUM_HOTBAR_SLOTS; ++slotIndex )
+        {
+            if ( Frame* slotFrame = getHotbarSlotFrame(slotIndex) )
+            {
+                widgets.slotImages[slotIndex] = slotFrame->findImage("slot img");
+                widgets.slotNumTexts[slotIndex] = slotFrame->findField("slot num text");
+                widgets.slotItems[slotIndex] = slotFrame->findFrame("hotbar slot item");
+            }
+            char glyphname[32];
+            snprintf(glyphname, sizeof(glyphname), "hotbar glyph %d", slotIndex);
+            widgets.glyphs[slotIndex] = hotbarFrame->findImage(glyphname);
+        }
+    }
+
+    auto highlightSlot = widgets.highlightSlot;
+    auto highlightSlotImg = widgets.highlightSlotImg;
     highlightSlotImg->disabled = true;
-    auto highlightNumText = highlightSlot->findField("slot num text");
+    auto highlightNumText = widgets.highlightNumText;
     highlightNumText->setDisabled(true);
 
-    auto shootmodeSelectedSlotCursor = hotbarFrame->findFrame("shootmode selected item cursor");
+    auto shootmodeSelectedSlotCursor = widgets.shootmodeSelectedSlotCursor;
     if ( shootmodeSelectedSlotCursor )
     {
         shootmodeSelectedSlotCursor->setDisabled(true);
     }
 
-    if ( player.shootmode || !inputs.getUIInteraction(player.playernum)->selectedItem )
+	if ( player.shootmode || !uiInteraction->selectedItem )
     {
-        if ( auto oldSelectedItemFrame = hotbarFrame->findFrame("hotbar old selected item") )
+        if ( auto oldSelectedItemFrame = widgets.oldSelectedItemFrame )
         {
             oldSelectedItemFrame->setDisabled(true);
         }
     }
 
-    auto cancelPromptTxt = hotbarFrame->findField("hotbar cancel prompt");
+    auto cancelPromptTxt = widgets.cancelPromptTxt;
     cancelPromptTxt->setDisabled(true);
-    auto cancelPromptGlyph = hotbarFrame->findImage("hotbar cancel glyph");
+    auto cancelPromptGlyph = widgets.cancelPromptGlyph;
     cancelPromptGlyph->disabled = true;
 
     if ( (!bCompactView && !loweredY) && useHotbarFaceMenu && faceMenuButtonHeld != FaceMenuGroup::GROUP_NONE )
@@ -37696,7 +38528,7 @@ void Player::Hotbar_t::updateHotbar()
         cancelPromptTxt->setText(Language::get(3063));
         static ConsoleVariable<int> cvar_hotbar_cancel_prompt_y("/hotbar_cancel_prompt_y", -6);
         static ConsoleVariable<int> cvar_hotbar_cancel_prompt_x("/hotbar_cancel_prompt_x", 29);
-        cancelPromptGlyph->path = Input::inputs[player.playernum].getGlyphPathForBinding("Hotbar Down / Cancel");
+        cancelPromptGlyph->path = playerInput.getGlyphPathForBinding("Hotbar Down / Cancel");
         if ( auto imgGet = Image::get(cancelPromptGlyph->path.c_str()) )
         {
             cancelPromptGlyph->pos.w = imgGet->getWidth();
@@ -37750,7 +38582,7 @@ void Player::Hotbar_t::updateHotbar()
         auto slot = getHotbarSlotFrame(num);
         assert(slot);
 
-        if ( auto img = slot->findImage("slot img") ) // apply any opacity from config
+        if ( auto img = widgets.slotImages[num] ) // apply any opacity from config
         {
             const bool lockedMagicSlot =
                 magicHotbarActive
@@ -37781,20 +38613,13 @@ void Player::Hotbar_t::updateHotbar()
             highlightSlotImg->color = makeColor( r, g, b, a);
         }
 
-        char glyphname[32];
-        snprintf(glyphname, sizeof(glyphname), "hotbar glyph %d", num);
-        auto glyph = hotbarFrame->findImage(glyphname);
+        auto glyph = widgets.glyphs[num];
         assert(glyph);
         glyph->disabled = true;
 
-        if ( num == 9 )
-        {
-            slot->setDisabled(true);
-        }
-        else
-        {
-            slot->setDisabled(false);
-        }
+		// The data model has always owned ten standard slots. Do not silently
+		// suppress slot ten in either desktop or VR presentation.
+		slot->setDisabled(false);
 
         SDL_Rect pos = slot->getSize();
         int compactViewOffset = 0;
@@ -37846,7 +38671,7 @@ void Player::Hotbar_t::updateHotbar()
 
         int slotYMovement = pos.h / 4;
 
-        auto slotItem = slot->findFrame("hotbar slot item");
+        auto slotItem = widgets.slotItems[num];
         slotItem->setDisabled(true);
 
         const bool lockedMagicSlot =
@@ -37862,7 +38687,7 @@ void Player::Hotbar_t::updateHotbar()
 
         if ( useHotbarFaceMenu )
         {
-            GameController* controller = inputs.getController(player.playernum);
+            GameController* controller = playerController;
             if ( controller )
             {
                 glyph->disabled = slot->isDisabled();
@@ -37872,7 +38697,7 @@ void Player::Hotbar_t::updateHotbar()
                 }
             }
 
-            slot->findField("slot num text")->setDisabled(true); // disable the hotkey prompts per slot
+            widgets.slotNumTexts[num]->setDisabled(true); // disable the hotkey prompts per slot
             switch ( num )
             {
                 // left group
@@ -37887,12 +38712,12 @@ void Player::Hotbar_t::updateHotbar()
                     {
                         glyph->disabled = true;
                     }
-                    glyph->path = Input::inputs[player.playernum].getGlyphPathForBinding("HotbarFacebarModifierLeft");
+                    glyph->path = playerInput.getGlyphPathForBinding("HotbarFacebarModifierLeft");
                     break;
                 case 1:
                     pos.x = centreXLeft - pos.w / 2;
                     pos.y -= slotYMovement;
-                    glyph->path = Input::inputs[player.playernum].getGlyphPathForBinding("Hotbar Left",
+                    glyph->path = playerInput.getGlyphPathForBinding("Hotbar Left",
                         faceMenuButtonHeld == FaceMenuGroup::GROUP_LEFT);
                     if ( faceMenuButtonHeld != FaceMenuGroup::GROUP_LEFT
                         && faceMenuButtonHeld != FaceMenuGroup::GROUP_NONE )
@@ -37916,7 +38741,7 @@ void Player::Hotbar_t::updateHotbar()
                     {
                         glyph->disabled = true;
                     }
-                    glyph->path = Input::inputs[player.playernum].getGlyphPathForBinding("HotbarFacebarModifierRight");
+                    glyph->path = playerInput.getGlyphPathForBinding("HotbarFacebarModifierRight");
                     break;
                 // middle group
                 case 3:
@@ -37931,13 +38756,13 @@ void Player::Hotbar_t::updateHotbar()
                     {
                         glyph->disabled = true;
                     }
-                    glyph->path = Input::inputs[player.playernum].getGlyphPathForBinding("HotbarFacebarModifierLeft");
+                    glyph->path = playerInput.getGlyphPathForBinding("HotbarFacebarModifierLeft");
                     break;
                 case 4:
                     pos.y = hotbarStartY1;
                     pos.y -= slotYMovement;
                     pos.x = centreX - pos.w / 2;
-                    glyph->path = Input::inputs[player.playernum].getGlyphPathForBinding("Hotbar Up / Select",
+                    glyph->path = playerInput.getGlyphPathForBinding("Hotbar Up / Select",
                         faceMenuButtonHeld == FaceMenuGroup::GROUP_MIDDLE);
                     if ( faceMenuButtonHeld != FaceMenuGroup::GROUP_MIDDLE
                         && faceMenuButtonHeld != FaceMenuGroup::GROUP_NONE )
@@ -37962,7 +38787,7 @@ void Player::Hotbar_t::updateHotbar()
                     {
                         glyph->disabled = true;
                     }
-                    glyph->path = Input::inputs[player.playernum].getGlyphPathForBinding("HotbarFacebarModifierRight");
+                    glyph->path = playerInput.getGlyphPathForBinding("HotbarFacebarModifierRight");
                     break;
                 // right group
                 case 6:
@@ -37976,12 +38801,12 @@ void Player::Hotbar_t::updateHotbar()
                     {
                         glyph->disabled = true;
                     }
-                    glyph->path = Input::inputs[player.playernum].getGlyphPathForBinding("HotbarFacebarModifierLeft");
+                    glyph->path = playerInput.getGlyphPathForBinding("HotbarFacebarModifierLeft");
                     break;
                 case 7:
                     pos.x = centreXRight - pos.w / 2;
                     pos.y -= slotYMovement;
-                    glyph->path = Input::inputs[player.playernum].getGlyphPathForBinding("Hotbar Right",
+                    glyph->path = playerInput.getGlyphPathForBinding("Hotbar Right",
                         faceMenuButtonHeld == FaceMenuGroup::GROUP_RIGHT);
                     if ( faceMenuButtonHeld != FaceMenuGroup::GROUP_RIGHT
                         && faceMenuButtonHeld != FaceMenuGroup::GROUP_NONE )
@@ -38005,7 +38830,7 @@ void Player::Hotbar_t::updateHotbar()
                     {
                         glyph->disabled = true;
                     }
-                    glyph->path = Input::inputs[player.playernum].getGlyphPathForBinding("HotbarFacebarModifierRight");
+                    glyph->path = playerInput.getGlyphPathForBinding("HotbarFacebarModifierRight");
                     break;
                 default:
                     break;
@@ -38024,46 +38849,49 @@ void Player::Hotbar_t::updateHotbar()
         }
         else
         {
-            auto slot_text = slot->findField("slot num text");
+            auto slot_text = widgets.slotNumTexts[num];
             slot_text->setDisabled(false); // enable the hotkey prompts per slot
-            std::string slotstr = "Hotbar Slot " + std::to_string(num + 1);
-            auto binding = Input::inputs[player.playernum].input(slotstr.c_str());
-            std::string inputName = hotbarSlotBindingText(player.playernum, num, binding);
-
-            if ( num == 9 )
+            const char* slotBindingName = hotbarSlotBindingNames[num];
+            auto binding = Input::inputs[player.playernum].input(slotBindingName);
+            const char* inputName = hotbarSlotBindingText(player.playernum, num, binding);
+#ifdef AUTOMATIA_OPENXR
+            if (automatiaVRModeRequested && AutomatiaVR::isActive())
             {
-                slot->setDisabled(true);
-                slot_text->setDisabled(true);
+                // The virtual Touch device carries movement, but VR exposes
+                // this as the familiar keyboard 1-9,0 bar. Keep that legend
+                // on the inventory tablet regardless of controller bindings.
+                inputName = num == NUM_HOTBAR_SLOTS - 1
+                    ? "0"
+                    : hotbarSlotNumberNames[num];
                 glyph->disabled = true;
-                continue;
             }
+#endif
 
             /*
-             * Keyboard and mouse use nine centered slots for both
-             * the normal and magic hotbars. Slot 0 is intentionally
-             * hidden because it is not a usable assignment slot.
+             * Keyboard, mouse and VR use all ten centered slots for both the
+             * normal and magic hotbars. The tenth slot is bound to 0.
              */
             pos.x = hotbarCentreX
-                - (9 * pos.w) / 2
+                - (NUM_HOTBAR_SLOTS * pos.w) / 2
                 + num * pos.w;
 
-            if ( inputName == "" )
+            if ( inputName[0] == '\0' )
             {
                 slot_text->setText("");
                 glyph->disabled = slot->isDisabled();
                 glyph->color = 0xFFFFFFFF;// player.shootmode ? 0xFFFFFFFF : makeColor(255, 255, 255, 192);
                 if ( binding.type == Input::binding_t::KEYBOARD )
                 {
-                    glyph->path = Input::inputs[player.playernum].getGlyphPathForBinding(slotstr.c_str(), true);
+                    glyph->path = Input::inputs[player.playernum].getGlyphPathForBinding(slotBindingName, true);
                 }
                 else
                 {
-                    glyph->path = Input::inputs[player.playernum].getGlyphPathForBinding(slotstr.c_str());
+                    glyph->path = Input::inputs[player.playernum].getGlyphPathForBinding(slotBindingName);
                 }
             }
             else
             {
-                slot_text->setText(inputName.c_str());
+                slot_text->setText(inputName);
             }
 
             slot->setSize(pos);
@@ -38099,7 +38927,7 @@ void Player::Hotbar_t::updateHotbar()
                 // if inventory visible, don't show selection if navigating within inventory
                 showHighlightedSlot = false;
             }
-            else if ( player.hotbar.useHotbarFaceMenu && inputs.getVirtualMouse(player.playernum)->lastMovementFromController
+			else if ( player.hotbar.useHotbarFaceMenu && virtualMouse->lastMovementFromController
                 && player.hotbar.faceMenuButtonHeld == Player::Hotbar_t::FaceMenuGroup::GROUP_NONE
                 && player.inventoryUI.frame && player.inventoryUI.frame->isDisabled() )
             {
@@ -38107,12 +38935,12 @@ void Player::Hotbar_t::updateHotbar()
                 showHighlightedSlot = false;
             }
 
-            auto highlightSlotItem = highlightSlot->findFrame("hotbar slot item");
+            auto highlightSlotItem = widgets.highlightSlotItem;
             highlightSlotItem->setDisabled(true);
 
             if ( showHighlightedSlot )
             {
-                auto slotNumText = slot->findField("slot num text");
+                auto slotNumText = widgets.slotNumTexts[num];
 
                 highlightNumText->setText(slotNumText->getText());
                 highlightNumText->setDisabled(slotNumText->isDisabled());
@@ -38131,18 +38959,18 @@ void Player::Hotbar_t::updateHotbar()
                     bool showCursor = true;
                     if ( !player.shootmode )
                     {
-                        if ( inputs.getUIInteraction(player.playernum)->itemMenuOpen &&
-                            inputs.getUIInteraction(player.playernum)->itemMenuFromHotbar )
+						if ( uiInteraction->itemMenuOpen &&
+							uiInteraction->itemMenuFromHotbar )
                         {
                             showCursor = true;
                         }
-                        else if ( inputs.getUIInteraction(player.playernum)->selectedItem 
+						else if ( uiInteraction->selectedItem 
                             && !highlightSlot->capturesMouseInRealtimeCoords() )
                         {
                             showCursor = false;
                         }
-                        else if ( !inputs.getUIInteraction(player.playernum)->selectedItem
-                            && !inputs.getVirtualMouse(player.playernum)->lastMovementFromController
+						else if ( !uiInteraction->selectedItem
+							&& !virtualMouse->lastMovementFromController
                             && !highlightSlot->capturesMouse() )
                         {
                             showCursor = false;
@@ -38161,7 +38989,7 @@ void Player::Hotbar_t::updateHotbar()
                             {
                                 players[player.playernum]->inventoryUI.selectedItemCursorFrame->setDisabled(false);
                                 player.inventoryUI.updateSelectedSlotAnimation(pos.x - 1, pos.y - 1, getSlotSize() - 2, getSlotSize() - 2, 
-                                    inputs.getVirtualMouse(player.playernum)->draw_cursor);
+									virtualMouse->draw_cursor);
                             }
                         }
                         else if ( player.shootmode )
@@ -38169,7 +38997,7 @@ void Player::Hotbar_t::updateHotbar()
                             if ( shootmodeSelectedSlotCursor )
                             {
                                 shootmodeSelectedSlotCursor->setDisabled(false);
-                                bool snapCursor = !inputs.getVirtualMouse(player.playernum)->lastMovementFromController;
+								bool snapCursor = !virtualMouse->lastMovementFromController;
                                 if ( useHotbarFaceMenu && faceMenuSnapCursorInstantly )
                                 {
                                     snapCursor = true;
@@ -39817,10 +40645,11 @@ std::string formatSkillSheetEffects(int playernum, int proficiency, std::string&
     else if ( proficiency == PRO_LOCKPICKING )
     {
         Sint32 PER = statGetPER(stats[playernum], player);
+        const int modifiedProficiency = stats[playernum]->getModifiedProficiency(proficiency);
         if ( tag == "TINKERING_LOCKPICK_CHESTS_DOORS" )
         {
-            val = stats[playernum]->getModifiedProficiency(proficiency) / 2.f; // lockpick chests/doors
-            if ( stats[playernum]->getModifiedProficiency(proficiency) >= SKILL_LEVEL_LEGENDARY )
+            val = modifiedProficiency / 2.f; // lockpick chests/doors
+            if ( modifiedProficiency >= SKILL_LEVEL_LEGENDARY )
             {
                 val = 100.f;
             }
@@ -39828,25 +40657,25 @@ std::string formatSkillSheetEffects(int playernum, int proficiency, std::string&
         }
         else if ( tag == "TINKERING_SCRAP_CHESTS" )
         {
-            val = std::min(100.f, stats[playernum]->getModifiedProficiency(proficiency) + 50.f);
+            val = std::min(100.f, modifiedProficiency + 50.f);
             snprintf(buf, sizeof(buf), rawValue.c_str(), (int)val);
         }
         else if ( tag == "TINKERING_SCRAP_AUTOMATONS" )
         {
-            if ( stats[playernum]->getModifiedProficiency(proficiency) >= SKILL_LEVEL_EXPERT )
+            if ( modifiedProficiency >= SKILL_LEVEL_EXPERT )
             {
                 val = 100.f; // lockpick automatons
             }
             else
             {
-                val = (100 - 100 / (static_cast<int>(stats[playernum]->getModifiedProficiency(proficiency) / 20 + 1))); // lockpick automatons
+                val = (100 - 100 / (static_cast<int>(modifiedProficiency / 20 + 1))); // lockpick automatons
             }
             snprintf(buf, sizeof(buf), rawValue.c_str(), (int)val);
         }
         else if ( tag == "TINKERING_DISARM_ARROWS" )
         {
-            val = (100 - 100 / (std::max(1, static_cast<int>(stats[playernum]->getModifiedProficiency(proficiency) / 10)))); // disarm arrow traps
-            if ( stats[playernum]->getModifiedProficiency(proficiency) < SKILL_LEVEL_BASIC )
+            val = (100 - 100 / (std::max(1, static_cast<int>(modifiedProficiency / 10)))); // disarm arrow traps
+            if ( modifiedProficiency < SKILL_LEVEL_BASIC )
             {
                 val = 0.f;
             }
@@ -39855,7 +40684,7 @@ std::string formatSkillSheetEffects(int playernum, int proficiency, std::string&
         else if ( tag == "TINKERING_KIT_SCRAP_BONUS" )
         {
             // bonus scrapping chances.
-            int skillLVL = std::min(5, static_cast<int>((stats[playernum]->getModifiedProficiency(proficiency) + PER) / 20));
+            int skillLVL = std::min(5, static_cast<int>((modifiedProficiency + PER) / 20));
             skillLVL = std::max(0, skillLVL);
             switch ( skillLVL )
             {
@@ -39885,11 +40714,11 @@ std::string formatSkillSheetEffects(int playernum, int proficiency, std::string&
             std::string canRepairItems = Language::get(4057); // none
             char metalbuf[64] = "";
             char magicbuf[64] = "";
-            if ( (stats[playernum]->getModifiedProficiency(proficiency) + PER + (stats[playernum]->type == AUTOMATON ? 20 : 0)) >= SKILL_LEVEL_LEGENDARY )
+            if ( (modifiedProficiency + PER + (stats[playernum]->type == AUTOMATON ? 20 : 0)) >= SKILL_LEVEL_LEGENDARY )
             {
                 canRepairItems = Language::get(4058); // all
             }
-            else if ( (stats[playernum]->getModifiedProficiency(proficiency) + PER + (stats[playernum]->type == AUTOMATON ? 20 : 0)) >= SKILL_LEVEL_MASTER )
+            else if ( (modifiedProficiency + PER + (stats[playernum]->type == AUTOMATON ? 20 : 0)) >= SKILL_LEVEL_MASTER )
             {
                 // 2/0
                 snprintf(metalbuf, sizeof(metalbuf), Language::get(4059), 2);
@@ -39900,7 +40729,7 @@ std::string formatSkillSheetEffects(int playernum, int proficiency, std::string&
                 canRepairItems += "\x1E ";
                 canRepairItems += magicbuf;
             }
-            else if ( (stats[playernum]->getModifiedProficiency(proficiency) + PER + (stats[playernum]->type == AUTOMATON ? 20 : 0)) >= SKILL_LEVEL_EXPERT )
+            else if ( (modifiedProficiency + PER + (stats[playernum]->type == AUTOMATON ? 20 : 0)) >= SKILL_LEVEL_EXPERT )
             {
                 // 1/0
                 snprintf(metalbuf, sizeof(metalbuf), Language::get(4059), 1);
@@ -40824,6 +41653,8 @@ void Player::SkillSheet_t::processSkillSheet()
         return;
     }
 
+    auto* virtualMouse = inputs.getVirtualMouse(player.playernum);
+
     bool reblitFrame = false;
 
     skillFrame->setDisabled(false);
@@ -40957,16 +41788,20 @@ void Player::SkillSheet_t::processSkillSheet()
             leftWingImg->path = "*#images/ui/SkillSheet/UI_Skills_Window_LeftCompact_04.png";
             rightWingImg->path = "*#images/ui/SkillSheet/UI_Skills_Window_RightCompact_04.png";
 
-            leftWingAllSkillsImg->path = "*#images/ui/SkillSheet/Icons2/UI_Skills_Left_Comp_" + leftBinary + ".png";
-            rightWingAllSkillsImg->path = "*#images/ui/SkillSheet/Icons2/UI_Skills_Right_Comp_" + rightBinary + ".png";
+			leftWingAllSkillsImg->path = getSkillSheetSkillIconPath(
+				"*#images/ui/SkillSheet/Icons2/UI_Skills_Left_Comp_", leftBinary);
+			rightWingAllSkillsImg->path = getSkillSheetSkillIconPath(
+				"*#images/ui/SkillSheet/Icons2/UI_Skills_Right_Comp_", rightBinary);
         }
         else
         {
             leftWingImg->path = "*#images/ui/SkillSheet/UI_Skills_Window_Left_04.png";
             rightWingImg->path = "*#images/ui/SkillSheet/UI_Skills_Window_Right_04.png";
 
-            leftWingAllSkillsImg->path = "*#images/ui/SkillSheet/Icons2/UI_Skills_Left_Full_" + leftBinary + ".png";
-            rightWingAllSkillsImg->path = "*#images/ui/SkillSheet/Icons2/UI_Skills_Right_Full_" + rightBinary + ".png";
+			leftWingAllSkillsImg->path = getSkillSheetSkillIconPath(
+				"*#images/ui/SkillSheet/Icons2/UI_Skills_Left_Full_", leftBinary);
+			rightWingAllSkillsImg->path = getSkillSheetSkillIconPath(
+				"*#images/ui/SkillSheet/Icons2/UI_Skills_Right_Full_", rightBinary);
         }
         if ( auto imgGet = Image::get(leftWingAllSkillsImg->path.c_str()) )
         {
@@ -41121,7 +41956,7 @@ void Player::SkillSheet_t::processSkillSheet()
 
     int baseY = (skillFrame->getSize().h / 2 - sheetSize.h / 2);
     sheetSize.y = -sheetSize.h + skillsFadeInAnimationY * (baseY + sheetSize.h);
-    innerFrame->setOpacity(pow(skillsFadeInAnimationY, 2) * 100.0);
+    innerFrame->setOpacity(skillsFadeInAnimationY * skillsFadeInAnimationY * 100.0);
     innerFrame->setSize(sheetSize);
 
     auto slider = skillDescriptionFrame->findSlider("skill slider");
@@ -41159,7 +41994,7 @@ void Player::SkillSheet_t::processSkillSheet()
 
     int lowestSkillEntryY = 0;
     bool dpad_moved = false;
-    if ( ::inputs.getVirtualMouse(player.playernum)->draw_cursor )
+    if ( virtualMouse->draw_cursor )
     {
         highlightedSkill = -1; // if using mouse, clear out the highlighted skill data to be updated below
     }
@@ -41289,7 +42124,7 @@ void Player::SkillSheet_t::processSkillSheet()
                     skillSlideDirection = -1;
                 }
             }
-            inputs.getVirtualMouse(player.playernum)->draw_cursor = false;
+            virtualMouse->draw_cursor = false;
             Player::soundMovement();
         }
         if ( Input::inputs[player.playernum].binaryToggle("MenuCancel")
@@ -41350,7 +42185,7 @@ void Player::SkillSheet_t::processSkillSheet()
                 {
                     capturedMouseOnEntry = true;
                     mouseClickedOutOfBounds = false;
-                    if ( ::inputs.getVirtualMouse(player.playernum)->draw_cursor
+                    if ( virtualMouse->draw_cursor
                         && entryCapturesMouse && !skillDescAreaCapturesMouse )
                     {
                         highlightedSkill = i;
@@ -41375,17 +42210,18 @@ void Player::SkillSheet_t::processSkillSheet()
                 }
             }
 
-            if ( !bSkillSheetEntryLoaded
-                || skillsheetCache[player.playernum][proficiency].proficiencyLevelCached != stats[player.playernum]->getModifiedProficiency(proficiency)
-                || skillsheetCache[player.playernum][proficiency].selectedSkill != selectedSkill
-                || skillsheetCache[player.playernum][proficiency].highlightedSkill != highlightedSkill )
-            {
-                if ( skillsheetCache[player.playernum][proficiency].proficiencyLevelCached != stats[player.playernum]->getModifiedProficiency(proficiency)
-                    || skillsheetCache[player.playernum][proficiency].selectedSkill != selectedSkill )
+			const int modifiedProficiency = stats[player.playernum]->getModifiedProficiency(proficiency);
+			if ( !bSkillSheetEntryLoaded
+				|| skillsheetCache[player.playernum][proficiency].proficiencyLevelCached != modifiedProficiency
+				|| skillsheetCache[player.playernum][proficiency].selectedSkill != selectedSkill
+				|| skillsheetCache[player.playernum][proficiency].highlightedSkill != highlightedSkill )
+			{
+				if ( skillsheetCache[player.playernum][proficiency].proficiencyLevelCached != modifiedProficiency
+					|| skillsheetCache[player.playernum][proficiency].selectedSkill != selectedSkill )
                 {
                     reblitFrame = true;
                 }
-                skillsheetCache[player.playernum][proficiency].proficiencyLevelCached = stats[player.playernum]->getModifiedProficiency(proficiency);
+				skillsheetCache[player.playernum][proficiency].proficiencyLevelCached = modifiedProficiency;
                 skillsheetCache[player.playernum][proficiency].selectedSkill = selectedSkill;
                 skillsheetCache[player.playernum][proficiency].highlightedSkill = highlightedSkill;
                 updateSkillAssets = true;
@@ -41395,7 +42231,7 @@ void Player::SkillSheet_t::processSkillSheet()
             {
                 auto skillLevel = entry->findField("skill level");
                 char skillLevelText[32];
-                snprintf(skillLevelText, sizeof(skillLevelText), "%d", stats[player.playernum]->getModifiedProficiency(proficiency));
+				snprintf(skillLevelText, sizeof(skillLevelText), "%d", modifiedProficiency);
                 skillLevel->setText(skillLevelText);
 
                 auto skillIconBg = entry->findImage("skill icon bg");
@@ -41426,7 +42262,7 @@ void Player::SkillSheet_t::processSkillSheet()
                     }
                 }
 
-                if ( stats[player.playernum]->getModifiedProficiency(proficiency) >= SKILL_LEVEL_LEGENDARY )
+				if ( modifiedProficiency >= SKILL_LEVEL_LEGENDARY )
                 {
                     //skillIconFg->path = skillSheetData.skillEntries[i].skillIconPathLegend;
                     skillLevel->setTextColor(skillSheetData.legendTextColor);
@@ -41439,7 +42275,7 @@ void Player::SkillSheet_t::processSkillSheet()
                         skillIconBg->path = skillSheetData.iconBgPathLegend;
                     }
                 }
-                else if ( stats[player.playernum]->getModifiedProficiency(proficiency) >= SKILL_LEVEL_EXPERT )
+				else if ( modifiedProficiency >= SKILL_LEVEL_EXPERT )
                 {
                     skillLevel->setTextColor(skillSheetData.expertTextColor);
                     if ( selectedSkill == i )
@@ -41451,7 +42287,7 @@ void Player::SkillSheet_t::processSkillSheet()
                         skillIconBg->path = skillSheetData.iconBgPathExpert;
                     }
                 }
-                else if ( stats[player.playernum]->getModifiedProficiency(proficiency) >= SKILL_LEVEL_BASIC )
+				else if ( modifiedProficiency >= SKILL_LEVEL_BASIC )
                 {
                     skillLevel->setTextColor(skillSheetData.noviceTextColor);
                     if ( selectedSkill == i )
@@ -41658,10 +42494,12 @@ void Player::SkillSheet_t::processSkillSheet()
                     skillDescriptionTxtPos.w, txtHeightNew + 8 });
                 lowestY = std::max(lowestY, skillDescriptionTxt->getSize().y + skillDescriptionTxt->getNumTextLines() * actualFontHeight/*actualFont->height(true)*/);
 
-                std::string staticImgPath = "*#images/ui/SkillSheet/UI_Skills_Desc_Full_";
-                staticImgPath += std::to_string(skillDescriptionBgFrame->getSize().w) + 'x' + std::to_string(skillDescriptionBgFrame->getSize().h) + ".png";
+                const char* staticImgPath = getSkillSheetSizedImagePath(
+                    "*#images/ui/SkillSheet/UI_Skills_Desc_Full_",
+                    skillDescriptionBgFrame->getSize().w,
+                    skillDescriptionBgFrame->getSize().h);
 
-                auto staticImg = Image::get(staticImgPath.c_str());
+                auto staticImg = Image::get(staticImgPath);
                 if ( staticImg && staticImg->getWidth() > 0 && *cvar_skillsheet_optimise )
                 {
                     for ( auto img : skillDescriptionBgFrame->getImages() )
@@ -41693,6 +42531,10 @@ void Player::SkillSheet_t::processSkillSheet()
             effectFrameBgImgTmp->disabled = false;
 
             static ConsoleVariable<bool> cvar_skillsheet_skip_spell_list("/skillsheet_skip_spell_list", true);
+			const Stat* const playerStats = stats[player.playernum];
+			const int modifiedProficiency = playerStats->getModifiedProficiency(proficiency);
+			const int baseProficiency = playerStats->getProficiency(proficiency);
+			const Monster playerType = playerStats->type;
 
             for ( int eff = 0; eff < 10; ++eff )
             {
@@ -41726,24 +42568,24 @@ void Player::SkillSheet_t::processSkillSheet()
 
                     bool bEffUpdated = false;
                     if ( (effect_t.bAllowRealtimeUpdate && (ticks % (std::max(TICKS_PER_SECOND, MAXPLAYERS * 10))) == (player.playernum * 10))
-                        || effect_t.effectUpdatedAtSkillLevel != stats[player.playernum]->getModifiedProficiency(proficiency)
-                        || effect_t.effectUpdatedAtBaseSkillLevel != stats[player.playernum]->getProficiency(proficiency)
-                        || effect_t.effectUpdatedAtMonsterType != stats[player.playernum]->type
+                        || effect_t.effectUpdatedAtSkillLevel != modifiedProficiency
+                        || effect_t.effectUpdatedAtBaseSkillLevel != baseProficiency
+                        || effect_t.effectUpdatedAtMonsterType != playerType
                         || effect_t.value == "" )
                     {
-                        if ( effect_t.effectUpdatedAtSkillLevel != stats[player.playernum]->getModifiedProficiency(proficiency)
-                            || effect_t.effectUpdatedAtBaseSkillLevel != stats[player.playernum]->getProficiency(proficiency) )
+                        if ( effect_t.effectUpdatedAtSkillLevel != modifiedProficiency
+                            || effect_t.effectUpdatedAtBaseSkillLevel != baseProficiency )
                         {
                             skillLVLUpdated = true;
                             bEffUpdated = true;
                         }
-                        else if ( effect_t.effectUpdatedAtMonsterType != stats[player.playernum]->type )
+                        else if ( effect_t.effectUpdatedAtMonsterType != playerType )
                         {
                             bEffUpdated = true;
                         }
-                        effect_t.effectUpdatedAtSkillLevel = stats[player.playernum]->getModifiedProficiency(proficiency);
-                        effect_t.effectUpdatedAtBaseSkillLevel = stats[player.playernum]->getProficiency(proficiency);
-                        effect_t.effectUpdatedAtMonsterType = stats[player.playernum]->type;
+                        effect_t.effectUpdatedAtSkillLevel = modifiedProficiency;
+                        effect_t.effectUpdatedAtBaseSkillLevel = baseProficiency;
+                        effect_t.effectUpdatedAtMonsterType = playerType;
                         std::string oldValue = effect_t.value;
                         effect_t.value = formatSkillSheetEffects(player.playernum, proficiency, effect_t.tag, effect_t.rawValue);
                         if ( oldValue != effect_t.value )
@@ -41882,10 +42724,12 @@ void Player::SkillSheet_t::processSkillSheet()
                         {
                             // adjust inner background image elements
 
-                            std::string staticImgPath = "*#images/ui/SkillSheet/UI_Skills_Eff_Full_";
-                            staticImgPath += std::to_string(effectBgImgFrame->getSize().w) + 'x' + std::to_string(effectBgImgFrame->getSize().h) + ".png";
+                            const char* staticImgPath = getSkillSheetSizedImagePath(
+                                "*#images/ui/SkillSheet/UI_Skills_Eff_Full_",
+                                effectBgImgFrame->getSize().w,
+                                effectBgImgFrame->getSize().h);
 
-                            auto staticImg = Image::get(staticImgPath.c_str());
+                            auto staticImg = Image::get(staticImgPath);
                             if ( staticImg && staticImg->getWidth() > 0 && *cvar_skillsheet_optimise )
                             {
                                 for ( auto img : effectBgImgFrame->getImages() )
@@ -42111,10 +42955,12 @@ void Player::SkillSheet_t::processSkillSheet()
                     legendDivTxt->setTextColor(legendRegularColor);
                     legendText->setTextColor(legendRegularColor);
                     
-                    std::string staticImgPath = "*#images/ui/SkillSheet/UI_Skills_LegendBox_Full_";
-                    staticImgPath += std::to_string(legendPos.w) + 'x' + std::to_string(legendPos.h) + ".png";
+                    const char* staticImgPath = getSkillSheetSizedImagePath(
+                        "*#images/ui/SkillSheet/UI_Skills_LegendBox_Full_",
+                        legendPos.w,
+                        legendPos.h);
 
-                    auto staticImg = Image::get(staticImgPath.c_str());
+                    auto staticImg = Image::get(staticImgPath);
                     if ( staticImg && staticImg->getWidth() > 0 && *cvar_skillsheet_optimise )
                     {
                         for ( auto img : legendFrame->getImages() )
@@ -42152,10 +42998,12 @@ void Player::SkillSheet_t::processSkillSheet()
                     legendDivTxt->setTextColor(legendGoldColor);
                     legendText->setTextColor(legendGoldColor);
 
-                    std::string staticImgPath = "*#images/ui/SkillSheet/UI_Skills_LegendBox100_Full_";
-                    staticImgPath += std::to_string(legendPos.w) + 'x' + std::to_string(legendPos.h) + ".png";
+                    const char* staticImgPath = getSkillSheetSizedImagePath(
+                        "*#images/ui/SkillSheet/UI_Skills_LegendBox100_Full_",
+                        legendPos.w,
+                        legendPos.h);
 
-                    auto staticImg = Image::get(staticImgPath.c_str());
+                    auto staticImg = Image::get(staticImgPath);
                     if ( staticImg && staticImg->getWidth() > 0 && *cvar_skillsheet_optimise )
                     {
                         for ( auto img : legendFrame->getImages() )
@@ -42219,19 +43067,23 @@ void Player::SkillSheet_t::processSkillSheet()
                     scrollInertia = std::max(scrollInertia - .05, -.05);
                 }
             }
-            if ( Input::inputs[player.playernum].analog("MenuScrollDown") )
+            const real_t menuScrollDown = Input::inputs[player.playernum].analog("MenuScrollDown");
+            const real_t menuScrollUp = Input::inputs[player.playernum].analog("MenuScrollUp");
+            if ( menuScrollDown || menuScrollUp )
             {
-                scrollInertia = 0.0;
-                real_t delta = Input::inputs[player.playernum].analog("MenuScrollDown");
-                scrollPercent = std::min(1.0, scrollPercent + .05 * (getFPSScale(60.0)) * delta);
-                slider->setValue(scrollPercent * 100);
-            }
-            else if ( Input::inputs[player.playernum].analog("MenuScrollUp") )
-            {
-                scrollInertia = 0.0;
-                real_t delta = Input::inputs[player.playernum].analog("MenuScrollUp");
-                scrollPercent = std::max(0.0, scrollPercent -.05 * (getFPSScale(60.0)) * delta);
-                slider->setValue(scrollPercent * 100);
+                const real_t fpsScale = getFPSScale(60.0);
+                if ( menuScrollDown )
+                {
+                    scrollInertia = 0.0;
+                    scrollPercent = std::min(1.0, scrollPercent + .05 * fpsScale * menuScrollDown);
+                    slider->setValue(scrollPercent * 100);
+                }
+                else
+                {
+                    scrollInertia = 0.0;
+                    scrollPercent = std::max(0.0, scrollPercent -.05 * fpsScale * menuScrollUp);
+                    slider->setValue(scrollPercent * 100);
+                }
             }
         }
 
@@ -42277,7 +43129,7 @@ void Player::SkillSheet_t::processSkillSheet()
         }
         scrollArea->setSize(scrollAreaPos);
 
-        if ( !slider->isDisabled() && inputs.getVirtualMouse(player.playernum)->draw_cursor )
+        if ( !slider->isDisabled() && virtualMouse->draw_cursor )
         {
             sliderSkillsheetUpdateSelectorOnHighlight(player.playernum, slider);
         }
@@ -42290,7 +43142,7 @@ void Player::SkillSheet_t::processSkillSheet()
 
     //DebugTimers.addTimePoint("skill", "post display");
 
-    bool drawGlyphs = !::inputs.getVirtualMouse(player.playernum)->draw_cursor && inputs.hasController(player.playernum);
+    bool drawGlyphs = !virtualMouse->draw_cursor && inputs.hasController(player.playernum);
     if ( auto promptBack = skillFrame->findField("prompt back txt") )
     {
         promptBack->setDisabled(!drawGlyphs);
@@ -42378,7 +43230,7 @@ void Player::SkillSheet_t::processSkillSheet()
         // close btn
         auto closeBtn = innerFrame->findButton("close skills button");
         closeBtn->setDisabled(true);
-        if ( inputs.getVirtualMouse(player.playernum)->draw_cursor )
+        if ( virtualMouse->draw_cursor )
         {
             closeBtn->setDisabled(!(skillsFadeInAnimationY >= 0.999));
             closeBtn->setInvisible(false);
@@ -42542,6 +43394,8 @@ void Player::Inventory_t::SpellPanel_t::updateSpellPanel()
 {
     Frame* spellFrame = player.inventoryUI.spellFrame;
     if ( !spellFrame ) { return; }
+	auto* virtualMouse = inputs.getVirtualMouse(player.playernum);
+	auto* uiInteraction = inputs.getUIInteraction(player.playernum);
 
     if ( !spellFrame->isDisabled() && bOpen )
     {
@@ -42554,7 +43408,7 @@ void Player::Inventory_t::SpellPanel_t::updateSpellPanel()
             if ( !bFirstTimeSnapCursor )
             {
                 bFirstTimeSnapCursor = true;
-                if ( !inputs.getUIInteraction(player.playernum)->selectedItem
+				if ( !uiInteraction->selectedItem
                     && player.GUI.activeModule == Player::GUI_t::MODULE_SPELLS )
                 {
                     player.inventoryUI.warpMouseToSelectedSpell(nullptr, (Inputs::SET_CONTROLLER));
@@ -42679,7 +43533,7 @@ void Player::Inventory_t::SpellPanel_t::updateSpellPanel()
 
     currentScrollRow = scrollSetpoint / player.inventoryUI.getSlotSize();
 
-    bool usingGamepad = inputs.hasController(player.playernum) && !inputs.getVirtualMouse(player.playernum)->draw_cursor;
+	bool usingGamepad = inputs.hasController(player.playernum) && !virtualMouse->draw_cursor;
     // close btn
     auto closeBtn = baseFrame->findButton("close spell button");
     auto closeGlyph = baseFrame->findImage("close spell glyph");
@@ -42689,7 +43543,7 @@ void Player::Inventory_t::SpellPanel_t::updateSpellPanel()
     closeBtnPos.y = 8;
     closeBtn->setSize(closeBtnPos);
     closeGlyph->disabled = true;
-    if ( inputs.getVirtualMouse(player.playernum)->draw_cursor )
+	if ( virtualMouse->draw_cursor )
     {
         closeBtn->setDisabled(!isInteractable);
         if ( isInteractable )
@@ -42734,7 +43588,7 @@ void Player::Inventory_t::SpellPanel_t::updateSpellPanel()
     filterBtnPos.x = 14;
     filterBtnPos.y = 6;
     filterBtn->setSize(filterBtnPos);
-    if ( inputs.getVirtualMouse(player.playernum)->draw_cursor )
+	if ( virtualMouse->draw_cursor )
     {
         filterBtn->setDisabled(!isInteractable);
         if ( isInteractable )
@@ -42849,7 +43703,7 @@ void Player::Inventory_t::SpellPanel_t::updateSpellPanel()
         // do sliders
         if ( !slider->isDisabled() )
         {
-            if ( !inputs.getUIInteraction(player.playernum)->selectedItem
+			if ( !uiInteraction->selectedItem
                 && player.GUI.activeModule == Player::GUI_t::MODULE_SPELLS )
             {
                 auto& input = Input::inputs[player.playernum];
@@ -42926,7 +43780,7 @@ void Player::Inventory_t::SpellPanel_t::updateSpellPanel()
             scrollAnimateX = scrollSetpoint;
         }
 
-        if ( !inputs.getUIInteraction(player.playernum)->selectedItem 
+		if ( !uiInteraction->selectedItem 
             && !player.GUI.isDropdownActive()
             && player.GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_SPELLS)
             && player.bControlEnabled && !gamePaused && !player.usingCommand() )
@@ -43189,6 +44043,8 @@ void Player::Inventory_t::ChestGUI_t::updateChest()
 
     Frame* chestFrame = player.inventoryUI.chestFrame;
     if ( !chestFrame ) { return; }
+	auto* virtualMouse = inputs.getVirtualMouse(player.playernum);
+	auto* uiInteraction = inputs.getUIInteraction(player.playernum);
 
     auto baseFrame = chestFrame->findFrame("chest base");
     auto grabAllBtn = baseFrame->findButton("grab all button");
@@ -43204,7 +44060,7 @@ void Player::Inventory_t::ChestGUI_t::updateChest()
             if ( !bFirstTimeSnapCursor )
             {
                 bFirstTimeSnapCursor = true;
-                if ( !inputs.getUIInteraction(player.playernum)->selectedItem
+				if ( !uiInteraction->selectedItem
                     && player.GUI.activeModule == Player::GUI_t::MODULE_CHEST )
                 {
                     player.inventoryUI.warpMouseToSelectedChestSlot(nullptr, (Inputs::SET_CONTROLLER));
@@ -43314,7 +44170,7 @@ void Player::Inventory_t::ChestGUI_t::updateChest()
     }
     chestFrame->setSize(chestFramePos);
 
-    bool drawGlyphs = !::inputs.getVirtualMouse(player.playernum)->draw_cursor;
+	bool drawGlyphs = !virtualMouse->draw_cursor;
     if ( !drawGlyphs )
     {
         closeBtn->setInvisible(false);
@@ -43410,7 +44266,7 @@ void Player::Inventory_t::ChestGUI_t::updateChest()
 
 
         if ( player.GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_CHEST)
-            && inputs.getVirtualMouse(player.playernum)->draw_cursor && !drawGlyphs )
+			&& virtualMouse->draw_cursor && !drawGlyphs )
         {
             if ( !grabAllBtn->isDisabled() && grabAllBtn->isHighlighted() )
             {
@@ -43424,7 +44280,7 @@ void Player::Inventory_t::ChestGUI_t::updateChest()
                 pos.x -= player.camera_virtualx1();
                 pos.y -= player.camera_virtualy1();
                 player.hud.setCursorDisabled(false);
-                player.hud.updateCursorAnimation(pos.x - 1, pos.y - 1, pos.w, pos.h, inputs.getVirtualMouse(player.playernum)->draw_cursor);
+				player.hud.updateCursorAnimation(pos.x - 1, pos.y - 1, pos.w, pos.h, virtualMouse->draw_cursor);
             }
             if ( !closeBtn->isDisabled() && closeBtn->isHighlighted() )
             {
@@ -43438,7 +44294,7 @@ void Player::Inventory_t::ChestGUI_t::updateChest()
                 pos.x -= player.camera_virtualx1();
                 pos.y -= player.camera_virtualy1();
                 player.hud.setCursorDisabled(false);
-                player.hud.updateCursorAnimation(pos.x - 1, pos.y - 1, pos.w, pos.h, inputs.getVirtualMouse(player.playernum)->draw_cursor);
+				player.hud.updateCursorAnimation(pos.x - 1, pos.y - 1, pos.w, pos.h, virtualMouse->draw_cursor);
             }
         }
 
@@ -43552,7 +44408,7 @@ void Player::Inventory_t::ChestGUI_t::updateChest()
     }
 
     bool closeChestAction = false;
-    if ( !inputs.getUIInteraction(player.playernum)->selectedItem 
+	if ( !uiInteraction->selectedItem 
         && player.GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_CHEST)
         && !player.GUI.isDropdownActive()
         && !player.inventoryUI.spellPanel.bOpen
@@ -43801,6 +44657,11 @@ void Player::HUD_t::updateMinotaurWarning()
         img = minotaurFrame->addImage(SDL_Rect{ 0, 0, 0, 0 }, 0xFFFFFFFF,
             "*images/ui/HUD/HUD_Minotaur_00.png", "mino img fg");
         img->disabled = true;
+
+        minotaurWidgets = {};
+        minotaurWidgets.dimmer = minotaurFrame->findImage("mino dimmer");
+        minotaurWidgets.background = minotaurFrame->findImage("mino img bg");
+        minotaurWidgets.foreground = minotaurFrame->findImage("mino img fg");
     }
 
     minotaurFrame->setSize(SDL_Rect{ 
@@ -43809,12 +44670,12 @@ void Player::HUD_t::updateMinotaurWarning()
         player.camera_virtualWidth(),
         player.camera_virtualHeight() });
 
-    auto dimmer = minotaurFrame->findImage("mino dimmer");
+    auto dimmer = minotaurWidgets.dimmer;
     dimmer->pos = SDL_Rect{ 0, 0, minotaurFrame->getSize().w, minotaurFrame->getSize().h };
     dimmer->disabled = false;
-    auto minotaurImgBg = minotaurFrame->findImage("mino img bg");
+    auto minotaurImgBg = minotaurWidgets.background;
     minotaurImgBg->disabled = true;
-    auto minotaurImgFg = minotaurFrame->findImage("mino img fg");
+    auto minotaurImgFg = minotaurWidgets.foreground;
     minotaurImgFg->disabled = true;
     minotaurFrame->setDisabled(player.hud.hudFrame->isDisabled());
     int imgSizeX = 60;
@@ -43827,8 +44688,6 @@ void Player::HUD_t::updateMinotaurWarning()
     const int midX = dimmer->pos.w / 2;
     const int midY = dimmer->pos.h / 2;
 
-    std::string minimapFrameName = "minimap";
-    minimapFrameName.append(std::to_string(player.playernum));
     SDL_Rect sharedminimapPos{ 0, 0, 0, 0 };
     SDL_Rect minimapPos{ 0, 0, 0, 0 };
     Frame* minimap = nullptr;
@@ -43847,7 +44706,7 @@ void Player::HUD_t::updateMinotaurWarning()
     {
         topAlignYOffset = -8;
     }
-    if ( minimap = player.hud.hudFrame->findFrame(minimapFrameName.c_str()) )
+    if ( minimap = player.hud.minimapFrame )
     {
         minimapPos.x = minotaurFrame->getSize().w - player.minimap.minimapPos.w;
         minimapPos.y = minotaurFrame->getSize().h - player.minimap.minimapPos.h;
@@ -44337,6 +45196,27 @@ bool Player::WorldUI_t::WorldTooltipItem_t::isItemSameAsCurrent(Item* item)
     return false;
 }
 
+bool Player::WorldUI_t::WorldTooltipItem_t::isItemEntitySameAsCurrent(
+	const Entity& entity
+)
+const
+{
+	if ( !itemWorldTooltipSurface
+		|| itemWorldTooltipSourceUid != entity.getUID() )
+	{
+		return false;
+	}
+	return static_cast<Uint32>(entity.skill[10]) == type
+		&& entity.skill[11] == static_cast<int>(status)
+		&& entity.skill[12] == beatitude
+		&& entity.skill[13] == count
+		&& static_cast<Uint32>(entity.skill[14]) == appearance
+		&& entity.skill[15] != 0 == identifiedItem
+		&& hasAppraiseCapstone
+			== (stats[player.playernum]->getModifiedProficiency(PRO_APPRAISAL)
+				>= SKILL_LEVEL_LEGENDARY);
+}
+
 
 SDL_Surface* Player::WorldUI_t::WorldTooltipItem_t::blitItemWorldTooltip(Item* item)
 {
@@ -44345,10 +45225,14 @@ SDL_Surface* Player::WorldUI_t::WorldTooltipItem_t::blitItemWorldTooltip(Item* i
         return nullptr;
     }
 
+    const Category itemCategoryValue = itemCategory(item);
+
     if ( itemWorldTooltipSurface && isItemSameAsCurrent(item) )
     {
         return itemWorldTooltipSurface;
     }
+
+    const int itemGoldValue = item->getGoldValue();
 
     type = item->type;
     status = item->status;
@@ -44381,13 +45265,13 @@ SDL_Surface* Player::WorldUI_t::WorldTooltipItem_t::blitItemWorldTooltip(Item* i
     {
         if ( !item->identified )
         {
-            if ( itemCategory(item) == BOOK )
+            if ( itemCategoryValue == BOOK )
             {
                 snprintf(buf, sizeof(buf), "%s %s", ItemTooltips.getItemStatusAdjective(item->type, item->status).c_str(),
                     Language::get(4214)); // brand new copy of
                 snprintf(buf2, sizeof(buf), "%s (?)", getBookLocalizedNameFromIndex(item->appearance % numbooks).c_str());
             }
-            else if ( itemCategory(item) == SCROLL )
+            else if ( itemCategoryValue == SCROLL )
             {
                 snprintf(buf, sizeof(buf), "%s %s", ItemTooltips.getItemStatusAdjective(item->type, item->status).c_str(),
                     items[item->type].getUnidentifiedName());
@@ -44424,7 +45308,7 @@ SDL_Surface* Player::WorldUI_t::WorldTooltipItem_t::blitItemWorldTooltip(Item* i
                 snprintf(buf, sizeof(buf), "%s %s (%d%%) (%+d)", ItemTooltips.getItemStatusAdjective(item->type, item->status).c_str(),
                     item->getName(), item->appearance % MAGICSTAFF_SCEPTER_CHARGE_MAX, item->beatitude);
             }
-            else if ( itemCategory(item) == BOOK )
+            else if ( itemCategoryValue == BOOK )
             {
                 snprintf(buf, sizeof(buf), "%s %s", ItemTooltips.getItemStatusAdjective(item->type, item->status).c_str(),
                     Language::get(4214)); // brand new copy of
@@ -44499,6 +45383,7 @@ SDL_Surface* Player::WorldUI_t::WorldTooltipItem_t::blitItemWorldTooltip(Item* i
             SDL_FreeSurface(itemWorldTooltipSurface);
             itemWorldTooltipSurface = nullptr;
         }
+        ++itemWorldTooltipRevision;
         itemWorldTooltipSurface = SDL_CreateRGBSurface(0, tooltip.w, tooltip.h, 32, 0x000000ff, 0x0000ff00, 0x00ff0000, 0xff000000);
 
         SDL_Rect imgPos{ 0, 0, 0, 0 };
@@ -44754,17 +45639,17 @@ SDL_Surface* Player::WorldUI_t::WorldTooltipItem_t::blitItemWorldTooltip(Item* i
             char goldBuf[32];
             if ( !item->identified && stats[player.playernum]->getModifiedProficiency(PRO_APPRAISAL) < SKILL_LEVEL_LEGENDARY )
             {
-                if ( itemCategory(item) == GEM && item->type != GEM_ROCK )
+                if ( itemCategoryValue == GEM && item->type != GEM_ROCK )
                 {
                     snprintf(goldBuf, sizeof(goldBuf), "%s", "???");
                 }
                 else
                 {
-                    if ( item->getGoldValue() < 100 )
+                    if ( itemGoldValue < 100 )
                     {
                         snprintf(goldBuf, sizeof(goldBuf), "%s", "?");
                     }
-                    else if ( item->getGoldValue() < 1000 )
+                    else if ( itemGoldValue < 1000 )
                     {
                         snprintf(goldBuf, sizeof(goldBuf), "%s", "??");
                     }
@@ -44776,7 +45661,7 @@ SDL_Surface* Player::WorldUI_t::WorldTooltipItem_t::blitItemWorldTooltip(Item* i
             }
             else
             {
-                snprintf(goldBuf, sizeof(goldBuf), "%d", item->getGoldValue());
+                snprintf(goldBuf, sizeof(goldBuf), "%d", itemGoldValue);
             }
             if ( SDL_Surface* textSurf = const_cast<SDL_Surface*>(Text::get(goldBuf, font->getName(),
                 hudColors.characterSheetNeutral, 0)->getSurf()) )
@@ -45217,14 +46102,20 @@ void Player::WorldUI_t::WorldTooltipDialogue_t::createDialogueTooltip(Uint32 uid
     if ( !(type == DIALOGUE_GRAVE || type == DIALOGUE_SIGNPOST
         || type == DIALOGUE_NPC) )
     {
-        if ( type == DIALOGUE_ATTACK && (sharedDialogues.find(uid) != sharedDialogues.end()) )
+        auto sharedDialogue = sharedDialogues.find(uid);
+        if ( type == DIALOGUE_ATTACK && sharedDialogue != sharedDialogues.end()
+            && sharedDialogue->second.dialogueType == DIALOGUE_ATTACK )
         {
-            if ( sharedDialogues[uid].dialogueType == DIALOGUE_ATTACK )
-            {
-                return; // don't process combat taunts unless previous finished
-            }
+            return; // don't process combat taunts unless previous finished
         }
-        d = &sharedDialogues[uid];
+        if ( sharedDialogue != sharedDialogues.end() )
+        {
+            d = &sharedDialogue->second;
+        }
+        else
+        {
+            d = &sharedDialogues[uid];
+        }
     }
     d->player = player.playernum;
     Uint32 oldUid = d->parent;
@@ -45523,6 +46414,7 @@ SDL_Surface* Player::WorldUI_t::WorldTooltipDialogue_t::Dialogue_t::blitDialogue
         SDL_FreeSurface(dialogueTooltipSurface);
         dialogueTooltipSurface = nullptr;
     }
+    ++dialogueTooltipRevision;
 
     dialogueTooltipSurface = SDL_CreateRGBSurface(0, tooltip.w, tooltip.h, 32, 0x000000ff, 0x0000ff00, 0x00ff0000, 0xff000000);
 
@@ -46352,10 +47244,9 @@ void LevelUpAnimation_t::LevelUp_t::StatUp_t::animateNotification(const int play
                 animCurrentStat += setpointDiffX;
                 animCurrentStat = std::min(1.0, animCurrentStat);
 
-                if ( animCurrentStat >= 1.0 )
-                {
-                    const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
-                    real_t setpointDiffX = fpsScale * 1.0 / (10.0 * *cvar_lvlup_bounce);
+				if ( animCurrentStat >= 1.0 )
+				{
+					real_t setpointDiffX = fpsScale * 1.0 / (10.0 * *cvar_lvlup_bounce);
                     animIncreaseStat += setpointDiffX;
                     animIncreaseStat = std::min(1.0, animIncreaseStat);
                 }
@@ -47057,16 +47948,18 @@ SkillUpAnimation_t::SkillUp_t& SkillUpAnimation_t::getSkillUpToDisplay()
 size_t SkillUpAnimation_t::getSkillUpIndexToDisplay()
 {
     size_t index = 0;
-    std::priority_queue<std::pair<int, size_t>> priority;
+    int bestPriority = std::numeric_limits<int>::min();
+    size_t bestIndex = 0;
     for ( auto& skillUp : skillUps )
     {
         if ( skillUp.init )
         {
             return index;
         }
+        int priority = 0;
         if ( skillUp.isSpell )
         {
-            priority.push(std::make_pair(15, index));
+            priority = 15;
         }
         else
         {
@@ -47079,31 +47972,38 @@ size_t SkillUpAnimation_t::getSkillUpIndexToDisplay()
                 case PRO_POLEARM:
                 case PRO_SHIELD:
                 case PRO_UNARMED:
-                    priority.push(std::make_pair(10, index));
+                    priority = 10;
                     break;
                 case PRO_SORCERY:
                 case PRO_MYSTICISM:
                 case PRO_THAUMATURGY:
-                    priority.push(std::make_pair(5, index));
+                    priority = 5;
                     break;
                 case PRO_STEALTH:
-                    priority.push(std::make_pair(4, index));
+                    priority = 4;
                     break;
                 case PRO_LOCKPICKING:
                 case PRO_TRADING:
                 case PRO_LEADERSHIP:
                 case PRO_ALCHEMY:
-                    priority.push(std::make_pair(2, index));
+                    priority = 2;
                     break;
                 case PRO_APPRAISAL:
                 default:
-                    priority.push(std::make_pair(0, index));
+                    priority = 0;
                     break;
             }
         }
+        // std::priority_queue<std::pair<...>> chooses the largest index when
+        // priorities tie, so use >= to retain the same selection order.
+        if ( priority >= bestPriority )
+        {
+            bestPriority = priority;
+            bestIndex = index;
+        }
         ++index;
     }
-    return priority.top().second;
+    return bestIndex;
 }
 
 void SkillUpAnimation_t::addSpellLearned(const int _spellID)

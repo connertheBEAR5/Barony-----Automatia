@@ -269,7 +269,7 @@ void devilMoveBodyparts(Entity* my, Stat* myStats, double dist)
 	// set invisibility //TODO: isInvisible()?
 	if ( multiplayer != CLIENT )
 	{
-		if ( myStats->getEffectActive(EFF_INVISIBLE) )
+		if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[BLOCKSIGHT] = false;
@@ -458,14 +458,20 @@ void devilMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				entity->z -= 16;
 				node_t* tempNode;
 				Entity* playertotrack = nullptr;
+				const real_t myX = my->x;
+				const real_t myY = my->y;
+				const int myPlayableFloor = my->playableFloor;
 				for ( tempNode = map.creatures->first; tempNode != nullptr; tempNode = tempNode->next ) //Searching for players only? Don't search full map.entities then.
 				{
 					Entity* tempEntity = (Entity*)tempNode->element;
-					double lowestdist = 5000;
+					double lowestdistSquared = 5000 * 5000;
 					if ( tempEntity->behavior == &actPlayer )
 					{
-						double disttoplayer = entityDist(my, tempEntity);
-						if ( disttoplayer < lowestdist )
+						const real_t dx = myX - tempEntity->x;
+						const real_t dy = myY - tempEntity->y;
+						double disttoplayerSquared = tempEntity->playableFloor == myPlayableFloor
+							? dx * dx + dy * dy : std::numeric_limits<real_t>::infinity();
+						if ( disttoplayerSquared < lowestdistSquared )
 						{
 							playertotrack = tempEntity;
 						}
@@ -646,22 +652,25 @@ bool Entity::devilSummonMonster(Entity* summonOnEntity, Monster creature, int ra
 	}
 	if ( target )
 	{
+		const auto targetBehavior = target->behavior;
 		int hellArena_x0 = 17;
 		int hellArena_x1 = 47;
 		int hellArena_y0 = 17;
 		int hellArena_y1 = 47;
 		int spawn_x = static_cast<int>(target->x / 16);
 		int spawn_y = static_cast<int>(target->y / 16);
-		std::vector<std::pair<int, int>> goodspots;
+		static thread_local std::vector<std::pair<int, int>> goodspots;
+		goodspots.clear();
 		for ( int j = std::max(hellArena_y0, spawn_y - radiusFromCenter); j <= std::min(hellArena_y1, spawn_y + radiusFromCenter); ++j )
 		{
 			for ( int i = std::max(hellArena_x0, spawn_x - radiusFromCenter); i <= std::min(hellArena_x1, spawn_x + radiusFromCenter); ++i )
 			{
 				int index = (j)* MAPLAYERS + (i)* MAPLAYERS * map.height;
+				const Sint32 floorTile = map.tiles[index];
 				if ( !map.tiles[OBSTACLELAYER + index] &&
-					((target->behavior == &actPlayer && !map.tiles[index])
-						|| (target->behavior != &actPlayer 
-								&& (map.tiles[index] || creature != DEMON) && !swimmingtiles[map.tiles[index]] && !lavatiles[map.tiles[index]] )
+					((targetBehavior == &actPlayer && !floorTile)
+						|| (targetBehavior != &actPlayer
+								&& (floorTile || creature != DEMON) && !swimmingtiles[floorTile] && !lavatiles[floorTile] )
 					) 
 				)
 				{
@@ -729,26 +738,28 @@ bool Entity::devilBoulderSummonIfPlayerIsHiding(int player)
 {
 	if ( players[player] && players[player]->entity )
 	{
-		int player_x = static_cast<int>(players[player]->entity->x / 16);
-		int player_y = static_cast<int>(players[player]->entity->y / 16);
+		Entity* playerEntity = players[player]->entity;
+		const int player_x = static_cast<int>(playerEntity->x / 16);
+		const int player_y = static_cast<int>(playerEntity->y / 16);
+		const real_t playerDistanceSquared = entityDistSquared(this, playerEntity);
 		int doSummon = 0;
-		if ( entityDist(this, players[player]->entity) > 16 * 16 /*16 tiles*/ )
+		if ( playerDistanceSquared > (16 * 16) * (16 * 16) /*16 tiles*/ )
 		{
 			doSummon = 1;
 		}
 		else if ( !map.tiles[player_y * MAPLAYERS + player_x * MAPLAYERS * map.height] )
 		{
-			if ( entityDist(this, players[player]->entity) > 16 * 10 /*10 tiles*/ )
+			if ( playerDistanceSquared > (16 * 10) * (16 * 10) /*10 tiles*/ )
 			{
 				doSummon = 2;
 			}
 			else
 			{
 				// standing on no floor.
-				real_t tangent = atan2(players[player]->entity->y - this->y, players[player]->entity->x - this->x);
+				real_t tangent = atan2(playerEntity->y - this->y, playerEntity->x - this->x);
 				Entity* ohitentity = hit.entity;
-				lineTraceTarget(this, this->x, this->y, tangent, 1024, 0, false, players[player]->entity);
-				if ( hit.entity != players[player]->entity )
+				lineTraceTarget(this, this->x, this->y, tangent, 1024, 0, false, playerEntity);
+				if ( hit.entity != playerEntity )
 				{
 					// can't see the player
 					doSummon = 2;
@@ -769,26 +780,26 @@ bool Entity::devilBoulderSummonIfPlayerIsHiding(int player)
 			}
 			if ( devilGetNumMonstersInArena(SHADOW) <= numPlayers && (local_rng.rand() % 4 == 0) )
 			{
-				if ( !devilSummonMonster(players[player]->entity, SHADOW, 5, player) )
+				if ( !devilSummonMonster(playerEntity, SHADOW, 5, player) )
 				{
-					devilSummonMonster(players[player]->entity, SHADOW, 21, player);
+					devilSummonMonster(playerEntity, SHADOW, 21, player);
 				}
 				return true;
 			}
 			else
 			{
 				int numImps = devilGetNumMonstersInArena(CREATURE_IMP);
-				if ( numImps <= (4 + numPlayers) && !devilSummonMonster(players[player]->entity, CREATURE_IMP, 5, player) )
+				if ( numImps <= (4 + numPlayers) && !devilSummonMonster(playerEntity, CREATURE_IMP, 5, player) )
 				{
-					devilSummonMonster(players[player]->entity, CREATURE_IMP, 21, player);
+					devilSummonMonster(playerEntity, CREATURE_IMP, 21, player);
 				}
 				++numImps;
 				if ( doSummon == 1 && numImps <= (4 + numPlayers) )
 				{
 					// extra imp.
-					if ( !devilSummonMonster(players[player]->entity, CREATURE_IMP, 5, player) )
+					if ( !devilSummonMonster(playerEntity, CREATURE_IMP, 5, player) )
 					{
-						devilSummonMonster(players[player]->entity, CREATURE_IMP, 21, player);
+						devilSummonMonster(playerEntity, CREATURE_IMP, 21, player);
 					}
 				}
 				return true;

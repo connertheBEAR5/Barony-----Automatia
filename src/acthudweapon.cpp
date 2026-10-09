@@ -24,6 +24,9 @@
 #include "prng.hpp"
 #include "mod_tools.hpp"
 #include "draw.hpp"
+#ifdef AUTOMATIA_OPENXR
+#include "vr/openxr_backend.hpp"
+#endif
 
 /*-------------------------------------------------------------------------------
 
@@ -49,6 +52,8 @@ static ConsoleVariable<float> cvar_hudweapon_z_spd("/hudweapon_z_spd", 0.0);
 static ConsoleVariable<float> cvar_hudweapon_timescale("/hudweapon_timescale", 0.5);
 static ConsoleVariable<float> cvar_hudweapon_timescale2("/hudweapon_timescale2", 0.675);
 static ConsoleVariable<float> cvar_hudweapon_timescale3("/hudweapon_timescale3", 1.0);
+// Console-backed VR comfort setting. It is intentionally input-only: headset
+// height never changes the authoritative player position or render camera.
 //static ConsoleVariable<int> cvar_claymore_toggle("/claymore_toggle", 0);
 void hudWeaponAnimateVariable(real_t& variable, real_t target, real_t speed)
 {
@@ -88,26 +93,30 @@ HUDFlail_t HUDFlail[MAXPLAYERS];
 
 void actHudArm(Entity* my)
 {
-	players[HUDARM_PLAYERNUM]->hud.arm = my;
-	Entity* parent = players[HUDARM_PLAYERNUM]->hud.weapon;
+	const int playerNum = HUDARM_PLAYERNUM;
+	Player* const playerObject = players[playerNum];
+	playerObject->hud.arm = my;
+	Entity* parent = playerObject->hud.weapon;
 
-	if (players[HUDARM_PLAYERNUM] == nullptr || players[HUDARM_PLAYERNUM]->entity == nullptr)
+	if ( playerObject == nullptr || playerObject->entity == nullptr )
 	{
-		players[HUDARM_PLAYERNUM]->hud.arm = nullptr;
+		playerObject->hud.arm = nullptr;
 		list_RemoveNode(my->mynode);
 		return;
 	}
 
-	if (stats[HUDARM_PLAYERNUM]->HP <= 0)
+	Entity* const playerEntity = playerObject->entity;
+	Stat* const playerStats = stats[playerNum];
+	if ( playerStats->HP <= 0 )
 	{
-		players[HUDARM_PLAYERNUM]->hud.arm = nullptr;
+		playerObject->hud.arm = nullptr;
 		list_RemoveNode(my->mynode);
 		return;
 	}
 
 	if (parent == nullptr)
 	{
-		players[HUDARM_PLAYERNUM]->hud.arm = nullptr;
+		playerObject->hud.arm = nullptr;
 		list_RemoveNode(my->mynode);
 		return;
 	}
@@ -122,29 +131,29 @@ void actHudArm(Entity* my)
 	my->y = parent->y;
 	my->z = parent->z - 2.5;
 
-	my->mistformGLRender = players[HUDARM_PLAYERNUM]->entity->mistformGLRender > 0.9 ? players[HUDARM_PLAYERNUM]->entity->mistformGLRender
+	my->mistformGLRender = playerEntity->mistformGLRender > 0.9 ? playerEntity->mistformGLRender
 		: 0.0;
 
-	Monster playerRace = players[HUDARM_PLAYERNUM]->entity->getMonsterFromPlayerRace(stats[HUDARM_PLAYERNUM]->playerRace);
-	int playerAppearance = stats[HUDARM_PLAYERNUM]->stat_appearance;
-	if ( players[HUDARM_PLAYERNUM]->entity->effectShapeshift != NOTHING )
+	Monster playerRace = playerEntity->getMonsterFromPlayerRace(playerStats->playerRace);
+	int playerAppearance = playerStats->stat_appearance;
+	if ( playerEntity->effectShapeshift != NOTHING )
 	{
-		playerRace = static_cast<Monster>(players[HUDARM_PLAYERNUM]->entity->effectShapeshift);
+		playerRace = static_cast<Monster>(playerEntity->effectShapeshift);
 		if ( playerRace == RAT || playerRace == SPIDER )
 		{
 			HUD_SHAPESHIFT_HIDE = 1;
 		}
 	}
-	else if ( players[HUDARM_PLAYERNUM]->entity->effectPolymorph != NOTHING )
+	else if ( playerEntity->effectPolymorph != NOTHING )
 	{
-		if ( players[HUDARM_PLAYERNUM]->entity->effectPolymorph > NUMMONSTERS )
+		if ( playerEntity->effectPolymorph > NUMMONSTERS )
 		{
 			playerRace = HUMAN;
-			playerAppearance = players[HUDARM_PLAYERNUM]->entity->effectPolymorph - 100;
+			playerAppearance = playerEntity->effectPolymorph - 100;
 		}
 		else
 		{
-			playerRace = static_cast<Monster>(players[HUDARM_PLAYERNUM]->entity->effectPolymorph);
+			playerRace = static_cast<Monster>(playerEntity->effectPolymorph);
 		}
 	}
 
@@ -162,7 +171,9 @@ void actHudArm(Entity* my)
 
 	bool noGloves = false;
 	bool hideWeapon = false;
-	if (stats[HUDARM_PLAYERNUM]->gloves == nullptr
+	const Item* const gloves = playerStats->gloves;
+	const Item* const weapon = playerStats->weapon;
+	if ( gloves == nullptr
 		|| playerRace == SPIDER
 		|| playerRace == RAT
 		|| playerRace == CREATURE_IMP
@@ -173,63 +184,63 @@ void actHudArm(Entity* my)
 	}
 	else
 	{
-		if ( stats[HUDARM_PLAYERNUM]->gloves->type == GLOVES || stats[HUDARM_PLAYERNUM]->gloves->type == GLOVES_DEXTERITY )
+		if ( gloves->type == GLOVES || gloves->type == GLOVES_DEXTERITY )
 		{
 			my->sprite = 637;
 		}
-		else if ( stats[HUDARM_PLAYERNUM]->gloves->type == BRACERS || stats[HUDARM_PLAYERNUM]->gloves->type == BRACERS_CONSTITUTION )
+		else if ( gloves->type == BRACERS || gloves->type == BRACERS_CONSTITUTION )
 		{
 			my->sprite = 638;
 		}
-		else if ( stats[HUDARM_PLAYERNUM]->gloves->type == GAUNTLETS || stats[HUDARM_PLAYERNUM]->gloves->type == GAUNTLETS_STRENGTH )
+		else if ( gloves->type == GAUNTLETS || gloves->type == GAUNTLETS_STRENGTH )
 		{
 			my->sprite = 639;
 		}
-		else if ( stats[HUDARM_PLAYERNUM]->gloves->type == BRASS_KNUCKLES )
+		else if ( gloves->type == BRASS_KNUCKLES )
 		{
 			my->sprite = 640;
 		}
-		else if ( stats[HUDARM_PLAYERNUM]->gloves->type == IRON_KNUCKLES )
+		else if ( gloves->type == IRON_KNUCKLES )
 		{
 			my->sprite = 641;
 		}
-		else if ( stats[HUDARM_PLAYERNUM]->gloves->type == SPIKED_GAUNTLETS )
+		else if ( gloves->type == SPIKED_GAUNTLETS )
 		{
 			my->sprite = 642;
 		}
-		else if ( stats[HUDARM_PLAYERNUM]->gloves->type == CRYSTAL_GLOVES )
+		else if ( gloves->type == CRYSTAL_GLOVES )
 		{
 			my->sprite = 591;
 		}
-		else if ( stats[HUDARM_PLAYERNUM]->gloves->type == ARTIFACT_GLOVES )
+		else if ( gloves->type == ARTIFACT_GLOVES )
 		{
 			my->sprite = 590;
 		}
-		else if ( stats[HUDARM_PLAYERNUM]->gloves->type == SUEDE_GLOVES )
+		else if ( gloves->type == SUEDE_GLOVES )
 		{
 			my->sprite = 802;
 		}
-		else if ( stats[HUDARM_PLAYERNUM]->gloves->type == BONE_BRACERS )
+		else if ( gloves->type == BONE_BRACERS )
 		{
 			my->sprite = 2107;
 		}
-		else if ( stats[HUDARM_PLAYERNUM]->gloves->type == BLACKIRON_GAUNTLETS )
+		else if ( gloves->type == BLACKIRON_GAUNTLETS )
 		{
 			my->sprite = 2109;
 		}
-		else if ( stats[HUDARM_PLAYERNUM]->gloves->type == SILVER_GAUNTLETS )
+		else if ( gloves->type == SILVER_GAUNTLETS )
 		{
 			my->sprite = 2111;
 		}
-		else if ( stats[HUDARM_PLAYERNUM]->gloves->type == QUILTED_GLOVES )
+		else if ( gloves->type == QUILTED_GLOVES )
 		{
 			my->sprite = 2113;
 		}
-		else if ( stats[HUDARM_PLAYERNUM]->gloves->type == CHAIN_GLOVES )
+		else if ( gloves->type == CHAIN_GLOVES )
 		{
 			my->sprite = 2115;
 		}
-		if ( stats[HUDARM_PLAYERNUM]->weapon == nullptr )
+		if ( weapon == nullptr )
 		{
 			my->scalex = 0.5f;
 			my->scaley = 0.5f;
@@ -260,7 +271,7 @@ void actHudArm(Entity* my)
 				my->sprite = 782;
 				break;
 			case INSECTOID:
-				if ( stats[HUDARM_PLAYERNUM]->sex == FEMALE )
+				if ( playerStats->sex == FEMALE )
 				{
 					my->sprite = 786;
 				}
@@ -308,7 +319,7 @@ void actHudArm(Entity* my)
 				my->sprite = 2328;
 				break;
 			case GREMLIN:
-				if ( stats[HUDARM_PLAYERNUM]->sex == FEMALE )
+				if ( playerStats->sex == FEMALE )
 				{
 					my->sprite = 2324;
 				}
@@ -328,7 +339,7 @@ void actHudArm(Entity* my)
 				break;
 		}
 
-		if ( stats[HUDARM_PLAYERNUM]->weapon == nullptr || hideWeapon )
+		if ( weapon == nullptr || hideWeapon )
 		{
 			my->scalex = 0.5f;
 			my->scaley = 0.5f;
@@ -350,7 +361,7 @@ void actHudArm(Entity* my)
 	if ( playerRace == RAT )
 	{
 		my->pitch = 0.f;
-		my->yaw = parent->yaw + players[HUDARM_PLAYERNUM]->entity->fskill[10]; // PLAYER_SIDEBOB
+		my->yaw = parent->yaw + playerEntity->fskill[10]; // PLAYER_SIDEBOB
 		my->scalex = 1.f;
 		my->scaley = 1.f;
 		my->scalez = 1.f;
@@ -361,7 +372,7 @@ void actHudArm(Entity* my)
 	else if ( playerRace == SPIDER )
 	{
 		my->pitch = parent->pitch;
-		my->yaw = parent->yaw + players[HUDARM_PLAYERNUM]->entity->fskill[10];
+		my->yaw = parent->yaw + playerEntity->fskill[10];
 		my->scalex = 1.f;
 		my->scaley = 1.f;
 		my->scalez = 1.f;
@@ -425,18 +436,22 @@ enum CrossbowHudweaponChop : int
 void actHudWeapon(Entity* my)
 {
 	double result = 0;
+	const int playerNum = HUDWEAPON_PLAYERNUM;
+	Player* const playerObject = players[playerNum];
+	Stat* const playerStats = stats[playerNum];
+	auto& castAnimation = cast_animation[playerNum];
 
-	Player::HUD_t& playerHud = players[HUDWEAPON_PLAYERNUM]->hud;
+	Player::HUD_t& playerHud = playerObject->hud;
 
-	Input& input = Input::inputs[HUDWEAPON_PLAYERNUM];
+	Input& input = Input::inputs[playerNum];
 
 	Entity* entity;
 	Entity* parent = playerHud.arm;
 
-	auto& camera_shakex = cameravars[HUDWEAPON_PLAYERNUM].shakex;
-	auto& camera_shakey = cameravars[HUDWEAPON_PLAYERNUM].shakey;
-	auto& camera_shakex2 = cameravars[HUDWEAPON_PLAYERNUM].shakex2;
-	auto& camera_shakey2 = cameravars[HUDWEAPON_PLAYERNUM].shakey2;
+	auto& camera_shakex = cameravars[playerNum].shakex;
+	auto& camera_shakey = cameravars[playerNum].shakey;
+	auto& camera_shakex2 = cameravars[playerNum].shakex2;
+	auto& camera_shakey2 = cameravars[playerNum].shakey2;
 
 	Sint32& throwGimpTimer = playerHud.throwGimpTimer; // player cannot throw objects unless zero
 	Sint32& pickaxeGimpTimer = playerHud.pickaxeGimpTimer;
@@ -471,7 +486,7 @@ void actHudWeapon(Entity* my)
 
 	if ( multiplayer == CLIENT )
 	{
-		if ( stats[HUDWEAPON_PLAYERNUM]->HP <= 0 )
+		if ( playerStats->HP <= 0 )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[INVISIBLE_DITHER] = false;
@@ -497,15 +512,16 @@ void actHudWeapon(Entity* my)
 		entity->flags[NOUPDATE] = true;
 	}
 
-	if ( players[HUDWEAPON_PLAYERNUM] == nullptr || players[HUDWEAPON_PLAYERNUM]->entity == nullptr
-		|| (players[HUDWEAPON_PLAYERNUM]->entity && players[HUDWEAPON_PLAYERNUM]->entity->playerCreatedDeathCam != 0) )
+	if ( playerObject == nullptr || playerObject->entity == nullptr
+		|| (playerObject->entity && playerObject->entity->playerCreatedDeathCam != 0) )
 	{
 		playerHud.weapon = nullptr; //PLAYER DEAD. NULLIFY THIS.
 		list_RemoveNode(my->mynode);
 		return;
 	}
 
-	my->mistformGLRender = players[HUDWEAPON_PLAYERNUM]->entity->mistformGLRender > 0.9 ? players[HUDWEAPON_PLAYERNUM]->entity->mistformGLRender
+	Entity* const playerEntity = playerObject->entity;
+	my->mistformGLRender = playerEntity->mistformGLRender > 0.9 ? playerEntity->mistformGLRender
 		: 0.0;
 
 	// reduce throwGimpTimer (allows player to throw items again)
@@ -528,9 +544,9 @@ void actHudWeapon(Entity* my)
 	}
 
 	// swimming
-	if (players[HUDWEAPON_PLAYERNUM] && players[HUDWEAPON_PLAYERNUM]->entity)
+	if ( playerObject && playerEntity )
 	{
-		if ( players[HUDWEAPON_PLAYERNUM]->movement.isPlayerSwimming() || players[HUDWEAPON_PLAYERNUM]->entity->skill[13] != 0 )  //skill[13] PLAYER_INWATER
+		if ( playerObject->movement.isPlayerSwimming() || playerEntity->skill[13] != 0 )  //skill[13] PLAYER_INWATER
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[INVISIBLE_DITHER] = false;
@@ -543,22 +559,22 @@ void actHudWeapon(Entity* my)
 		}
 	}
 
-	Monster playerRace = players[HUDWEAPON_PLAYERNUM]->entity->getMonsterFromPlayerRace(stats[HUDWEAPON_PLAYERNUM]->playerRace);
-	int playerAppearance = stats[HUDWEAPON_PLAYERNUM]->stat_appearance;
-	if ( players[HUDWEAPON_PLAYERNUM]->entity->effectShapeshift != NOTHING )
+	Monster playerRace = playerEntity->getMonsterFromPlayerRace(playerStats->playerRace);
+	int playerAppearance = playerStats->stat_appearance;
+	if ( playerEntity->effectShapeshift != NOTHING )
 	{
-		playerRace = static_cast<Monster>(players[HUDWEAPON_PLAYERNUM]->entity->effectShapeshift);
+		playerRace = static_cast<Monster>(playerEntity->effectShapeshift);
 	}
-	else if ( players[HUDWEAPON_PLAYERNUM]->entity->effectPolymorph != NOTHING )
+	else if ( playerEntity->effectPolymorph != NOTHING )
 	{
-		if ( players[HUDWEAPON_PLAYERNUM]->entity->effectPolymorph > NUMMONSTERS )
+		if ( playerEntity->effectPolymorph > NUMMONSTERS )
 		{
 			playerRace = HUMAN;
-			playerAppearance = players[HUDWEAPON_PLAYERNUM]->entity->effectPolymorph - 100;
+			playerAppearance = playerEntity->effectPolymorph - 100;
 		}
 		else
 		{
-			playerRace = static_cast<Monster>(players[HUDWEAPON_PLAYERNUM]->entity->effectPolymorph);
+			playerRace = static_cast<Monster>(playerEntity->effectPolymorph);
 		}
 	}
 
@@ -574,7 +590,7 @@ void actHudWeapon(Entity* my)
 		|| playerRace == TROLL )
 	{
 		hideWeapon = true;
-		if ( playerRace == CREATURE_IMP && stats[HUDWEAPON_PLAYERNUM]->weapon && itemCategory(stats[HUDWEAPON_PLAYERNUM]->weapon) == MAGICSTAFF )
+		if ( playerRace == CREATURE_IMP && playerStats->weapon && itemCategory(playerStats->weapon) == MAGICSTAFF )
 		{
 			hideWeapon = false;
 		}
@@ -596,9 +612,9 @@ void actHudWeapon(Entity* my)
 	HUDWEAPON_SHOOTING_RANGED_WEAPON = RANGED_ANIM_IDLE;
 
 	bool rangedweapon = false;
-	if ( stats[HUDWEAPON_PLAYERNUM]->weapon && !hideWeapon )
+	if ( playerStats->weapon && !hideWeapon )
 	{
-		if ( isRangedWeapon(*stats[HUDWEAPON_PLAYERNUM]->weapon) )
+		if ( isRangedWeapon(*playerStats->weapon) )
 		{
 			rangedweapon = true;
 		}
@@ -606,7 +622,7 @@ void actHudWeapon(Entity* my)
 
 	my->flags[INVISIBLE_DITHER] = false;
 
-	if ( players[HUDWEAPON_PLAYERNUM]->entity->skill[3] != 0 )   // debug cam or player invisible
+	if ( playerEntity->skill[3] != 0 )   // debug cam or player invisible
 	{
 		my->flags[INVISIBLE] = true;
 		if (parent != nullptr)
@@ -617,12 +633,12 @@ void actHudWeapon(Entity* my)
 	}
 	else
 	{
-		if ( stats[HUDWEAPON_PLAYERNUM]->weapon == nullptr || hideWeapon )
+		if ( playerStats->weapon == nullptr || hideWeapon )
 		{
 			my->flags[INVISIBLE] = true;
 			if (parent != nullptr)
 			{
-				if ( players[HUDWEAPON_PLAYERNUM]->entity->isInvisible() )
+				if ( playerEntity->isInvisible() )
 				{
 					parent->flags[INVISIBLE] = true;
 					parent->flags[INVISIBLE_DITHER] = true;
@@ -636,36 +652,36 @@ void actHudWeapon(Entity* my)
 		}
 		else
 		{
-			if ( stats[HUDWEAPON_PLAYERNUM]->weapon )
+			if ( playerStats->weapon )
 			{
-				if ( stats[HUDWEAPON_PLAYERNUM]->weapon->type == TOOL_WHIP )
+				if ( playerStats->weapon->type == TOOL_WHIP )
 				{
 					my->scalex = 0.6;
 					my->scaley = 0.6;
 					my->scalez = 0.6;
 				}
-				else if ( stats[HUDWEAPON_PLAYERNUM]->weapon->type == TOOL_DECOY
-					|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == TOOL_DUMMYBOT )
+				else if ( playerStats->weapon->type == TOOL_DECOY
+					|| playerStats->weapon->type == TOOL_DUMMYBOT )
 				{
 					my->scalex = 0.8;
 					my->scaley = 0.8;
 					my->scalez = 0.8;
 				}
-				else if ( stats[HUDWEAPON_PLAYERNUM]->weapon->type == TOOL_SENTRYBOT
-					|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == TOOL_SPELLBOT )
+				else if ( playerStats->weapon->type == TOOL_SENTRYBOT
+					|| playerStats->weapon->type == TOOL_SPELLBOT )
 				{
 					my->scalex = 0.7;
 					my->scaley = 0.7;
 					my->scalez = 0.7;
 				}
-				else if ( (stats[HUDWEAPON_PLAYERNUM]->weapon->type >= TOOL_BOMB && stats[HUDWEAPON_PLAYERNUM]->weapon->type <= TOOL_TELEPORT_BOMB)
-					|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == FOOD_CREAMPIE )
+				else if ( (playerStats->weapon->type >= TOOL_BOMB && playerStats->weapon->type <= TOOL_TELEPORT_BOMB)
+					|| playerStats->weapon->type == FOOD_CREAMPIE )
 				{
 					my->scalex = 1.f;
 					my->scaley = 1.f;
 					my->scalez = 1.f;
 				}
-				else if ( itemModelFirstperson(stats[HUDWEAPON_PLAYERNUM]->weapon) != itemModel(stats[HUDWEAPON_PLAYERNUM]->weapon) )
+				else if ( itemModelFirstperson(playerStats->weapon) != itemModel(playerStats->weapon) )
 				{
 					my->scalex = 0.5f;
 					my->scaley = 0.5f;
@@ -678,18 +694,18 @@ void actHudWeapon(Entity* my)
 					my->scalez = 1.f;
 				}
 			}
-			my->sprite = itemModelFirstperson(stats[HUDWEAPON_PLAYERNUM]->weapon);
+			my->sprite = itemModelFirstperson(playerStats->weapon);
 
-			if ( bowIsBeingDrawn && !(stats[HUDWEAPON_PLAYERNUM]->weapon && stats[HUDWEAPON_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW) )
+			if ( bowIsBeingDrawn && !(playerStats->weapon && playerStats->weapon->type == HEAVY_CROSSBOW) )
 			{
 				HUDWEAPON_SHOOTING_RANGED_WEAPON = RANGED_ANIM_BEING_DRAWN;
 				if ( (my->ticks - bowStartDrawingTick) >= bowDrawBaseTicks / 4 )
 				{
 					if ( rangedweapon )
 					{
-						if ( stats[HUDWEAPON_PLAYERNUM]->weapon
-							&& stats[HUDWEAPON_PLAYERNUM]->weapon->type != CROSSBOW
-							&& stats[HUDWEAPON_PLAYERNUM]->weapon->type != BLACKIRON_CROSSBOW )
+						if ( playerStats->weapon
+							&& playerStats->weapon->type != CROSSBOW
+							&& playerStats->weapon->type != BLACKIRON_CROSSBOW )
 						{
 							my->sprite++;
 						}
@@ -697,13 +713,13 @@ void actHudWeapon(Entity* my)
 					}
 				}
 			}
-			else if ( stats[HUDWEAPON_PLAYERNUM]->weapon 
-				&& (stats[HUDWEAPON_PLAYERNUM]->weapon->type == CROSSBOW 
-					|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW
-					|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == BLACKIRON_CROSSBOW) )
+			else if ( playerStats->weapon 
+				&& (playerStats->weapon->type == CROSSBOW 
+					|| playerStats->weapon->type == HEAVY_CROSSBOW
+					|| playerStats->weapon->type == BLACKIRON_CROSSBOW) )
 			{
 				HUDWEAPON_SHOOTING_RANGED_WEAPON = RANGED_ANIM_BEING_DRAWN;
-				if ( rangedWeaponUseQuiverOnAttack(stats[HUDWEAPON_PLAYERNUM]) )
+				if ( rangedWeaponUseQuiverOnAttack(playerStats) )
 				{
 					HUDWEAPON_BOW_HAS_QUIVER = 1;
 				}
@@ -714,7 +730,7 @@ void actHudWeapon(Entity* my)
 						// force a reload animation.
 						HUDWEAPON_CROSSBOW_RELOAD_ANIMATION = CROSSBOW_ANIM_RELOAD_START;
 						HUDWEAPON_CHOP = CROSSBOW_CHOP_RELOAD_START;
-						if ( stats[HUDWEAPON_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW )
+						if ( playerStats->weapon->type == HEAVY_CROSSBOW )
 						{
 #ifdef SOUND
 							bowDrawingSoundChannel = playSound(410, 64);
@@ -728,22 +744,22 @@ void actHudWeapon(Entity* my)
 				{
 					if ( HUDWEAPON_CHOP == CROSSBOW_CHOP_RELOAD_START )
 					{
-						if ( stats[HUDWEAPON_PLAYERNUM]->weapon->type == CROSSBOW )
+						if ( playerStats->weapon->type == CROSSBOW )
 						{
 							my->sprite = 975; // model has been "fired" and the bowstring not pulled back
 						}
-						else if ( stats[HUDWEAPON_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW )
+						else if ( playerStats->weapon->type == HEAVY_CROSSBOW )
 						{
 							my->sprite = 987;
 						}
-						else if ( stats[HUDWEAPON_PLAYERNUM]->weapon->type == BLACKIRON_CROSSBOW )
+						else if ( playerStats->weapon->type == BLACKIRON_CROSSBOW )
 						{
 							my->sprite = 2260;
 						}
 					}
 					else if ( HUDWEAPON_CHOP == CROSSBOW_CHOP_RELOAD_ENDING )
 					{
-						if ( stats[HUDWEAPON_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW )
+						if ( playerStats->weapon->type == HEAVY_CROSSBOW )
 						{
 							if ( HUDWEAPON_CROSSBOW_RELOAD_ANIMATION == CROSSBOW_ANIM_HEAVY_RELOAD_MIDPOINT )
 							{
@@ -755,7 +771,7 @@ void actHudWeapon(Entity* my)
 				}
 			}
 
-			if ( itemCategory(stats[HUDWEAPON_PLAYERNUM]->weapon) == SPELLBOOK )
+			if ( itemCategory(playerStats->weapon) == SPELLBOOK )
 			{
 				my->flags[INVISIBLE] = true;
 				if ( parent != NULL )
@@ -772,7 +788,7 @@ void actHudWeapon(Entity* my)
 					parent->flags[INVISIBLE] = true;
 					parent->flags[INVISIBLE_DITHER] = false;
 				}
-				if ( players[HUDWEAPON_PLAYERNUM]->entity->isInvisible() )
+				if ( playerEntity->isInvisible() )
 				{
 					my->flags[INVISIBLE] = true;
 					my->flags[INVISIBLE_DITHER] = true;
@@ -793,7 +809,7 @@ void actHudWeapon(Entity* my)
 		}
 	}
 
-	if ( cast_animation[HUDWEAPON_PLAYERNUM].active || cast_animation[HUDWEAPON_PLAYERNUM].active_spellbook )
+	if ( castAnimation.active || castAnimation.active_spellbook )
 	{
 		if ( playerRace != RAT )
 		{
@@ -807,52 +823,53 @@ void actHudWeapon(Entity* my)
 		}
 	}
 
-	bool shootmode = players[HUDWEAPON_PLAYERNUM]->shootmode;
+	bool shootmode = playerObject->shootmode;
 
 	bool swingweapon = false;
-	if ( players[HUDWEAPON_PLAYERNUM]->entity
+	if ( playerEntity
 		&& (input.binaryToggle("Attack") 
-			|| (cast_animation[HUDWEAPON_PLAYERNUM].spellWaitingAttackInput() 
-				&& inputs.hasController(HUDWEAPON_PLAYERNUM) && input.binaryToggle("Cast Spell")) )
+			|| (castAnimation.spellWaitingAttackInput() 
+				&& inputs.hasController(playerNum) && input.binaryToggle("Cast Spell")) )
 		&& shootmode 
 		&& !gamePaused
-		&& players[HUDWEAPON_PLAYERNUM]->entity->isMobile()
-		&& (!(input.binaryToggle("Defend") && stats[HUDWEAPON_PLAYERNUM]->defending) || cast_animation[HUDWEAPON_PLAYERNUM].spellWaitingAttackInput() )
-		&& HUDWEAPON_OVERCHARGE < Stat::getMaxAttackCharge(stats[HUDWEAPON_PLAYERNUM]) )
+		&& playerEntity->isMobile(playerStats)
+		&& (!(input.binaryToggle("Defend") && playerStats->defending) || castAnimation.spellWaitingAttackInput() )
+		&& HUDWEAPON_OVERCHARGE < Stat::getMaxAttackCharge(playerStats) )
 	{
 		swingweapon = true;
 	}
-	else if (shootmode && input.binaryToggle("Attack") && input.binaryToggle("Defend") && stats[HUDWEAPON_PLAYERNUM]->defending)
+	else if ( shootmode && input.binaryToggle("Attack") && input.binaryToggle("Defend") && playerStats->defending )
 	{
-		if ( stats[HUDWEAPON_PLAYERNUM]->shield && stats[HUDWEAPON_PLAYERNUM]->shield->type == TOOL_TINKERING_KIT )
+		if ( playerStats->shield && playerStats->shield->type == TOOL_TINKERING_KIT )
 		{
 			if ( !GenericGUI[HUDWEAPON_PLAYERNUM].isGUIOpen() )
 			{
 			    input.consumeBinaryToggle("Attack");
 				input.consumeBindingsSharedWithBinding("Attack");
-				GenericGUI[HUDWEAPON_PLAYERNUM].openGUI(GUI_TYPE_TINKERING, stats[HUDWEAPON_PLAYERNUM]->shield);
+				GenericGUI[HUDWEAPON_PLAYERNUM].openGUI(GUI_TYPE_TINKERING, playerStats->shield);
 				swapWeaponGimpTimer = 20;
 				return;
 			}
 		}
 	}
 
-	bool thrownWeapon = stats[HUDWEAPON_PLAYERNUM]->weapon
-		&& (itemCategory(stats[HUDWEAPON_PLAYERNUM]->weapon) == THROWN || itemCategory(stats[HUDWEAPON_PLAYERNUM]->weapon) == GEM
-			|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == FOOD_CREAMPIE || stats[HUDWEAPON_PLAYERNUM]->weapon->type == TOOL_DUCK);
-	bool castStrikeAnimation = (players[HUDWEAPON_PLAYERNUM]->entity->skill[9] == MONSTER_POSE_SPECIAL_WINDUP1);
-	bool flail = !hideWeapon && stats[HUDWEAPON_PLAYERNUM]->weapon && stats[HUDWEAPON_PLAYERNUM]->weapon->type == STEEL_FLAIL;
+	const Category hudWeaponCategory = itemCategory(playerStats->weapon);
+	bool thrownWeapon = playerStats->weapon
+		&& (hudWeaponCategory == THROWN || hudWeaponCategory == GEM
+			|| playerStats->weapon->type == FOOD_CREAMPIE || playerStats->weapon->type == TOOL_DUCK);
+	bool castStrikeAnimation = (playerEntity->skill[9] == MONSTER_POSE_SPECIAL_WINDUP1);
+	bool flail = !hideWeapon && playerStats->weapon && playerStats->weapon->type == STEEL_FLAIL;
 
 	// weapon switch animation
-	if ( players[HUDWEAPON_PLAYERNUM]->hud.weaponSwitch )
+	if ( playerHud.weaponSwitch )
 	{
-		players[HUDWEAPON_PLAYERNUM]->hud.weaponSwitch = false;
+		playerHud.weaponSwitch = false;
 		if ( !hideWeapon )
 		{
-			if ( stats[HUDWEAPON_PLAYERNUM]->weapon 
-				&& (stats[HUDWEAPON_PLAYERNUM]->weapon->type == CROSSBOW 
-					|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW
-					|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == BLACKIRON_CROSSBOW) )
+			if ( playerStats->weapon
+				&& (playerStats->weapon->type == CROSSBOW
+					|| playerStats->weapon->type == HEAVY_CROSSBOW
+					|| playerStats->weapon->type == BLACKIRON_CROSSBOW) )
 			{
 				swingweapon = false;
 				HUDWEAPON_CHARGE = 0;
@@ -865,9 +882,9 @@ void actHudWeapon(Entity* my)
 				HUDWEAPON_YAW = -0.1;
 				HUDWEAPON_MOVEZ = 0;
 
-				if ( rangedWeaponUseQuiverOnAttack(stats[HUDWEAPON_PLAYERNUM]) )
+				if ( rangedWeaponUseQuiverOnAttack(playerStats) )
 				{
-					if ( stats[HUDWEAPON_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW )
+					if ( playerStats->weapon->type == HEAVY_CROSSBOW )
 					{
 #ifdef SOUND
 						bowDrawingSoundChannel = playSound(410, 64);
@@ -893,7 +910,7 @@ void actHudWeapon(Entity* my)
 					HUDWEAPON_CROSSBOW_RELOAD_ANIMATION = CROSSBOW_ANIM_RELOAD_START;
 					HUDWEAPON_CHOP = CROSSBOW_CHOP_RELOAD_START;
 					HUDWEAPON_MOVEX = -1;
-					if ( stats[HUDWEAPON_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW )
+					if ( playerStats->weapon->type == HEAVY_CROSSBOW )
 					{
 #ifdef SOUND
 						bowDrawingSoundChannel = playSound(410, 64);
@@ -924,10 +941,10 @@ void actHudWeapon(Entity* my)
 				throwGimpTimer = std::max(throwGimpTimer, 5);
 			}
 
-			if ( rangedweapon && stats[HUDWEAPON_PLAYERNUM]->weapon
-				&& stats[HUDWEAPON_PLAYERNUM]->weapon->type != CROSSBOW
-				&& stats[HUDWEAPON_PLAYERNUM]->weapon->type != HEAVY_CROSSBOW
-				&& stats[HUDWEAPON_PLAYERNUM]->weapon->type != BLACKIRON_CROSSBOW
+			if ( rangedweapon && playerStats->weapon
+				&& playerStats->weapon->type != CROSSBOW
+				&& playerStats->weapon->type != HEAVY_CROSSBOW
+				&& playerStats->weapon->type != BLACKIRON_CROSSBOW
 				)
 			{
 				HUDWEAPON_BOW_FORCE_RELOAD = 1;
@@ -968,14 +985,14 @@ void actHudWeapon(Entity* my)
 
 	Uint32 bowFireRate = bowDrawBaseTicks;
 	bool shakeRangedWeapon = false;
-	if ( rangedweapon && stats[HUDWEAPON_PLAYERNUM]->weapon
-		&& stats[HUDWEAPON_PLAYERNUM]->weapon->type != CROSSBOW
-		&& stats[HUDWEAPON_PLAYERNUM]->weapon->type != HEAVY_CROSSBOW
-		&& stats[HUDWEAPON_PLAYERNUM]->weapon->type != BLACKIRON_CROSSBOW
+	if ( rangedweapon && playerStats->weapon
+		&& playerStats->weapon->type != CROSSBOW
+		&& playerStats->weapon->type != HEAVY_CROSSBOW
+		&& playerStats->weapon->type != BLACKIRON_CROSSBOW
 		&& !hideWeapon )
 	{
-		bowFireRate = bowDrawBaseTicks * (rangedAttackGetSpeedModifier(stats[HUDWEAPON_PLAYERNUM]));
-		if ( rangedWeaponUseQuiverOnAttack(stats[HUDWEAPON_PLAYERNUM]) )
+		bowFireRate = bowDrawBaseTicks * (rangedAttackGetSpeedModifier(playerStats));
+		if ( rangedWeaponUseQuiverOnAttack(playerStats) )
 		{
 			HUDWEAPON_BOW_HAS_QUIVER = 1;
 		}
@@ -1010,7 +1027,7 @@ void actHudWeapon(Entity* my)
 			HUDWEAPON_CHOP = 0;
 			bowIsBeingDrawn = false;
 		}
-		else if ( rangedWeaponUseQuiverOnAttack(stats[HUDWEAPON_PLAYERNUM]) )
+		else if ( rangedWeaponUseQuiverOnAttack(playerStats) )
 		{
 			if ( swingweapon )
 			{
@@ -1027,11 +1044,11 @@ void actHudWeapon(Entity* my)
 		}
 	}
 	// check bow drawing attack and if defending/not firing cancel the SFX.
-	if ( rangedweapon && bowIsBeingDrawn && !stats[HUDWEAPON_PLAYERNUM]->defending && !hideWeapon )
+	if ( rangedweapon && bowIsBeingDrawn && !playerStats->defending && !hideWeapon )
 	{
-		if ( stats[HUDWEAPON_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW )
+		if ( playerStats->weapon->type == HEAVY_CROSSBOW )
 		{
-			bowFireRate = bowDrawBaseTicks * (rangedAttackGetSpeedModifier(stats[HUDWEAPON_PLAYERNUM]));
+			bowFireRate = bowDrawBaseTicks * (rangedAttackGetSpeedModifier(playerStats));
 		}
 
 		if ( (my->ticks - bowStartDrawingTick) < bowFireRate )
@@ -1062,8 +1079,8 @@ void actHudWeapon(Entity* my)
 		bowFire = false;
 		bowIsBeingDrawn = false;
 		bool stopSound = true;
-		if ( stats[HUDWEAPON_PLAYERNUM]->weapon && stats[HUDWEAPON_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW
-			&& !stats[HUDWEAPON_PLAYERNUM]->defending && !hideWeapon )
+		if ( playerStats->weapon && playerStats->weapon->type == HEAVY_CROSSBOW
+			&& !playerStats->defending && !hideWeapon )
 		{
 #ifdef SOUND
 #ifdef USE_OPENAL
@@ -1103,10 +1120,28 @@ void actHudWeapon(Entity* my)
 		}
 	}
 
-	bool whip = !hideWeapon && stats[HUDWEAPON_PLAYERNUM]->weapon && stats[HUDWEAPON_PLAYERNUM]->weapon->type == TOOL_WHIP;
-	bool bearTrap = !hideWeapon && stats[HUDWEAPON_PLAYERNUM]->weapon && stats[HUDWEAPON_PLAYERNUM]->weapon->type == TOOL_BEARTRAP;
-	bool rapier = stats[HUDWEAPON_PLAYERNUM]->weapon && !hideWeapon && stats[HUDWEAPON_PLAYERNUM]->weapon->type == RAPIER;
-	bool claymore = stats[HUDWEAPON_PLAYERNUM]->weapon && !hideWeapon && stats[HUDWEAPON_PLAYERNUM]->weapon->type == CLAYMORE_SWORD;
+	bool whip = !hideWeapon && playerStats->weapon && playerStats->weapon->type == TOOL_WHIP;
+	bool bearTrap = !hideWeapon && playerStats->weapon && playerStats->weapon->type == TOOL_BEARTRAP;
+	bool rapier = playerStats->weapon && !hideWeapon && playerStats->weapon->type == RAPIER;
+	bool claymore = playerStats->weapon && !hideWeapon && playerStats->weapon->type == CLAYMORE_SWORD;
+	auto getToolAnimationSpeedFactor = [playerStats]()
+	{
+		real_t speedFactor = 1.0;
+		const Item* mask = playerStats->mask;
+		if ( mask && mask->type == MASK_TECH_GOGGLES )
+		{
+			const bool cursedItemIsBuff = shouldInvertEquipmentBeatitude(playerStats);
+			if ( mask->beatitude >= 0 || cursedItemIsBuff )
+			{
+				speedFactor = std::min(speedFactor + (1 + abs(mask->beatitude)) * 0.5, 3.0);
+			}
+			else
+			{
+				speedFactor = std::max(speedFactor - abs(mask->beatitude) * 0.5, 0.5);
+			}
+		}
+		return speedFactor;
+	};
 
 	// main animation
 	if ( HUDWEAPON_CHOP == 0 )
@@ -1118,33 +1153,33 @@ void actHudWeapon(Entity* my)
 			HUDWEAPON_CROSSBOW_RELOAD_ANIMATION = CROSSBOW_ANIM_NONE;
 		}
 		bool ignoreAttack = false;
-		if ( !castStrikeAnimation && (cast_animation[HUDWEAPON_PLAYERNUM].spellWaitingAttackInput()
-			|| cast_animation[HUDWEAPON_PLAYERNUM].spellIgnoreAttack()
-			|| cast_animation[HUDWEAPON_PLAYERNUM].active
-			|| cast_animation[HUDWEAPON_PLAYERNUM].active_spellbook )
+		if ( !castStrikeAnimation && (castAnimation.spellWaitingAttackInput()
+			|| castAnimation.spellIgnoreAttack()
+			|| castAnimation.active
+			|| castAnimation.active_spellbook )
 			)
 		{
 			ignoreAttack = true;
-			if ( cast_animation[HUDWEAPON_PLAYERNUM].spellWaitingAttackInput() )
+			if ( castAnimation.spellWaitingAttackInput() )
 			{
-				cast_animation[HUDWEAPON_PLAYERNUM].executeAttackSpell(swingweapon);
+				castAnimation.executeAttackSpell(swingweapon);
 			}
 		}
-		else if ( swingweapon && throwGimpTimer > 0 && stats[HUDWEAPON_PLAYERNUM]->weapon && !hideWeapon &&
-			( stats[HUDWEAPON_PLAYERNUM]->weapon->type == CROSSBOW
-				|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == BLACKIRON_CROSSBOW
-				|| itemCategory(stats[HUDWEAPON_PLAYERNUM]->weapon) == POTION
-				|| itemCategory(stats[HUDWEAPON_PLAYERNUM]->weapon) == GEM
-				|| itemCategory(stats[HUDWEAPON_PLAYERNUM]->weapon) == THROWN
-				|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == FOOD_CREAMPIE )
+		else if ( swingweapon && throwGimpTimer > 0 && playerStats->weapon && !hideWeapon &&
+			( playerStats->weapon->type == CROSSBOW
+				|| playerStats->weapon->type == BLACKIRON_CROSSBOW
+				|| hudWeaponCategory == POTION
+				|| hudWeaponCategory == GEM
+				|| hudWeaponCategory == THROWN
+				|| playerStats->weapon->type == FOOD_CREAMPIE )
 			)
 		{
 			ignoreAttack = true;
 		}
-		else if ( swingweapon && bowGimpTimer > 0 && rangedweapon && stats[HUDWEAPON_PLAYERNUM]->weapon
-			&& stats[HUDWEAPON_PLAYERNUM]->weapon->type != CROSSBOW
-			&& stats[HUDWEAPON_PLAYERNUM]->weapon->type != HEAVY_CROSSBOW
-			&& stats[HUDWEAPON_PLAYERNUM]->weapon->type != BLACKIRON_CROSSBOW
+		else if ( swingweapon && bowGimpTimer > 0 && rangedweapon && playerStats->weapon
+			&& playerStats->weapon->type != CROSSBOW
+			&& playerStats->weapon->type != HEAVY_CROSSBOW
+			&& playerStats->weapon->type != BLACKIRON_CROSSBOW
 			&& !hideWeapon )
 		{
 			ignoreAttack = true;
@@ -1152,28 +1187,28 @@ void actHudWeapon(Entity* my)
 
 		if ( !ignoreAttack && (swingweapon || castStrikeAnimation) )
 		{
-			if ( cast_animation[HUDWEAPON_PLAYERNUM].active || cast_animation[HUDWEAPON_PLAYERNUM].active_spellbook )
+			if ( castAnimation.active || castAnimation.active_spellbook )
 			{
 				messagePlayer(HUDWEAPON_PLAYERNUM, MESSAGE_COMBAT, Language::get(1301));
-				spellcastingAnimationManager_deactivate(&cast_animation[HUDWEAPON_PLAYERNUM]);
+				spellcastingAnimationManager_deactivate(&castAnimation);
 			}
 			if ( castStrikeAnimation )
 			{
 				HUDWEAPON_CHOP = 10; // special punch
 			}
-			else if ( stats[HUDWEAPON_PLAYERNUM]->weapon == NULL || hideWeapon )
+			else if ( playerStats->weapon == NULL || hideWeapon )
 			{
 				HUDWEAPON_CHOP = 7; // punch
 			}
 			else
 			{
-				if ( playerGreasyDropItem(HUDWEAPON_PLAYERNUM, stats[HUDWEAPON_PLAYERNUM]->weapon) )
+				if ( playerGreasyDropItem(HUDWEAPON_PLAYERNUM, playerStats->weapon) )
 				{
 					my->flags[INVISIBLE] = true;
 					my->flags[INVISIBLE_DITHER] = false;
 					if ( parent != nullptr )
 					{
-						if ( players[HUDWEAPON_PLAYERNUM]->entity->isInvisible() )
+						if ( playerEntity->isInvisible() )
 						{
 							parent->flags[INVISIBLE] = true;
 							parent->flags[INVISIBLE_DITHER] = true;
@@ -1187,15 +1222,16 @@ void actHudWeapon(Entity* my)
 					return;
 				}
 
+				const Category attackWeaponCategory = itemCategory(playerStats->weapon);
 				if ( conductGameChallenges[CONDUCT_BRAWLER] || achievementBrawlerMode )
 				{
-					if ( itemCategory(stats[HUDWEAPON_PLAYERNUM]->weapon) == WEAPON 
+					if ( attackWeaponCategory == WEAPON
 						|| rangedweapon 
-						|| itemCategory(stats[HUDWEAPON_PLAYERNUM]->weapon) == THROWN
-						|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == FOOD_CREAMPIE
-						|| itemCategory(stats[HUDWEAPON_PLAYERNUM]->weapon) == MAGICSTAFF
-						|| itemCategory(stats[HUDWEAPON_PLAYERNUM]->weapon) == GEM
-						|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == TOOL_PICKAXE )
+						|| attackWeaponCategory == THROWN
+						|| playerStats->weapon->type == FOOD_CREAMPIE
+						|| attackWeaponCategory == MAGICSTAFF
+						|| attackWeaponCategory == GEM
+						|| playerStats->weapon->type == TOOL_PICKAXE )
 					{
 						if ( achievementBrawlerMode && conductGameChallenges[CONDUCT_BRAWLER] )
 						{
@@ -1210,17 +1246,17 @@ void actHudWeapon(Entity* my)
 					}
 				}
 
-				if ( itemCategory(stats[HUDWEAPON_PLAYERNUM]->weapon) == WEAPON || stats[HUDWEAPON_PLAYERNUM]->weapon->type == TOOL_PICKAXE )
+				if ( attackWeaponCategory == WEAPON || playerStats->weapon->type == TOOL_PICKAXE )
 				{
-					if ( stats[HUDWEAPON_PLAYERNUM]->weapon->type == TOOL_PICKAXE )
+					if ( playerStats->weapon->type == TOOL_PICKAXE )
 					{
 						pickaxeGimpTimer = 40;
 					}
-					if ( stats[HUDWEAPON_PLAYERNUM]->weapon->type == IRON_SPEAR 
-						|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == ARTIFACT_SPEAR
-						|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == BONE_SPEAR
-						|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == SILVER_GLAIVE
-						|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == BLACKIRON_TRIDENT )
+					if ( playerStats->weapon->type == IRON_SPEAR
+						|| playerStats->weapon->type == ARTIFACT_SPEAR
+						|| playerStats->weapon->type == BONE_SPEAR
+						|| playerStats->weapon->type == SILVER_GLAIVE
+						|| playerStats->weapon->type == BLACKIRON_TRIDENT )
 					{
 						HUDWEAPON_CHOP = 7; // spear lunges
 					}
@@ -1236,16 +1272,16 @@ void actHudWeapon(Entity* my)
 					}
 					else if ( rangedweapon )
 					{
-						if ( stats[HUDWEAPON_PLAYERNUM]->weapon->type == SLING
-							|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == SHORTBOW
-							|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == BONE_SHORTBOW
-							|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == ARTIFACT_BOW
-							|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == LONGBOW
-							|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == BRANCH_BOW
-							|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == BRANCH_BOW_INFECTED
-							|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == COMPOUND_BOW )
+						if ( playerStats->weapon->type == SLING
+							|| playerStats->weapon->type == SHORTBOW
+							|| playerStats->weapon->type == BONE_SHORTBOW
+							|| playerStats->weapon->type == ARTIFACT_BOW
+							|| playerStats->weapon->type == LONGBOW
+							|| playerStats->weapon->type == BRANCH_BOW
+							|| playerStats->weapon->type == BRANCH_BOW_INFECTED
+							|| playerStats->weapon->type == COMPOUND_BOW )
 						{
-							if ( !stats[HUDWEAPON_PLAYERNUM]->defending && !throwGimpTimer )
+							if ( !playerStats->defending && !throwGimpTimer )
 							{
 								// bows need to be drawn back
 								if ( !bowIsBeingDrawn )
@@ -1255,10 +1291,10 @@ void actHudWeapon(Entity* my)
 										bowFire = false;
 
 										bool artifactBowSaveAmmo = false;
-										if ( stats[HUDWEAPON_PLAYERNUM]->weapon->type == ARTIFACT_BOW /*&& rangedWeaponUseQuiverOnAttack(stats[HUDWEAPON_PLAYERNUM])*/ )
+										if ( playerStats->weapon->type == ARTIFACT_BOW /*&& rangedWeaponUseQuiverOnAttack(playerStats)*/ )
 										{
 											real_t amount = 0.f;
-											real_t percent = getArtifactWeaponEffectChance(ARTIFACT_BOW, *(stats[HUDWEAPON_PLAYERNUM]), &amount);
+												real_t percent = getArtifactWeaponEffectChance(ARTIFACT_BOW, *playerStats, &amount);
 											if ( (local_rng.rand() % 100 < static_cast<int>(percent)) )
 											{
 												artifactBowSaveAmmo = true;
@@ -1267,20 +1303,20 @@ void actHudWeapon(Entity* my)
 
 										if ( artifactBowSaveAmmo )
 										{
-											players[HUDWEAPON_PLAYERNUM]->entity->attack(MONSTER_POSE_RANGED_SHOOT2, 0, nullptr);
+												playerEntity->attack(MONSTER_POSE_RANGED_SHOOT2, 0, nullptr);
 										}
 										else
 										{
-											players[HUDWEAPON_PLAYERNUM]->entity->attack(MONSTER_POSE_RANGED_SHOOT1, 0, nullptr);
+												playerEntity->attack(MONSTER_POSE_RANGED_SHOOT1, 0, nullptr);
 										}
 										HUDWEAPON_MOVEX = 3;
 										throwGimpTimer = TICKS_PER_SECOND / 4;
 
 										if ( multiplayer == CLIENT )
 										{
-											if ( rangedWeaponUseQuiverOnAttack(stats[HUDWEAPON_PLAYERNUM]) && !artifactBowSaveAmmo )
+											if ( rangedWeaponUseQuiverOnAttack(playerStats) && !artifactBowSaveAmmo )
 											{
-												Item* quiver = stats[HUDWEAPON_PLAYERNUM]->shield;
+												Item* quiver = playerStats->shield;
 												quiver->count--;
 
 												Compendium_t::Events_t::eventUpdate(HUDWEAPON_PLAYERNUM, Compendium_t::CPDM_AMMO_FIRED,
@@ -1296,7 +1332,7 @@ void actHudWeapon(Entity* my)
 													{
 														free(quiver);
 													}
-													stats[HUDWEAPON_PLAYERNUM]->shield = NULL;
+													playerStats->shield = NULL;
 												}
 											}
 										}
@@ -1376,7 +1412,7 @@ void actHudWeapon(Entity* my)
 							if ( throwGimpTimer == 0 )
 							{
 								doAttack = true;
-								bool heavyCrossbow = stats[HUDWEAPON_PLAYERNUM]->weapon && stats[HUDWEAPON_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW;
+								bool heavyCrossbow = playerStats->weapon && playerStats->weapon->type == HEAVY_CROSSBOW;
 
 								if ( heavyCrossbow )
 								{
@@ -1403,15 +1439,15 @@ void actHudWeapon(Entity* my)
 
 								if ( doAttack )
 								{
-									players[HUDWEAPON_PLAYERNUM]->entity->attack(MONSTER_POSE_RANGED_SHOOT1, 0, nullptr);
+									playerEntity->attack(MONSTER_POSE_RANGED_SHOOT1, 0, nullptr);
 									HUDWEAPON_MOVEX = -4;
 
 									// set delay before crossbow can fire again
 									throwGimpTimer = 40;
-									if ( stats[HUDWEAPON_PLAYERNUM]->weapon->type == CROSSBOW
-										|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == BLACKIRON_CROSSBOW )
+									if ( playerStats->weapon->type == CROSSBOW
+										|| playerStats->weapon->type == BLACKIRON_CROSSBOW )
 									{
-										throwGimpTimer *= rangedAttackGetSpeedModifier(stats[HUDWEAPON_PLAYERNUM]);
+										throwGimpTimer *= rangedAttackGetSpeedModifier(playerStats);
 									}
 
 									HUDWEAPON_CHOP = CROSSBOW_CHOP_RELOAD_START;
@@ -1419,13 +1455,13 @@ void actHudWeapon(Entity* my)
 
 									if ( heavyCrossbow )
 									{
-										players[HUDWEAPON_PLAYERNUM]->entity->playerStrafeVelocity = 0.3;
-										players[HUDWEAPON_PLAYERNUM]->entity->playerStrafeDir = players[HUDWEAPON_PLAYERNUM]->entity->yaw + PI;
+										playerEntity->playerStrafeVelocity = 0.3;
+										playerEntity->playerStrafeDir = playerEntity->yaw + PI;
 										if ( multiplayer != CLIENT )
 										{
-											players[HUDWEAPON_PLAYERNUM]->entity->setEffect(EFF_KNOCKBACK, true, 30, false);
+											playerEntity->setEffect(EFF_KNOCKBACK, true, 30, false);
 										}
-										if ( players[HUDWEAPON_PLAYERNUM]->entity->skill[3] == 0 )   // debug cam OFF
+										if ( playerEntity->skill[3] == 0 )   // debug cam OFF
 										{
 											camera_shakex += .06;
 											camera_shakey += 6;
@@ -1434,9 +1470,9 @@ void actHudWeapon(Entity* my)
 
 									if ( multiplayer == CLIENT )
 									{
-										if ( rangedWeaponUseQuiverOnAttack(stats[HUDWEAPON_PLAYERNUM]) )
+										if ( rangedWeaponUseQuiverOnAttack(playerStats) )
 										{
-											Item* quiver = stats[HUDWEAPON_PLAYERNUM]->shield;
+											Item* quiver = playerStats->shield;
 											quiver->count--;
 
 											Compendium_t::Events_t::eventUpdate(HUDWEAPON_PLAYERNUM, Compendium_t::CPDM_AMMO_FIRED,
@@ -1452,7 +1488,7 @@ void actHudWeapon(Entity* my)
 												{
 													free(quiver);
 												}
-												stats[HUDWEAPON_PLAYERNUM]->shield = NULL;
+														playerStats->shield = NULL;
 											}
 										}
 									}
@@ -1520,24 +1556,25 @@ void actHudWeapon(Entity* my)
 				}
 				else
 				{
-					Item* item = stats[HUDWEAPON_PLAYERNUM]->weapon;
+					Item* item = playerStats->weapon;
 					if (item)
 					{
-						if (itemCategory(item) == SPELLBOOK)
+						const Category itemCategoryValue = itemCategory(item);
+						if (itemCategoryValue == SPELLBOOK)
 						{
 							inputs.mouseClearLeft(HUDWEAPON_PLAYERNUM);
 							input.consumeBinaryToggle("Attack");
-							players[HUDWEAPON_PLAYERNUM]->entity->attack(2, 0, nullptr); // will need to add some delay to this so you can't rapid fire spells
+							playerEntity->attack(2, 0, nullptr); // will need to add some delay to this so you can't rapid fire spells
 						}
 						else if ( itemIsThrowableTinkerTool(item) )
 						{
 							HUDWEAPON_CHOP = 13;
 						}
-						else if (itemCategory(item) == MAGICSTAFF)
+						else if (itemCategoryValue == MAGICSTAFF)
 						{
 							HUDWEAPON_CHOP = 7; // magicstaffs lunge
 						}
-						else if ( itemCategory(item) == THROWN || itemCategory(item) == GEM || item->type == FOOD_CREAMPIE
+						else if ( itemCategoryValue == THROWN || itemCategoryValue == GEM || item->type == FOOD_CREAMPIE
 							|| item->type == TOOL_DUCK )
 						{
 							if ( !throwGimpTimer )
@@ -1559,9 +1596,9 @@ void actHudWeapon(Entity* my)
 							{
 								pickaxeGimpTimer = TICKS_PER_SECOND / 2; // fix for swapping weapon causing issues.
 							}
-							Entity* player = players[HUDWEAPON_PLAYERNUM]->entity;
+							Entity* player = playerEntity;
 							bool foundPassableObject = false;
-							if ( stats[HUDWEAPON_PLAYERNUM]->weapon )
+							if ( playerStats->weapon )
 							{
 								bool clickedOnGUI = false;
 
@@ -1569,27 +1606,27 @@ void actHudWeapon(Entity* my)
 								int tmpmousey = inputs.getMouse(HUDWEAPON_PLAYERNUM, Inputs::OY);
 								// to verify splitscreen
 								// pretend move the mouse to the centre of screen.
-								inputs.setMouse(HUDWEAPON_PLAYERNUM, Inputs::OX, players[HUDWEAPON_PLAYERNUM]->camera_midx()); 
-								inputs.setMouse(HUDWEAPON_PLAYERNUM, Inputs::OY, players[HUDWEAPON_PLAYERNUM]->camera_midy());
+								inputs.setMouse(HUDWEAPON_PLAYERNUM, Inputs::OX, playerObject->camera_midx()); 
+								inputs.setMouse(HUDWEAPON_PLAYERNUM, Inputs::OY, playerObject->camera_midy());
 
 								Entity* clickedOn = entityClicked(&clickedOnGUI, true, HUDWEAPON_PLAYERNUM, EntityClickType::ENTITY_CLICK_USE); // using objects
 
 								inputs.setMouse(HUDWEAPON_PLAYERNUM, Inputs::OX, tmpmousex);
 								inputs.setMouse(HUDWEAPON_PLAYERNUM, Inputs::OX, tmpmousey);
 								if ( clickedOn && (clickedOn->behavior == &actBomb || clickedOn->behavior == &actWallLock)
-									&& entityDist(clickedOn, players[HUDWEAPON_PLAYERNUM]->entity) < STRIKERANGE )
+									&& entityDistSquared(clickedOn, playerEntity) < STRIKERANGE * STRIKERANGE )
 								{
 									// found something
-									stats[HUDWEAPON_PLAYERNUM]->weapon->apply(HUDWEAPON_PLAYERNUM, clickedOn);
+									playerStats->weapon->apply(HUDWEAPON_PLAYERNUM, clickedOn);
 									foundPassableObject = true;
 								}
 							}
 							if ( !foundPassableObject )
 							{
 								real_t dist = lineTrace(player, player->x, player->y, player->yaw, STRIKERANGE, 0, false);
-								if ( hit.entity && stats[HUDWEAPON_PLAYERNUM]->weapon )
+								if ( hit.entity && playerStats->weapon )
 								{
-									stats[HUDWEAPON_PLAYERNUM]->weapon->apply(HUDWEAPON_PLAYERNUM, hit.entity);
+									playerStats->weapon->apply(HUDWEAPON_PLAYERNUM, hit.entity);
 								}
 								else
 								{
@@ -1601,7 +1638,7 @@ void actHudWeapon(Entity* my)
 										if ( map.tiles[OBSTACLELAYER + hit.mapy * MAPLAYERS + hit.mapx * MAPLAYERS * map.height] == 53 )
 										{
 											foundWall = true;
-											stats[HUDWEAPON_PLAYERNUM]->weapon->applyLockpickToWall(HUDWEAPON_PLAYERNUM, hit.mapx, hit.mapy);
+											playerStats->weapon->applyLockpickToWall(HUDWEAPON_PLAYERNUM, hit.mapx, hit.mapy);
 										}
 									}
 									if ( !foundWall )
@@ -1619,15 +1656,15 @@ void actHudWeapon(Entity* my)
 							{
 								pickaxeGimpTimer = TICKS_PER_SECOND / 2; // fix for swapping weapon causing issues.
 							}
-							Entity* player = players[HUDWEAPON_PLAYERNUM]->entity;
+							Entity* player = playerEntity;
 							lineTrace(player, player->x, player->y, player->yaw, STRIKERANGE, 0, false);
-							if ( hit.entity && stats[HUDWEAPON_PLAYERNUM]->weapon )
+							if ( hit.entity && playerStats->weapon )
 							{
-								stats[HUDWEAPON_PLAYERNUM]->weapon->apply(HUDWEAPON_PLAYERNUM, hit.entity);
+								playerStats->weapon->apply(HUDWEAPON_PLAYERNUM, hit.entity);
 							}
 							else
 							{
-								if ( statGetINT(stats[HUDWEAPON_PLAYERNUM], player) <= 10 )
+								if ( statGetINT(playerStats, player) <= 10 )
 								{
 									messagePlayer(HUDWEAPON_PLAYERNUM, MESSAGE_HINT, Language::get(2373), item->getName());
 								}
@@ -1643,11 +1680,11 @@ void actHudWeapon(Entity* my)
 							{
 								HUDWEAPON_MOVEX = 5;
 								HUDWEAPON_CHOP = 3;
-								Entity* player = players[HUDWEAPON_PLAYERNUM]->entity;
+								Entity* player = playerEntity;
 								lineTrace(player, player->x, player->y, player->yaw, STRIKERANGE, 0, false);
-								if ( hit.entity && stats[HUDWEAPON_PLAYERNUM]->weapon )
+								if ( hit.entity && playerStats->weapon )
 								{
-									stats[HUDWEAPON_PLAYERNUM]->weapon->apply(HUDWEAPON_PLAYERNUM, hit.entity);
+									playerStats->weapon->apply(HUDWEAPON_PLAYERNUM, hit.entity);
 								}
 								else
 								{
@@ -1660,11 +1697,11 @@ void actHudWeapon(Entity* my)
 								}
 							}
 						}
-						else if ((itemCategory(item) == POTION || itemCategory(item) == GEM || itemCategory(item) == THROWN || item->type == FOOD_CREAMPIE
+						else if ((itemCategoryValue == POTION || itemCategoryValue == GEM || itemCategoryValue == THROWN || item->type == FOOD_CREAMPIE
 							|| item->type == TOOL_DUCK)
 							&& !throwGimpTimer)
 						{
-							if ( itemCategory(item) == THROWN )
+							if ( itemCategoryValue == THROWN )
 							{
 								// possibility to change to be unique.
 								throwGimpTimer = TICKS_PER_SECOND / 2; // limits how often you can throw objects
@@ -1675,7 +1712,7 @@ void actHudWeapon(Entity* my)
 							}
 							HUDWEAPON_MOVEZ = 3;
 							HUDWEAPON_CHOP = 3;
-							players[HUDWEAPON_PLAYERNUM]->entity->attack(1, 0, nullptr);
+							playerEntity->attack(1, 0, nullptr);
 							if (multiplayer == CLIENT)
 							{
 								item->count--;
@@ -1689,7 +1726,7 @@ void actHudWeapon(Entity* my)
 									{
 										free(item);
 									}
-									stats[HUDWEAPON_PLAYERNUM]->weapon = NULL;
+									playerStats->weapon = NULL;
 								}
 							}
 						}
@@ -1699,19 +1736,19 @@ void actHudWeapon(Entity* my)
 		}
 		else
 		{
-			if ( !stats[HUDWEAPON_PLAYERNUM]->defending )
+			if ( !playerStats->defending )
 			{
-				if ( stats[HUDWEAPON_PLAYERNUM]->weapon || hideWeapon )
+				if ( playerStats->weapon || hideWeapon )
 				{
 					if ( !hideWeapon &&
-						(stats[HUDWEAPON_PLAYERNUM]->weapon->type == SLING
-							|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == SHORTBOW
-							|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == BONE_SHORTBOW
-							|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == ARTIFACT_BOW
-							|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == LONGBOW
-							|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == BRANCH_BOW
-							|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == BRANCH_BOW_INFECTED
-							|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == COMPOUND_BOW) )
+						(playerStats->weapon->type == SLING
+							|| playerStats->weapon->type == SHORTBOW
+							|| playerStats->weapon->type == BONE_SHORTBOW
+							|| playerStats->weapon->type == ARTIFACT_BOW
+							|| playerStats->weapon->type == LONGBOW
+							|| playerStats->weapon->type == BRANCH_BOW
+							|| playerStats->weapon->type == BRANCH_BOW_INFECTED
+							|| playerStats->weapon->type == COMPOUND_BOW) )
 					{
 						// not drawing bow anymore, reset.
 						bowIsBeingDrawn = false;
@@ -2020,7 +2057,7 @@ void actHudWeapon(Entity* my)
 						HUDWEAPON_CHOP = 21;
 						pickaxeGimpTimer = 40;
 						HUDWEAPON_PARRY_TICK = my->ticks;
-						players[HUDWEAPON_PLAYERNUM]->entity->attack(MONSTER_POSE_PARRY, 35, nullptr);
+						playerEntity->attack(MONSTER_POSE_PARRY, 35, nullptr);
 						HUDWEAPON_MOVEX = 0.0;
 						HUDWEAPON_MOVEY = -1;
 						HUDWEAPON_MOVEZ = -2;
@@ -2032,17 +2069,17 @@ void actHudWeapon(Entity* my)
 					{
 						if ( !bearTrap )
 						{
-							players[HUDWEAPON_PLAYERNUM]->entity->attack(1, HUDWEAPON_CHARGE, nullptr);
+							playerEntity->attack(1, HUDWEAPON_CHARGE, nullptr);
 						}
-						if ( stats[HUDWEAPON_PLAYERNUM]->weapon
-							&& (stats[HUDWEAPON_PLAYERNUM]->weapon->type == CROSSBOW 
-								|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW
-								|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == BLACKIRON_CROSSBOW) )
+						if ( playerStats->weapon
+							&& (playerStats->weapon->type == CROSSBOW 
+								|| playerStats->weapon->type == HEAVY_CROSSBOW
+								|| playerStats->weapon->type == BLACKIRON_CROSSBOW) )
 						{
 							throwGimpTimer = 40; // fix for swapping weapon to crossbow while charging.
 						}
-						else if ( (stats[HUDWEAPON_PLAYERNUM]->weapon
-							&& stats[HUDWEAPON_PLAYERNUM]->weapon->type == TOOL_PICKAXE) || whip )
+						else if ( (playerStats->weapon
+							&& playerStats->weapon->type == TOOL_PICKAXE) || whip )
 						{
 							if ( pickaxeGimpTimer < 20 )
 							{
@@ -2051,9 +2088,9 @@ void actHudWeapon(Entity* my)
 						}
 
 
-						if ( multiplayer == CLIENT && (thrownWeapon || (stats[HUDWEAPON_PLAYERNUM]->weapon && itemCategory(stats[HUDWEAPON_PLAYERNUM]->weapon) == POTION)) )
+						if ( multiplayer == CLIENT && (thrownWeapon || (playerStats->weapon && itemCategory(playerStats->weapon) == POTION)) )
 						{
-							Item* item = stats[HUDWEAPON_PLAYERNUM]->weapon;
+							Item* item = playerStats->weapon;
 							if ( item )
 							{
 								item->count--;
@@ -2067,7 +2104,7 @@ void actHudWeapon(Entity* my)
 									{
 										free(item);
 									}
-									stats[HUDWEAPON_PLAYERNUM]->weapon = NULL;
+									playerStats->weapon = NULL;
 								}
 							}
 						}
@@ -2075,7 +2112,7 @@ void actHudWeapon(Entity* my)
 
 					HUDWEAPON_CHARGE = 0;
 					HUDWEAPON_OVERCHARGE = 0;
-					if (players[HUDWEAPON_PLAYERNUM]->entity->skill[3] == 0)   // debug cam OFF
+					if (playerEntity->skill[3] == 0)   // debug cam OFF
 					{
 						camera_shakey += 6;
 					}
@@ -2084,11 +2121,11 @@ void actHudWeapon(Entity* my)
 				{
 					if ( flail )
 					{
-						HUDWEAPON_CHARGE = std::min<real_t>(HUDWEAPON_CHARGE + (ticks % 4 == 0 ? 1 : 0), Stat::getMaxAttackCharge(stats[HUDWEAPON_PLAYERNUM]));
+						HUDWEAPON_CHARGE = std::min<real_t>(HUDWEAPON_CHARGE + (ticks % 4 == 0 ? 1 : 0), Stat::getMaxAttackCharge(playerStats));
 					}
 					else
 					{
-						HUDWEAPON_CHARGE = std::min<real_t>(HUDWEAPON_CHARGE + 1, Stat::getMaxAttackCharge(stats[HUDWEAPON_PLAYERNUM]));
+						HUDWEAPON_CHARGE = std::min<real_t>(HUDWEAPON_CHARGE + 1, Stat::getMaxAttackCharge(playerStats));
 					}
 				}
 			}
@@ -2185,15 +2222,16 @@ void actHudWeapon(Entity* my)
 		if ( swingweapon )
 		{
 			// another swing...
-			Item* item = stats[HUDWEAPON_PLAYERNUM]->weapon;
+			Item* item = playerStats->weapon;
 			if ( item && !hideWeapon )
 			{
+				const Category itemCategoryValue = itemCategory(item);
 				if ( !rangedweapon 
 					&& item->type != TOOL_SKELETONKEY 
 					&& item->type != TOOL_LOCKPICK
 					&& item->type != TOOL_BEARTRAP
-					&& itemCategory(item) != POTION 
-					&& itemCategory(item) != GEM
+					&& itemCategoryValue != POTION
+					&& itemCategoryValue != GEM
 					&& item->type != FOOD_CREAMPIE
 					&& !(item->type >= ARTIFACT_ORB_BLUE && item->type <= ARTIFACT_ORB_GREEN)
 					&& !(itemIsThrowableTinkerTool(item))
@@ -2202,7 +2240,7 @@ void actHudWeapon(Entity* my)
 					&& item->type != TOOL_WHIP
 					&& item->type != STEEL_FLAIL )
 				{
-					if ( stats[HUDWEAPON_PLAYERNUM]->weapon->type != TOOL_PICKAXE && itemCategory(item) != THROWN )
+					if ( playerStats->weapon->type != TOOL_PICKAXE && itemCategoryValue != THROWN )
 					{
 						if ( claymore )
 						{
@@ -2221,7 +2259,7 @@ void actHudWeapon(Entity* my)
 					}
 					else
 					{
-						if ( itemCategory(item) == THROWN )
+						if ( itemCategoryValue == THROWN )
 						{
 							throwGimpTimer = 20;
 							HUDWEAPON_CHOP = 0;
@@ -2240,27 +2278,27 @@ void actHudWeapon(Entity* my)
 		}
 		else
 		{
-			if (stats[HUDWEAPON_PLAYERNUM]->weapon && !hideWeapon )
+			if (playerStats->weapon && !hideWeapon )
 			{
-				if ( stats[HUDWEAPON_PLAYERNUM]->weapon->type == SLING
-					|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == SHORTBOW
-					|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == BONE_SHORTBOW
-					|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == ARTIFACT_BOW
-					|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == LONGBOW
-					|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == BRANCH_BOW
-					|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == BRANCH_BOW_INFECTED
-					|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == COMPOUND_BOW )
+				if ( playerStats->weapon->type == SLING
+					|| playerStats->weapon->type == SHORTBOW
+					|| playerStats->weapon->type == BONE_SHORTBOW
+					|| playerStats->weapon->type == ARTIFACT_BOW
+					|| playerStats->weapon->type == LONGBOW
+					|| playerStats->weapon->type == BRANCH_BOW
+					|| playerStats->weapon->type == BRANCH_BOW_INFECTED
+					|| playerStats->weapon->type == COMPOUND_BOW )
 				{
 					if (bowFire)
 					{
-						players[HUDWEAPON_PLAYERNUM]->entity->attack(0, 0, nullptr);
+						playerEntity->attack(0, 0, nullptr);
 						HUDWEAPON_MOVEX = -2;
 					}
 				}
 			}
 		}
 
-		if ( stats[HUDWEAPON_PLAYERNUM]->weapon && !hideWeapon )
+		if ( playerStats->weapon && !hideWeapon )
 		{
 			if ( rangedweapon )
 			{
@@ -2429,18 +2467,18 @@ void actHudWeapon(Entity* my)
 					HUDWEAPON_CHOP++;
 					if ( !bearTrap )
 					{
-						players[HUDWEAPON_PLAYERNUM]->entity->attack(2, HUDWEAPON_CHARGE, nullptr);
+					playerEntity->attack(2, HUDWEAPON_CHARGE, nullptr);
 					}
-					if ( stats[HUDWEAPON_PLAYERNUM]->weapon
-						&& (stats[HUDWEAPON_PLAYERNUM]->weapon->type == CROSSBOW 
-							|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW
-							|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == BLACKIRON_CROSSBOW) )
+					if ( playerStats->weapon
+						&& (playerStats->weapon->type == CROSSBOW 
+							|| playerStats->weapon->type == HEAVY_CROSSBOW
+							|| playerStats->weapon->type == BLACKIRON_CROSSBOW) )
 					{
 						throwGimpTimer = 40; // fix for swapping weapon to crossbow while charging.
 					}
 					HUDWEAPON_CHARGE = 0;
 					HUDWEAPON_OVERCHARGE = 0;
-					if (players[HUDWEAPON_PLAYERNUM]->entity->skill[3] == 0)   // debug cam OFF
+					if (playerEntity->skill[3] == 0)   // debug cam OFF
 					{
 						camera_shakex += .07;
 						if ( claymore )
@@ -2455,7 +2493,7 @@ void actHudWeapon(Entity* my)
 				}
 				else
 				{
-					HUDWEAPON_CHARGE = std::min<real_t>(HUDWEAPON_CHARGE + 1, Stat::getMaxAttackCharge(stats[HUDWEAPON_PLAYERNUM]));
+					HUDWEAPON_CHARGE = std::min<real_t>(HUDWEAPON_CHARGE + 1, Stat::getMaxAttackCharge(playerStats));
 				}
 			}
 		}
@@ -2520,15 +2558,15 @@ void actHudWeapon(Entity* my)
 		if ( swingweapon )
 		{
 			// one more swing...
-			if ( stats[HUDWEAPON_PLAYERNUM]->weapon && !hideWeapon )
+			if ( playerStats->weapon && !hideWeapon )
 			{
-				int weaponSkill = getWeaponSkill(stats[HUDWEAPON_PLAYERNUM]->weapon);
+				int weaponSkill = getWeaponSkill(playerStats->weapon);
 				/*if ( claymore && *cvar_claymore_toggle == 1 )
 				{
 					HUDWEAPON_CHOP = 1;
 				}
 				else*/ 
-				if ( weaponSkill == PRO_SWORD || stats[HUDWEAPON_PLAYERNUM]->weapon->type == STEEL_HALBERD )
+				if ( weaponSkill == PRO_SWORD || playerStats->weapon->type == STEEL_HALBERD )
 				{
 					HUDWEAPON_CHOP = 7;  // swords + halberds can stab
 				}
@@ -2667,28 +2705,28 @@ void actHudWeapon(Entity* my)
 						HUDWEAPON_CHOP = 21;
 						pickaxeGimpTimer = 40;
 						HUDWEAPON_PARRY_TICK = my->ticks;
-						players[HUDWEAPON_PLAYERNUM]->entity->attack(MONSTER_POSE_PARRY, 35, nullptr);
+						playerEntity->attack(MONSTER_POSE_PARRY, 35, nullptr);
 					}
 					else if ( rapier )
 					{
-						players[HUDWEAPON_PLAYERNUM]->entity->attack(3, HUDWEAPON_CHARGE, nullptr);
+						playerEntity->attack(3, HUDWEAPON_CHARGE, nullptr);
 					}
 					else if ( !bearTrap && !flail )
 					{
-						if ( stats[HUDWEAPON_PLAYERNUM]->weapon && hideWeapon )
+						if ( playerStats->weapon && hideWeapon )
 						{
-							players[HUDWEAPON_PLAYERNUM]->entity->attack(1, HUDWEAPON_CHARGE, nullptr);
+							playerEntity->attack(1, HUDWEAPON_CHARGE, nullptr);
 						}
-						else if ( !hideWeapon && stats[HUDWEAPON_PLAYERNUM]->weapon && stats[HUDWEAPON_PLAYERNUM]->weapon->type == MAGICSTAFF_SCEPTER )
+						else if ( !hideWeapon && playerStats->weapon && playerStats->weapon->type == MAGICSTAFF_SCEPTER )
 						{
 							int chargeAmount = HUDWEAPON_CHARGE;
-							if ( HUDWEAPON_OVERCHARGE >= (Stat::getMaxAttackCharge(stats[HUDWEAPON_PLAYERNUM]) - 3) )
+							if ( HUDWEAPON_OVERCHARGE >= (Stat::getMaxAttackCharge(playerStats) - 3) )
 							{
-								int staffCharge = stats[HUDWEAPON_PLAYERNUM]->weapon->appearance % MAGICSTAFF_SCEPTER_CHARGE_MAX;
+								int staffCharge = playerStats->weapon->appearance % MAGICSTAFF_SCEPTER_CHARGE_MAX;
 								if ( staffCharge > 0 )
 								{
 									int decrement = std::min(staffCharge, 5);
-									stats[HUDWEAPON_PLAYERNUM]->weapon->appearance -= decrement;
+									playerStats->weapon->appearance -= decrement;
 									chargeAmount = 100;
 								}
 								else
@@ -2696,23 +2734,23 @@ void actHudWeapon(Entity* my)
 									chargeAmount = 99;
 								}
 							}
-							players[HUDWEAPON_PLAYERNUM]->entity->attack(3, chargeAmount, nullptr);
+							playerEntity->attack(3, chargeAmount, nullptr);
 						}
 						else
 						{
-							players[HUDWEAPON_PLAYERNUM]->entity->attack(3, HUDWEAPON_CHARGE, nullptr);
+							playerEntity->attack(3, HUDWEAPON_CHARGE, nullptr);
 						}
 					}
-					if ( stats[HUDWEAPON_PLAYERNUM]->weapon
-						&& (stats[HUDWEAPON_PLAYERNUM]->weapon->type == CROSSBOW 
-							|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW
-							|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == BLACKIRON_CROSSBOW) )
+					if ( playerStats->weapon
+						&& (playerStats->weapon->type == CROSSBOW 
+							|| playerStats->weapon->type == HEAVY_CROSSBOW
+							|| playerStats->weapon->type == BLACKIRON_CROSSBOW) )
 					{
 						throwGimpTimer = 40; // fix for swapping weapon to crossbow while charging.
 					}
 					HUDWEAPON_CHARGE = 0;
 					HUDWEAPON_OVERCHARGE = 0;
-					if (players[HUDWEAPON_PLAYERNUM]->entity->skill[3] == 0)   // debug cam OFF
+					if (playerEntity->skill[3] == 0)   // debug cam OFF
 					{
 						camera_shakex += .03;
 						camera_shakey += 4;
@@ -2720,7 +2758,7 @@ void actHudWeapon(Entity* my)
 				}
 				else
 				{
-					HUDWEAPON_CHARGE = std::min<real_t>(HUDWEAPON_CHARGE + 1, Stat::getMaxAttackCharge(stats[HUDWEAPON_PLAYERNUM]));
+					HUDWEAPON_CHARGE = std::min<real_t>(HUDWEAPON_CHARGE + 1, Stat::getMaxAttackCharge(playerStats));
 				}
 			}
 		}
@@ -2780,15 +2818,15 @@ void actHudWeapon(Entity* my)
 			if ( swingweapon )
 			{
 				// restart the combo...
-				if ( stats[HUDWEAPON_PLAYERNUM]->weapon == NULL || hideWeapon )
+				if ( playerStats->weapon == NULL || hideWeapon )
 				{
 					HUDWEAPON_CHOP = 7;
 				}
-				else if ( !(stats[HUDWEAPON_PLAYERNUM]->weapon && stats[HUDWEAPON_PLAYERNUM]->weapon->type == TOOL_BEARTRAP) )
+				else if ( !(playerStats->weapon && playerStats->weapon->type == TOOL_BEARTRAP) )
 				{
 					/*if ( claymore && *cvar_claymore_toggle == 1 )
 					{
-						HUDWEAPON_CHARGE = Stat::getMaxAttackCharge(stats[HUDWEAPON_PLAYERNUM]);
+						HUDWEAPON_CHARGE = Stat::getMaxAttackCharge(playerStats);
 						HUDWEAPON_CHOP = 4;
 						HUDWEAPON_OVERCHARGE = 0;
 					}
@@ -2797,14 +2835,14 @@ void actHudWeapon(Entity* my)
 					{
 						HUDWEAPON_CHOP = 7;
 					}
-					else if ( stats[HUDWEAPON_PLAYERNUM]->weapon
-						&& itemCategory(stats[HUDWEAPON_PLAYERNUM]->weapon) != MAGICSTAFF
-						&& stats[HUDWEAPON_PLAYERNUM]->weapon->type != CRYSTAL_SPEAR 
-						&& stats[HUDWEAPON_PLAYERNUM]->weapon->type != IRON_SPEAR 
-						&& stats[HUDWEAPON_PLAYERNUM]->weapon->type != BLACKIRON_TRIDENT
-						&& stats[HUDWEAPON_PLAYERNUM]->weapon->type != BONE_SPEAR
-						&& stats[HUDWEAPON_PLAYERNUM]->weapon->type != SILVER_GLAIVE
-						&& stats[HUDWEAPON_PLAYERNUM]->weapon->type != ARTIFACT_SPEAR )
+					else if ( playerStats->weapon
+						&& itemCategory(playerStats->weapon) != MAGICSTAFF
+						&& playerStats->weapon->type != CRYSTAL_SPEAR 
+						&& playerStats->weapon->type != IRON_SPEAR 
+						&& playerStats->weapon->type != BLACKIRON_TRIDENT
+						&& playerStats->weapon->type != BONE_SPEAR
+						&& playerStats->weapon->type != SILVER_GLAIVE
+						&& playerStats->weapon->type != ARTIFACT_SPEAR )
 					{
 						HUDWEAPON_CHOP = 1;
 					}
@@ -2873,17 +2911,17 @@ void actHudWeapon(Entity* my)
 				HUDWEAPON_CHOP = 11;
 				HUDWEAPON_CHARGE = 0;
 				HUDWEAPON_OVERCHARGE = 0;
-				if ( players[HUDWEAPON_PLAYERNUM]->entity->skill[3] == 0 )   // debug cam OFF
+				if ( playerEntity->skill[3] == 0 )   // debug cam OFF
 				{
 					camera_shakex += .06;
 					camera_shakey += 6;
 				}
 				if ( !bearTrap )
 				{
-					Item* tmp = stats[HUDWEAPON_PLAYERNUM]->weapon;
-					stats[HUDWEAPON_PLAYERNUM]->weapon = nullptr;
-					players[HUDWEAPON_PLAYERNUM]->entity->attack(PLAYER_POSE_GOLEM_SMASH, MAXCHARGE, nullptr);
-					stats[HUDWEAPON_PLAYERNUM]->weapon = tmp;
+					Item* tmp = playerStats->weapon;
+					playerStats->weapon = nullptr;
+					playerEntity->attack(PLAYER_POSE_GOLEM_SMASH, MAXCHARGE, nullptr);
+					playerStats->weapon = tmp;
 				}
 			}
 		}
@@ -2933,26 +2971,14 @@ void actHudWeapon(Entity* my)
 				if ( HUDWEAPON_YAW == -.1 && HUDWEAPON_PITCH == 0 && HUDWEAPON_MOVEZ == 0 && HUDWEAPON_MOVEY == 0 && HUDWEAPON_MOVEX == 0 )
 				{
 					HUDWEAPON_CHOP = 0;
-					players[HUDWEAPON_PLAYERNUM]->hud.weaponSwitch = true;
+					playerHud.weaponSwitch = true;
 				}
 			}
 		}
 	}
 	else if ( HUDWEAPON_CHOP == 13 ) // tool placing
 	{
-		real_t speedFactor = 1.0;
-		if ( stats[HUDWEAPON_PLAYERNUM]->mask && stats[HUDWEAPON_PLAYERNUM]->mask->type == MASK_TECH_GOGGLES )
-		{
-			bool cursedItemIsBuff = shouldInvertEquipmentBeatitude(stats[HUDWEAPON_PLAYERNUM]);
-			if ( stats[HUDWEAPON_PLAYERNUM]->mask->beatitude >= 0 || cursedItemIsBuff )
-			{
-				speedFactor = std::min(speedFactor + (1 + abs(stats[HUDWEAPON_PLAYERNUM]->mask->beatitude)) * 0.5, 3.0);
-			}
-			else
-			{
-				speedFactor = std::max(speedFactor - abs(stats[HUDWEAPON_PLAYERNUM]->mask->beatitude) * 0.5, 0.5);
-			}
-		}
+		real_t speedFactor = getToolAnimationSpeedFactor();
 
 		int targetZ = -4;
 		real_t targetRoll = -PI / 2;
@@ -2996,16 +3022,16 @@ void actHudWeapon(Entity* my)
 				if ( !swingweapon )
 				{
 					HUDWEAPON_CHOP = 14;
-					if ( players[HUDWEAPON_PLAYERNUM]->entity->skill[3] == 0 )   // debug cam OFF
+					if ( playerEntity->skill[3] == 0 )   // debug cam OFF
 					{
 						camera_shakex += .07;
 					}
-					Entity* player = players[HUDWEAPON_PLAYERNUM]->entity;
-					if ( stats[HUDWEAPON_PLAYERNUM]->weapon && (stats[HUDWEAPON_PLAYERNUM]->weapon->isTinkeringItemWithThrownLimit())
-						&& !playerCanSpawnMoreTinkeringBots(stats[HUDWEAPON_PLAYERNUM]) )
+					Entity* player = playerEntity;
+					if ( playerStats->weapon && playerStats->weapon->isTinkeringItemWithThrownLimit()
+						&& !playerCanSpawnMoreTinkeringBots(playerStats) )
 					{
 						throwGimpTimer = TICKS_PER_SECOND / 2; // limits how often you can throw objects
-						if ( stats[HUDWEAPON_PLAYERNUM]->getModifiedProficiency(PRO_LOCKPICKING) >= SKILL_LEVEL_LEGENDARY )
+						if ( playerStats->getModifiedProficiency(PRO_LOCKPICKING) >= SKILL_LEVEL_LEGENDARY )
 						{
 							messagePlayer(HUDWEAPON_PLAYERNUM, MESSAGE_MISC, Language::get(3884));
 						}
@@ -3014,12 +3040,12 @@ void actHudWeapon(Entity* my)
 							messagePlayer(HUDWEAPON_PLAYERNUM, MESSAGE_PROGRESSION, Language::get(3883));
 						}
 					}
-					else if ( stats[HUDWEAPON_PLAYERNUM]->weapon && player && !bearTrap )
+					else if ( playerStats->weapon && player && !bearTrap )
 					{
 						//lineTrace(player, player->x, player->y, player->yaw, STRIKERANGE, 0, false);
-						players[HUDWEAPON_PLAYERNUM]->entity->attack(2, HUDWEAPON_CHARGE, nullptr);
+						playerEntity->attack(2, HUDWEAPON_CHARGE, nullptr);
 						throwGimpTimer = TICKS_PER_SECOND / 2; // limits how often you can throw objects
-						Item* item = stats[HUDWEAPON_PLAYERNUM]->weapon;
+						Item* item = playerStats->weapon;
 						if ( multiplayer == CLIENT )
 						{
 							item->count--;
@@ -3033,10 +3059,10 @@ void actHudWeapon(Entity* my)
 								{
 									free(item);
 								}
-								stats[HUDWEAPON_PLAYERNUM]->weapon = NULL;
+								playerStats->weapon = NULL;
 							}
 						}
-						if ( !stats[HUDWEAPON_PLAYERNUM]->weapon )
+						if ( !playerStats->weapon )
 						{
 							HUDWEAPON_ROLL = 0;
 							HUDWEAPON_MOVEZ = 3;
@@ -3047,7 +3073,7 @@ void actHudWeapon(Entity* my)
 				}
 				else
 				{
-					HUDWEAPON_CHARGE = std::min<real_t>(HUDWEAPON_CHARGE + 1, Stat::getMaxAttackCharge(stats[HUDWEAPON_PLAYERNUM]));
+					HUDWEAPON_CHARGE = std::min<real_t>(HUDWEAPON_CHARGE + 1, Stat::getMaxAttackCharge(playerStats));
 				}
 			}
 		}
@@ -3065,19 +3091,7 @@ void actHudWeapon(Entity* my)
 	}
 	else if ( HUDWEAPON_CHOP == 15 )     // return from second swing
 	{
-		real_t speedFactor = 1.0;
-		if ( stats[HUDWEAPON_PLAYERNUM]->mask && stats[HUDWEAPON_PLAYERNUM]->mask->type == MASK_TECH_GOGGLES )
-		{
-			bool cursedItemIsBuff = shouldInvertEquipmentBeatitude(stats[HUDWEAPON_PLAYERNUM]);
-			if ( stats[HUDWEAPON_PLAYERNUM]->mask->beatitude >= 0 || cursedItemIsBuff )
-			{
-				speedFactor = std::min(speedFactor + (1 + abs(stats[HUDWEAPON_PLAYERNUM]->mask->beatitude)) * 0.5, 3.0);
-			}
-			else
-			{
-				speedFactor = std::max(speedFactor - abs(stats[HUDWEAPON_PLAYERNUM]->mask->beatitude) * 0.5, 0.5);
-			}
-		}
+		real_t speedFactor = getToolAnimationSpeedFactor();
 
 		HUDWEAPON_MOVEX -= .25 * speedFactor;
 		if ( HUDWEAPON_MOVEX < 0 )
@@ -3119,17 +3133,17 @@ void actHudWeapon(Entity* my)
 		else if ( HUDWEAPON_MOVEX < 0 )
 		{
 			real_t reloadSpeed = 1.0;
-			if ( stats[HUDWEAPON_PLAYERNUM]->weapon 
-				&& (stats[HUDWEAPON_PLAYERNUM]->weapon->type == CROSSBOW
-					|| stats[HUDWEAPON_PLAYERNUM]->weapon->type == BLACKIRON_CROSSBOW) )
+			if ( playerStats->weapon 
+				&& (playerStats->weapon->type == CROSSBOW
+					|| playerStats->weapon->type == BLACKIRON_CROSSBOW) )
 			{
-				reloadSpeed += 5 * std::max(0.0, 1.0 - rangedAttackGetSpeedModifier(stats[HUDWEAPON_PLAYERNUM]));
+				reloadSpeed += 5 * std::max(0.0, 1.0 - rangedAttackGetSpeedModifier(playerStats));
 			}
 			HUDWEAPON_MOVEX = std::min<real_t>(HUDWEAPON_MOVEX + .15 * reloadSpeed, 0.0);
 			if ( HUDWEAPON_MOVEX > -1 )
 			{
 				if ( HUDWEAPON_CROSSBOW_RELOAD_ANIMATION == CROSSBOW_ANIM_SHOOT
-					&& stats[HUDWEAPON_PLAYERNUM]->weapon && stats[HUDWEAPON_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW )
+					&& playerStats->weapon && playerStats->weapon->type == HEAVY_CROSSBOW )
 				{
 #ifdef SOUND
 					bowDrawingSoundChannel = playSound(410, 64);
@@ -3140,13 +3154,13 @@ void actHudWeapon(Entity* my)
 
 				HUDWEAPON_MOVEZ += .15;
 				real_t targetZ = 1;
-				if ( !rangedWeaponUseQuiverOnAttack(stats[HUDWEAPON_PLAYERNUM]) )
+				if ( !rangedWeaponUseQuiverOnAttack(playerStats) )
 				{
 					targetZ = 0.5;
 				}
 				if ( HUDWEAPON_MOVEZ > targetZ )
 				{
-					if ( stats[HUDWEAPON_PLAYERNUM]->weapon && stats[HUDWEAPON_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW )
+					if ( playerStats->weapon && playerStats->weapon->type == HEAVY_CROSSBOW )
 					{
 						HUDWEAPON_CROSSBOW_RELOAD_ANIMATION = CROSSBOW_ANIM_HEAVY_RELOAD_MIDPOINT;
 					}
@@ -3202,10 +3216,10 @@ void actHudWeapon(Entity* my)
 		{
 			HUDWEAPON_MOVEZ = std::max<real_t>(HUDWEAPON_MOVEZ - 0.2, 1);
 		}
-		if ( stats[HUDWEAPON_PLAYERNUM]->weapon && stats[HUDWEAPON_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW )
+		if ( playerStats->weapon && playerStats->weapon->type == HEAVY_CROSSBOW )
 		{
 			real_t reloadSpeed = 1.0;
-			if ( rangedAttackGetSpeedModifier(stats[HUDWEAPON_PLAYERNUM]) < 0.125 )
+			if ( rangedAttackGetSpeedModifier(playerStats) < 0.125 )
 			{
 				reloadSpeed = 6.0;
 			}
@@ -3215,7 +3229,7 @@ void actHudWeapon(Entity* my)
 			}
 			else
 			{
-				if ( rangedWeaponUseQuiverOnAttack(stats[HUDWEAPON_PLAYERNUM]) )
+				if ( rangedWeaponUseQuiverOnAttack(playerStats) )
 				{
 				// we fired a quiver shot, the crossbow will be lower here so move faster.
 					HUDWEAPON_MOVEZ -= .02 * reloadSpeed;
@@ -3297,7 +3311,7 @@ void actHudWeapon(Entity* my)
 		real_t targetX = 3.0;
 		real_t targetPitch = 0.f;
 
-		if ( !hideWeapon && stats[HUDWEAPON_PLAYERNUM]->weapon && stats[HUDWEAPON_PLAYERNUM]->weapon->type == TOOL_BEARTRAP )
+		if ( !hideWeapon && playerStats->weapon && playerStats->weapon->type == TOOL_BEARTRAP )
 		{
 			my->sprite = 1191;
 		}
@@ -3333,30 +3347,32 @@ void actHudWeapon(Entity* my)
 				if ( !swingweapon )
 				{
 					HUDWEAPON_CHOP = 19;
-					if ( players[HUDWEAPON_PLAYERNUM]->entity->skill[3] == 0 )   // debug cam OFF
+					if ( playerEntity->skill[3] == 0 )   // debug cam OFF
 					{
 						camera_shakex += .07;
 					}
-					Entity* player = players[HUDWEAPON_PLAYERNUM]->entity;
-					if ( stats[HUDWEAPON_PLAYERNUM]->weapon && player )
+					Entity* player = playerEntity;
+					if ( playerStats->weapon && player )
 					{
-						Item* item = stats[HUDWEAPON_PLAYERNUM]->weapon;
+						Item* item = playerStats->weapon;
 						if ( !hideWeapon && item->type == TOOL_BEARTRAP )
 						{
 							bool freeTile = true;
-							if ( players[HUDWEAPON_PLAYERNUM] && players[HUDWEAPON_PLAYERNUM]->entity )
+							if ( playerObject && playerEntity )
 							{
+								const real_t playerYawCos = cos(player->yaw);
+								const real_t playerYawSin = sin(player->yaw);
 								real_t dist = 16.0;
-								real_t checkx = players[HUDWEAPON_PLAYERNUM]->entity->x + dist * cos(players[HUDWEAPON_PLAYERNUM]->entity->yaw);
-								real_t checky = players[HUDWEAPON_PLAYERNUM]->entity->y + dist * sin(players[HUDWEAPON_PLAYERNUM]->entity->yaw);
+								real_t checkx = player->x + dist * playerYawCos;
+								real_t checky = player->y + dist * playerYawSin;
 								int index = (static_cast<int>(checky) >> 4) * MAPLAYERS + (static_cast<int>(checkx) >> 4) * MAPLAYERS * map.height;
 								while ( !map.tiles[index] || map.tiles[OBSTACLELAYER + index] || swimmingtiles[map.tiles[index]] || lavatiles[map.tiles[index]] )
 								{
 									dist -= 4.001;
 									if ( dist < 0.0 )
 									{
-										checkx = players[HUDWEAPON_PLAYERNUM]->entity->x;
-										checky = players[HUDWEAPON_PLAYERNUM]->entity->y;
+										checkx = player->x;
+										checky = player->y;
 										index = (static_cast<int>(checky) >> 4) * MAPLAYERS + (static_cast<int>(checkx) >> 4) * MAPLAYERS * map.height;
 										if ( !map.tiles[index] || map.tiles[OBSTACLELAYER + index] || swimmingtiles[map.tiles[index]] || lavatiles[map.tiles[index]] )
 										{
@@ -3364,8 +3380,8 @@ void actHudWeapon(Entity* my)
 										}
 										break;
 									}
-									checkx = players[HUDWEAPON_PLAYERNUM]->entity->x + dist * cos(players[HUDWEAPON_PLAYERNUM]->entity->yaw);
-									checky = players[HUDWEAPON_PLAYERNUM]->entity->y + dist * sin(players[HUDWEAPON_PLAYERNUM]->entity->yaw);
+									checkx = player->x + dist * playerYawCos;
+									checky = player->y + dist * playerYawSin;
 									index = (static_cast<int>(checky) >> 4) * MAPLAYERS + (static_cast<int>(checkx) >> 4) * MAPLAYERS * map.height;
 								}
 								if ( !map.tiles[index] || map.tiles[OBSTACLELAYER + index] || swimmingtiles[map.tiles[index]] || lavatiles[map.tiles[index]] )
@@ -3380,17 +3396,17 @@ void actHudWeapon(Entity* my)
 
 								if ( freeTile )
 								{
-									players[HUDWEAPON_PLAYERNUM]->entity->attack(2, HUDWEAPON_CHARGE, nullptr);
+									playerEntity->attack(2, HUDWEAPON_CHARGE, nullptr);
 									if ( multiplayer == CLIENT )
 									{
-										Item* item = stats[HUDWEAPON_PLAYERNUM]->weapon;
+										Item* item = playerStats->weapon;
 										consumeItem(item, HUDWEAPON_PLAYERNUM);
 									}
 								}
 							}
 						}
 
-						if ( !stats[HUDWEAPON_PLAYERNUM]->weapon || hideWeapon )
+						if ( !playerStats->weapon || hideWeapon )
 						{
 							HUDWEAPON_ROLL = 0;
 							HUDWEAPON_MOVEZ = 3;
@@ -3401,7 +3417,7 @@ void actHudWeapon(Entity* my)
 				}
 				else
 				{
-					HUDWEAPON_CHARGE = std::min<real_t>(HUDWEAPON_CHARGE + 1, Stat::getMaxAttackCharge(stats[HUDWEAPON_PLAYERNUM]));
+				HUDWEAPON_CHARGE = std::min<real_t>(HUDWEAPON_CHARGE + 1, Stat::getMaxAttackCharge(playerStats));
 				}
 			}
 		}
@@ -3412,7 +3428,7 @@ void actHudWeapon(Entity* my)
 		real_t rateZ = -.5;
 		HUDWEAPON_MOVEZ -= rateZ;
 
-		if ( stats[HUDWEAPON_PLAYERNUM]->weapon && stats[HUDWEAPON_PLAYERNUM]->weapon->type == TOOL_BEARTRAP )
+		if ( playerStats->weapon && playerStats->weapon->type == TOOL_BEARTRAP )
 		{
 			my->sprite = 1191;
 		}
@@ -3641,11 +3657,11 @@ void actHudWeapon(Entity* my)
 		}
 	}
 
-	if ( HUDWEAPON_CHARGE == Stat::getMaxAttackCharge(stats[HUDWEAPON_PLAYERNUM]) || castStrikeAnimation
-		|| players[HUDWEAPON_PLAYERNUM]->entity->skill[9] == MONSTER_POSE_SPECIAL_WINDUP2
+	if ( HUDWEAPON_CHARGE == Stat::getMaxAttackCharge(playerStats) || castStrikeAnimation
+		|| playerEntity->skill[9] == MONSTER_POSE_SPECIAL_WINDUP2
 		|| shakeRangedWeapon )
 	{
-		if ( ticks % 5 == 0 && players[HUDWEAPON_PLAYERNUM]->entity->skill[9] == MONSTER_POSE_SPECIAL_WINDUP2 )
+		if ( ticks % 5 == 0 && playerEntity->skill[9] == MONSTER_POSE_SPECIAL_WINDUP2 )
 		{
 			camera_shakey += 6;
 		}
@@ -3674,7 +3690,7 @@ void actHudWeapon(Entity* my)
 				HUDWEAPON_MOVEZ += HUDWEAPON_OLDVIBRATEZ;
 			}
 		}
-		if ( (castStrikeAnimation || players[HUDWEAPON_PLAYERNUM]->entity->skill[9] == MONSTER_POSE_SPECIAL_WINDUP2)
+		if ( (castStrikeAnimation || playerEntity->skill[9] == MONSTER_POSE_SPECIAL_WINDUP2)
 			|| shakeRangedWeapon )
 		{
 			// don't overcharge here.
@@ -3721,18 +3737,20 @@ void actHudWeapon(Entity* my)
 	}
 	double defaultpitch = PI / 8.f;
 
-	if (stats[HUDWEAPON_PLAYERNUM]->weapon == nullptr || hideWeapon)
+	if (playerStats->weapon == nullptr || hideWeapon)
 	{
 		if ( playerRace == RAT )
 		{
 			my->x = 6 + HUDWEAPON_MOVEX / 3;
 			my->y = 3;// +HUDWEAPON_MOVEY;
-			my->z = (getCameraHudLocalZ(HUDWEAPON_PLAYERNUM) * .1 - players[HUDWEAPON_PLAYERNUM]->entity->z) + 7 + HUDWEAPON_MOVEZ / 10;
+			my->z = (getCameraHudLocalZ(HUDWEAPON_PLAYERNUM) * .1 - playerEntity->z) + 7 + HUDWEAPON_MOVEZ / 10;
 			my->yaw = 0.f - camera_shakex2;
 			my->pitch = defaultpitch + HUDWEAPON_PITCH - camera_shakey2 / 200.f;
 			my->roll = HUDWEAPON_ROLL;
 
-			if ( isLevitating(stats[HUDWEAPON_PLAYERNUM]) )
+			if ( isLevitating(
+				playerStats,
+				playerEntity) )
 			{
 				my->z -= 2 * .4;
 			}
@@ -3741,7 +3759,7 @@ void actHudWeapon(Entity* my)
 		{
 			my->x = 6 + HUDWEAPON_MOVEX;
 			my->y = 3;// +HUDWEAPON_MOVEY;
-			my->z = (getCameraHudLocalZ(HUDWEAPON_PLAYERNUM) * .5 - players[HUDWEAPON_PLAYERNUM]->entity->z) + 7 + HUDWEAPON_MOVEZ;
+			my->z = (getCameraHudLocalZ(playerNum) * .5 - playerEntity->z) + 7 + HUDWEAPON_MOVEZ;
 			my->yaw = 0.f - camera_shakex2;
 			my->pitch = defaultpitch + HUDWEAPON_PITCH - camera_shakey2 / 200.f;
 			my->roll = HUDWEAPON_ROLL;
@@ -3750,18 +3768,18 @@ void actHudWeapon(Entity* my)
 		{
 			my->x = 6 + HUDWEAPON_MOVEX;
 			my->y = 3 + HUDWEAPON_MOVEY;
-			my->z = (getCameraHudLocalZ(HUDWEAPON_PLAYERNUM) * .5 - players[HUDWEAPON_PLAYERNUM]->entity->z) + 7 + HUDWEAPON_MOVEZ;
+			my->z = (getCameraHudLocalZ(playerNum) * .5 - playerEntity->z) + 7 + HUDWEAPON_MOVEZ;
 			my->yaw = HUDWEAPON_YAW - camera_shakex2;
 			my->pitch = defaultpitch + HUDWEAPON_PITCH - camera_shakey2 / 200.f;
 			my->roll = HUDWEAPON_ROLL;
 		}
 
 		// dirty hack because we altered the camera height in actPlayer(). adjusts HUD to match new height.
-		if ( playerRace == CREATURE_IMP && players[HUDWEAPON_PLAYERNUM]->entity->z == -4.5 )
+		if ( playerRace == CREATURE_IMP && playerEntity->z == -4.5 )
 		{
 			my->z -= .5;
 		}
-		else if ( playerRace == TROLL && players[HUDWEAPON_PLAYERNUM]->entity->z <= -1.5 )
+		else if ( playerRace == TROLL && playerEntity->z <= -1.5 )
 		{
 			my->z -= -2 * .5;
 		}
@@ -3775,7 +3793,7 @@ void actHudWeapon(Entity* my)
 		}
 		else if ( playerRace == DRYAD )
 		{
-			if ( players[HUDWEAPON_PLAYERNUM]->entity->z >= 1.5 )
+			if ( playerEntity->z >= 1.5 )
 			{
 				my->z -= -3.0 * .5;
 			}
@@ -3789,20 +3807,23 @@ void actHudWeapon(Entity* my)
 			my->z -= -1.0 * .5;
 		}
 
-		if ( stats[HUDWEAPON_PLAYERNUM]->getEffectActive(EFF_MINIMISE) )
+		const Uint8 minimiseEffect = playerStats->getEffectActiveUnchecked(EFF_MINIMISE);
+		if ( minimiseEffect )
 		{
-			my->z += -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (stats[HUDWEAPON_PLAYERNUM]->getEffectActive(EFF_MINIMISE) & 0xF) * .5;
+			my->z += -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (minimiseEffect & 0xF) * .5;
 		}
-		if ( stats[HUDWEAPON_PLAYERNUM]->getEffectActive(EFF_MAXIMISE) )
+		const Uint8 maximiseEffect = playerStats->getEffectActiveUnchecked(EFF_MAXIMISE);
+		if ( maximiseEffect )
 		{
-			my->z -= -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (stats[HUDWEAPON_PLAYERNUM]->getEffectActive(EFF_MAXIMISE) & 0xF) * .5;
+			my->z -= -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (maximiseEffect & 0xF) * .5;
 		}
 	}
 	else
 	{
-		Item* item = stats[HUDWEAPON_PLAYERNUM]->weapon;
+		Item* item = playerStats->weapon;
 		if (item)
 		{
+			const bool itemIsPotion = itemCategory(item) == POTION;
 			if (item->type == TOOL_SKELETONKEY || item->type == TOOL_LOCKPICK
 				|| (item->type >= ARTIFACT_ORB_BLUE && item->type <= ARTIFACT_ORB_GREEN))
 			{
@@ -3816,20 +3837,20 @@ void actHudWeapon(Entity* my)
 			{
 				my->x = 6 + HUDWEAPON_MOVEX;
 				my->y = 1.5 + HUDWEAPON_MOVEY;
-				my->z = (getCameraHudLocalZ(HUDWEAPON_PLAYERNUM) * .5 - players[HUDWEAPON_PLAYERNUM]->entity->z) + 8 + HUDWEAPON_MOVEZ;
+				my->z = (getCameraHudLocalZ(playerNum) * .5 - playerEntity->z) + 8 + HUDWEAPON_MOVEZ;
 				my->yaw = -.05 - camera_shakex2;
 				my->pitch = HUDWEAPON_PITCH - camera_shakey2 / 200.f;
 				my->roll = HUDWEAPON_ROLL;
 			}
 			else if ( item->type == TOOL_BEARTRAP )
 			{
-				my->x = 6 + HUDWEAPON_MOVEX + 3 * (itemCategory(item) == POTION) + 5;
-				my->y = 3 + HUDWEAPON_MOVEY - 3 * (itemCategory(item) == POTION) + 2;
-				my->z = (getCameraHudLocalZ(HUDWEAPON_PLAYERNUM) * .5 - players[HUDWEAPON_PLAYERNUM]->entity->z) + 7 + HUDWEAPON_MOVEZ - 3 * (itemCategory(item) == POTION)
+				my->x = 6 + HUDWEAPON_MOVEX + 3 * itemIsPotion + 5;
+				my->y = 3 + HUDWEAPON_MOVEY - 3 * itemIsPotion + 2;
+				my->z = (getCameraHudLocalZ(playerNum) * .5 - playerEntity->z) + 7 + HUDWEAPON_MOVEZ - 3 * itemIsPotion
 					+ 2;
 				my->yaw = HUDWEAPON_YAW - camera_shakex2;
 				my->pitch = defaultpitch + HUDWEAPON_PITCH - camera_shakey2 / 200.f + -.25;
-				my->roll = HUDWEAPON_ROLL + (PI / 2) * (itemCategory(item) == POTION);
+				my->roll = HUDWEAPON_ROLL + (PI / 2) * itemIsPotion;
 				my->focalx = 0;
 			}
 			else if ( item->type == SLING
@@ -3843,7 +3864,7 @@ void actHudWeapon(Entity* my)
 			{
 				my->x = 6 + HUDWEAPON_MOVEX;
 				my->y = 3 + HUDWEAPON_MOVEY;
-				my->z = (getCameraHudLocalZ(HUDWEAPON_PLAYERNUM) * .5 - players[HUDWEAPON_PLAYERNUM]->entity->z) + 7 + HUDWEAPON_MOVEZ;
+				my->z = (getCameraHudLocalZ(playerNum) * .5 - playerEntity->z) + 7 + HUDWEAPON_MOVEZ;
 				my->yaw = HUDWEAPON_YAW - camera_shakex2;
 				my->pitch = HUDWEAPON_PITCH - camera_shakey2 / 200.f;
 				my->roll = HUDWEAPON_ROLL;
@@ -3853,7 +3874,7 @@ void actHudWeapon(Entity* my)
 				my->x = 6 + HUDWEAPON_MOVEX + 5;
 				my->y = 3 + HUDWEAPON_MOVEY - 0.5 + 1;
 				//my->flags[OVERDRAW] = false;
-				my->z = (getCameraHudLocalZ(HUDWEAPON_PLAYERNUM) * .5 - players[HUDWEAPON_PLAYERNUM]->entity->z) + 7 + HUDWEAPON_MOVEZ;
+				my->z = (getCameraHudLocalZ(playerNum) * .5 - playerEntity->z) + 7 + HUDWEAPON_MOVEZ;
 				my->yaw = HUDWEAPON_YAW - camera_shakex2;
 				my->pitch = defaultpitch + HUDWEAPON_PITCH - camera_shakey2 / 200.f;
 				if ( my->sprite == items[TOOL_WHIP].fpindex + 1 )
@@ -3875,12 +3896,12 @@ void actHudWeapon(Entity* my)
 			}
 			else if ( item->type == BOLAS )
 			{
-				my->x = 6 + HUDWEAPON_MOVEX + 3 * (itemCategory(item) == POTION);
-				my->y = 3 + HUDWEAPON_MOVEY - 3 * (itemCategory(item) == POTION);
-				my->z = (getCameraHudLocalZ(HUDWEAPON_PLAYERNUM) * .5 - players[HUDWEAPON_PLAYERNUM]->entity->z) + 7 + HUDWEAPON_MOVEZ - 3 * (itemCategory(item) == POTION);
+				my->x = 6 + HUDWEAPON_MOVEX + 3 * itemIsPotion;
+				my->y = 3 + HUDWEAPON_MOVEY - 3 * itemIsPotion;
+				my->z = (getCameraHudLocalZ(playerNum) * .5 - playerEntity->z) + 7 + HUDWEAPON_MOVEZ - 3 * itemIsPotion;
 				my->yaw = HUDWEAPON_YAW - camera_shakex2;
 				my->pitch = defaultpitch + HUDWEAPON_PITCH - camera_shakey2 / 200.f;
-				my->roll = HUDWEAPON_ROLL + (PI / 2) * (itemCategory(item) == POTION);
+				my->roll = HUDWEAPON_ROLL + (PI / 2) * itemIsPotion;
 
 				static real_t bolasSpinVars[MAXPLAYERS] = { 0.0 };
 				static real_t bolasSpinVars2[MAXPLAYERS] = { 0.0 };
@@ -3899,7 +3920,7 @@ void actHudWeapon(Entity* my)
 					if ( (prev > -PI / 4 && next < -PI / 4)
 						|| (prev > -5 * PI / 4 && next < -5 * PI / 4))
 					{
-						playSoundEntityLocal(players[HUDWEAPON_PLAYERNUM]->entity, 765 + local_rng.rand() % 2, 64);
+					playSoundEntityLocal(playerEntity, 765 + local_rng.rand() % 2, 64);
 					}
 				}
 				else
@@ -3931,12 +3952,12 @@ void actHudWeapon(Entity* my)
 			}
 			else
 			{
-				my->x = 6 + HUDWEAPON_MOVEX + 3 * (itemCategory(item) == POTION);
-				my->y = 3 + HUDWEAPON_MOVEY - 3 * (itemCategory(item) == POTION);
-				my->z = (getCameraHudLocalZ(HUDWEAPON_PLAYERNUM) * .5 - players[HUDWEAPON_PLAYERNUM]->entity->z) + 7 + HUDWEAPON_MOVEZ - 3 * (itemCategory(item) == POTION);
+				my->x = 6 + HUDWEAPON_MOVEX + 3 * itemIsPotion;
+				my->y = 3 + HUDWEAPON_MOVEY - 3 * itemIsPotion;
+				my->z = (getCameraHudLocalZ(playerNum) * .5 - playerEntity->z) + 7 + HUDWEAPON_MOVEZ - 3 * itemIsPotion;
 				my->yaw = HUDWEAPON_YAW - camera_shakex2;
 				my->pitch = defaultpitch + HUDWEAPON_PITCH - camera_shakey2 / 200.f;
-				my->roll = HUDWEAPON_ROLL + (PI / 2) * (itemCategory(item) == POTION);
+				my->roll = HUDWEAPON_ROLL + (PI / 2) * itemIsPotion;
 				if ( flail )
 				{
 					my->roll += 0.05 * sin(HUDFlail[HUDWEAPON_PLAYERNUM].rollSpin);
@@ -3952,11 +3973,11 @@ void actHudWeapon(Entity* my)
 		}
 
 		// dirty hack because we altered the camera height in actPlayer(). adjusts HUD to match new height.
-		if ( playerRace == CREATURE_IMP && players[HUDWEAPON_PLAYERNUM]->entity->z == -4.5 )
+		if ( playerRace == CREATURE_IMP && playerEntity->z == -4.5 )
 		{
 			my->z -= .5;
 		}
-		else if ( playerRace == TROLL && players[HUDWEAPON_PLAYERNUM]->entity->z <= -1.5 )
+		else if ( playerRace == TROLL && playerEntity->z <= -1.5 )
 		{
 			my->z -= -2 * .5;
 		}
@@ -3970,7 +3991,7 @@ void actHudWeapon(Entity* my)
 		}
 		else if ( playerRace == DRYAD )
 		{
-			if ( players[HUDWEAPON_PLAYERNUM]->entity->z >= 1.5 )
+			if ( playerEntity->z >= 1.5 )
 			{
 				my->z -= -3.0 * .5;
 			}
@@ -3984,13 +4005,15 @@ void actHudWeapon(Entity* my)
 			my->z -= -1.0 * .5;
 		}
 
-		if ( stats[HUDWEAPON_PLAYERNUM]->getEffectActive(EFF_MINIMISE) )
+		const Uint8 minimiseEffect = playerStats->getEffectActiveUnchecked(EFF_MINIMISE);
+		if ( minimiseEffect )
 		{
-			my->z += -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (stats[HUDWEAPON_PLAYERNUM]->getEffectActive(EFF_MINIMISE) & 0xF) * .5;
+			my->z += -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (minimiseEffect & 0xF) * .5;
 		}
-		if ( stats[HUDWEAPON_PLAYERNUM]->getEffectActive(EFF_MAXIMISE) )
+		const Uint8 maximiseEffect = playerStats->getEffectActiveUnchecked(EFF_MAXIMISE);
+		if ( maximiseEffect )
 		{
-			my->z -= -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (stats[HUDWEAPON_PLAYERNUM]->getEffectActive(EFF_MAXIMISE) & 0xF) * .5;
+			my->z -= -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (maximiseEffect & 0xF) * .5;
 		}
 	}
 	if ( !my->flags[OVERDRAW] )
@@ -4111,10 +4134,16 @@ void actHudShield(Entity* my)
 {
 	my->flags[UNCLICKABLE] = true;
 
-	Input& input = Input::inputs[HUDSHIELD_PLAYERNUM];
+	const int playerNum = HUDSHIELD_PLAYERNUM;
+	Player* const playerObject = players[playerNum];
+	Stat* const playerStats = stats[playerNum];
+	Entity* const playerEntity = playerObject ? playerObject->entity : nullptr;
+	auto& castAnimation = cast_animation[playerNum];
 
-	auto& camera_shakex2 = cameravars[HUDSHIELD_PLAYERNUM].shakex2;
-	auto& camera_shakey2 = cameravars[HUDSHIELD_PLAYERNUM].shakey2;
+	Input& input = Input::inputs[playerNum];
+
+	auto& camera_shakex2 = cameravars[playerNum].shakex2;
+	auto& camera_shakey2 = cameravars[playerNum].shakey2;
 
 	my->flags[INVISIBLE_DITHER] = false;
 
@@ -4127,7 +4156,7 @@ void actHudShield(Entity* my)
 
 	if (multiplayer == CLIENT)
 	{
-		if (stats[HUDSHIELD_PLAYERNUM]->HP <= 0)
+		if (playerStats->HP <= 0)
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[INVISIBLE_DITHER] = false;
@@ -4136,39 +4165,39 @@ void actHudShield(Entity* my)
 	}
 
 	// this entity only exists so long as the player exists
-	if (players[HUDSHIELD_PLAYERNUM] == nullptr || players[HUDSHIELD_PLAYERNUM]->entity == nullptr || !players[HUDSHIELD_PLAYERNUM]->hud.weapon)
+	if (playerObject == nullptr || playerEntity == nullptr || !playerObject->hud.weapon)
 	{
 		list_RemoveNode(my->mynode);
 		return;
 	}
 
-	Monster playerRace = players[HUDSHIELD_PLAYERNUM]->entity->getMonsterFromPlayerRace(stats[HUDSHIELD_PLAYERNUM]->playerRace);
-	if ( players[HUDSHIELD_PLAYERNUM]->entity->effectShapeshift != NOTHING )
+	Monster playerRace = playerEntity->getMonsterFromPlayerRace(playerStats->playerRace);
+	if ( playerEntity->effectShapeshift != NOTHING )
 	{
-		playerRace = static_cast<Monster>(players[HUDSHIELD_PLAYERNUM]->entity->effectShapeshift);
+		playerRace = static_cast<Monster>(playerEntity->effectShapeshift);
 		if ( playerRace == RAT || playerRace == SPIDER )
 		{
 			HUD_SHAPESHIFT_HIDE = 1;
 		}
 	}
-	else if ( players[HUDSHIELD_PLAYERNUM]->entity->effectPolymorph != NOTHING )
+	else if ( playerEntity->effectPolymorph != NOTHING )
 	{
-		if ( players[HUDSHIELD_PLAYERNUM]->entity->effectPolymorph > NUMMONSTERS )
+		if ( playerEntity->effectPolymorph > NUMMONSTERS )
 		{
 			playerRace = HUMAN;
 		}
 		else
 		{
-			playerRace = static_cast<Monster>(players[HUDSHIELD_PLAYERNUM]->entity->effectPolymorph);
+			playerRace = static_cast<Monster>(playerEntity->effectPolymorph);
 		}
 	}
 
 	my->mistformGLRender = 0.0;
 	if ( playerRace != SPIDER )
 	{
-		if ( players[HUDSHIELD_PLAYERNUM]->entity->mistformGLRender > 0.05 )
+		if ( playerEntity->mistformGLRender > 0.05 )
 		{
-			real_t modulus = fmod(players[HUDSHIELD_PLAYERNUM]->entity->mistformGLRender, 1.0);
+			real_t modulus = fmod(playerEntity->mistformGLRender, 1.0);
 			if ( modulus >= 0.05 && modulus < 0.15 ) // force shield
 			{
 				my->mistformGLRender = 0.5;
@@ -4179,13 +4208,13 @@ void actHudShield(Entity* my)
 			}
 			else
 			{
-				my->mistformGLRender = players[HUDSHIELD_PLAYERNUM]->entity->mistformGLRender;
+				my->mistformGLRender = playerEntity->mistformGLRender;
 			}
 		}
 	}
 	else if ( playerRace == SPIDER )
 	{
-		my->mistformGLRender = players[HUDSHIELD_PLAYERNUM]->entity->mistformGLRender > 0.9 ? players[HUDSHIELD_PLAYERNUM]->entity->mistformGLRender
+		my->mistformGLRender = playerEntity->mistformGLRender > 0.9 ? playerEntity->mistformGLRender
 			: 0.0;
 	}
 
@@ -4199,14 +4228,14 @@ void actHudShield(Entity* my)
 
 	const bool magicGrimoire =
 		automatianModeEnabled()
-		&& stats[HUDSHIELD_PLAYERNUM]->shield
-		&& stats[HUDSHIELD_PLAYERNUM]->shield->type == MAGIC_GRIMOIRE;
+		&& playerStats->shield
+		&& playerStats->shield->type == MAGIC_GRIMOIRE;
 	bool spellbook = false;
 	bool quiver = false;
 	bool foci = false;
 	bool duck = false;
-	if ( stats[HUDSHIELD_PLAYERNUM]->shield
-		&& (itemCategory(stats[HUDSHIELD_PLAYERNUM]->shield) == SPELLBOOK
+	if ( playerStats->shield
+		&& (itemCategory(playerStats->shield) == SPELLBOOK
 			|| magicGrimoire) )
 	{
 		spellbook = true;
@@ -4215,11 +4244,11 @@ void actHudShield(Entity* my)
 			hideShield = false;
 		}
 	}
-	else if ( stats[HUDSHIELD_PLAYERNUM]->shield && itemTypeIsQuiver(stats[HUDSHIELD_PLAYERNUM]->shield->type) )
+	else if ( playerStats->shield && itemTypeIsQuiver(playerStats->shield->type) )
 	{
 		quiver = true;
 	}
-	else if ( stats[HUDSHIELD_PLAYERNUM]->shield && itemTypeIsFoci(stats[HUDSHIELD_PLAYERNUM]->shield->type) )
+	else if ( playerStats->shield && itemTypeIsFoci(playerStats->shield->type) )
 	{
 		foci = true;
 		if ( playerRace == CREATURE_IMP )
@@ -4227,19 +4256,19 @@ void actHudShield(Entity* my)
 			hideShield = false;
 		}
 	}
-	else if ( stats[HUDSHIELD_PLAYERNUM]->shield && stats[HUDSHIELD_PLAYERNUM]->shield->type == TOOL_DUCK )
+	else if ( playerStats->shield && playerStats->shield->type == TOOL_DUCK )
 	{
 		duck = true;
 	}
 
 	const bool grimoireOpen = magicGrimoire
-		&& players[HUDSHIELD_PLAYERNUM]
-		&& players[HUDSHIELD_PLAYERNUM]->hotbar.magicHotbarActive;
+		&& playerObject
+		&& playerObject->hotbar.magicHotbarActive;
 	const bool spellbookOpen =
-		cast_animation[HUDSHIELD_PLAYERNUM].active_spellbook
+		castAnimation.active_spellbook
 		|| grimoireOpen;
-	const bool hideShieldForBasicCast =
-		cast_animation[HUDSHIELD_PLAYERNUM].hideShieldFromBasicCast()
+const bool hideShieldForBasicCast =
+		castAnimation.hideShieldFromBasicCast()
 		&& !grimoireOpen;
 
 	// when reverting form, render shield as invisible for 2 ticks as it's position needs to settle.
@@ -4253,21 +4282,21 @@ void actHudShield(Entity* my)
 	}
 	HUD_LASTSHAPESHIFT_FORM = playerRace;
 
-	if ( players[HUDSHIELD_PLAYERNUM]->entity->skill[3] != 0 )   // debug cam or player invisible
+	if ( playerEntity->skill[3] != 0 )   // debug cam or player invisible
 	{
 		my->flags[INVISIBLE] = true;
 	}
 	else
 	{
-		if (stats[HUDSHIELD_PLAYERNUM]->shield == nullptr && playerRace != SPIDER )
+		if (playerStats->shield == nullptr && playerRace != SPIDER )
 		{
 			my->flags[INVISIBLE] = true;
 		}
 		else
 		{
-			if (stats[HUDSHIELD_PLAYERNUM]->shield)
+			if (playerStats->shield)
 			{
-				if (itemModelFirstperson(stats[HUDSHIELD_PLAYERNUM]->shield) != itemModel(stats[HUDSHIELD_PLAYERNUM]->shield))
+				if (itemModelFirstperson(playerStats->shield) != itemModel(playerStats->shield))
 				{
 					if ( spellbook )
 					{
@@ -4295,9 +4324,9 @@ void actHudShield(Entity* my)
 					my->scalez = 1.f;
 				}
 			}
-			my->sprite = itemModelFirstperson(stats[HUDSHIELD_PLAYERNUM]->shield);
+			my->sprite = itemModelFirstperson(playerStats->shield);
 			my->flags[INVISIBLE] = false;
-			if ( players[HUDSHIELD_PLAYERNUM]->entity->isInvisible() )
+			if ( playerEntity->isInvisible() )
 			{
 				my->flags[INVISIBLE] = true;
 				my->flags[INVISIBLE_DITHER] = true;
@@ -4307,9 +4336,9 @@ void actHudShield(Entity* my)
 
 	// swimming
 	bool swimming = false;
-	if (players[HUDSHIELD_PLAYERNUM] && players[HUDSHIELD_PLAYERNUM]->entity)
+	if (playerObject && playerEntity)
 	{
-		if ( players[HUDSHIELD_PLAYERNUM]->movement.isPlayerSwimming() || players[HUDSHIELD_PLAYERNUM]->entity->skill[13] != 0 ) //skill[13] PLAYER_INWATER
+		if ( playerObject->movement.isPlayerSwimming() || playerEntity->skill[13] != 0 ) //skill[13] PLAYER_INWATER
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[INVISIBLE_DITHER] = false;
@@ -4342,17 +4371,17 @@ void actHudShield(Entity* my)
 	bool defending = false;
 	bool wouldBeDefending = false; // to handle different block/sneaking hotkeys. not allowed to sneak if we would be defending on the same hotkey
 	bool sneaking = false;
-    const bool shootmode = players[HUDSHIELD_PLAYERNUM]->shootmode;
-	if ( !players[HUDSHIELD_PLAYERNUM]->usingCommand()
-		&& players[HUDSHIELD_PLAYERNUM]->bControlEnabled
+	const bool shootmode = playerObject->shootmode;
+	if ( !playerObject->usingCommand()
+		&& playerObject->bControlEnabled
 		&& !gamePaused
 		&& !swimming )
 	{
-		bool allowDefend = (shootmode && inputs.hasController(HUDSHIELD_PLAYERNUM))
-			|| (!inputs.hasController(HUDSHIELD_PLAYERNUM) && inputs.bPlayerUsingKeyboardControl(HUDSHIELD_PLAYERNUM));
+		bool allowDefend = (shootmode && inputs.hasController(playerNum))
+			|| (!inputs.hasController(playerNum) && inputs.bPlayerUsingKeyboardControl(playerNum));
 		if ( allowDefend )
 		{
-			if ( players[HUDSHIELD_PLAYERNUM]->messageZone.logWindow || players[HUDSHIELD_PLAYERNUM]->minimap.mapWindow )
+			if ( playerObject->messageZone.logWindow || playerObject->minimap.mapWindow )
 			{
 				allowDefend = false;
 			}
@@ -4360,28 +4389,28 @@ void actHudShield(Entity* my)
 			{
 				allowDefend = false;
 			}
-			else if ( players[HUDSHIELD_PLAYERNUM]->hud.weapon->skill[6] == 0 // hideWeapon == false
-				&& stats[HUDSHIELD_PLAYERNUM]->weapon /*&& stats[HUDSHIELD_PLAYERNUM]->weapon->type == RAPIER*/
-				&& (players[HUDSHIELD_PLAYERNUM]->hud.weapon->skill[0] == 21
-					|| players[HUDSHIELD_PLAYERNUM]->hud.weapon->skill[0] == 22) )
+			else if ( playerObject->hud.weapon->skill[6] == 0 // hideWeapon == false
+				&& playerStats->weapon /*&& playerStats->weapon->type == RAPIER*/
+				&& (playerObject->hud.weapon->skill[0] == 21
+					|| playerObject->hud.weapon->skill[0] == 22) )
 			{
 				allowDefend = false;
 			}
 		}
 
 
-		if ( players[HUDSHIELD_PLAYERNUM] && players[HUDSHIELD_PLAYERNUM]->entity 
+		if ( playerObject && playerEntity 
 			&& allowDefend
-			&& players[HUDSHIELD_PLAYERNUM]->entity->isMobile() 
+			&& playerEntity->isMobile(playerStats)
 			&& !hideShieldForBasicCast
 			&& !spellbookOpen
 			&& (!spellbook || (spellbook && (hideShield || playerRace == SPIDER)))
 			&& HUDSHIELD_DEFEND_DELAY_TICK == 0
-			&& !((foci || duck) && !hideShield && players[HUDSHIELD_PLAYERNUM]->hud.shieldSwitch) )
+			&& !((foci || duck) && !hideShield && playerObject->hud.shieldSwitch) )
 		{
-			if ( stats[HUDSHIELD_PLAYERNUM]->shield )
+			if ( playerStats->shield )
 			{
-				if ( (players[HUDSHIELD_PLAYERNUM]->hud.weapon->skill[0] % 3 == 0) )
+				if ( (playerObject->hud.weapon->skill[0] % 3 == 0) )
 				{
 					if (input.binaryToggle("Defend"))
 					{
@@ -4398,6 +4427,15 @@ void actHudShield(Entity* my)
 			{
 			    sneaking = true;
 			}
+#ifdef AUTOMATIA_OPENXR
+			float headHeightOffset = 0.f;
+			if (automatiaVRModeRequested && AutomatiaVR::physicalCrouchEnabled()
+				&& AutomatiaVR::getHeadHeightOffsetMeters(headHeightOffset)
+				&& headHeightOffset <= -AutomatiaVR::physicalCrouchThresholdMeters())
+			{
+				sneaking = true;
+			}
+#endif
 		}
 	}
 
@@ -4413,7 +4451,7 @@ void actHudShield(Entity* my)
 		--HUDSHIELD_DEFEND_DELAY_TICK;
 	}
 
-	if ( stats[HUDSHIELD_PLAYERNUM]->shield && itemTypeIsQuiver(stats[HUDSHIELD_PLAYERNUM]->shield->type) )
+	if ( playerStats->shield && itemTypeIsQuiver(playerStats->shield->type) )
 	{
 		// can't defend with quivers.
 		defending = false;
@@ -4434,11 +4472,11 @@ void actHudShield(Entity* my)
 	if ( defending )
 	{
 		if ( foci 
-			|| (stats[HUDSHIELD_PLAYERNUM]->shield && itemTypeIsInstrument(stats[HUDSHIELD_PLAYERNUM]->shield->type))
+			|| (playerStats->shield && itemTypeIsInstrument(playerStats->shield->type))
 			|| duck )
 		{
-			if ( players[HUDSHIELD_PLAYERNUM]->messageZone.logWindow || players[HUDSHIELD_PLAYERNUM]->minimap.mapWindow
-				|| FollowerMenu[HUDSHIELD_PLAYERNUM].followerMenuIsOpen() || CalloutMenu[HUDSHIELD_PLAYERNUM].calloutMenuIsOpen() )
+			if ( playerObject->messageZone.logWindow || playerObject->minimap.mapWindow
+				|| FollowerMenu[playerNum].followerMenuIsOpen() || CalloutMenu[playerNum].calloutMenuIsOpen() )
 			{
 				defending = false;
 			}
@@ -4446,7 +4484,7 @@ void actHudShield(Entity* my)
 	}
 
 	bool dropShield = false;
-	if ( wouldBeDefending && defending && playerGreasyDropItem(HUDSHIELD_PLAYERNUM, stats[HUDSHIELD_PLAYERNUM]->shield) )
+	if ( wouldBeDefending && defending && playerGreasyDropItem(playerNum, playerStats->shield) )
 	{
 		wouldBeDefending = false;
 		defending = false;
@@ -4455,21 +4493,21 @@ void actHudShield(Entity* my)
 
 	if (defending)
 	{
-		stats[HUDSHIELD_PLAYERNUM]->defending = true;
+		playerStats->defending = true;
 		HUDSHIELD_DEFEND_TIME++;
 	}
 	else
 	{
-		stats[HUDSHIELD_PLAYERNUM]->defending = false;
+		playerStats->defending = false;
 		HUDSHIELD_DEFEND_TIME = 0;
 	}
 	if ( sneaking && (!defending && !wouldBeDefending) )
 	{
-		stats[HUDSHIELD_PLAYERNUM]->sneaking = true;
+		playerStats->sneaking = true;
 	}
 	else
 	{
-		stats[HUDSHIELD_PLAYERNUM]->sneaking = false;
+		playerStats->sneaking = false;
 	}
 
 	if (multiplayer == CLIENT)
@@ -4477,7 +4515,7 @@ void actHudShield(Entity* my)
 		if ((HUDSHIELD_DEFEND > 0 ? true : false) != defending || ticks % 120 == 0)
 		{
 			strcpy((char*)net_packet->data, "SHLD");
-			net_packet->data[4] = HUDSHIELD_PLAYERNUM;
+			net_packet->data[4] = playerNum;
 			net_packet->data[5] = defending;
 			net_packet->address.host = net_server.host;
 			net_packet->address.port = net_server.port;
@@ -4487,7 +4525,7 @@ void actHudShield(Entity* my)
 		if ( HUDSHIELD_SNEAKING != sneaking || ticks % 120 == 0 )
 		{
 			strcpy((char*)net_packet->data, "SNEK");
-			net_packet->data[4] = HUDSHIELD_PLAYERNUM;
+			net_packet->data[4] = playerNum;
 			net_packet->data[5] = sneaking;
 			net_packet->address.host = net_server.host;
 			net_packet->address.port = net_server.port;
@@ -4505,33 +4543,33 @@ void actHudShield(Entity* my)
 		return;
 	}
 
-	bool crossbow = (stats[HUDSHIELD_PLAYERNUM]->weapon 
-		&& (stats[HUDSHIELD_PLAYERNUM]->weapon->type == CROSSBOW || stats[HUDSHIELD_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW
-			|| stats[HUDSHIELD_PLAYERNUM]->weapon->type == BLACKIRON_CROSSBOW) );
+	bool crossbow = (playerStats->weapon 
+		&& (playerStats->weapon->type == CROSSBOW || playerStats->weapon->type == HEAVY_CROSSBOW
+			|| playerStats->weapon->type == BLACKIRON_CROSSBOW) );
 	bool doCrossbowReloadAnimation = false;
 	bool doBowReload = false;
 
-	Entity*& hudweapon = players[HUDSHIELD_PLAYERNUM]->hud.weapon;
+	Entity*& hudweapon = playerObject->hud.weapon;
 
 	// shield switching animation
-	if ( players[HUDSHIELD_PLAYERNUM]->hud.shieldSwitch )
+	if ( playerObject->hud.shieldSwitch )
 	{
 		if ( hudweapon )
 		{
 			if ( crossbow )
 			{
-				if ( rangedWeaponUseQuiverOnAttack(stats[HUDSHIELD_PLAYERNUM]) )
+				if ( rangedWeaponUseQuiverOnAttack(playerStats) )
 				{
 					doCrossbowReloadAnimation = true;
-					if ( stats[HUDSHIELD_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW )
+					if ( playerStats->weapon->type == HEAVY_CROSSBOW )
 					{
 						playSound(410, 64);
 					}
 				}
 			}
-			else if ( stats[HUDSHIELD_PLAYERNUM]->weapon && isRangedWeapon(*stats[HUDSHIELD_PLAYERNUM]->weapon) )
+			else if ( playerStats->weapon && isRangedWeapon(*playerStats->weapon) )
 			{
-				if ( rangedWeaponUseQuiverOnAttack(stats[HUDSHIELD_PLAYERNUM]) )
+				if ( rangedWeaponUseQuiverOnAttack(playerStats) )
 				{
 					hudweapon->skill[10] = 1; // HUDWEAPON_BOW_FORCE_RELOAD
 					hudweapon->skill[7] = RANGED_ANIM_IDLE;
@@ -4546,7 +4584,7 @@ void actHudShield(Entity* my)
 		}
 		if ( !spellbook )
 		{
-			players[HUDSHIELD_PLAYERNUM]->hud.shieldSwitch = false;
+			playerObject->hud.shieldSwitch = false;
 		}
 		if ( !(defending || (spellbook && spellbookOpen) || doBowReload) )
 		{
@@ -4558,7 +4596,7 @@ void actHudShield(Entity* my)
 
 	bool crossbowReloadAnimation = true;
 	if ( hudweapon && crossbow 
-		&& hudweapon->skill[8] == CROSSBOW_ANIM_SWAPPED_WEAPON && rangedWeaponUseQuiverOnAttack(stats[HUDSHIELD_PLAYERNUM]) )
+		&& hudweapon->skill[8] == CROSSBOW_ANIM_SWAPPED_WEAPON && rangedWeaponUseQuiverOnAttack(playerStats) )
 	{
 		// CROSSBOW_ANIM_SWAPPED_WEAPON requires the weapon to not be in the swapping animation to finish.
 		if ( fabs(hudweapon->fskill[5]) < (3 * PI / 8) )
@@ -4603,10 +4641,10 @@ void actHudShield(Entity* my)
 					HUDSHIELD_YAW = PI / 3;
 				}
 			}
-			if ( stats[HUDSHIELD_PLAYERNUM]->shield )
+			if ( playerStats->shield )
 			{
-				if ( stats[HUDSHIELD_PLAYERNUM]->shield->type == TOOL_TORCH 
-					|| stats[HUDSHIELD_PLAYERNUM]->shield->type == TOOL_CRYSTALSHARD )
+				if ( playerStats->shield->type == TOOL_TORCH 
+					|| playerStats->shield->type == TOOL_CRYSTALSHARD )
 				{
 					if ( HUDSHIELD_MOVEX < 1.5 )
 					{
@@ -4625,7 +4663,7 @@ void actHudShield(Entity* my)
 						}
 					}
 				}
-				else if ( itemTypeIsFoci(stats[HUDSHIELD_PLAYERNUM]->shield->type) )
+				else if ( itemTypeIsFoci(playerStats->shield->type) )
 				{
 					if ( HUDSHIELD_MOVEX < 1.5 )
 					{
@@ -4662,11 +4700,11 @@ void actHudShield(Entity* my)
 			}
 		}
 	}
-	else if ( !hideShield && quiver && hudweapon && rangedWeaponUseQuiverOnAttack(stats[HUDSHIELD_PLAYERNUM])
+	else if ( !hideShield && quiver && hudweapon && rangedWeaponUseQuiverOnAttack(playerStats)
 		&& hudweapon->skill[7] != RANGED_ANIM_IDLE
 		&& (!crossbow 
 			|| (crossbow && crossbowReloadAnimation && hudweapon->skill[8] != CROSSBOW_ANIM_RELOAD_START
-				&& !cast_animation[HUDSHIELD_PLAYERNUM].spellWaitingAttackInput() && !cast_animation[HUDSHIELD_PLAYERNUM].spellIgnoreAttack()) ))
+				&& !castAnimation.spellWaitingAttackInput() && !castAnimation.spellIgnoreAttack()) ))
 	{
 		// skill[7] == 1 is hudweapon bow drawing, skill[8] is the crossbow reload animation state.
 		if ( hudweapon->skill[7] == RANGED_ANIM_FIRED && (!crossbow || (crossbow && hudweapon->skill[8] == CROSSBOW_ANIM_SHOOT)) )
@@ -4691,7 +4729,7 @@ void actHudShield(Entity* my)
 		real_t targetYaw = PI / 3 - 0.1;// +limbs[HUMAN][11][2];
 		real_t targetZ = -3.5;// +limbs[HUMAN][12][0];
 		real_t targetX = -1.75;// +limbs[HUMAN][12][1];
-		if ( stats[HUDSHIELD_PLAYERNUM]->shield->type == QUIVER_LIGHTWEIGHT )
+		if ( playerStats->shield->type == QUIVER_LIGHTWEIGHT )
 		{
 			targetZ -= 0.25; // offset a bit higher.
 		}
@@ -4704,7 +4742,7 @@ void actHudShield(Entity* my)
 			targetZ = -2.75;
 			targetX = 2.75;
 
-			if ( hudweapon && stats[HUDSHIELD_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW )
+			if ( hudweapon && playerStats->weapon->type == HEAVY_CROSSBOW )
 			{
 				if ( hudweapon->sprite == items[HEAVY_CROSSBOW].fpindex - 1 )
 				{
@@ -4732,7 +4770,7 @@ void actHudShield(Entity* my)
 				}
 			}
 
-			if ( stats[HUDSHIELD_PLAYERNUM]->shield->type == QUIVER_LIGHTWEIGHT )
+			if ( playerStats->shield->type == QUIVER_LIGHTWEIGHT )
 			{
 				targetZ -= 0.25; // offset a bit higher.
 			}
@@ -4742,11 +4780,11 @@ void actHudShield(Entity* my)
 				hudweapon->skill[8] = CROSSBOW_ANIM_RELOAD_START;
 				hudweapon->skill[0] = CROSSBOW_CHOP_RELOAD_START;
 				hudweapon->fskill[0] = -1;
-				players[HUDSHIELD_PLAYERNUM]->hud.throwGimpTimer = std::max(players[HUDSHIELD_PLAYERNUM]->hud.throwGimpTimer, 20);
+				playerObject->hud.throwGimpTimer = std::max(playerObject->hud.throwGimpTimer, 20);
 
 				if ( fabs(hudweapon->fskill[5]) < 0.01 )
 				{
-					players[HUDSHIELD_PLAYERNUM]->hud.throwGimpTimer = std::max(players[HUDSHIELD_PLAYERNUM]->hud.throwGimpTimer, 20);
+					playerObject->hud.throwGimpTimer = std::max(playerObject->hud.throwGimpTimer, 20);
 					my->flags[INVISIBLE] = true;
 					my->flags[INVISIBLE_DITHER] = false;
 					HUDSHIELD_MOVEY = 0;
@@ -4877,7 +4915,7 @@ void actHudShield(Entity* my)
 	// set entity position
 	my->x = 7 + HUDSHIELD_MOVEX;
 	my->y = -3.5 + HUDSHIELD_MOVEY;
-	my->z = 6 + HUDSHIELD_MOVEZ + (getCameraHudLocalZ(HUDSHIELD_PLAYERNUM) * .5 - players[HUDSHIELD_PLAYERNUM]->entity->z);
+	my->z = 6 + HUDSHIELD_MOVEZ + (getCameraHudLocalZ(HUDSHIELD_PLAYERNUM) * .5 - playerEntity->z);
 	if ( !my->flags[OVERDRAW] )
 	{
 		my->x += 32;
@@ -4961,7 +4999,7 @@ void actHudShield(Entity* my)
 
 		if ( HUDSHIELD_DUCK_CHARGE >= 60.0 || (!defending && HUDSHIELD_DUCK_CHARGE >= 30.0) )
 		{
-			if ( playerThrowDuck(HUDSHIELD_PLAYERNUM, stats[HUDSHIELD_PLAYERNUM]->shield, std::min(50, (int)HUDSHIELD_DUCK_CHARGE)) )
+			if ( playerThrowDuck(playerNum, playerStats->shield, std::min(50, (int)HUDSHIELD_DUCK_CHARGE)) )
 			{
 				my->flags[INVISIBLE] = true;
 				my->flags[INVISIBLE_DITHER] = false;
@@ -4977,8 +5015,8 @@ void actHudShield(Entity* my)
 		{
 			int rate = 20;
 			int chargeTimeInit = (float)(TICKS_PER_SECOND / 4);
-			chargeTimeInit *= getSpellPropertyFromID(spell_t::SPELLPROP_MODIFIED_FOCI_CAST_TIME, getSpellIDFromFoci(stats[HUDSHIELD_PLAYERNUM]->shield->type),
-				nullptr, stats[HUDSHIELD_PLAYERNUM], nullptr);
+			chargeTimeInit *= getSpellPropertyFromID(spell_t::SPELLPROP_MODIFIED_FOCI_CAST_TIME, getSpellIDFromFoci(playerStats->shield->type),
+				nullptr, playerStats, nullptr);
 			chargeTimeInit = std::max(TICKS_PER_SECOND, chargeTimeInit + TICKS_PER_SECOND);
 			if ( HUDSHIELD_DEFEND_TIME < chargeTimeInit )
 			{
@@ -5021,7 +5059,7 @@ void actHudShield(Entity* my)
 				entity->vel_y = sin(entity->yaw) * .1;
 				entity->vel_z = -.15;
 				entity->fskill[3] = 0.01;
-				entity->skill[11] = HUDSHIELD_PLAYERNUM;
+				entity->skill[11] = playerNum;
 			}
 			HUDSHIELD_FOCI_EASE = std::min(1.0, HUDSHIELD_FOCI_EASE + 0.05);
 			HUDSHIELD_FOCI_BOB += 0.05;
@@ -5042,8 +5080,10 @@ void actHudShield(Entity* my)
 		HUDSHIELD_DUCK_CHARGE = 0.0;
 	}
 
-	Entity*& hudarm = players[HUDSHIELD_PLAYERNUM]->hud.arm;
-	if ( playerRace == SPIDER && hudarm && players[HUDSHIELD_PLAYERNUM]->entity->bodyparts.at(0) )
+	Entity*& hudarm = playerObject->hud.arm;
+	Entity* spiderBodypart = (playerEntity && !playerEntity->bodyparts.empty())
+		? playerEntity->bodyparts[0] : nullptr;
+	if ( playerRace == SPIDER && hudarm && spiderBodypart )
 	{
 		my->sprite = arachnophobia_filter ? 1006 : 854;
 		my->x = hudarm->x;
@@ -5051,7 +5091,7 @@ void actHudShield(Entity* my)
 		my->z = hudarm->z;
 		my->pitch = hudarm->pitch - camera_shakey2 / 200.f;
 		my->roll = -hudarm->roll;
-		my->yaw = -players[HUDSHIELD_PLAYERNUM]->entity->bodyparts.at(0)->yaw + players[HUDSHIELD_PLAYERNUM]->entity->fskill[10] - camera_shakex2;
+		my->yaw = -spiderBodypart->yaw + playerEntity->fskill[10] - camera_shakex2;
 		my->scalex = hudarm->scalex;
 		my->scaley = hudarm->scaley;
 		my->scalez = hudarm->scalez;
@@ -5059,11 +5099,11 @@ void actHudShield(Entity* my)
 	}
 
 	// dirty hack because we altered the camera height in actPlayer(). adjusts HUD to match new height.
-	if ( playerRace == CREATURE_IMP && players[HUDSHIELD_PLAYERNUM]->entity->z == -4.5 )
+	if ( playerRace == CREATURE_IMP && playerEntity->z == -4.5 )
 	{
 		my->z -= .5;
 	}
-	else if ( playerRace == TROLL && players[HUDSHIELD_PLAYERNUM]->entity->z <= -1.5 )
+	else if ( playerRace == TROLL && playerEntity->z <= -1.5 )
 	{
 		my->z -= -2 * .5;
 	}
@@ -5077,7 +5117,7 @@ void actHudShield(Entity* my)
 	}
 	else if ( playerRace == DRYAD )
 	{
-		if ( players[HUDSHIELD_PLAYERNUM]->entity->z >= 1.5 )
+		if ( playerEntity->z >= 1.5 )
 		{
 			my->z -= -3.0 * .5;
 		}
@@ -5091,13 +5131,15 @@ void actHudShield(Entity* my)
 		my->z -= -1.0 * .5;
 	}
 
-	if ( stats[HUDSHIELD_PLAYERNUM]->getEffectActive(EFF_MINIMISE) )
+	const Uint8 minimiseEffect = playerStats->getEffectActiveUnchecked(EFF_MINIMISE);
+	if ( minimiseEffect )
 	{
-		my->z += -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (stats[HUDSHIELD_PLAYERNUM]->getEffectActive(EFF_MINIMISE) & 0xF) * .5;
+		my->z += -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (minimiseEffect & 0xF) * .5;
 	}
-	if ( stats[HUDSHIELD_PLAYERNUM]->getEffectActive(EFF_MAXIMISE) )
+	const Uint8 maximiseEffect = playerStats->getEffectActiveUnchecked(EFF_MAXIMISE);
+	if ( maximiseEffect )
 	{
-		my->z -= -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (stats[HUDSHIELD_PLAYERNUM]->getEffectActive(EFF_MAXIMISE) & 0xF) * .5;
+		my->z -= -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (maximiseEffect & 0xF) * .5;
 	}
 
 	// torch/lantern flames
@@ -5106,17 +5148,24 @@ void actHudShield(Entity* my)
 		// don't process flames as these don't hold torches.
 		return;
 	}
-	if (stats[HUDSHIELD_PLAYERNUM]->shield 
+	bool renderLegacyHudFlame = true;
+#ifdef AUTOMATIA_OPENXR
+	// The camera-attached shield model is hidden in VR, so its OVERDRAW flame
+	// must be hidden with it. Leaving this particle alive made the torch flame
+	// appear glued to the independently rendered waist hotbar.
+	renderLegacyHudFlame = !(automatiaVRModeRequested && AutomatiaVR::isActive());
+#endif
+	if (renderLegacyHudFlame && playerStats->shield
 		&& !swimming 
 		&& !hideShieldForBasicCast
 		&& !spellbookOpen
-		&& !players[HUDSHIELD_PLAYERNUM]->hud.shieldSwitch)
+		&& !playerObject->hud.shieldSwitch)
 	{
-		if (itemCategory(stats[HUDSHIELD_PLAYERNUM]->shield) == TOOL)
+		if (itemCategory(playerStats->shield) == TOOL)
 		{
-			if ( players[HUDSHIELD_PLAYERNUM]->entity->skill[3] == 0 )
+			if ( playerEntity->skill[3] == 0 )
 			{
-				if (stats[HUDSHIELD_PLAYERNUM]->shield->type == TOOL_TORCH)
+				if (playerStats->shield->type == TOOL_TORCH)
 				{
 					if ( flickerLights || my->ticks % TICKS_PER_SECOND == 1 )
 					{
@@ -5125,11 +5174,11 @@ void actHudShield(Entity* my)
 							entity->flags[OVERDRAW] = true;
 							entity->z -= 2.5 * cos(HUDSHIELD_ROLL);
 							entity->y += 2.5 * sin(HUDSHIELD_ROLL);
-							entity->skill[11] = HUDSHIELD_PLAYERNUM;
+							entity->skill[11] = playerNum;
 						}
 					}
 				}
-				else if ( stats[HUDSHIELD_PLAYERNUM]->shield->type == TOOL_CRYSTALSHARD )
+				else if ( playerStats->shield->type == TOOL_CRYSTALSHARD )
 				{
 					if ( flickerLights || my->ticks % TICKS_PER_SECOND == 1 )
 					{
@@ -5140,14 +5189,14 @@ void actHudShield(Entity* my)
 						entity->skill[11] = HUDSHIELD_PLAYERNUM;*/
 					}
 				}
-				else if (stats[HUDSHIELD_PLAYERNUM]->shield->type == TOOL_LANTERN)
+				else if (playerStats->shield->type == TOOL_LANTERN)
 				{
 					if ( flickerLights || my->ticks % TICKS_PER_SECOND == 1 )
 					{
 						if ( Entity* entity = spawnFlame(my, SPRITE_FLAME) )
 						{
 							entity->flags[OVERDRAW] = true;
-							entity->skill[11] = HUDSHIELD_PLAYERNUM;
+							entity->skill[11] = playerNum;
 							entity->z += 1;
 						}
 					}
@@ -5188,9 +5237,14 @@ void actHudAdditional2(Entity* my)
 {
 	my->flags[UNCLICKABLE] = true;
 
-	auto& camera_shakex2 = cameravars[HUDADDITIONAL_PLAYERNUM].shakex2;
-	auto& camera_shakey2 = cameravars[HUDADDITIONAL_PLAYERNUM].shakey2;
-	auto& hudFlail = HUDFlail[HUDADDITIONAL_PLAYERNUM];
+	const int playerNum = HUDADDITIONAL_PLAYERNUM;
+	Player* const playerObject = players[playerNum];
+	Stat* const playerStats = stats[playerNum];
+	Entity* const playerEntity = playerObject ? playerObject->entity : nullptr;
+
+	auto& camera_shakex2 = cameravars[playerNum].shakex2;
+	auto& camera_shakey2 = cameravars[playerNum].shakey2;
+	auto& hudFlail = HUDFlail[playerNum];
 
 	my->flags[INVISIBLE_DITHER] = false;
 
@@ -5205,7 +5259,7 @@ void actHudAdditional2(Entity* my)
 	{
 		if ( multiplayer == CLIENT )
 		{
-			if ( stats[HUDADDITIONAL_PLAYERNUM]->HP <= 0 )
+			if ( playerStats->HP <= 0 )
 			{
 				my->flags[INVISIBLE] = true;
 				my->flags[INVISIBLE_DITHER] = false;
@@ -5215,14 +5269,14 @@ void actHudAdditional2(Entity* my)
 		}
 
 		// this entity only exists so long as the player exists
-		if ( players[HUDADDITIONAL_PLAYERNUM] == nullptr || players[HUDADDITIONAL_PLAYERNUM]->entity == nullptr || !players[HUDADDITIONAL_PLAYERNUM]->hud.weapon )
+		if ( playerObject == nullptr || playerEntity == nullptr || !playerObject->hud.weapon )
 		{
 			list_RemoveNode(my->mynode);
 			hudFlail.needsInit = true;
 			return;
 		}
 
-		if ( !(stats[HUDADDITIONAL_PLAYERNUM]->weapon && stats[HUDADDITIONAL_PLAYERNUM]->weapon->type == STEEL_FLAIL) )
+		if ( !(playerStats->weapon && playerStats->weapon->type == STEEL_FLAIL) )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[INVISIBLE_DITHER] = false;
@@ -5231,10 +5285,10 @@ void actHudAdditional2(Entity* my)
 		}
 	}
 
-	my->flags[INVISIBLE] = players[HUDADDITIONAL_PLAYERNUM]->hud.weapon->flags[INVISIBLE];
-	my->flags[INVISIBLE_DITHER] = players[HUDADDITIONAL_PLAYERNUM]->hud.weapon->flags[INVISIBLE_DITHER];
+	my->flags[INVISIBLE] = playerObject->hud.weapon->flags[INVISIBLE];
+	my->flags[INVISIBLE_DITHER] = playerObject->hud.weapon->flags[INVISIBLE_DITHER];
 
-	auto& weaponLimb = players[HUDADDITIONAL_PLAYERNUM]->hud.weapon;
+	auto& weaponLimb = playerObject->hud.weapon;
 	if ( (my->flags[INVISIBLE] && !my->flags[INVISIBLE_DITHER]) || weaponLimb->skill[6] != 0 ) // HUDWEAPON_HIDEWEAPON
 	{
 		hudFlail.needsInit = true;
@@ -5274,9 +5328,9 @@ void actHudAdditional2(Entity* my)
 	auto& bounce = hudFlail.bounce;
 	auto& prevYaw = hudFlail.prevYaw;
 
-	if ( players[HUDADDITIONAL_PLAYERNUM]->entity )
+	if ( playerEntity )
 	{
-		real_t newYaw = atan2(players[HUDADDITIONAL_PLAYERNUM]->entity->vel_y, players[HUDADDITIONAL_PLAYERNUM]->entity->vel_x);
+		real_t newYaw = atan2(playerEntity->vel_y, playerEntity->vel_x);
 		newYaw = fmod(newYaw, 2 * PI);
 		prevYaw = fmod(prevYaw, 2 * PI);
 		int diff = static_cast<int>((newYaw - prevYaw) * 180.0 / PI) % 360;
@@ -5292,7 +5346,7 @@ void actHudAdditional2(Entity* my)
 
 		real_t mult = 1.0;
 		{
-			int diff = static_cast<int>((newYaw - fmod(players[HUDADDITIONAL_PLAYERNUM]->entity->yaw, 2 * PI)) * 180.0 / PI) % 360;
+			int diff = static_cast<int>((newYaw - fmod(playerEntity->yaw, 2 * PI)) * 180.0 / PI) % 360;
 			if ( diff < 0 )
 			{
 				diff += 360;
@@ -5347,7 +5401,7 @@ void actHudAdditional2(Entity* my)
 		{
 			if ( fmod(prevRollSpin, 2 * PI) > PI && fmod(rollSpin, 2 * PI) < PI ) // crossing the 0.0 angle boundary after first swing
 			{
-				players[HUDADDITIONAL_PLAYERNUM]->entity->attack(MONSTER_POSE_FLAIL_SWING, 0, nullptr);
+				playerEntity->attack(MONSTER_POSE_FLAIL_SWING, 0, nullptr);
 			}
 		}
 	}
@@ -5412,17 +5466,23 @@ void actHudAdditional2(Entity* my)
 	real_t focaly = 0.0 + weaponLimb->focaly;
 	real_t focalz = -0.9 + weaponLimb->focalz;
 
-	// magic code to translate focals into pure coords (doesn't include focaly)
-	real_t xoffset = focalz * sin(weaponLimb->pitch + PI) * cos(weaponLimb->roll) * cos(weaponLimb->yaw);
-	real_t yoffset = focalz * sin(weaponLimb->pitch + PI) * cos(weaponLimb->roll) * sin(weaponLimb->yaw);
-	xoffset += focalz * sin(weaponLimb->roll + PI) * cos(weaponLimb->yaw + PI / 2);
-	yoffset += focalz * sin(weaponLimb->roll + PI) * sin(weaponLimb->yaw + PI / 2);
+	// Translate focals into pure coordinates (doesn't include focaly). The
+	// original form used many shifted-angle trig calls; these identities keep
+	// the same transform with one sine/cosine pair per weapon Euler angle.
+	const real_t pitchSin = sin(weaponLimb->pitch);
+	const real_t pitchCos = cos(weaponLimb->pitch);
+	const real_t rollSin = sin(weaponLimb->roll);
+	const real_t rollCos = cos(weaponLimb->roll);
+	const real_t yawSin = sin(weaponLimb->yaw);
+	const real_t yawCos = cos(weaponLimb->yaw);
 
-	xoffset += focalx * cos(weaponLimb->yaw) * sin(weaponLimb->pitch + PI / 2) + focaly * cos(weaponLimb->yaw + PI / 2);
-	yoffset += focalx * sin(weaponLimb->yaw) * sin(weaponLimb->pitch + PI / 2) + focaly * sin(weaponLimb->yaw + PI / 2);
+	real_t xoffset = focalz * (-pitchSin * rollCos * yawCos + rollSin * yawSin);
+	xoffset += focalx * yawCos * pitchCos - focaly * yawSin;
+	real_t yoffset = focalz * (-pitchSin * rollCos * yawSin - rollSin * yawCos);
+	yoffset += focalx * yawSin * pitchCos + focaly * yawCos;
 
-	real_t zoffset = focalz * cos(weaponLimb->pitch) * cos(weaponLimb->roll);
-	zoffset += focalx * sin(weaponLimb->pitch);
+	real_t zoffset = focalz * pitchCos * rollCos;
+	zoffset += focalx * pitchSin;
 	my->x += xoffset;
 	my->y += yoffset;
 	my->z += zoffset;
@@ -5430,32 +5490,38 @@ void actHudAdditional2(Entity* my)
 
 void actHudAdditional(Entity* my)
 {
+	const int playerNum = HUDSHIELD_PLAYERNUM;
+	Player* const playerObject = players[playerNum];
+	Stat* const playerStats = stats[playerNum];
+	Entity* const playerEntity = playerObject ? playerObject->entity : nullptr;
+	auto& castAnimation = cast_animation[playerNum];
+
 	const bool magicGrimoire =
 		automatianModeEnabled()
-		&& stats[HUDSHIELD_PLAYERNUM]->shield
-		&& stats[HUDSHIELD_PLAYERNUM]->shield->type == MAGIC_GRIMOIRE;
+		&& playerStats->shield
+		&& playerStats->shield->type == MAGIC_GRIMOIRE;
 	bool spellbook = false;
-	if ( stats[HUDSHIELD_PLAYERNUM]->shield
-		&& (itemCategory(stats[HUDSHIELD_PLAYERNUM]->shield) == SPELLBOOK
+	if ( playerStats->shield
+		&& (itemCategory(playerStats->shield) == SPELLBOOK
 			|| magicGrimoire) )
 	{
 		spellbook = true;
 	}
 
 	const bool grimoireOpen = magicGrimoire
-		&& players[HUDSHIELD_PLAYERNUM]
-		&& players[HUDSHIELD_PLAYERNUM]->hotbar.magicHotbarActive;
+		&& playerObject
+		&& playerObject->hotbar.magicHotbarActive;
 	const bool spellbookOpen =
-		cast_animation[HUDSHIELD_PLAYERNUM].active_spellbook
+		castAnimation.active_spellbook
 		|| grimoireOpen;
-	const bool hideShieldForBasicCast =
-		cast_animation[HUDSHIELD_PLAYERNUM].hideShieldFromBasicCast()
+const bool hideShieldForBasicCast =
+		castAnimation.hideShieldFromBasicCast()
 		&& !grimoireOpen;
 
 	my->flags[UNCLICKABLE] = true;
 
-	auto& camera_shakex2 = cameravars[HUDSHIELD_PLAYERNUM].shakex2;
-	auto& camera_shakey2 = cameravars[HUDSHIELD_PLAYERNUM].shakey2;
+	auto& camera_shakex2 = cameravars[playerNum].shakex2;
+	auto& camera_shakey2 = cameravars[playerNum].shakey2;
 
 	my->flags[INVISIBLE_DITHER] = false;
 
@@ -5468,7 +5534,7 @@ void actHudAdditional(Entity* my)
 
 	if ( multiplayer == CLIENT )
 	{
-		if ( stats[HUDSHIELD_PLAYERNUM]->HP <= 0 )
+		if ( playerStats->HP <= 0 )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[INVISIBLE_DITHER] = false;
@@ -5477,16 +5543,16 @@ void actHudAdditional(Entity* my)
 	}
 
 	// this entity only exists so long as the player exists
-	if ( players[HUDSHIELD_PLAYERNUM] == nullptr || players[HUDSHIELD_PLAYERNUM]->entity == nullptr || !players[HUDSHIELD_PLAYERNUM]->hud.weapon )
+	if ( playerObject == nullptr || playerEntity == nullptr || !playerObject->hud.weapon )
 	{
 		list_RemoveNode(my->mynode);
 		return;
 	}
 
 	my->mistformGLRender = 0.0;
-	if ( players[HUDSHIELD_PLAYERNUM]->entity->mistformGLRender > 0.05 )
+	if ( playerEntity->mistformGLRender > 0.05 )
 	{
-		real_t modulus = fmod(players[HUDSHIELD_PLAYERNUM]->entity->mistformGLRender, 1.0);
+		real_t modulus = fmod(playerEntity->mistformGLRender, 1.0);
 		if ( modulus >= 0.05 && modulus < 0.15 ) // force shield
 		{
 			my->mistformGLRender = 0.5;
@@ -5497,7 +5563,7 @@ void actHudAdditional(Entity* my)
 		}
 		else
 		{
-			my->mistformGLRender = players[HUDSHIELD_PLAYERNUM]->entity->mistformGLRender;
+			my->mistformGLRender = playerEntity->mistformGLRender;
 		}
 	}
 
@@ -5508,19 +5574,19 @@ void actHudAdditional(Entity* my)
 	}
 
 	Entity* shieldLimb = nullptr;
-	if ( players[HUDSHIELD_PLAYERNUM]->entity->bodyparts.size() > 2 )
+	if ( playerEntity->bodyparts.size() > 2 )
 	{
-		shieldLimb = players[HUDSHIELD_PLAYERNUM]->entity->bodyparts.at(2);
+		shieldLimb = playerEntity->bodyparts[2];
 	}
 
-	if ( stats[HUDSHIELD_PLAYERNUM]->shield == nullptr )
+	if ( playerStats->shield == nullptr )
 	{
 		my->flags[INVISIBLE] = true;
 		my->flags[INVISIBLE_DITHER] = false;
 	}
 	else
 	{
-		if ( itemModelFirstperson(stats[HUDSHIELD_PLAYERNUM]->shield) != itemModel(stats[HUDSHIELD_PLAYERNUM]->shield) )
+		if ( itemModelFirstperson(playerStats->shield) != itemModel(playerStats->shield) )
 		{
 			if ( spellbook )
 			{
@@ -5541,14 +5607,14 @@ void actHudAdditional(Entity* my)
 			my->scaley = 1.f;
 			my->scalez = 1.f;
 		}
-		my->sprite = itemModelFirstperson(stats[HUDSHIELD_PLAYERNUM]->shield);
+		my->sprite = itemModelFirstperson(playerStats->shield);
 		my->flags[INVISIBLE] = false;
 		if ( shieldLimb && shieldLimb->flags[INVISIBLE] )
 		{
 			// if shield invisible we're invis.
 			my->flags[INVISIBLE] = true;
 			my->flags[INVISIBLE_DITHER] = false;
-			if ( players[HUDSHIELD_PLAYERNUM]->entity->isInvisible() )
+			if ( playerEntity->isInvisible() )
 			{
 				my->flags[INVISIBLE_DITHER] = shieldLimb->flags[INVISIBLE_DITHER];
 			}
@@ -5580,11 +5646,11 @@ void actHudAdditional(Entity* my)
 	bool defending = false;
 
 	// shield switching animation
-	if ( players[HUDSHIELD_PLAYERNUM]->hud.shieldSwitch )
+	if ( playerObject->hud.shieldSwitch )
 	{
 		if ( spellbook )
 		{
-			players[HUDSHIELD_PLAYERNUM]->hud.shieldSwitch = false;
+			playerObject->hud.shieldSwitch = false;
 		}
 		if ( !(defending || (spellbook && spellbookOpen)) )
 		{
@@ -5669,13 +5735,13 @@ void actHudAdditional(Entity* my)
 	// set entity position
 	my->x = 7 + HUDSHIELD_MOVEX;
 	my->y = -3.5 + HUDSHIELD_MOVEY;
-	my->z = 6 + HUDSHIELD_MOVEZ + (getCameraHudLocalZ(HUDSHIELD_PLAYERNUM) * .5 - players[HUDSHIELD_PLAYERNUM]->entity->z);
+	my->z = 6 + HUDSHIELD_MOVEZ + (getCameraHudLocalZ(HUDSHIELD_PLAYERNUM) * .5 - playerEntity->z);
 	my->yaw = HUDSHIELD_YAW - camera_shakex2 - PI / 3;
 	my->pitch = HUDSHIELD_PITCH - camera_shakey2 / 200.f;
 	my->roll = HUDSHIELD_ROLL;
 	if ( spellbook )
 	{
-		my->sprite += items[(stats[HUDSHIELD_PLAYERNUM]->shield->type)].variations;
+		my->sprite += items[(playerStats->shield->type)].variations;
 		my->pitch += PI / 2 + PI / 5;
 		my->yaw -= PI / 3 - 2 * PI / 5;
 		my->roll -= PI / 2;
@@ -5696,25 +5762,25 @@ void actHudAdditional(Entity* my)
 	}
 
 	// dirty hack because we altered the camera height in actPlayer(). adjusts HUD to match new height.
-	if ( stats[HUDSHIELD_PLAYERNUM]->type == CREATURE_IMP && players[HUDSHIELD_PLAYERNUM]->entity->z == -4.5 )
+	if ( playerStats->type == CREATURE_IMP && playerEntity->z == -4.5 )
 	{
 		my->z -= .5;
 	}
-	else if ( stats[HUDSHIELD_PLAYERNUM]->type == TROLL && players[HUDSHIELD_PLAYERNUM]->entity->z <= -1.5 )
+	else if ( playerStats->type == TROLL && playerEntity->z <= -1.5 )
 	{
 		my->z -= -2 * .5;
 	}
-	else if ( stats[HUDSHIELD_PLAYERNUM]->type == GREMLIN )
+	else if ( playerStats->type == GREMLIN )
 	{
 		my->z -= -1 * .5;
 	}
-	else if ( stats[HUDSHIELD_PLAYERNUM]->type == GNOME )
+	else if ( playerStats->type == GNOME )
 	{
 		my->z -= -2 * .5;
 	}
-	else if ( stats[HUDSHIELD_PLAYERNUM]->type == DRYAD )
+	else if ( playerStats->type == DRYAD )
 	{
-		if ( players[HUDSHIELD_PLAYERNUM]->entity->z >= 1.5 )
+		if ( playerEntity->z >= 1.5 )
 		{
 			my->z -= -3.0 * .5;
 		}
@@ -5723,41 +5789,49 @@ void actHudAdditional(Entity* my)
 			my->z -= -2.0 * .5;
 		}
 	}
-	else if ( stats[HUDSHIELD_PLAYERNUM]->type == MYCONID )
+	else if ( playerStats->type == MYCONID )
 	{
 		my->z -= -1.0 * .5;
 	}
 
-	if ( stats[HUDSHIELD_PLAYERNUM]->getEffectActive(EFF_MINIMISE) )
+	const Uint8 minimiseEffect = playerStats->getEffectActiveUnchecked(EFF_MINIMISE);
+	if ( minimiseEffect )
 	{
-		my->z += -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (stats[HUDSHIELD_PLAYERNUM]->getEffectActive(EFF_MINIMISE) & 0xF) * .5;
+		my->z += -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (minimiseEffect & 0xF) * .5;
 	}
-	if ( stats[HUDSHIELD_PLAYERNUM]->getEffectActive(EFF_MAXIMISE) )
+	const Uint8 maximiseEffect = playerStats->getEffectActiveUnchecked(EFF_MAXIMISE);
+	if ( maximiseEffect )
 	{
-		my->z -= -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (stats[HUDSHIELD_PLAYERNUM]->getEffectActive(EFF_MAXIMISE) & 0xF) * .5;
+		my->z -= -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (maximiseEffect & 0xF) * .5;
 	}
 }
 
 void actHudArrowModel(Entity* my)
 {
+	const int playerNum = HUDSHIELD_PLAYERNUM;
+	Player* const playerObject = players[playerNum];
+	Stat* const playerStats = stats[playerNum];
+	Entity* const playerEntity = playerObject ? playerObject->entity : nullptr;
+	auto& castAnimation = cast_animation[playerNum];
+
 	bool bow = false;
 	bool crossbow = false;
-	if ( stats[HUDSHIELD_PLAYERNUM]->weapon
-		&& (stats[HUDSHIELD_PLAYERNUM]->weapon->type == SHORTBOW
-			|| stats[HUDSHIELD_PLAYERNUM]->weapon->type == BONE_SHORTBOW
-			|| stats[HUDSHIELD_PLAYERNUM]->weapon->type == LONGBOW
-			|| stats[HUDSHIELD_PLAYERNUM]->weapon->type == BRANCH_BOW
-			|| stats[HUDSHIELD_PLAYERNUM]->weapon->type == BRANCH_BOW_INFECTED
-			|| stats[HUDSHIELD_PLAYERNUM]->weapon->type == ARTIFACT_BOW
-			|| stats[HUDSHIELD_PLAYERNUM]->weapon->type == COMPOUND_BOW )
+	if ( playerStats->weapon
+		&& (playerStats->weapon->type == SHORTBOW
+			|| playerStats->weapon->type == BONE_SHORTBOW
+			|| playerStats->weapon->type == LONGBOW
+			|| playerStats->weapon->type == BRANCH_BOW
+			|| playerStats->weapon->type == BRANCH_BOW_INFECTED
+			|| playerStats->weapon->type == ARTIFACT_BOW
+			|| playerStats->weapon->type == COMPOUND_BOW )
 		)
 	{
 		bow = true;
 	}
-	else if ( stats[HUDSHIELD_PLAYERNUM]->weapon
-		&& (stats[HUDSHIELD_PLAYERNUM]->weapon->type == CROSSBOW 
-			|| stats[HUDSHIELD_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW
-			|| stats[HUDSHIELD_PLAYERNUM]->weapon->type == BLACKIRON_CROSSBOW) )
+	else if ( playerStats->weapon
+		&& (playerStats->weapon->type == CROSSBOW 
+			|| playerStats->weapon->type == HEAVY_CROSSBOW
+			|| playerStats->weapon->type == BLACKIRON_CROSSBOW) )
 	{
 		crossbow = true;
 	}
@@ -5775,26 +5849,26 @@ void actHudArrowModel(Entity* my)
 
 	if ( multiplayer == CLIENT )
 	{
-		if ( stats[HUDSHIELD_PLAYERNUM]->HP <= 0 )
+		if ( playerStats->HP <= 0 )
 		{
 			my->flags[INVISIBLE] = true;
 			return;
 		}
 	}
 
-	Entity*& hudweapon = players[HUDSHIELD_PLAYERNUM]->hud.weapon;
+	Entity*& hudweapon = playerObject->hud.weapon;
 
 	// this entity only exists so long as the player exists
-	if ( players[HUDSHIELD_PLAYERNUM] == nullptr || players[HUDSHIELD_PLAYERNUM]->entity == nullptr || !hudweapon )
+	if ( playerObject == nullptr || playerEntity == nullptr || !hudweapon )
 	{
 		list_RemoveNode(my->mynode);
 		return;
 	}
 
 	my->mistformGLRender = 0.0;
-	if ( players[HUDSHIELD_PLAYERNUM]->entity->mistformGLRender > 0.05 )
+	if ( playerEntity->mistformGLRender > 0.05 )
 	{
-		real_t modulus = fmod(players[HUDSHIELD_PLAYERNUM]->entity->mistformGLRender, 1.0);
+		real_t modulus = fmod(playerEntity->mistformGLRender, 1.0);
 		if ( modulus >= 0.05 && modulus < 0.15 ) // force shield
 		{
 			my->mistformGLRender = 0.5;
@@ -5805,13 +5879,13 @@ void actHudArrowModel(Entity* my)
 		}
 		else
 		{
-			my->mistformGLRender = players[HUDSHIELD_PLAYERNUM]->entity->mistformGLRender;
+			my->mistformGLRender = playerEntity->mistformGLRender;
 		}
 	}
 
 	if ( (!crossbow && !bow) 
-		|| cast_animation[HUDSHIELD_PLAYERNUM].hideShieldFromBasicCast() 
-		|| cast_animation[HUDSHIELD_PLAYERNUM].active_spellbook )
+		|| castAnimation.hideShieldFromBasicCast() 
+		|| castAnimation.active_spellbook )
 	{
 		my->flags[INVISIBLE] = true;
 		return;
@@ -5824,12 +5898,12 @@ void actHudArrowModel(Entity* my)
 			my->flags[INVISIBLE] = true;
 			return;
 		}
-		if ( stats[HUDSHIELD_PLAYERNUM]->shield && itemTypeIsQuiver(stats[HUDSHIELD_PLAYERNUM]->shield->type) )
+		if ( playerStats->shield && itemTypeIsQuiver(playerStats->shield->type) )
 		{
 			my->flags[INVISIBLE] = true;
 			return;
 		}
-		if ( stats[HUDSHIELD_PLAYERNUM]->weapon->type == CROSSBOW )
+		if ( playerStats->weapon->type == CROSSBOW )
 		{
 			if ( hudweapon->sprite != items[CROSSBOW].fpindex )
 			{
@@ -5837,7 +5911,7 @@ void actHudArrowModel(Entity* my)
 				return;
 			}
 		}
-		if ( stats[HUDSHIELD_PLAYERNUM]->weapon->type == HEAVY_CROSSBOW )
+		if ( playerStats->weapon->type == HEAVY_CROSSBOW )
 		{
 			if ( hudweapon->sprite == items[HEAVY_CROSSBOW].fpindex + 1 )
 			{
@@ -5845,7 +5919,7 @@ void actHudArrowModel(Entity* my)
 				return;
 			}
 		}
-		if ( stats[HUDSHIELD_PLAYERNUM]->weapon->type == BLACKIRON_CROSSBOW )
+		if ( playerStats->weapon->type == BLACKIRON_CROSSBOW )
 		{
 			if ( hudweapon->sprite != items[BLACKIRON_CROSSBOW].fpindex )
 			{
@@ -5870,7 +5944,7 @@ void actHudArrowModel(Entity* my)
 	{
 		my->flags[INVISIBLE] = true;
 		my->flags[INVISIBLE_DITHER] = false;
-		if ( players[HUDSHIELD_PLAYERNUM]->entity->isInvisible() )
+		if ( playerEntity->isInvisible() )
 		{
 			my->flags[INVISIBLE_DITHER] = hudweapon->flags[INVISIBLE_DITHER];
 		}
@@ -5882,9 +5956,9 @@ void actHudArrowModel(Entity* my)
 	{
 		my->sprite = 976;
 	}
-	else if ( stats[HUDSHIELD_PLAYERNUM]->shield && itemTypeIsQuiver(stats[HUDSHIELD_PLAYERNUM]->shield->type) )
+	else if ( playerStats->shield && itemTypeIsQuiver(playerStats->shield->type) )
 	{
-		switch ( stats[HUDSHIELD_PLAYERNUM]->shield->type )
+		switch ( playerStats->shield->type )
 		{
 			case QUIVER_SILVER:
 				my->sprite = 935;

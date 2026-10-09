@@ -36,6 +36,47 @@ void ensurePlayableFloorLightmapDimensions(
 		}
 	}
 }
+
+struct LightFalloffCache
+{
+	std::vector<float> values;
+	std::vector<unsigned int> generations;
+	unsigned int generation = 0;
+
+	void begin(const std::size_t requiredSize)
+	{
+		if ( values.size() < requiredSize )
+		{
+			values.resize(requiredSize);
+			generations.resize(requiredSize, 0);
+		}
+		++generation;
+		if ( generation == 0 )
+		{
+			std::fill(generations.begin(), generations.end(), 0);
+			generation = 1;
+		}
+	}
+
+	float get(
+		const std::size_t index,
+		const int distanceSquared,
+		const float exponent,
+		const float inverseRadius)
+	{
+		if ( generations[index] != generation )
+		{
+			const float distance = powf(
+				static_cast<float>(distanceSquared), exponent);
+			values[index] = std::min<float>(
+				distance * inverseRadius, 1.0f);
+			generations[index] = generation;
+		}
+		return values[index];
+	}
+};
+
+static thread_local LightFalloffCache lightFalloffCache;
 }
 
 std::vector<vec4_t>& lightmapForPlayableFloor(
@@ -108,11 +149,39 @@ void swapAdditionalPlayableFloorLightmaps(
 	radius and color; casts shadows against walls
 
 -------------------------------------------------------------------------------*/
+struct LightTileQuery
+{
+	const Sint32* tiles = nullptr;
+	bool authoredLayerStack = false;
+	bool missingTilesBlock = false;
+};
+
+static LightTileQuery makeLightTileQuery(
+	const PlayableFloorId playableFloor)
+{
+	LightTileQuery query;
+	query.authoredLayerStack =
+		map.playableFloorUsesAuthoredLayerStack(playableFloor)
+		&& map.hasAuthoredPlayableFloorStack();
+	if ( query.authoredLayerStack )
+	{
+		query.tiles = map.tilesForPlayableFloorRendering(playableFloor);
+		// Preserve the old conservative result when an authored map buffer is
+		// unexpectedly unavailable.
+		query.missingTilesBlock = true;
+	}
+	else
+	{
+		query.tiles = map.tilesForPlayableFloor(playableFloor);
+	}
+	return query;
+}
+
 static inline bool lightWallBlocksAtLayer(
 	int x,
 	int y,
-	int layer,
-	PlayableFloorId playableFloor
+	int blockingLayer,
+	const LightTileQuery& query
 )
 {
 	if ( x < 0
@@ -123,13 +192,37 @@ static inline bool lightWallBlocksAtLayer(
 		return true;
 	}
 
-	layer = clampLightmapLayer(layer);
+	if ( !query.tiles )
+	{
+		return query.missingTilesBlock;
+	}
 
-	const bool authoredStackLighting =
-		map.playableFloorUsesAuthoredLayerStack(playableFloor)
-		&& map.hasAuthoredPlayableFloorStack();
+	const std::size_t index = static_cast<std::size_t>(blockingLayer)
+		+ static_cast<std::size_t>(y) * MAPLAYERS
+		+ static_cast<std::size_t>(x) * MAPLAYERS * map.height;
+	const Sint32 tile = query.tiles[index];
+
+	return tile != 0
+		&& tile != TRANSPARENT_TILE;
+}
+
+static bool lightTileVisibleAtLayer(
+	const int sourceX,
+	const int sourceY,
+	const int targetX,
+	const int targetY,
+	const int lightLayer,
+	const LightTileQuery& query,
+	const int dx,
+	const int dy)
+{
+	const int dxabs = abs(dx);
+	const int dyabs = abs(dy);
+	const int stepX = sgn(dx);
+	const int stepY = sgn(dy);
+	const int layer = clampLightmapLayer(lightLayer);
 	int blockingLayer = layer == 0 ? OBSTACLELAYER : layer;
-	if ( authoredStackLighting )
+	if ( query.authoredLayerStack )
 	{
 		/*
 		 * A structural light slice N illuminates the walkable space above
@@ -146,48 +239,6 @@ static inline bool lightWallBlocksAtLayer(
 			return false;
 		}
 	}
-
-	Sint32 tile = 0;
-	if ( authoredStackLighting )
-	{
-		/*
-		 * `layer` and blockingLayer are absolute authored structural indices.
-		 * map.tileAt(..., playableFloor) accepts a floor-relative layer for a
-		 * derived floor, so using it here would add playableFloor a second time
-		 * (floor 1 wall layer 2 would incorrectly read authored layer 3).
-		 */
-		const Sint32* structuralTiles =
-			map.tilesForPlayableFloorRendering(playableFloor);
-		if ( !structuralTiles )
-		{
-			return true;
-		}
-		const std::size_t index = static_cast<std::size_t>(blockingLayer)
-			+ static_cast<std::size_t>(y) * MAPLAYERS
-			+ static_cast<std::size_t>(x) * MAPLAYERS * map.height;
-		tile = structuralTiles[index];
-	}
-	else
-	{
-		tile = map.tileAt(x, y, blockingLayer, playableFloor);
-	}
-
-	return tile != 0
-		&& tile != TRANSPARENT_TILE;
-}
-
-static bool lightTileVisibleAtLayer(
-	const int sourceX,
-	const int sourceY,
-	const int targetX,
-	const int targetY,
-	const int layer,
-	const PlayableFloorId playableFloor)
-{
-	const int dx = targetX - sourceX;
-	const int dy = targetY - sourceY;
-	const int dxabs = abs(dx);
-	const int dyabs = abs(dy);
 	real_t a0 = dyabs * .5;
 	real_t b0 = dxabs * .5;
 	int rayX = targetX;
@@ -197,15 +248,15 @@ static bool lightTileVisibleAtLayer(
 	{
 		for ( int i = 0; i < dxabs; ++i )
 		{
-			rayX -= sgn(dx);
+			rayX -= stepX;
 			b0 += dyabs;
 			if ( b0 >= dxabs )
 			{
 				b0 -= dxabs;
-				rayY -= sgn(dy);
+				rayY -= stepY;
 			}
 			if ( lightWallBlocksAtLayer(
-					rayX, rayY, layer, playableFloor) )
+					rayX, rayY, blockingLayer, query) )
 			{
 				return rayX == targetX && rayY == targetY;
 			}
@@ -215,15 +266,15 @@ static bool lightTileVisibleAtLayer(
 	{
 		for ( int i = 0; i < dyabs; ++i )
 		{
-			rayY -= sgn(dy);
+			rayY -= stepY;
 			a0 += dxabs;
 			if ( a0 >= dyabs )
 			{
 				a0 -= dyabs;
-				rayX -= sgn(dx);
+				rayX -= stepX;
 			}
 			if ( lightWallBlocksAtLayer(
-					rayX, rayY, layer, playableFloor) )
+					rayX, rayY, blockingLayer, query) )
 			{
 				return rayX == targetX && rayY == targetY;
 			}
@@ -235,27 +286,21 @@ static bool lightTileVisibleAtLayer(
 static bool lightCrossesOpenStructuralLayers(
 	const int sourceX,
 	const int sourceY,
-	const int targetX,
-	const int targetY,
 	const int sourceLayer,
 	const int targetLayer,
-	const PlayableFloorId playableFloor)
+	const LightTileQuery& query,
+	const int dx,
+	const int dy)
 {
 	if ( sourceLayer == targetLayer )
 	{
 		return true;
 	}
-	if ( !map.playableFloorUsesAuthoredLayerStack(playableFloor) )
+	if ( !query.authoredLayerStack )
 	{
 		return false;
 	}
-	if ( !map.hasAuthoredPlayableFloorStack() )
-	{
-		return false;
-	}
-	const Sint32* structuralTiles =
-		map.tilesForPlayableFloorRendering(playableFloor);
-	if ( !structuralTiles )
+	if ( !query.tiles )
 	{
 		return false;
 	}
@@ -273,9 +318,9 @@ static bool lightCrossesOpenStructuralLayers(
 		const real_t interpolation =
 			(static_cast<real_t>(step) - 0.5) / crossings;
 		const int sampleX = static_cast<int>(std::floor(
-			sourceX + (targetX - sourceX) * interpolation + 0.5));
+			sourceX + dx * interpolation + 0.5));
 		const int sampleY = static_cast<int>(std::floor(
-			sourceY + (targetY - sourceY) * interpolation + 0.5));
+			sourceY + dy * interpolation + 0.5));
 		if ( sampleX < 0 || sampleY < 0
 			|| sampleX >= map.width || sampleY >= map.height )
 		{
@@ -284,7 +329,7 @@ static bool lightCrossesOpenStructuralLayers(
 		const int boundaryLayer = direction > 0
 			? sourceLayer + step
 			: sourceLayer - step + 1;
-		const Sint32 boundaryTile = structuralTiles[
+		const Sint32 boundaryTile = query.tiles[
 			static_cast<std::size_t>(boundaryLayer)
 			+ static_cast<std::size_t>(sampleY) * MAPLAYERS
 			+ static_cast<std::size_t>(sampleX) * MAPLAYERS * map.height];
@@ -306,15 +351,18 @@ static void prepareLightContributionLayers(light_t& light, const float falloffEx
 	}
 
 	int count = 1;
+	const bool usePowerFalloff = falloffExp != 1.f;
 	for ( int candidate = 0; candidate < MAPLAYERS; ++candidate )
 	{
 		if ( candidate == light.layer )
 		{
 			continue;
 		}
-		const float verticalDistance = powf(
-			static_cast<float>((candidate - light.layer) * (candidate - light.layer)),
-			falloffExp);
+		const int verticalDistanceSquared =
+			(candidate - light.layer) * (candidate - light.layer);
+		const float verticalDistance = usePowerFalloff
+			? powf(static_cast<float>(verticalDistanceSquared), falloffExp)
+			: static_cast<float>(verticalDistanceSquared);
 		if ( verticalDistance < light.radius )
 		{
 			light.contributionLayers[count++] = candidate;
@@ -393,11 +441,55 @@ light_t* lightSphereShadowOnPlayableFloor(
 			radius
 		);
 	prepareLightContributionLayers(*light, exp);
+	const LightTileQuery tileQuery =
+		makeLightTileQuery(light->playableFloor);
 
 	r *= 255.f;
 	g *= 255.f;
 	b *= 255.f;
 	a *= 255.f;
+	const int diameter = radius * 2 + 1;
+	const int tilesPerLayer = diameter * diameter;
+	const int radiusSquared = radius * radius;
+	const std::size_t layerArea = lightmapLayerArea(map.width, map.height);
+	const bool usePowerFalloff = exp != 1.f;
+	const bool canCullOutsideRadius = !usePowerFalloff || exp >= 0.5f;
+	const float inverseRadius = 1.0f / static_cast<float>(radius);
+	std::vector<vec4_t>* destinationLightmaps[MAXPLAYERS + 1] = {};
+	if ( index )
+	{
+		destinationLightmaps[0] = &lightmapForPlayableFloor(
+			index, light->playableFloor, map.width, map.height);
+	}
+	else
+	{
+		for ( int player = 0; player < MAXPLAYERS + 1; ++player )
+		{
+			destinationLightmaps[player] = &lightmapForPlayableFloor(
+				player, light->playableFloor, map.width, map.height);
+		}
+	}
+	const int destinationCount = index ? 1 : MAXPLAYERS + 1;
+	const int contributionLayerCount = light->contributionLayerCount;
+	int contributionLayerDistanceSquared[MAPLAYERS] = {};
+	for ( int contribution = 0;
+		contribution < contributionLayerCount;
+		++contribution )
+	{
+		const int dz = light->contributionLayers[contribution] - light->layer;
+		contributionLayerDistanceSquared[contribution] = dz * dz;
+	}
+	const int falloffStride = radiusSquared
+		+ *std::max_element(
+			contributionLayerDistanceSquared,
+			contributionLayerDistanceSquared + contributionLayerCount)
+		+ 1;
+	if ( usePowerFalloff )
+	{
+		lightFalloffCache.begin(
+			static_cast<size_t>(contributionLayerCount)
+				* static_cast<size_t>(falloffStride));
+	}
 
 	for ( int v = y - radius;
 		v <= y + radius;
@@ -417,42 +509,59 @@ light_t* lightSphereShadowOnPlayableFloor(
 
 			const int dx = u - x;
 			const int dy = v - y;
+			const int horizontalDistanceSquared = dx * dx + dy * dy;
+			if ( canCullOutsideRadius
+				&& horizontalDistanceSquared > radiusSquared )
+			{
+				continue;
+			}
 			if ( !lightTileVisibleAtLayer(
-					x, y, u, v, light->layer, light->playableFloor) )
+					x, y, u, v, light->layer, tileQuery, dx, dy) )
 			{
 				continue;
 			}
 
 			const int localOffset =
 				(dy + radius)
-				+ (dx + radius) * (radius * 2 + 1);
-			const int tilesPerLayer =
-				(radius * 2 + 1) * (radius * 2 + 1);
+				+ (dx + radius) * diameter;
+			const std::size_t mapTileOffset = static_cast<std::size_t>(v)
+				+ static_cast<std::size_t>(u) * static_cast<std::size_t>(map.height);
 			for ( int contribution = 0;
-				contribution < light->contributionLayerCount;
+				contribution < contributionLayerCount;
 				++contribution )
 			{
 				const int targetLayer =
 					light->contributionLayers[contribution];
 				if ( targetLayer != light->layer
 					&& (!lightCrossesOpenStructuralLayers(
-						x, y, u, v, light->layer, targetLayer,
-						light->playableFloor)
-						|| !lightTileVisibleAtLayer(
+						x, y, light->layer, targetLayer,
+						tileQuery, dx, dy)
+					|| !lightTileVisibleAtLayer(
 							x, y, u, v, targetLayer,
-							light->playableFloor)) )
+							tileQuery, dx, dy)) )
 				{
 					continue;
 				}
 
-				const int dz = targetLayer - light->layer;
-				const float distanceSquared = static_cast<float>(
-					dx * dx + dy * dy + dz * dz);
-				const float distance = exp != 1.f
-					? powf(distanceSquared, exp)
-					: distanceSquared;
-				const float falloff = std::min<float>(
-					distance / radius, 1.0f);
+				const int distanceSquared = horizontalDistanceSquared
+					+ contributionLayerDistanceSquared[contribution];
+				float falloff = 0.0f;
+				if ( usePowerFalloff )
+				{
+					falloff = lightFalloffCache.get(
+						static_cast<size_t>(contribution)
+							* static_cast<size_t>(falloffStride)
+							+ static_cast<size_t>(distanceSquared),
+						distanceSquared,
+						exp,
+						inverseRadius);
+				}
+				else
+				{
+					falloff = std::min<float>(
+						static_cast<float>(distanceSquared) * inverseRadius,
+						1.0f);
+				}
 				if ( falloff >= 1.f )
 				{
 					continue;
@@ -465,28 +574,15 @@ light_t* lightSphereShadowOnPlayableFloor(
 				source.z += b - b * falloff;
 				source.w += a - a * falloff;
 
-				const size_t doff = lightmapIndex3D(
-					u, v, targetLayer, map.width, map.height);
-				if ( index )
+				const size_t doff = mapTileOffset
+					+ static_cast<size_t>(targetLayer) * layerArea;
+				for ( int player = 0; player < destinationCount; ++player )
 				{
-					auto& destination = lightmapForPlayableFloor(
-						index, light->playableFloor, map.width, map.height)[doff];
+					auto& destination = (*destinationLightmaps[player])[doff];
 					destination.x += source.x;
 					destination.y += source.y;
 					destination.z += source.z;
 					destination.w += source.w;
-				}
-				else
-				{
-					for ( int player = 0; player < MAXPLAYERS + 1; ++player )
-					{
-						auto& destination = lightmapForPlayableFloor(
-							player, light->playableFloor, map.width, map.height)[doff];
-						destination.x += source.x;
-						destination.y += source.y;
-						destination.z += source.z;
-						destination.w += source.w;
-					}
 				}
 			}
 		}
@@ -573,11 +669,55 @@ light_t* lightSphereOnPlayableFloor(
 			radius
 		);
 	prepareLightContributionLayers(*light, exp);
+	const LightTileQuery tileQuery =
+		makeLightTileQuery(light->playableFloor);
 
 	r *= 255.f;
 	g *= 255.f;
 	b *= 255.f;
 	a *= 255.f;
+	const int diameter = radius * 2 + 1;
+	const int tilesPerLayer = diameter * diameter;
+	const int radiusSquared = radius * radius;
+	const std::size_t layerArea = lightmapLayerArea(map.width, map.height);
+	const bool usePowerFalloff = exp != 1.f;
+	const bool canCullOutsideRadius = !usePowerFalloff || exp >= 0.5f;
+	const float inverseRadius = 1.0f / static_cast<float>(radius);
+	std::vector<vec4_t>* destinationLightmaps[MAXPLAYERS + 1] = {};
+	if ( index )
+	{
+		destinationLightmaps[0] = &lightmapForPlayableFloor(
+			index, light->playableFloor, map.width, map.height);
+	}
+	else
+	{
+		for ( int player = 0; player < MAXPLAYERS + 1; ++player )
+		{
+			destinationLightmaps[player] = &lightmapForPlayableFloor(
+				player, light->playableFloor, map.width, map.height);
+		}
+	}
+	const int destinationCount = index ? 1 : MAXPLAYERS + 1;
+	const int contributionLayerCount = light->contributionLayerCount;
+	int contributionLayerDistanceSquared[MAPLAYERS] = {};
+	for ( int contribution = 0;
+		contribution < contributionLayerCount;
+		++contribution )
+	{
+		const int dz = light->contributionLayers[contribution] - light->layer;
+		contributionLayerDistanceSquared[contribution] = dz * dz;
+	}
+	const int falloffStride = radiusSquared
+		+ *std::max_element(
+			contributionLayerDistanceSquared,
+			contributionLayerDistanceSquared + contributionLayerCount)
+		+ 1;
+	if ( usePowerFalloff )
+	{
+		lightFalloffCache.begin(
+			static_cast<size_t>(contributionLayerCount)
+				* static_cast<size_t>(falloffStride));
+	}
 
 	for ( int v = y - radius;
 		v <= y + radius;
@@ -597,34 +737,51 @@ light_t* lightSphereOnPlayableFloor(
 
 			const int dx = u - x;
 			const int dy = v - y;
+			const int horizontalDistanceSquared = dx * dx + dy * dy;
+			if ( canCullOutsideRadius
+				&& horizontalDistanceSquared > radiusSquared )
+			{
+				continue;
+			}
 
 			const int localOffset =
 				(dy + radius)
-				+ (dx + radius)
-					* (radius * 2 + 1);
-			const int tilesPerLayer =
-				(radius * 2 + 1) * (radius * 2 + 1);
+					+ (dx + radius)
+						* diameter;
+			const std::size_t mapTileOffset = static_cast<std::size_t>(v)
+				+ static_cast<std::size_t>(u) * static_cast<std::size_t>(map.height);
 			for ( int contribution = 0;
-				contribution < light->contributionLayerCount;
+				contribution < contributionLayerCount;
 				++contribution )
 			{
 				const int targetLayer =
 					light->contributionLayers[contribution];
 				if ( targetLayer != light->layer
 					&& !lightCrossesOpenStructuralLayers(
-						x, y, u, v, light->layer, targetLayer,
-						light->playableFloor) )
+						x, y, light->layer, targetLayer,
+						tileQuery, dx, dy) )
 				{
 					continue;
 				}
-				const int dz = targetLayer - light->layer;
-				const float distanceSquared = static_cast<float>(
-					dx * dx + dy * dy + dz * dz);
-				const float distance = exp != 1.f
-					? powf(distanceSquared, exp)
-					: distanceSquared;
-				const float falloff = std::min<float>(
-					distance / radius, 1.0f);
+				const int distanceSquared = horizontalDistanceSquared
+					+ contributionLayerDistanceSquared[contribution];
+				float falloff = 0.0f;
+				if ( usePowerFalloff )
+				{
+					falloff = lightFalloffCache.get(
+						static_cast<size_t>(contribution)
+							* static_cast<size_t>(falloffStride)
+							+ static_cast<size_t>(distanceSquared),
+						distanceSquared,
+						exp,
+						inverseRadius);
+				}
+				else
+				{
+					falloff = std::min<float>(
+						static_cast<float>(distanceSquared) * inverseRadius,
+						1.0f);
+				}
 				if ( falloff >= 1.f )
 				{
 					continue;
@@ -635,28 +792,15 @@ light_t* lightSphereOnPlayableFloor(
 				source.y += g - g * falloff;
 				source.z += b - b * falloff;
 				source.w += a - a * falloff;
-				const size_t doff = lightmapIndex3D(
-					u, v, targetLayer, map.width, map.height);
-				if ( index )
+				const size_t doff = mapTileOffset
+					+ static_cast<size_t>(targetLayer) * layerArea;
+				for ( int player = 0; player < destinationCount; ++player )
 				{
-					auto& destination = lightmapForPlayableFloor(
-						index, light->playableFloor, map.width, map.height)[doff];
+					auto& destination = (*destinationLightmaps[player])[doff];
 					destination.x += source.x;
 					destination.y += source.y;
 					destination.z += source.z;
 					destination.w += source.w;
-				}
-				else
-				{
-					for ( int player = 0; player < MAXPLAYERS + 1; ++player )
-					{
-						auto& destination = lightmapForPlayableFloor(
-							player, light->playableFloor, map.width, map.height)[doff];
-						destination.x += source.x;
-						destination.y += source.y;
-						destination.z += source.z;
-						destination.w += source.w;
-					}
 				}
 			}
 		}
@@ -826,9 +970,10 @@ light_t* addLightOnPlayableFloor(
 	const Sint32 radius =
 		std::max(def.radius + range_bonus, 1);
 
+	light_t* light = nullptr;
 	if ( def.shadows )
 	{
-		return lightSphereShadowOnPlayableFloor(
+		light = lightSphereShadowOnPlayableFloor(
 			index,
 			x,
 			y,
@@ -844,7 +989,7 @@ light_t* addLightOnPlayableFloor(
 	}
 	else
 	{
-		return lightSphereOnPlayableFloor(
+		light = lightSphereOnPlayableFloor(
 			index,
 			x,
 			y,
@@ -858,4 +1003,75 @@ light_t* addLightOnPlayableFloor(
 			def.falloff_exp
 		);
 	}
+
+	if ( light )
+	{
+		light->sourceTag = lightSourceTagForName(name);
+	}
+	return light;
+}
+
+LightSourceTag lightSourceTagForName(const char* name)
+{
+	if ( !name )
+	{
+		return LIGHT_SOURCE_UNKNOWN;
+	}
+	if ( name[0] == 'n' )
+	{
+		if ( !strcmp(name, "npc_torch") ) return LIGHT_SOURCE_NPC_TORCH;
+		if ( !strcmp(name, "npc_lantern") ) return LIGHT_SOURCE_NPC_LANTERN;
+		if ( !strcmp(name, "npc_shard") ) return LIGHT_SOURCE_NPC_SHARD;
+		if ( !strcmp(name, "npc_burning") ) return LIGHT_SOURCE_NPC_BURNING;
+	}
+	else if ( name[0] == 'p' )
+	{
+		if ( !strcmp(name, "player_burning") ) return LIGHT_SOURCE_PLAYER_BURNING;
+		if ( !strcmp(name, "player_torch") ) return LIGHT_SOURCE_PLAYER_TORCH;
+		if ( !strcmp(name, "player_lantern") ) return LIGHT_SOURCE_PLAYER_LANTERN;
+		if ( !strcmp(name, "player_shard") ) return LIGHT_SOURCE_PLAYER_SHARD;
+		if ( !strcmp(name, "player_sneaking") ) return LIGHT_SOURCE_PLAYER_SNEAKING;
+		if ( !strcmp(name, "player_ambient") ) return LIGHT_SOURCE_PLAYER_AMBIENT;
+		if ( !strcmp(name, "player_ambient_ensemble") ) return LIGHT_SOURCE_PLAYER_AMBIENT_ENSEMBLE;
+		if ( !strcmp(name, "player_ambient_rat") ) return LIGHT_SOURCE_PLAYER_AMBIENT_RAT;
+		if ( !strcmp(name, "player_ambient_rat_sneaking") ) return LIGHT_SOURCE_PLAYER_AMBIENT_RAT_SNEAKING;
+		if ( !strcmp(name, "player_ambient_spider") ) return LIGHT_SOURCE_PLAYER_AMBIENT_SPIDER;
+		if ( !strcmp(name, "player_ambient_spider_sneaking") ) return LIGHT_SOURCE_PLAYER_AMBIENT_SPIDER_SNEAKING;
+		if ( !strcmp(name, "player_ambient_troll") ) return LIGHT_SOURCE_PLAYER_AMBIENT_TROLL;
+		if ( !strcmp(name, "player_ambient_troll_sneaking") ) return LIGHT_SOURCE_PLAYER_AMBIENT_TROLL_SNEAKING;
+		if ( !strcmp(name, "player_ambient_imp") ) return LIGHT_SOURCE_PLAYER_AMBIENT_IMP;
+		if ( !strcmp(name, "player_ambient_imp_sneaking") ) return LIGHT_SOURCE_PLAYER_AMBIENT_IMP_SNEAKING;
+	}
+	else if ( name[0] == 'm' )
+	{
+		if ( !strcmp(name, "mistform_glow") ) return LIGHT_SOURCE_MISTFORM_GLOW;
+		if ( !strcmp(name, "magic_foci_idle_red") ) return LIGHT_SOURCE_PLAYER_FOCI_RED;
+		if ( !strcmp(name, "magic_foci_idle_blue") ) return LIGHT_SOURCE_PLAYER_FOCI_BLUE;
+		if ( !strcmp(name, "magic_foci_idle_purple") ) return LIGHT_SOURCE_PLAYER_FOCI_PURPLE;
+		if ( !strcmp(name, "magic_foci_idle_yellow") ) return LIGHT_SOURCE_PLAYER_FOCI_YELLOW;
+		if ( !strcmp(name, "magic_foci_idle_brown") ) return LIGHT_SOURCE_PLAYER_FOCI_BROWN;
+		if ( !strcmp(name, "magic_foci_idle_dark") ) return LIGHT_SOURCE_PLAYER_FOCI_DARK;
+		if ( !strcmp(name, "magic_foci_idle_light") ) return LIGHT_SOURCE_PLAYER_FOCI_LIGHT;
+	}
+	else if ( name[0] == 'o' )
+	{
+		if ( !strcmp(name, "orb_blue") ) return LIGHT_SOURCE_ORB_BLUE;
+		if ( !strcmp(name, "orb_red") ) return LIGHT_SOURCE_ORB_RED;
+		if ( !strcmp(name, "orb_purple") ) return LIGHT_SOURCE_ORB_PURPLE;
+		if ( !strcmp(name, "orb_green") ) return LIGHT_SOURCE_ORB_GREEN;
+	}
+	else if ( name[0] == 'g' )
+	{
+		if ( !strcmp(name, "ghost_yellow") ) return LIGHT_SOURCE_GHOST_YELLOW;
+		if ( !strcmp(name, "ghost_green") ) return LIGHT_SOURCE_GHOST_GREEN;
+		if ( !strcmp(name, "ghost_red") ) return LIGHT_SOURCE_GHOST_RED;
+		if ( !strcmp(name, "ghost_pink") ) return LIGHT_SOURCE_GHOST_PINK;
+		if ( !strcmp(name, "ghost_white") ) return LIGHT_SOURCE_GHOST_WHITE;
+		if ( !strcmp(name, "ghost_yellow_sneaking_ambient") ) return LIGHT_SOURCE_GHOST_YELLOW_SNEAKING_AMBIENT;
+		if ( !strcmp(name, "ghost_green_sneaking_ambient") ) return LIGHT_SOURCE_GHOST_GREEN_SNEAKING_AMBIENT;
+		if ( !strcmp(name, "ghost_red_sneaking_ambient") ) return LIGHT_SOURCE_GHOST_RED_SNEAKING_AMBIENT;
+		if ( !strcmp(name, "ghost_pink_sneaking_ambient") ) return LIGHT_SOURCE_GHOST_PINK_SNEAKING_AMBIENT;
+		if ( !strcmp(name, "ghost_white_sneaking_ambient") ) return LIGHT_SOURCE_GHOST_WHITE_SNEAKING_AMBIENT;
+	}
+	return LIGHT_SOURCE_UNKNOWN;
 }

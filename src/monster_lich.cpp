@@ -286,6 +286,10 @@ void lichAnimate(Entity* my, double dist)
 	node_t* node;
 	Entity* entity;
 	int bodypart;
+	const real_t lichYawCos = cos(my->yaw);
+	const real_t lichYawSin = sin(my->yaw);
+	const real_t lichYawQuarterCos = -lichYawSin;
+	const real_t lichYawQuarterSin = lichYawCos;
 
 	// remove old light field
 	my->removeLightField();
@@ -294,7 +298,7 @@ void lichAnimate(Entity* my, double dist)
 	if ( multiplayer != CLIENT )
 	{
 		Stat* myStats = my->getStats();
-		if ( myStats->getEffectActive(EFF_INVISIBLE) )
+		if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[BLOCKSIGHT] = false;
@@ -408,15 +412,15 @@ void lichAnimate(Entity* my, double dist)
 		{
 			// right arm
 			case 2:
-				entity->x += 2.75 * cos(my->yaw + PI / 2);
-				entity->y += 2.75 * sin(my->yaw + PI / 2);
+				entity->x += 2.75 * lichYawQuarterCos;
+				entity->y += 2.75 * lichYawQuarterSin;
 				entity->z -= 3.25;
 				entity->yaw += MONSTER_WEAPONYAW;
 				break;
 			// left arm
 			case 3:
-				entity->x -= 2.75 * cos(my->yaw + PI / 2);
-				entity->y -= 2.75 * sin(my->yaw + PI / 2);
+				entity->x -= 2.75 * lichYawQuarterCos;
+				entity->y -= 2.75 * lichYawQuarterSin;
 				entity->z -= 3.25;
 				entity->yaw -= MONSTER_WEAPONYAW;
 				break;
@@ -426,14 +430,16 @@ void lichAnimate(Entity* my, double dist)
 				entity->z -= 4.25;
 				node_t* tempNode;
 				Entity* playertotrack = nullptr;
+				constexpr real_t lowestDistSquared = 5000.0 * 5000.0;
 				for ( tempNode = map.creatures->first; tempNode != nullptr; tempNode = tempNode->next ) //Only searching for players, so don't search full map.entities.
 				{
 					Entity* tempEntity = (Entity*)tempNode->element;
-					double lowestdist = 5000;
 					if ( tempEntity->behavior == &actPlayer )
 					{
-						double disttoplayer = entityDist(my, tempEntity);
-						if ( disttoplayer < lowestdist )
+						const real_t deltaX = my->x - tempEntity->x;
+						const real_t deltaY = my->y - tempEntity->y;
+						if ( tempEntity->playableFloor == my->playableFloor
+							&& deltaX * deltaX + deltaY * deltaY < lowestDistSquared )
 						{
 							playertotrack = tempEntity;
 						}

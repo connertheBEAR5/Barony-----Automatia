@@ -1719,3 +1719,31 @@ are real PGRM/runtime candidates and are merged into the selected level set's
 ordinary room pool; their names organize/fingerprint related maps, while their
 weights compete with ordinary candidates rather than creating a new global
 spawn chance.
+
+
+50. VR Model Viewer and Hand Alignment Authoring
+================================================
+
+On the `vr-openxr-steamvr` branch, Modding -> View Model opens an in-game voxel
+authoring tool. A mod author can browse models under the selected mod root,
+preview one in a stable world-space view, attach it to the left or right
+tracked hand, adjust XYZ position/rotation and scale at several step sizes,
+reset individual transform groups, and save or export the result.
+
+Saved generic profiles live at `<mod>/vr/held_models.json` and are keyed by a
+normalized virtual model path. Runtime item and model overrides in
+`vr_hand_items.json` retain higher priority, so project-specific corrections
+can override a mod's generic placement without mutating the mod. The viewer
+uses the production runtime pose and voxel-draw path rather than a separate
+approximation.
+
+The browser constrains directory navigation to the selected mod root, caps
+voxel allocation at 16 MiB, detects model-list/profile changes for hot reload,
+and preserves unrelated JSON fields. Save As / Export supports read-only or
+archive-backed mods. Only the highest-priority mounted author-profile file is
+currently resolved; multiple active mods' profile metadata is not merged.
+
+Right-stick menu scrolling uses the normal deadzone and activates only while a
+scrollable UI owns focus. It does not alter gameplay turning, stick-click, or
+hotwheel selection. See `helpful stuff/VR Model Viewer and Hand Alignment
+Guide.txt` for the full authoring and headset acceptance procedure.

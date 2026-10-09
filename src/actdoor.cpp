@@ -33,6 +33,7 @@
 
 void actDoor(Entity* my)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	if (!my)
 	{
 		return;
@@ -140,9 +141,9 @@ void actDoor(Entity* my)
 			{
 				if ( selectedEntity[i] == my || client_selected[i] == my )
 				{
-					if ( Player::getPlayerInteractEntity(i) && inrange[i])
+					Entity* playerEntity = Player::getPlayerInteractEntity(i);
+					if ( playerEntity && inrange[i])
 					{
-						Entity* playerEntity = Player::getPlayerInteractEntity(i);
 						if ( !my->doorLocked )   // door unlocked
 						{
 							if ( !my->doorDir && !my->doorStatus )
@@ -227,37 +228,38 @@ void actDoor(Entity* my)
 			// don't set impassable if someone's inside, otherwise do
 			node_t* node;
 			bool somebodyinside = false;
-			std::vector<list_t*> entLists;
+			nearbyTileLists.clear();
 			if ( multiplayer == CLIENT )
 			{
-				entLists.push_back(map.entities); // clients use old map.entities method
+				nearbyTileLists.push_back(map.entities); // clients use old map.entities method
 			}
 			else
 			{
-				entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2);
+				TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2, nearbyTileLists);
 			}
 			real_t oldmyx = my->x;
 			real_t oldmyy = my->y;
 			my->x = (static_cast<int>(my->x) >> 4) * 16.0 + 8.0; // door positioning isn't centred on tile so adjust
 			my->y = (static_cast<int>(my->y) >> 4) * 16.0 + 8.0;
-			for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end() && !somebodyinside; ++it )
+			for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end() && !somebodyinside; ++it )
 			{
 				list_t* currentList = *it;
 				for ( node = currentList->first; node != nullptr; node = node->next )
 				{
 					Entity* entity = (Entity*)node->element;
-					if ( entity && entity->playableFloor != my->playableFloor )
+					if ( !entity || entity->playableFloor != my->playableFloor )
 					{
 						continue;
 					}
-					if ( entity == my || (entity->flags[PASSABLE] && entity->behavior != &actDeathGhost) 
-						|| entity->behavior == &actDoorFrame )
+					const auto entityBehavior = entity->behavior;
+					if ( entity == my || (entity->flags[PASSABLE] && entityBehavior != &actDeathGhost)
+						|| entityBehavior == &actDoorFrame )
 					{
 						continue;
 					}
 
 					bool insideEntity = false;
-					if ( entity->behavior == &actDoor || entity->behavior == &actIronDoor )
+					if ( entityBehavior == &actDoor || entityBehavior == &actIronDoor )
 					{
 						real_t oldx = entity->x;
 						real_t oldy = entity->y;
@@ -410,6 +412,7 @@ void actIronDoor(Entity* my)
 
 void Entity::actIronDoor()
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	Entity* entity;
 	int i, c;
 
@@ -526,9 +529,9 @@ void Entity::actIronDoor()
 			{
 				if ( selectedEntity[i] == this || client_selected[i] == this )
 				{
-					if ( Player::getPlayerInteractEntity(i) && inrange[i] )
+					Entity* playerEntity = Player::getPlayerInteractEntity(i);
+					if ( playerEntity && inrange[i] )
 					{
-						Entity* playerEntity = Player::getPlayerInteractEntity(i);
 						if ( !doorLocked )   // door unlocked
 						{
 							if ( !doorDir && !doorStatus )
@@ -623,37 +626,38 @@ void Entity::actIronDoor()
 			// don't set impassable if someone's inside, otherwise do
 			node_t* node;
 			bool somebodyinside = false;
-			std::vector<list_t*> entLists;
+		nearbyTileLists.clear();
 			if ( multiplayer == CLIENT )
 			{
-				entLists.push_back(map.entities); // clients use old map.entities method
+			nearbyTileLists.push_back(map.entities); // clients use old map.entities method
 			}
 			else
 			{
-				entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(this, 2);
+			TileEntityList.getEntitiesWithinRadiusAroundEntity(this, 2, nearbyTileLists);
 			}
 			real_t oldmyx = x;
 			real_t oldmyy = y;
 			x = (static_cast<int>(x) >> 4) * 16.0 + 8.0; // door positioning isn't centred on tile so adjust
 			y = (static_cast<int>(y) >> 4) * 16.0 + 8.0;
-			for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end() && !somebodyinside; ++it )
+		for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end() && !somebodyinside; ++it )
 			{
 				list_t* currentList = *it;
 				for ( node = currentList->first; node != nullptr; node = node->next )
 				{
 					Entity* entity = (Entity*)node->element;
-					if ( entity && entity->playableFloor != playableFloor )
+					if ( !entity || entity->playableFloor != playableFloor )
 					{
 						continue;
 					}
-					if ( entity == this || (entity->flags[PASSABLE] && entity->behavior != &actDeathGhost)
-						|| entity->behavior == &actDoorFrame )
+					const auto entityBehavior = entity->behavior;
+					if ( entity == this || (entity->flags[PASSABLE] && entityBehavior != &actDeathGhost)
+						|| entityBehavior == &actDoorFrame )
 					{
 						continue;
 					}
 
 					bool insideEntity = false;
-					if ( entity->behavior == &actDoor || entity->behavior == &::actIronDoor )
+					if ( entityBehavior == &actDoor || entityBehavior == &::actIronDoor )
 					{
 						real_t oldx = entity->x;
 						real_t oldy = entity->y;

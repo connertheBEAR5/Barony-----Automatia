@@ -23,6 +23,7 @@
 #include <deque>
 #include <limits>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace IllusionMagic
@@ -95,6 +96,10 @@ struct RuntimeState
 		pendingLootSelections;
 	std::deque<std::uint32_t> fakeLootVisuals;
 	std::deque<std::uint32_t> hologramVisuals;
+	std::unordered_set<std::uint64_t> disguiseBodyActors;
+	std::uint64_t disguiseBodyCacheTick =
+		std::numeric_limits<std::uint64_t>::max();
+	const list_t* disguiseBodyCacheCreatures = nullptr;
 	std::unordered_map<std::uint32_t, ClientVaultDisplay> clientVaults;
 	std::uint64_t visualRevision = 1;
 	bool featureWasEnabled = false;
@@ -148,6 +153,10 @@ void resetRuntimeCollections(const bool retireLiveEntities)
 	state.pendingLootSelections.clear();
 	state.fakeLootVisuals.clear();
 	state.hologramVisuals.clear();
+	state.disguiseBodyActors.clear();
+	state.disguiseBodyCacheTick =
+		std::numeric_limits<std::uint64_t>::max();
+	state.disguiseBodyCacheCreatures = nullptr;
 	state.clientVaults.clear();
 	state.overlayRevisionSent.fill(0);
 	state.overlayReceiverUid.fill(0);
@@ -623,7 +632,7 @@ void synchronizeVaultRecipients()
 	{
 		if ( !players[player] || !players[player]->entity
 			|| !stats[player]
-			|| !stats[player]->getEffectActive(EFF_STORE_MAGIC) )
+			|| !stats[player]->getEffectActiveUnchecked(EFF_STORE_MAGIC) )
 		{
 			continue;
 		}
@@ -1122,8 +1131,8 @@ void tick()
 		Entity* proxy = uidToEntity(it->second);
 		Stat* casterStats = caster ? caster->getStats() : nullptr;
 		const bool active = casterStats
-			&& (casterStats->getEffectActive(EFF_MIRROR_OTHER)
-				|| casterStats->getEffectActive(EFF_MIRROR_MIMIC));
+			&& (casterStats->getEffectActiveUnchecked(EFF_MIRROR_OTHER)
+				|| casterStats->getEffectActiveUnchecked(EFF_MIRROR_MIMIC));
 		if ( !caster || !proxy || !active
 			|| caster->playableFloor != proxy->playableFloor )
 		{
@@ -1171,7 +1180,7 @@ void tick()
 		}
 		Stat* stats = owner->getStats();
 		const int proficiency = effectiveProficiency(owner);
-		if ( stats && stats->getEffectActive(EFF_STORE_MAGIC) )
+		if ( stats && stats->getEffectActiveUnchecked(EFF_STORE_MAGIC) )
 		{
 			it->second.accrueStudy(1, proficiency);
 			for ( std::size_t index = 0;
@@ -1207,7 +1216,7 @@ bool tryStoreIncoming(Entity& target, Entity& projectile,
 	if ( !enabled() || multiplayer == CLIENT || !originalCaster
 		|| target.playableFloor != projectile.playableFloor
 		|| target.playableFloor != originalCaster->playableFloor
-		|| !targetStats || !targetStats->getEffectActive(EFF_STORE_MAGIC)
+		|| !targetStats || !targetStats->getEffectActiveUnchecked(EFF_STORE_MAGIC)
 		|| !target.checkEnemy(originalCaster)
 		|| !storeMagicEligible(incomingSpell.ID, true, learnable) )
 	{
@@ -1257,7 +1266,7 @@ bool shouldMirrorReflect(const Entity& target, const Entity& projectile,
 		|| projectile.actmagicMirrorReflected != 0
 		|| target.playableFloor != projectile.playableFloor
 		|| target.playableFloor != originalCaster->playableFloor
-		|| !stats || !stats->getEffectActive(EFF_MIRROR_REFLECT)
+		|| !stats || !stats->getEffectActiveUnchecked(EFF_MIRROR_REFLECT)
 		|| !const_cast<Entity&>(target).checkEnemy(
 			const_cast<Entity*>(originalCaster)) )
 	{
@@ -1397,7 +1406,7 @@ bool treatsTargetAsNeutral(const Entity& observer, const Entity& target)
 		return false;
 	}
 	Stat* stats = const_cast<Entity&>(target).getStats();
-	return stats && stats->getEffectActive(EFF_MIRROR_MIMIC);
+	return stats && stats->getEffectActiveUnchecked(EFF_MIRROR_MIMIC);
 }
 
 bool shouldHideDisguisedBody(const Entity& entity)
@@ -1426,22 +1435,42 @@ bool shouldHideDisguisedBody(const Entity& entity)
 		return false;
 	}
 
-	for ( node_t* node = map.creatures->first; node; node = node->next )
+	const std::uint64_t renderTick = static_cast<std::uint64_t>(ticks);
+	if ( state.disguiseBodyCacheTick != renderTick
+		|| state.disguiseBodyCacheCreatures != map.creatures )
 	{
-		Entity* proxy = static_cast<Entity*>(node->element);
-		if ( !proxy || proxy == actor || proxy->parent != actor->getUID()
-			|| proxy->skill[34] == 0
-			|| proxy->playableFloor != actor->playableFloor )
+		state.disguiseBodyActors.clear();
+		state.disguiseBodyCacheTick = renderTick;
+		state.disguiseBodyCacheCreatures = map.creatures;
+		if ( map.creatures )
 		{
-			continue;
-		}
-		Stat* proxyStats = proxy->getStats();
-		if ( proxyStats && proxyStats->type == HOLOGRAM )
-		{
-			return true;
+			for ( node_t* node = map.creatures->first; node; node = node->next )
+			{
+				Entity* proxy = static_cast<Entity*>(node->element);
+				if ( !proxy || proxy->parent == 0
+					|| proxy->getUID() == proxy->parent
+					|| proxy->skill[34] == 0 )
+				{
+					continue;
+				}
+				Stat* proxyStats = proxy->getStats();
+				if ( !proxyStats || proxyStats->type != HOLOGRAM )
+				{
+					continue;
+				}
+				const std::uint64_t actorFloorKey =
+					(static_cast<std::uint64_t>(proxy->parent) << 32)
+					| static_cast<std::uint32_t>(proxy->playableFloor);
+				state.disguiseBodyActors.insert(actorFloorKey);
+			}
 		}
 	}
-	return false;
+
+	const std::uint64_t actorFloorKey =
+		(static_cast<std::uint64_t>(actor->getUID()) << 32)
+		| static_cast<std::uint32_t>(actor->playableFloor);
+	return state.disguiseBodyActors.find(actorFloorKey)
+		!= state.disguiseBodyActors.end();
 }
 
 std::string disguiseAppearanceName(const Entity& entity)
@@ -1670,7 +1699,7 @@ bool releaseStoredMagic(Entity& owner, const VaultSelection selection,
 	StoredMagicVault* vault = vaultFor(owner);
 	Stat* ownerStats = owner.getStats();
 	if ( !enabled() || multiplayer == CLIENT || !vault || vault->empty()
-		|| !ownerStats || !ownerStats->getEffectActive(EFF_STORE_MAGIC) )
+		|| !ownerStats || !ownerStats->getEffectActiveUnchecked(EFF_STORE_MAGIC) )
 	{
 		return false;
 	}
@@ -1727,7 +1756,7 @@ bool discardStoredMagic(Entity& owner, const std::size_t selectedIndex)
 	StoredMagicVault* vault = vaultFor(owner);
 	Stat* ownerStats = owner.getStats();
 	return enabled() && multiplayer != CLIENT && vault && ownerStats
-		&& ownerStats->getEffectActive(EFF_STORE_MAGIC)
+		&& ownerStats->getEffectActiveUnchecked(EFF_STORE_MAGIC)
 		&& vaultAllowsExactSelection(effectiveProficiency(&owner))
 		&& vault->discard(selectedIndex);
 }

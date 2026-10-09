@@ -71,7 +71,11 @@ static std::string joinPath(const std::string& dir, const std::string& file)
 	{
 		return dir + file;
 	}
+#ifdef _WIN32
+	return dir + "\\" + file;
+#else
 	return dir + "/" + file;
+#endif
 }
 
 // Parse "MAJOR.MINOR.PATCH" leniently; missing parts default to 0. Uses strtol
@@ -192,12 +196,14 @@ static bool checkVersions(const SAMModManifest& m, const std::string& baronyVers
 	return true;
 }
 
-// Content digest: FNV-1a 64 over every file the manifest DECLARES, each as its relative
-// path followed by its bytes, in sorted order so mount order cannot change the result.
+// Content digest: FNV-1a 64 over every file the manifest declares and every companion script
+// SAM auto-loads, each as its relative path followed by its bytes, in sorted order so mount
+// order cannot change the result.
 // '\r' bytes are dropped so a Windows (CRLF) checkout of the same mod digests like a Linux
-// one. Only declared files are walked: a .vox or .ogg that a JSON merely refers to is not
-// (the JSON naming it is). A declared file that is missing digests as "<missing>", so the
-// U13 case -- a room one side does not have -- shows up as a digest difference.
+// one. Only declared files and scripts SAM discovers beside them are walked: a .vox or .ogg
+// that a JSON merely refers to is not (the JSON naming it is). A declared file that is missing
+// digests as "<missing>", so the U13 case -- a room one side does not have -- shows up as a
+// digest difference.
 static std::string contentDigestFor(const SAMModManifest& m)
 {
 	std::vector<std::string> rels;
@@ -207,6 +213,35 @@ static std::string contentDigestFor(const SAMModManifest& m)
 	for ( const auto& kv : m.models ) { rels.push_back(kv.second); }
 	for ( const auto& kv : m.images ) { rels.push_back(kv.second); }
 	for ( const auto& set : m.rooms ) { addAll(set.second); }
+	const char* const scriptExtensions[] = { ".ts", ".js", ".lua" };
+	auto addCompanionScripts = [&](const std::vector<std::string>& paths)
+	{
+		for ( const std::string& rel : paths )
+		{
+			std::string base = rel;
+			if ( base.size() >= 5 && base.compare(base.size() - 5, 5, ".json") == 0 )
+			{
+				base.resize(base.size() - 5);
+			}
+			for ( const char* extension : scriptExtensions )
+			{
+				const std::string candidate = base + extension;
+				std::ifstream companion(joinPath(m.modPath, candidate), std::ios::binary);
+				if ( companion.is_open() ) { rels.push_back(candidate); }
+			}
+		}
+	};
+	addCompanionScripts(m.classes);
+	addCompanionScripts(m.items);
+	addCompanionScripts(m.races);
+	// SAM also auto-loads a mod-level entry point even when the manifest declares no
+	// class, item, or race JSON.
+	for ( const char* extension : scriptExtensions )
+	{
+		const std::string candidate = std::string("main") + extension;
+		std::ifstream companion(joinPath(m.modPath, candidate), std::ios::binary);
+		if ( companion.is_open() ) { rels.push_back(candidate); }
+	}
 	if ( rels.empty() ) { return std::string(); }
 	std::sort(rels.begin(), rels.end());
 	rels.erase(std::unique(rels.begin(), rels.end()), rels.end());
@@ -364,7 +399,16 @@ static bool parseManifest(const std::string& jsonText, const std::string& modPat
 				std::vector<std::string> paths;
 				for ( const auto& el : r.value() )
 				{
-					if ( el.is_string() ) { paths.push_back(el.get<std::string>()); }
+					if ( !el.is_string() ) { continue; }
+					const std::string path = el.get<std::string>();
+					if ( path.empty() || SAMErrors::relPathEscapes(path) )
+					{
+						SAMErrors::reportSemantic(MOD, fileLabel, "/rooms/" + r.key(), path,
+							"a relative path inside the mod folder", "for example: rooms/foo.lmp",
+							"remove the entry or point it inside the mod folder", "that room ignored.", true);
+						continue;
+					}
+					paths.push_back(path);
 				}
 				if ( !paths.empty() ) { out.rooms.emplace_back(r.key(), paths); }
 			}
