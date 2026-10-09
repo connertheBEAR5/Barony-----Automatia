@@ -564,18 +564,20 @@ void daedalusShrineInteract(Entity* my, Entity* touched)
 		}
 
 		Entity* exitEntity = nullptr;
+		const bool mapIsHell = !strcmp(map.name, "Hell");
 		for ( node_t* node = map.entities->first; node; node = node->next )
 		{
 			Entity* entity = (Entity*)node->element;
 			if ( !entity || entity->playableFloor != my->playableFloor ) { continue; }
-			if ( (entity->behavior == &actLadder && strcmp(map.name, "Hell")) || (entity->behavior == &actPortal && !strcmp(map.name, "Hell")) )
+			const auto entityBehavior = entity->behavior;
+			if ( (entityBehavior == &actLadder && !mapIsHell) || (entityBehavior == &actPortal && mapIsHell) )
 			{
-				if ( entity->behavior == &actLadder && entity->skill[3] != 1 )
+				if ( entityBehavior == &actLadder && entity->skill[3] != 1 )
 				{
 					exitEntity = entity;
 					break;
 				}
-				if ( entity->behavior == &actPortal && entity->portalNotSecret == 1 )
+				if ( entityBehavior == &actPortal && entity->portalNotSecret == 1 )
 				{
 					exitEntity = entity;
 					break;
@@ -620,10 +622,11 @@ void daedalusShrineInteract(Entity* my, Entity* touched)
 
 			if ( my->ticks >= (getMinotaurTimeToArrive() - TICKS_PER_SECOND * 30) && my->ticks <= getMinotaurTimeToArrive() )
 			{
-				if ( touched && touched->getStats() )
+				Stat* touchedStats = touched ? touched->getStats() : nullptr;
+				if ( touched && touchedStats )
 				{
-					Stat* myStats = touched->getStats();
-					if ( myStats->getEffectActive(EFF_SLOW) )
+					Stat* myStats = touchedStats;
+					if ( myStats->getEffectActiveUnchecked(EFF_SLOW) )
 					{
 						touched->setEffect(EFF_SLOW, false, 0, true);
 					}
@@ -757,10 +760,11 @@ void Entity::actDaedalusShrine()
 
 				if ( this->ticks >= (getMinotaurTimeToArrive() - TICKS_PER_SECOND * 30) && this->ticks <= getMinotaurTimeToArrive() )
 				{
-					if ( touched && touched->getStats() )
+					Stat* touchedStats = touched ? touched->getStats() : nullptr;
+					if ( touched && touchedStats )
 					{
-						Stat* myStats = touched->getStats();
-						if ( myStats->getEffectActive(EFF_SLOW) )
+						Stat* myStats = touchedStats;
+						if ( myStats->getEffectActiveUnchecked(EFF_SLOW) )
 						{
 							touched->setEffect(EFF_SLOW, false, 0, true);
 						}
@@ -973,15 +977,19 @@ void Entity::actAssistShrine()
 	const int spriteCandleBlue = 203;
 	if ( numFlames > 0 && ( flickerLights || this->ticks % TICKS_PER_SECOND == 1 ) )
 	{
+		const real_t yawCos = cos(this->yaw);
+		const real_t yawSin = sin(this->yaw);
+		const real_t yawQuarterCos = -yawSin;
+		const real_t yawQuarterSin = yawCos;
 		Entity* entity = nullptr;
 		if ( numFlames & (1 << 3) )
 		{
 			if ( entity = spawnFlame(this, redFlames & (1 << 3) ? spriteCandle : spriteCandleBlue) )
 			{
-				entity->x += *cvar_assist_flame_x4 * cos(this->yaw);
-				entity->y += *cvar_assist_flame_x4 * sin(this->yaw);
-				entity->x += *cvar_assist_flame_y4 * cos(this->yaw + PI / 2);
-				entity->y += *cvar_assist_flame_y4 * sin(this->yaw + PI / 2);
+				entity->x += *cvar_assist_flame_x4 * yawCos;
+				entity->y += *cvar_assist_flame_x4 * yawSin;
+				entity->x += *cvar_assist_flame_y4 * yawQuarterCos;
+				entity->y += *cvar_assist_flame_y4 * yawQuarterSin;
 				entity->z -= *cvar_assist_flame_z4;
 				entity->flags[GENIUS] = false;
 				entity->setUID(-3);
@@ -991,10 +999,10 @@ void Entity::actAssistShrine()
 		{
 			if ( entity = spawnFlame(this, redFlames & (1 << 2) ? spriteCandle : spriteCandleBlue) )
 			{
-				entity->x += *cvar_assist_flame_x3 * cos(this->yaw);
-				entity->y += *cvar_assist_flame_x3 * sin(this->yaw);
-				entity->x += *cvar_assist_flame_y3 * cos(this->yaw + PI / 2);
-				entity->y += *cvar_assist_flame_y3 * sin(this->yaw + PI / 2);
+				entity->x += *cvar_assist_flame_x3 * yawCos;
+				entity->y += *cvar_assist_flame_x3 * yawSin;
+				entity->x += *cvar_assist_flame_y3 * yawQuarterCos;
+				entity->y += *cvar_assist_flame_y3 * yawQuarterSin;
 				entity->z -= *cvar_assist_flame_z3;
 				entity->flags[GENIUS] = false;
 				entity->setUID(-3);
@@ -1004,10 +1012,10 @@ void Entity::actAssistShrine()
 		{
 			if ( entity = spawnFlame(this, redFlames & (1 << 1) ? spriteCandle : spriteCandleBlue) )
 			{
-				entity->x += *cvar_assist_flame_x2 * cos(this->yaw);
-				entity->y += *cvar_assist_flame_x2 * sin(this->yaw);
-				entity->x += *cvar_assist_flame_y2 * cos(this->yaw + PI / 2);
-				entity->y += *cvar_assist_flame_y2 * sin(this->yaw + PI / 2);
+				entity->x += *cvar_assist_flame_x2 * yawCos;
+				entity->y += *cvar_assist_flame_x2 * yawSin;
+				entity->x += *cvar_assist_flame_y2 * yawQuarterCos;
+				entity->y += *cvar_assist_flame_y2 * yawQuarterSin;
 				entity->z -= *cvar_assist_flame_z2;
 				entity->flags[GENIUS] = false;
 				entity->setUID(-3);
@@ -1017,10 +1025,10 @@ void Entity::actAssistShrine()
 		{
 			if ( entity = spawnFlame(this, redFlames & (1 << 0) ? spriteCandle : spriteCandleBlue) )
 			{
-				entity->x += *cvar_assist_flame_x1 * cos(this->yaw);
-				entity->y += *cvar_assist_flame_x1 * sin(this->yaw);
-				entity->x += *cvar_assist_flame_y1 * cos(this->yaw + PI / 2);
-				entity->y += *cvar_assist_flame_y1 * sin(this->yaw + PI / 2);
+				entity->x += *cvar_assist_flame_x1 * yawCos;
+				entity->y += *cvar_assist_flame_x1 * yawSin;
+				entity->x += *cvar_assist_flame_y1 * yawQuarterCos;
+				entity->y += *cvar_assist_flame_y1 * yawQuarterSin;
 				entity->z -= *cvar_assist_flame_z1;
 				entity->flags[GENIUS] = false;
 				entity->setUID(-3);
@@ -1058,7 +1066,7 @@ void Entity::actAssistShrine()
 
 	if ( shrineInteracting > 0 )
 	{
-		if ( !interacting || (entityDist(interacting, this) > TOUCHRANGE) )
+		if ( !interacting || (entityDistSquared(interacting, this) > TOUCHRANGE * TOUCHRANGE) )
 		{
 			int playernum = -1;
 			if ( !interacting )

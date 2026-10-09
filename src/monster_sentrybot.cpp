@@ -554,6 +554,10 @@ void sentryBotAnimate(Entity* my, Stat* myStats, double dist)
 	Entity* gearBodyLeft = nullptr;
 	Entity* gearHeadLeft = nullptr;
 	Entity* weaponLoader = nullptr;
+	real_t tripodYawCos = 0.0;
+	real_t tripodYawSin = 0.0;
+	real_t tripodYawQuarterCos = 0.0;
+	real_t tripodYawQuarterSin = 0.0;
 	//Move bodyparts
 	for (bodypart = 0, node = my->children.first; node != nullptr; node = node->next, ++bodypart)
 	{
@@ -794,10 +798,14 @@ void sentryBotAnimate(Entity* my, Stat* myStats, double dist)
 			}
 		}
 
-		switch ( bodypart )
+			switch ( bodypart )
 		{
 			case BODY_TRIPOD:
 				tripod = entity;
+				tripodYawCos = cos(tripod->yaw);
+				tripodYawSin = sin(tripod->yaw);
+				tripodYawQuarterCos = -tripodYawSin;
+				tripodYawQuarterSin = tripodYawCos;
 				entity->focalx = limbs[race][1][0];
 				entity->focaly = limbs[race][1][1];
 				entity->focalz = limbs[race][1][2];
@@ -812,8 +820,8 @@ void sentryBotAnimate(Entity* my, Stat* myStats, double dist)
 				entity->focalz = limbs[race][2][2];
 				if ( tripod )
 				{
-					entity->x += limbs[race][8][0] * cos(tripod->yaw + PI / 2) + limbs[race][8][1] * cos(tripod->yaw);
-					entity->y += limbs[race][8][0] * sin(tripod->yaw + PI / 2) + limbs[race][8][1] * sin(tripod->yaw);
+					entity->x += limbs[race][8][0] * tripodYawQuarterCos + limbs[race][8][1] * tripodYawCos;
+					entity->y += limbs[race][8][0] * tripodYawQuarterSin + limbs[race][8][1] * tripodYawSin;
 					entity->z += limbs[race][8][2];
 				}
 				break;
@@ -828,8 +836,8 @@ void sentryBotAnimate(Entity* my, Stat* myStats, double dist)
 				entity->focalz = limbs[race][2][2];
 				if ( tripod )
 				{
-					entity->x -= limbs[race][8][0] * cos(tripod->yaw + PI / 2) + limbs[race][8][1] * cos(tripod->yaw);
-					entity->y -= limbs[race][8][0] * sin(tripod->yaw + PI / 2) + limbs[race][8][1] * sin(tripod->yaw);
+					entity->x -= limbs[race][8][0] * tripodYawQuarterCos + limbs[race][8][1] * tripodYawCos;
+					entity->y -= limbs[race][8][0] * tripodYawQuarterSin + limbs[race][8][1] * tripodYawSin;
 					entity->z += limbs[race][8][2];
 				}
 				break;
@@ -840,8 +848,8 @@ void sentryBotAnimate(Entity* my, Stat* myStats, double dist)
 				entity->focalz = limbs[race][3][2];
 				if ( tripod )
 				{
-					entity->x += limbs[race][12][0] * cos(tripod->yaw + PI / 2) + limbs[race][12][1] * cos(tripod->yaw);
-					entity->y += limbs[race][12][0] * sin(tripod->yaw + PI / 2) + limbs[race][12][1] * sin(tripod->yaw);
+					entity->x += limbs[race][12][0] * tripodYawQuarterCos + limbs[race][12][1] * tripodYawCos;
+					entity->y += limbs[race][12][0] * tripodYawQuarterSin + limbs[race][12][1] * tripodYawSin;
 					entity->z += limbs[race][12][2];
 				}
 				break;
@@ -851,8 +859,8 @@ void sentryBotAnimate(Entity* my, Stat* myStats, double dist)
 				entity->focalz = limbs[race][3][2];
 				if ( tripod )
 				{
-					entity->x -= limbs[race][12][0] * cos(tripod->yaw + PI / 2) + limbs[race][12][1] * cos(tripod->yaw);
-					entity->y -= limbs[race][12][0] * sin(tripod->yaw + PI / 2) + limbs[race][12][1] * sin(tripod->yaw);
+					entity->x -= limbs[race][12][0] * tripodYawQuarterCos + limbs[race][12][1] * tripodYawCos;
+					entity->y -= limbs[race][12][0] * tripodYawQuarterSin + limbs[race][12][1] * tripodYawSin;
 					entity->z += limbs[race][12][2];
 				}
 				break;
@@ -863,8 +871,8 @@ void sentryBotAnimate(Entity* my, Stat* myStats, double dist)
 				entity->yaw = tripod->yaw + PI / 2;
 				if ( tripod )
 				{
-					entity->x += limbs[race][9][0] * cos(tripod->yaw + PI / 2) + limbs[race][9][1] * cos(tripod->yaw);
-					entity->y += limbs[race][9][0] * sin(tripod->yaw + PI / 2) + limbs[race][9][1] * sin(tripod->yaw);
+					entity->x += limbs[race][9][0] * tripodYawQuarterCos + limbs[race][9][1] * tripodYawCos;
+					entity->y += limbs[race][9][0] * tripodYawQuarterSin + limbs[race][9][1] * tripodYawSin;
 					entity->z += limbs[race][9][2];
 				}
 				//if ( multiplayer != CLIENT )
@@ -959,27 +967,28 @@ void sentryBotAnimate(Entity* my, Stat* myStats, double dist)
 
 bool gyroBotFoundNewEntity(Entity& ent)
 {
-	auto find = gyroBotDetectedUids.find(ent.getUID());
+	const Uint32 entityUid = ent.getUID();
+	auto find = gyroBotDetectedUids.find(entityUid);
 	if ( find == gyroBotDetectedUids.end() )
 	{
-		gyroBotDetectedUids.insert(std::make_pair(ent.getUID(), ticks));
+		gyroBotDetectedUids.insert(std::make_pair(entityUid, ticks));
 		return true; // new uid.
 	}
 	else
 	{
 		if ( ent.behavior == &actItem )
 		{
-			gyroBotDetectedUids[ent.getUID()] = ticks;
+			find->second = ticks;
 			return false; // items never alert again.
 		}
-		else if ( ticks - gyroBotDetectedUids[ent.getUID()] > 20 * TICKS_PER_SECOND )
+		else if ( ticks - find->second > 20 * TICKS_PER_SECOND )
 		{
-			gyroBotDetectedUids[ent.getUID()] = ticks;
+			find->second = ticks;
 			return true; // count this as new, it will be a monster/trap/something important.
 		}
 		else
 		{
-			gyroBotDetectedUids[ent.getUID()] = ticks;
+			find->second = ticks;
 			return false;
 		}
 	}
@@ -991,6 +1000,8 @@ void gyroBotAnimate(Entity* my, Stat* myStats, double dist)
 	node_t* node;
 	Entity* entity = nullptr;
 	int bodypart;
+	const real_t gyroYawCos = cos(my->yaw);
+	const real_t gyroYawSin = sin(my->yaw);
 
 	if ( multiplayer != CLIENT )
 	{
@@ -1055,6 +1066,8 @@ void gyroBotAnimate(Entity* my, Stat* myStats, double dist)
 		bool doPing = false;
 		int foundGoodSound = 0;
 		int foundBadSound = 0;
+		constexpr real_t gyroDetectRadius = TOUCHRANGE * 5;
+		constexpr real_t gyroDetectRadiusSquared = gyroDetectRadius * gyroDetectRadius;
 		for ( node_t* searchNode = map.entities->first; searchNode != nullptr; searchNode = searchNode->next )
 		{
 			Entity* ent = (Entity*)searchNode->element;
@@ -1069,14 +1082,19 @@ void gyroBotAnimate(Entity* my, Stat* myStats, double dist)
 					continue;
 				}
 			}
+			const auto entBehavior = ent->behavior;
 			if ( playerLeader )
 			{
+				const real_t deltaX = my->x - ent->x;
+				const real_t deltaY = my->y - ent->y;
+				const bool withinGyroDetectRadius = ent->playableFloor == my->playableFloor
+					&& deltaX * deltaX + deltaY * deltaY < gyroDetectRadiusSquared;
 				if ( my->monsterAllyPickupItems == ALLY_GYRO_DETECT_MONSTERS )
 				{
-					if ( (ent->behavior == &actMonster && ent->monsterAllyIndex < 0)
+					if ( (entBehavior == &actMonster && ent->monsterAllyIndex < 0)
 						|| (ent->isDamageableCollider() && ent->colliderHideMonster != 0) )
 					{
-						if ( entityDist(my, ent) < TOUCHRANGE * 5 )
+						if ( withinGyroDetectRadius )
 						{
 							if ( gyroBotFoundNewEntity(*ent) )
 							{
@@ -1093,13 +1111,13 @@ void gyroBotAnimate(Entity* my, Stat* myStats, double dist)
 				}
 				else if ( my->monsterAllyPickupItems == ALLY_GYRO_DETECT_TRAPS )
 				{
-					if ( ent->behavior == &actBoulderTrap || ent->behavior == &actArrowTrap
-						|| ent->behavior == &actMagicTrap || ent->behavior == &actMagicTrapCeiling
-						|| ent->behavior == &actBoulderTrapEast || ent->behavior == &actBoulderTrapWest
-						|| ent->behavior == &actBoulderTrapNorth || ent->behavior == &actBoulderTrapSouth
-						|| ent->behavior == &actSummonTrap || ent->behavior == &actSpearTrap )
+					if ( entBehavior == &actBoulderTrap || entBehavior == &actArrowTrap
+						|| entBehavior == &actMagicTrap || entBehavior == &actMagicTrapCeiling
+						|| entBehavior == &actBoulderTrapEast || entBehavior == &actBoulderTrapWest
+						|| entBehavior == &actBoulderTrapNorth || entBehavior == &actBoulderTrapSouth
+						|| entBehavior == &actSummonTrap || entBehavior == &actSpearTrap )
 					{
-						if ( entityDist(my, ent) < TOUCHRANGE * 5 )
+						if ( withinGyroDetectRadius )
 						{
 							if ( gyroBotFoundNewEntity(*ent) )
 							{
@@ -1116,11 +1134,11 @@ void gyroBotAnimate(Entity* my, Stat* myStats, double dist)
 				}
 				else if ( my->monsterAllyPickupItems == ALLY_GYRO_DETECT_EXITS )
 				{
-					if ( ent->behavior == &actLadder
-						|| ent->behavior == &actLadderReverse
-						|| ent->behavior == &actPortal )
+					if ( entBehavior == &actLadder
+						|| entBehavior == &actLadderReverse
+						|| entBehavior == &actPortal )
 					{
-						if ( entityDist(my, ent) < TOUCHRANGE * 5 )
+						if ( withinGyroDetectRadius )
 						{
 							if ( gyroBotFoundNewEntity(*ent) )
 							{
@@ -1139,9 +1157,9 @@ void gyroBotAnimate(Entity* my, Stat* myStats, double dist)
 					|| my->monsterAllyPickupItems == ALLY_GYRO_DETECT_ITEMS_MAGIC
 					|| my->monsterAllyPickupItems == ALLY_GYRO_DETECT_ITEMS_VALUABLE )
 				{
-					if ( ent->behavior == &actItem )
+					if ( entBehavior == &actItem )
 					{
-						if ( entityDist(my, ent) < TOUCHRANGE * 5 )
+						if ( withinGyroDetectRadius )
 						{
 							Item* itemOnGround = newItemFromEntity(ent);
 							int metal = 0;
@@ -1343,7 +1361,7 @@ void gyroBotAnimate(Entity* my, Stat* myStats, double dist)
 				}
 			}
 		}
-		if ( !myStats->getEffectActive(EFF_LEVITATING) )
+		if ( !myStats->getEffectActiveUnchecked(EFF_LEVITATING) )
 		{
 			myStats->setEffectActive(EFF_LEVITATING, 1);
 			myStats->EFFECTS_TIMERS[EFF_LEVITATING] = 0;
@@ -1440,9 +1458,12 @@ void gyroBotAnimate(Entity* my, Stat* myStats, double dist)
 		switch ( bodypart )
 		{
 			case GYRO_ROTOR_LARGE:
-				entity->x += limbs[GYROBOT][4][0] * sin(my->pitch) * cos(my->yaw);
-				entity->y += limbs[GYROBOT][4][1] * sin(my->pitch) * sin(my->yaw);
-				entity->z += limbs[GYROBOT][4][2] * cos(my->pitch);
+			{
+				const real_t pitchSin = sin(my->pitch);
+				const real_t pitchCos = cos(my->pitch);
+				entity->x += limbs[GYROBOT][4][0] * pitchSin * gyroYawCos;
+				entity->y += limbs[GYROBOT][4][1] * pitchSin * gyroYawSin;
+				entity->z += limbs[GYROBOT][4][2] * pitchCos;
 				entity->focalx = limbs[GYROBOT][1][0];
 				entity->focaly = limbs[GYROBOT][1][1];
 				entity->focalz = limbs[GYROBOT][1][2];
@@ -1450,18 +1471,26 @@ void gyroBotAnimate(Entity* my, Stat* myStats, double dist)
 				//entity->y += limbs[GYROBOT][4][0] * sin(my->yaw + PI / 2) + limbs[GYROBOT][4][1] * sin(my->yaw);
 				//entity->z += limbs[GYROBOT][4][2];
 				break;
+			}
 			case GYRO_ROTOR_SMALL:
-				entity->x += (limbs[GYROBOT][5][0] * cos(my->pitch + PI / 8)) * cos(my->yaw);
-				entity->y += (limbs[GYROBOT][5][0] * cos(my->pitch + PI / 8)) * sin(my->yaw);
-				entity->z += limbs[GYROBOT][5][2] * sin(my->pitch + PI / 8);
+			{
+				const real_t smallRotorPitchCos = cos(my->pitch + PI / 8);
+				const real_t smallRotorPitchSin = sin(my->pitch + PI / 8);
+				entity->x += (limbs[GYROBOT][5][0] * smallRotorPitchCos) * gyroYawCos;
+				entity->y += (limbs[GYROBOT][5][0] * smallRotorPitchCos) * gyroYawSin;
+				entity->z += limbs[GYROBOT][5][2] * smallRotorPitchSin;
 				entity->focalx = limbs[GYROBOT][2][0];
 				entity->focaly = limbs[GYROBOT][2][1];
 				entity->focalz = limbs[GYROBOT][2][2];
 				break;
+			}
 			case GYRO_BOMB:
-				entity->x += limbs[GYROBOT][7][0] * sin(my->pitch) * cos(my->yaw);
-				entity->y += limbs[GYROBOT][7][1] * sin(my->pitch) * sin(my->yaw);
-				entity->z += limbs[GYROBOT][7][2] * cos(my->pitch);
+			{
+				const real_t pitchSin = sin(my->pitch);
+				const real_t pitchCos = cos(my->pitch);
+				entity->x += limbs[GYROBOT][7][0] * pitchSin * gyroYawCos;
+				entity->y += limbs[GYROBOT][7][1] * pitchSin * gyroYawSin;
+				entity->z += limbs[GYROBOT][7][2] * pitchCos;
 				entity->focalx = limbs[GYROBOT][6][0];
 				entity->focaly = limbs[GYROBOT][6][1];
 				entity->focalz = limbs[GYROBOT][6][2];
@@ -1534,6 +1563,7 @@ void gyroBotAnimate(Entity* my, Stat* myStats, double dist)
 					}
 				}
 				break;
+			}
 			default:
 				break;
 		}
@@ -2124,11 +2154,17 @@ void dummyBotAnimate(Entity* my, Stat* myStats, double dist)
 			}
 		}
 
+		const bool usesDummyYaw = bodypart == DUMMY_HEAD || bodypart == DUMMY_BODY || bodypart == DUMMY_SHIELD;
+		const real_t dummyYawCos = usesDummyYaw ? cos(my->yaw) : 0.0;
+		const real_t dummyYawSin = usesDummyYaw ? sin(my->yaw) : 0.0;
+		const real_t dummyYawQuarterCos = -dummyYawSin;
+		const real_t dummyYawQuarterSin = dummyYawCos;
+
 		switch ( bodypart )
 		{
 			case DUMMY_HEAD:
-				entity->x += limbs[DUMMYBOT][6][0] * cos(my->yaw);
-				entity->y += limbs[DUMMYBOT][6][1] * sin(my->yaw);
+				entity->x += limbs[DUMMYBOT][6][0] * dummyYawCos;
+				entity->y += limbs[DUMMYBOT][6][1] * dummyYawSin;
 				if ( entity->skill[0] == 2 )
 				{
 					entity->z += limbs[DUMMYBOT][6][2];
@@ -2138,8 +2174,8 @@ void dummyBotAnimate(Entity* my, Stat* myStats, double dist)
 				entity->focalz = limbs[DUMMYBOT][1][2];
 				break;
 			case DUMMY_BODY:
-				entity->x += limbs[DUMMYBOT][7][0] * cos(my->yaw);
-				entity->y += limbs[DUMMYBOT][7][1] * sin(my->yaw);
+				entity->x += limbs[DUMMYBOT][7][0] * dummyYawCos;
+				entity->y += limbs[DUMMYBOT][7][1] * dummyYawSin;
 				entity->z += limbs[DUMMYBOT][7][2];
 				entity->focalx = limbs[DUMMYBOT][2][0];
 				entity->focaly = limbs[DUMMYBOT][2][1];
@@ -2158,8 +2194,8 @@ void dummyBotAnimate(Entity* my, Stat* myStats, double dist)
 					}
 					entity->flags[INVISIBLE] = false;
 				}
-				entity->x += limbs[DUMMYBOT][8][0] * cos(my->yaw) + limbs[DUMMYBOT][8][1] * cos(my->yaw + PI / 2);
-				entity->y += limbs[DUMMYBOT][8][0] * sin(my->yaw) + limbs[DUMMYBOT][8][1] * sin(my->yaw + PI / 2);
+				entity->x += limbs[DUMMYBOT][8][0] * dummyYawCos + limbs[DUMMYBOT][8][1] * dummyYawQuarterCos;
+				entity->y += limbs[DUMMYBOT][8][0] * dummyYawSin + limbs[DUMMYBOT][8][1] * dummyYawQuarterSin;
 				entity->z += limbs[DUMMYBOT][8][2];
 				entity->focalx = limbs[DUMMYBOT][3][0];
 				entity->focaly = limbs[DUMMYBOT][3][1];
@@ -2182,13 +2218,17 @@ void dummyBotAnimate(Entity* my, Stat* myStats, double dist)
 				entity->focalz = limbs[DUMMYBOT][5][2];
 				break;
 			case DUMMY_CRANK:
-				entity->x += limbs[DUMMYBOT][12][0] * cos(entity->yaw) + limbs[DUMMYBOT][12][1] * cos(entity->yaw + PI / 2);
-				entity->y += limbs[DUMMYBOT][12][0] * sin(entity->yaw) + limbs[DUMMYBOT][12][1] * sin(entity->yaw + PI / 2);
+			{
+				const real_t entityYawCos = cos(entity->yaw);
+				const real_t entityYawSin = sin(entity->yaw);
+				entity->x += limbs[DUMMYBOT][12][0] * entityYawCos - limbs[DUMMYBOT][12][1] * entityYawSin;
+				entity->y += limbs[DUMMYBOT][12][0] * entityYawSin + limbs[DUMMYBOT][12][1] * entityYawCos;
 				entity->z = my->z + limbs[DUMMYBOT][12][2];
 				entity->focalx = limbs[DUMMYBOT][11][0];
 				entity->focaly = limbs[DUMMYBOT][11][1];
 				entity->focalz = limbs[DUMMYBOT][11][2];
 				break;
+			}
 			default:
 				break;
 		}

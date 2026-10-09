@@ -11,6 +11,191 @@
 #include "ui/MainMenu.hpp"
 
 #include <algorithm>
+#include <array>
+
+namespace {
+struct GlyphHash
+{
+	std::size_t operator()(const std::string& value) const noexcept
+	{
+		return std::hash<std::string_view>{}(value);
+	}
+	std::size_t operator()(const char* value) const noexcept
+	{
+		return std::hash<std::string_view>{}(value ? std::string_view(value) : std::string_view{});
+	}
+};
+
+using GlyphMap = std::unordered_map<std::string, std::pair<std::string, std::string>, GlyphHash>;
+
+const std::pair<std::string, std::string>* findGlyphMapping(const GlyphMap& mappings, const char* input)
+{
+	const std::size_t bucket = GlyphHash{}(input) % mappings.bucket_count();
+	for (auto it = mappings.begin(bucket); it != mappings.end(bucket); ++it) {
+		if (it->first == input) {
+			return &it->second;
+		}
+	}
+	return nullptr;
+}
+
+struct BindingState
+{
+	float analog = 0.f;
+	bool binary = false;
+};
+
+constexpr float inputDeadzone = 0.2f;
+
+struct InputPhysicalStateCache
+{
+	SDL_GameController* controller = nullptr;
+	int controllerPadIndex = -1;
+	std::array<int, NUM_JOY_STATUS> controllerButtons{};
+	std::array<bool, NUM_JOY_STATUS> controllerButtonsValid{};
+	std::array<int, NUM_JOY_AXIS_STATUS> controllerAxes{};
+	std::array<bool, NUM_JOY_AXIS_STATUS> controllerAxesValid{};
+};
+
+void resetControllerStateCache(InputPhysicalStateCache& cache, const Input::binding_t& binding)
+{
+	if (cache.controller == binding.pad && cache.controllerPadIndex == binding.padIndex) {
+		return;
+	}
+	cache.controller = binding.pad;
+	cache.controllerPadIndex = binding.padIndex;
+	cache.controllerButtonsValid.fill(false);
+	cache.controllerAxesValid.fill(false);
+}
+
+int readControllerButton(const Input::binding_t& binding, InputPhysicalStateCache& cache)
+{
+	resetControllerStateCache(cache, binding);
+	const int button = static_cast<int>(binding.padButton);
+	if (button < 0 || button >= NUM_JOY_STATUS) {
+		return 0;
+	}
+	if (!cache.controllerButtonsValid[button]) {
+#ifdef NINTENDO
+		switch (binding.padButton) {
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_A: cache.controllerButtons[button] = nxGetControllerState(binding.padIndex, nxInput::ButtonB); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_B: cache.controllerButtons[button] = nxGetControllerState(binding.padIndex, nxInput::ButtonA); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_X: cache.controllerButtons[button] = nxGetControllerState(binding.padIndex, nxInput::ButtonY); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_Y: cache.controllerButtons[button] = nxGetControllerState(binding.padIndex, nxInput::ButtonX); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_DPAD_UP: cache.controllerButtons[button] = nxGetControllerState(binding.padIndex, nxInput::ButtonUp); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_DPAD_RIGHT: cache.controllerButtons[button] = nxGetControllerState(binding.padIndex, nxInput::ButtonRight); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_DPAD_DOWN: cache.controllerButtons[button] = nxGetControllerState(binding.padIndex, nxInput::ButtonDown); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_DPAD_LEFT: cache.controllerButtons[button] = nxGetControllerState(binding.padIndex, nxInput::ButtonLeft); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_START: cache.controllerButtons[button] = nxGetControllerState(binding.padIndex, nxInput::ButtonPlus); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_BACK: cache.controllerButtons[button] = nxGetControllerState(binding.padIndex, nxInput::ButtonMinus); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_LEFTSTICK: cache.controllerButtons[button] = nxGetControllerState(binding.padIndex, nxInput::LeftStickClick); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_RIGHTSTICK: cache.controllerButtons[button] = nxGetControllerState(binding.padIndex, nxInput::RightStickClick); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_LEFTSHOULDER: cache.controllerButtons[button] = nxGetControllerState(binding.padIndex, nxInput::ButtonL); break;
+		case SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: cache.controllerButtons[button] = nxGetControllerState(binding.padIndex, nxInput::ButtonR); break;
+		default: cache.controllerButtons[button] = 0; break;
+		}
+#else
+		cache.controllerButtons[button] = SDL_GameControllerGetButton(binding.pad, binding.padButton);
+#endif
+		cache.controllerButtonsValid[button] = true;
+	}
+	return cache.controllerButtons[button];
+}
+
+int readControllerAxis(const Input::binding_t& binding, InputPhysicalStateCache& cache)
+{
+	resetControllerStateCache(cache, binding);
+	const int axis = static_cast<int>(binding.padAxis);
+	if (axis < 0 || axis >= NUM_JOY_AXIS_STATUS) {
+		return 0;
+	}
+	if (!cache.controllerAxesValid[axis]) {
+#ifdef NINTENDO
+		switch (binding.padAxis) {
+		case SDL_GameControllerAxis::SDL_CONTROLLER_AXIS_LEFTX: cache.controllerAxes[axis] = nxGetControllerState(binding.padIndex, nxInput::LeftStickX); break;
+		case SDL_GameControllerAxis::SDL_CONTROLLER_AXIS_LEFTY: cache.controllerAxes[axis] = nxGetControllerState(binding.padIndex, nxInput::LeftStickY); break;
+		case SDL_GameControllerAxis::SDL_CONTROLLER_AXIS_RIGHTX: cache.controllerAxes[axis] = nxGetControllerState(binding.padIndex, nxInput::RightStickX); break;
+		case SDL_GameControllerAxis::SDL_CONTROLLER_AXIS_RIGHTY: cache.controllerAxes[axis] = nxGetControllerState(binding.padIndex, nxInput::RightStickY); break;
+		case SDL_GameControllerAxis::SDL_CONTROLLER_AXIS_TRIGGERLEFT: cache.controllerAxes[axis] = nxGetControllerState(binding.padIndex, nxInput::ButtonZL); break;
+		case SDL_GameControllerAxis::SDL_CONTROLLER_AXIS_TRIGGERRIGHT: cache.controllerAxes[axis] = nxGetControllerState(binding.padIndex, nxInput::ButtonZR); break;
+		default: cache.controllerAxes[axis] = 0; break;
+		}
+#else
+		cache.controllerAxes[axis] = SDL_GameControllerGetAxis(binding.pad, binding.padAxis);
+#endif
+		cache.controllerAxesValid[axis] = true;
+	}
+	return cache.controllerAxes[axis];
+}
+
+BindingState readBindingState(const Input::binding_t& binding, InputPhysicalStateCache& cache)
+{
+	if (binding.type == Input::binding_t::CONTROLLER_AXIS
+		|| binding.type == Input::binding_t::CONTROLLER_BUTTON) {
+#ifdef NINTENDO
+		if (binding.type == Input::binding_t::CONTROLLER_BUTTON) {
+			const bool pressed = readControllerButton(binding, cache) == 1;
+			return { pressed ? 1.f : 0.f, pressed };
+		}
+
+		const int axisValue = readControllerAxis(binding, cache);
+		if (!binding.padAxisNegative
+			&& (binding.padAxis == SDL_GameControllerAxis::SDL_CONTROLLER_AXIS_TRIGGERLEFT
+				|| binding.padAxis == SDL_GameControllerAxis::SDL_CONTROLLER_AXIS_TRIGGERRIGHT)) {
+			const float analog = static_cast<float>(axisValue);
+			return { std::fabs(analog) > inputDeadzone ? analog : 0.f, axisValue == 1 };
+		}
+		if (binding.padAxisNegative) {
+			const float analog = std::max(static_cast<float>(axisValue) / INT16_MIN, 0.f);
+			return { std::fabs(analog) > inputDeadzone ? analog : 0.f, axisValue < (INT16_MIN / 2) };
+		}
+		const float analog = std::max(static_cast<float>(axisValue) / INT16_MAX, 0.f);
+		return { std::fabs(analog) > inputDeadzone ? analog : 0.f, axisValue > (INT16_MAX / 2) };
+#else
+		if (binding.type == Input::binding_t::CONTROLLER_BUTTON) {
+			const bool pressed = readControllerButton(binding, cache) == 1;
+			return { pressed ? 1.f : 0.f, pressed };
+		}
+		const int axisValue = readControllerAxis(binding, cache);
+		if (binding.padAxisNegative) {
+			const float analog = std::min(axisValue / 32768.f, 0.f) * -1.f;
+			return { std::fabs(analog) > inputDeadzone ? analog : 0.f, axisValue < -16384 };
+		}
+		const float analog = std::max(axisValue / 32767.f, 0.f);
+		return { std::fabs(analog) > inputDeadzone ? analog : 0.f, axisValue > 16384 };
+#endif
+	} else if (binding.type == Input::binding_t::JOYSTICK_AXIS
+		|| binding.type == Input::binding_t::JOYSTICK_BUTTON
+		|| binding.type == Input::binding_t::JOYSTICK_HAT) {
+		if (binding.type == Input::binding_t::JOYSTICK_BUTTON) {
+			const bool pressed = SDL_JoystickGetButton(binding.joystick, binding.joystickButton) == 1;
+			return { pressed ? 1.f : 0.f, pressed };
+		} else if (binding.type == Input::binding_t::JOYSTICK_AXIS) {
+			const int axisValue = SDL_JoystickGetAxis(binding.joystick, binding.joystickAxis);
+			if (binding.joystickAxisNegative) {
+				const float analog = std::min(axisValue / 32768.f, 0.f) * -1.f;
+				return { std::fabs(analog) > inputDeadzone ? analog : 0.f, axisValue < -16384 };
+			}
+			const float analog = std::max(axisValue / 32767.f, 0.f);
+			return { std::fabs(analog) > inputDeadzone ? analog : 0.f, axisValue > 16384 };
+		}
+		const bool pressed = SDL_JoystickGetHat(binding.joystick, binding.joystickHat) == binding.joystickHatState;
+		return { pressed ? 1.f : 0.f, pressed };
+	} else if (binding.type == Input::binding_t::MOUSE_BUTTON) {
+		const bool pressed = Input::mouseButtons[binding.mouseButton];
+		return { pressed ? 1.f : 0.f, pressed };
+	} else if (binding.type == Input::binding_t::KEYBOARD) {
+		const SDL_Keycode key = binding.keycode;
+		if (key != SDLK_UNKNOWN) {
+			auto keyState = Input::keys.find(key);
+			const bool pressed = keyState != Input::keys.end() && keyState->second;
+			return { pressed ? 1.f : 0.f, pressed };
+		}
+	}
+
+	return {};
+}
+}
 
 Input Input::inputs[MAXPLAYERS];
 
@@ -20,7 +205,7 @@ const float Input::rebinding_deadzone = 0.5f;
 const float Input::analogToggleThreshold = .5f;
 const Uint32 Input::BUTTON_HELD_TICKS = TICKS_PER_SECOND / 4;
 const Uint32 Input::BUTTON_ANALOG_REPEAT_TICKS = TICKS_PER_SECOND / 4;
-std::unordered_map<std::string, SDL_Keycode> Input::keycodeNames;
+std::unordered_map<std::string, SDL_Keycode, Input::KeycodeHash> Input::keycodeNames;
 std::unordered_map<int, SDL_GameController*> Input::gameControllers;
 std::unordered_map<int, SDL_Joystick*> Input::joysticks;
 std::unordered_map<SDL_Keycode, bool> Input::keys;
@@ -186,52 +371,90 @@ void Input::defaultBindings() {
 	}
 }
 
+const Input::binding_t* Input::findBinding(const char* binding) const
+{
+	if ( !binding || bindings.empty() )
+	{
+		return nullptr;
+	}
+	return findBindingWithHash(binding, BindingHash{}(binding));
+}
+
+const Input::binding_t* Input::findBindingWithHash(const char* binding, const std::size_t hash) const
+{
+	if ( !binding || bindings.empty() )
+	{
+		return nullptr;
+	}
+	const std::size_t bucket = hash % bindings.bucket_count();
+	for ( auto it = bindings.begin(bucket); it != bindings.end(bucket); ++it )
+	{
+		if ( it->first == binding )
+		{
+			return &it->second;
+		}
+	}
+	return nullptr;
+}
+
+Input::binding_t* Input::findBinding(const char* binding)
+{
+	return const_cast<binding_t*>(
+		static_cast<const Input*>(this)->findBinding(binding));
+}
+
 float Input::analog(const char* binding) const {
+	return analogWithHash(binding, BindingHash{}(binding));
+}
+
+float Input::analogWithHash(const char* binding, const std::size_t hash) const {
 	if (multiplayer != SINGLE && player != 0) {
-		return inputs[0].analog(binding);
+		return inputs[0].analogWithHash(binding, hash);
 	}
     if (disabled) { return 0.f; }
-	auto b = bindings.find(binding);
-	return b != bindings.end() ? (*b).second.analog : 0.f;
+	const binding_t* b = findBindingWithHash(binding, hash);
+	return b ? b->analog : 0.f;
 }
 
 bool Input::binary(const char* binding) const {
+	return binaryWithHash(binding, BindingHash{}(binding));
+}
+
+bool Input::binaryWithHash(const char* binding, const std::size_t hash) const {
 	if (multiplayer != SINGLE && player != 0) {
-		return inputs[0].binary(binding);
+		return inputs[0].binaryWithHash(binding, hash);
 	}
     if (disabled) { return false; }
-	auto b = bindings.find(binding);
-	if (b == bindings.end()) {
-		return false;
-	} else {
-		auto& bind = b->second;
-		return bind.binary;
-	}
+	const binding_t* b = findBindingWithHash(binding, hash);
+	return b ? b->binary : false;
 	//return b != bindings.end() ? (*b).second.binary : false;
 }
 
 bool Input::binaryToggle(const char* binding) const {
+	return binaryToggleWithHash(binding, BindingHash{}(binding));
+}
+
+bool Input::binaryToggleWithHash(const char* binding, const std::size_t hash) const {
 	if (multiplayer != SINGLE && player != 0) {
-		return inputs[0].binaryToggle(binding);
+		return inputs[0].binaryToggleWithHash(binding, hash);
 	}
     if (disabled) { return false; }
-	auto b = bindings.find(binding);
-	if (b == bindings.end()) {
-		return false;
-	} else {
-		auto& bind = b->second;
-		return bind.binary && !bind.consumed;
-	}
+	const binding_t* b = findBindingWithHash(binding, hash);
+	return b ? b->binary && !b->consumed : false;
 	//return b != bindings.end() ? (*b).second.binary && !(*b).second.consumed : false;
 }
 
 bool Input::consumeBinary(const char* binding) {
+	return consumeBinaryWithHash(binding, BindingHash{}(binding));
+}
+
+bool Input::consumeBinaryWithHash(const char* binding, const std::size_t hash) {
 	if (multiplayer != SINGLE && player != 0) {
-		return inputs[0].consumeBinary(binding);
+		return inputs[0].consumeBinaryWithHash(binding, hash);
 	}
-	auto b = bindings.find(binding);
-	if (b != bindings.end() && !(*b).second.consumed) {
-		(*b).second.consumed = true;
+	binding_t* b = const_cast<binding_t*>(findBindingWithHash(binding, hash));
+	if (b && !b->consumed) {
+		b->consumed = true;
 		return disabled == false;
 	} else {
 		return false;
@@ -239,12 +462,16 @@ bool Input::consumeBinary(const char* binding) {
 }
 
 bool Input::consumeBinaryToggle(const char* binding) {
+	return consumeBinaryToggleWithHash(binding, BindingHash{}(binding));
+}
+
+bool Input::consumeBinaryToggleWithHash(const char* binding, const std::size_t hash) {
 	if (multiplayer != SINGLE && player != 0) {
-		return inputs[0].consumeBinaryToggle(binding);
+		return inputs[0].consumeBinaryToggleWithHash(binding, hash);
 	}
-	auto b = bindings.find(binding);
-	if (b != bindings.end() && (*b).second.binary && !(*b).second.consumed) {
-		(*b).second.consumed = true;
+	binding_t* b = const_cast<binding_t*>(findBindingWithHash(binding, hash));
+	if (b && b->binary && !b->consumed) {
+		b->consumed = true;
 		return disabled == false;
 	} else {
 		return false;
@@ -252,22 +479,30 @@ bool Input::consumeBinaryToggle(const char* binding) {
 }
 
 bool Input::binaryHeldToggle(const char* binding) const {
+	return binaryHeldToggleWithHash(binding, BindingHash{}(binding));
+}
+
+bool Input::binaryHeldToggleWithHash(const char* binding, const std::size_t hash) const {
 	if (multiplayer != SINGLE && player != 0) {
-		return inputs[0].binaryHeldToggle(binding);
+		return inputs[0].binaryHeldToggleWithHash(binding, hash);
 	}
     if (disabled) { return false; }
-	auto b = bindings.find(binding);
-	return b != bindings.end() 
-		? ((*b).second.binary && !(*b).second.consumed && (ticks - (*b).second.heldTicks) > BUTTON_HELD_TICKS)
+	const binding_t* b = findBindingWithHash(binding, hash);
+	return b
+		? (b->binary && !b->consumed && (ticks - b->heldTicks) > BUTTON_HELD_TICKS)
 		: false;
 }
 
 const char* Input::binding(const char* binding) const {
+	return bindingWithHash(binding, BindingHash{}(binding));
+}
+
+const char* Input::bindingWithHash(const char* binding, const std::size_t hash) const {
 	if (multiplayer != SINGLE && player != 0) {
-		return inputs[0].binding(binding);
+		return inputs[0].bindingWithHash(binding, hash);
 	}
-	auto b = bindings.find(binding);
-	return b != bindings.end() ? (*b).second.input.c_str() : "";
+	const binding_t* b = findBindingWithHash(binding, hash);
+	return b ? b->input.c_str() : "";
 }
 
 void Input::refresh() {
@@ -338,11 +573,15 @@ void Input::refresh() {
 }
 
 Input::binding_t Input::input(const char* binding) const {
+	return inputWithHash(binding, BindingHash{}(binding));
+}
+
+Input::binding_t Input::inputWithHash(const char* binding, const std::size_t hash) const {
 	if (multiplayer != SINGLE && player != 0) {
-		return inputs[0].input(binding);
+		return inputs[0].inputWithHash(binding, hash);
 	}
-	auto b = bindings.find(binding);
-	return b != bindings.end() ? (*b).second : Input::binding_t();
+	const binding_t* b = findBindingWithHash(binding, hash);
+	return b ? *b : Input::binding_t();
 }
 
 Input::ControllerType Input::getControllerType() const {
@@ -429,10 +668,10 @@ std::string Input::getGlyphPathForInput(const char* input, bool pressed, Control
     }
     
     // base path
-    const std::string rootPath = "images/ui/Glyphs/";
+    static const std::string rootPath = "images/ui/Glyphs/";
     
     if (type == ControllerType::PlayStation) {
-        static const std::unordered_map<std::string, std::pair<std::string, std::string>> mappings = {
+        static const GlyphMap mappings = {
             {"Mouse1", {"Mouse/Mouse_LClick_Pressed_00.png", "Mouse/Mouse_LClick_Unpressed_00.png"}},
             {"Mouse2", {"Mouse/Mouse_MClick_Pressed_00.png", "Mouse/Mouse_MClick_Unpressed_00.png"}},
             {"Mouse3", {"Mouse/Mouse_RClick_Pressed_00.png", "Mouse/Mouse_RClick_Unpressed_00.png"}},
@@ -467,14 +706,13 @@ std::string Input::getGlyphPathForInput(const char* input, bool pressed, Control
         };
         
         // look for glyph in table
-        auto find = mappings.find(input);
-        if (find != mappings.end()) {
-            auto& glyphs = find->second;
-            return pressed ? rootPath + glyphs.second : rootPath + glyphs.first;
+        const auto* glyphs = findGlyphMapping(mappings, input);
+        if (glyphs) {
+            return pressed ? rootPath + glyphs->second : rootPath + glyphs->first;
         }
     }
     else if (type == ControllerType::NintendoSwitch) {
-        static const std::unordered_map<std::string, std::pair<std::string, std::string>> mappings = {
+        static const GlyphMap mappings = {
             {"Mouse1", {"Mouse/Mouse_LClick_Pressed_00.png", "Mouse/Mouse_LClick_Unpressed_00.png"}},
             {"Mouse2", {"Mouse/Mouse_MClick_Pressed_00.png", "Mouse/Mouse_MClick_Unpressed_00.png"}},
             {"Mouse3", {"Mouse/Mouse_RClick_Pressed_00.png", "Mouse/Mouse_RClick_Unpressed_00.png"}},
@@ -509,14 +747,13 @@ std::string Input::getGlyphPathForInput(const char* input, bool pressed, Control
         };
         
         // look for glyph in table
-        auto find = mappings.find(input);
-        if (find != mappings.end()) {
-            auto& glyphs = find->second;
-            return pressed ? rootPath + glyphs.second : rootPath + glyphs.first;
+        const auto* glyphs = findGlyphMapping(mappings, input);
+        if (glyphs) {
+            return pressed ? rootPath + glyphs->second : rootPath + glyphs->first;
         }
     }
     else if (type == ControllerType::Xbox) {
-        static const std::unordered_map<std::string, std::pair<std::string, std::string>> mappings =
+        static const GlyphMap mappings =
         {
             {"Mouse1", {"Mouse/Mouse_LClick_Pressed_00.png", "Mouse/Mouse_LClick_Unpressed_00.png"}},
             {"Mouse2", {"Mouse/Mouse_MClick_Pressed_00.png", "Mouse/Mouse_MClick_Unpressed_00.png"}},
@@ -552,14 +789,13 @@ std::string Input::getGlyphPathForInput(const char* input, bool pressed, Control
         };
         
         // look for glyph in table
-        auto find = mappings.find(input);
-        if (find != mappings.end()) {
-            auto& glyphs = find->second;
-            return pressed ? rootPath + glyphs.second : rootPath + glyphs.first;
+        const auto* glyphs = findGlyphMapping(mappings, input);
+        if (glyphs) {
+            return pressed ? rootPath + glyphs->second : rootPath + glyphs->first;
         }
     }
     else if (type == ControllerType::SteamDeck) {
-        static const std::unordered_map<std::string, std::pair<std::string, std::string>> mappings =
+        static const GlyphMap mappings =
         {
             {"Mouse1", {"Mouse/Mouse_LClick_Pressed_00.png", "Mouse/Mouse_LClick_Unpressed_00.png"}},
             {"Mouse2", {"Mouse/Mouse_MClick_Pressed_00.png", "Mouse/Mouse_MClick_Unpressed_00.png"}},
@@ -595,10 +831,9 @@ std::string Input::getGlyphPathForInput(const char* input, bool pressed, Control
         };
         
         // look for glyph in table
-        auto find = mappings.find(input);
-        if (find != mappings.end()) {
-            auto& glyphs = find->second;
-            return pressed ? rootPath + glyphs.second : rootPath + glyphs.first;
+        const auto* glyphs = findGlyphMapping(mappings, input);
+        if (glyphs) {
+            return pressed ? rootPath + glyphs->second : rootPath + glyphs->first;
         }
     }
 
@@ -614,13 +849,25 @@ std::string Input::getGlyphPathForBinding(const char* binding, bool pressed) con
 		return "";
 	}
 #endif
-	return getGlyphPathForBinding(input(binding), pressed);
+	const Input* source = this;
+	if ( multiplayer != SINGLE && player != 0 )
+	{
+		source = &inputs[0];
+	}
+	const binding_t* mappedBinding = source->findBindingWithHash(
+		binding,
+		BindingHash{}(binding));
+	return mappedBinding
+		? getGlyphPathForBinding(*mappedBinding, pressed)
+		: std::string();
 }
 
 std::string Input::getGlyphPathForBinding(const binding_t& binding, bool pressed)
 {
-	const auto prefix = binding.input.substr(0, 3);
-	if (prefix == "Pad" || prefix == "Joy") {
+	const bool hasDevicePrefix = binding.input.size() >= 4
+		&& ( (binding.input[0] == 'P' && binding.input[1] == 'a' && binding.input[2] == 'd')
+			|| (binding.input[0] == 'J' && binding.input[1] == 'o' && binding.input[2] == 'y') );
+	if ( hasDevicePrefix ) {
         const int index = binding.input[3] - '0';
 		return getGlyphPathForInput(binding.input.c_str() + 4, pressed, getControllerType(index));
 	} else {
@@ -902,12 +1149,25 @@ void Input::bind(const char* binding, const char* input) {
 }
 
 void Input::update() {
+	InputPhysicalStateCache physicalStateCache;
+	const bool hasSemanticInputs = !semantic_inputs.empty();
 	for (auto& pair : bindings) {
 		auto& binding = pair.second;
-		//const float oldAnalog = binding.analog;
-		binding.analog = analogOf(binding);
+		const BindingState state = readBindingState(binding, physicalStateCache);
+		float semanticAnalog = 0.f;
+		bool semanticBinary = false;
+		if ( hasSemanticInputs )
+		{
+			const auto semantic = semantic_inputs.find(pair.first);
+			if ( semantic != semantic_inputs.end() )
+			{
+				semanticAnalog = semantic->second.analog;
+				semanticBinary = semantic->second.binary;
+			}
+		}
+		binding.analog = std::max(state.analog, semanticAnalog);
 		const bool oldBinary = binding.binary;
-		binding.binary = binaryOf(binding);
+		binding.binary = state.binary || semanticBinary;
 		if (oldBinary != binding.binary) {
 			if (binding.binary) {
 				if (binding.heldTicks == 0) {
@@ -1011,7 +1271,8 @@ bool Input::binaryOf(binding_t& binding) {
 	} else if (binding.type == binding_t::KEYBOARD) {
 		SDL_Keycode key = binding.keycode;
 		if (key != SDLK_UNKNOWN) {
-			return keys[(int)key];
+			auto keyState = keys.find(key);
+			return keyState != keys.end() && keyState->second;
 		}
 	}
 
@@ -1110,7 +1371,8 @@ float Input::analogOf(binding_t& binding) {
 	} else if (binding.type == binding_t::KEYBOARD) {
 		SDL_Keycode key = binding.keycode;
 		if (key != SDLK_UNKNOWN) {
-			return keys[(int)key] ? 1.f : 0.f;
+			auto keyState = keys.find(key);
+			return keyState != keys.end() && keyState->second ? 1.f : 0.f;
 		}
 	}
 
@@ -1118,16 +1380,53 @@ float Input::analogOf(binding_t& binding) {
 }
 
 SDL_Keycode Input::getKeycodeFromName(const char* name) {
-	auto search = keycodeNames.find(name);
-	if (search == keycodeNames.end()) {
+	if (!name) {
+		return SDLK_UNKNOWN;
+	}
+	const std::size_t bucket = KeycodeHash{}(name) % keycodeNames.bucket_count();
+	for (auto search = keycodeNames.begin(bucket); search != keycodeNames.end(bucket); ++search) {
+		if (search->first == name) {
+			return search->second;
+		}
+	}
+	{
 		SDL_Keycode keycode = SDL_GetKeyFromName(name);
 		if (keycode != SDLK_UNKNOWN) {
-            keycodeNames.emplace(name, keycode);
+			keycodeNames.emplace(name, keycode);
 		}
 		return keycode;
-	} else {
-		return (*search).second;
 	}
+}
+
+void Input::setSemanticInput(const char* action, float analog, bool binary)
+{
+	if (!action || !*action)
+	{
+		return;
+	}
+	setSemanticInput(std::string(action), analog, binary);
+}
+
+void Input::setSemanticInput(const std::string& action, float analog, bool binary)
+{
+	if (action.empty())
+	{
+		return;
+	}
+	if (semantic_inputs.empty())
+	{
+		// The VR bridge supplies a stable set of roughly twenty actions. Reserve
+		// once so its first input frame does not repeatedly rehash the map.
+		semantic_inputs.reserve(32);
+	}
+	auto& state = semantic_inputs[action];
+	state.analog = std::max(0.f, std::min(1.f, analog));
+	state.binary = binary;
+}
+
+void Input::clearSemanticInputs()
+{
+	semantic_inputs.clear();
 }
 
 Input::playerControlType_t Input::getPlayerControlType()
@@ -1155,7 +1454,7 @@ std::vector<std::string> Input::getBindingsForInput(const char* input) const {
             b.second.type == binding_t::bindtype_t::CONTROLLER_AXIS ||
             b.second.type == binding_t::bindtype_t::CONTROLLER_BUTTON;
         if (isController) {
-            if (b.second.input.substr(4) == input) {
+            if (b.second.input.compare(4, std::string::npos, input) == 0) {
                 result.emplace_back(b.first);
             }
         } else {

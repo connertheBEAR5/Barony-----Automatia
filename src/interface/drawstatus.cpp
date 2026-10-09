@@ -24,6 +24,9 @@
 #include "../mod_tools.hpp"
 #include "../ui/GameUI.hpp"
 #include "../ui/Image.hpp"
+#ifdef AUTOMATIA_OPENXR
+#include "../vr/vr_input.hpp"
+#endif
 
 /*-------------------------------------------------------------------------------
 
@@ -55,13 +58,15 @@ void updateEnemyBar(Entity* source, Entity* target, const char* name, Sint32 hp,
 		}
 	}
 
+	Stat* targetStats = target->getStats();
 	if ( player == -1 )
 	{
+		Stat* sourceStats = (source->behavior == &actMonster) ? source->getStats() : nullptr;
 		if ( target->behavior == &actMonster )
 		{
-			if ( Stat* stats = target->getStats() )
+			if ( targetStats )
 			{
-				if ( Uint8 effectStrength = stats->getEffectActive(EFF_DETECT_ENEMY) )
+				if ( Uint8 effectStrength = targetStats->getEffectActiveUnchecked(EFF_DETECT_ENEMY) )
 				{
 					if ( effectStrength >= 1 && effectStrength < 1 + MAXPLAYERS )
 					{
@@ -70,8 +75,8 @@ void updateEnemyBar(Entity* source, Entity* target, const char* name, Sint32 hp,
 				}
 			}
 		}
-		if ( source->behavior == &actMonster && source->getStats() && (source->getStats()->type == DUCK_SMALL || (source->getStats()->type == MONSTER_ADORCISED_WEAPON
-			&& source->getStats()->getAttribute("spirit_weapon") != "")) ) // special non-follower list followers
+		if ( sourceStats && (sourceStats->type == DUCK_SMALL || (sourceStats->type == MONSTER_ADORCISED_WEAPON
+			&& sourceStats->hasAttribute("spirit_weapon"))) ) // special non-follower list followers
 		{
 			Entity* parent = uidToEntity(source->parent);
 			if ( parent && parent->behavior == &actPlayer && parent != target )
@@ -84,7 +89,7 @@ void updateEnemyBar(Entity* source, Entity* target, const char* name, Sint32 hp,
 				|| target->behavior == &actChest || target->behavior == &actFurniture || target->behavior == &actColliderDecoration) )
 		{
 			player = source->monsterAllyIndex;
-			if ( source->monsterAllyGetPlayerLeader() && source->monsterAllyGetPlayerLeader() == target )
+			if ( Entity* leader = source->monsterAllyGetPlayerLeader(); leader == target )
 			{
 				player = -1; // don't update enemy bar if attacking leader.
 			}
@@ -102,7 +107,7 @@ void updateEnemyBar(Entity* source, Entity* target, const char* name, Sint32 hp,
 				|| target->behavior == &actChest || target->behavior == &actFurniture || target->behavior == &actColliderDecoration) )
 		{
 			player = source->monsterAllyIndex;
-			if ( source->monsterAllyGetPlayerLeader() && source->monsterAllyGetPlayerLeader() == target )
+			if ( Entity* leader = source->monsterAllyGetPlayerLeader(); leader == target )
 			{
 				player = -1; // don't update enemy bar if attacking leader.
 			}
@@ -119,10 +124,9 @@ void updateEnemyBar(Entity* source, Entity* target, const char* name, Sint32 hp,
 		}
 	}
 
-	Stat* stats = target->getStats();
-	if ( stats )
+	if ( targetStats )
 	{
-		bool tookDamage = stats->HP != stats->OLDHP;
+		bool tookDamage = targetStats->HP != targetStats->OLDHP;
 		if ( playertarget >= 0 && players[playertarget]->isLocalPlayer() )
 		{
 			DamageIndicatorHandler.insert(playertarget, source->x, source->y, tookDamage);
@@ -146,9 +150,9 @@ void updateEnemyBar(Entity* source, Entity* target, const char* name, Sint32 hp,
 	}
 
 	int oldhp = 0;
-	if ( stats )
+	if ( targetStats )
 	{
-		oldhp = stats->OLDHP;
+		oldhp = targetStats->OLDHP;
 	}
 	else
 	{
@@ -1986,6 +1990,10 @@ void drawStatusNew(const int player)
 {
 	Sint32 x, y, z, c, i;
 	node_t* node;
+	auto* virtualMouse = inputs.getVirtualMouse(player);
+	auto* uiInteraction = inputs.getUIInteraction(player);
+	const bool hasController = inputs.hasController(player);
+	const bool usingKeyboardControl = inputs.bPlayerUsingKeyboardControl(player);
 
 	const int x1 = players[player]->camera_x1();
 	const int x2 = players[player]->camera_x2();
@@ -2080,13 +2088,13 @@ void drawStatusNew(const int player)
 		players[player]->hotbar.initFaceButtonHotbar();
 	}
 
-	bool& toggleclick = inputs.getUIInteraction(player)->toggleclick;
-	bool& itemMenuOpen = inputs.getUIInteraction(player)->itemMenuOpen;
-	Uint32& itemMenuItem = inputs.getUIInteraction(player)->itemMenuItem;
-	int& itemMenuX = inputs.getUIInteraction(player)->itemMenuX;
-	int& itemMenuY = inputs.getUIInteraction(player)->itemMenuY;
-	int& itemMenuSelected = inputs.getUIInteraction(player)->itemMenuSelected;
-	bool& itemMenuFromHotbar = inputs.getUIInteraction(player)->itemMenuFromHotbar;
+	bool& toggleclick = uiInteraction->toggleclick;
+	bool& itemMenuOpen = uiInteraction->itemMenuOpen;
+	Uint32& itemMenuItem = uiInteraction->itemMenuItem;
+	int& itemMenuX = uiInteraction->itemMenuX;
+	int& itemMenuY = uiInteraction->itemMenuY;
+	int& itemMenuSelected = uiInteraction->itemMenuSelected;
+	bool& itemMenuFromHotbar = uiInteraction->itemMenuFromHotbar;
 
 	auto& appraisal = players[player]->inventoryUI.appraisal;
 
@@ -2097,11 +2105,11 @@ void drawStatusNew(const int player)
 		if ( hotbar_t.hotbarFrame )
 		{
 			hotbarSlotFrame = hotbar_t.getHotbarSlotFrame(num);
-			if ( inputs.getUIInteraction(player)->selectedItem )
+			if ( uiInteraction->selectedItem )
 			{
 				if ( hotbar_t.oldSlotFrameTrackSlot == num )
 				{
-					if ( auto oldSelectedItemFrame = hotbar_t.hotbarFrame->findFrame("hotbar old selected item") )
+					if ( auto oldSelectedItemFrame = hotbar_t.widgets.oldSelectedItemFrame )
 					{
 						oldSelectedItemFrame->setSize(hotbarSlotFrame->getSize());
 					}
@@ -2116,19 +2124,18 @@ void drawStatusNew(const int player)
 		Item* item = uidToItem(hotbar[num].item);
 		if ( item )
 		{
+			const Category itemCategoryValue = itemCategory(item);
 			if ( shootmode && item->notifyIcon )
 			{
-				if ( appraisal.itemsToNotify.find(item->uid) == appraisal.itemsToNotify.end() )
+				auto itemNotify = appraisal.itemsToNotify.find(item->uid);
+				if ( itemNotify == appraisal.itemsToNotify.end() )
 				{
-					appraisal.itemsToNotify[item->uid] = Player::Inventory_t::Appraisal_t::NOTIFY_ITEM_WAITING_TO_HOVER;
+					appraisal.itemsToNotify.emplace(item->uid, Player::Inventory_t::Appraisal_t::NOTIFY_ITEM_WAITING_TO_HOVER);
 				}
-				else
+				else if ( itemNotify->second == Player::Inventory_t::Appraisal_t::NOTIFY_ITEM_REMOVE )
 				{
-					if ( appraisal.itemsToNotify[item->uid] == Player::Inventory_t::Appraisal_t::NOTIFY_ITEM_REMOVE )
-					{
-						appraisal.itemsToNotify.erase(item->uid);
-						item->notifyIcon = false;
-					}
+					appraisal.itemsToNotify.erase(itemNotify);
+					item->notifyIcon = false;
 				}
 			}
 
@@ -2161,7 +2168,7 @@ void drawStatusNew(const int player)
 
 			if ( stats[player] && stats[player]->HP > 0 && !players[player]->ghost.isActive() )
 			{
-				Item*& selectedItem = inputs.getUIInteraction(player)->selectedItem;
+	Item*& selectedItem = uiInteraction->selectedItem;
 
 				if ( !shootmode && !hotbarSlotFrame->isDisabled() 
 					&& players[player]->GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_HOTBAR)
@@ -2173,14 +2180,14 @@ void drawStatusNew(const int player)
 					&& players[player]->bControlEnabled && !gamePaused
 					&& !players[player]->usingCommand() )
 				{
-					if ( (Input::inputs[player].binaryToggle("MenuLeftClick") && inputs.bPlayerUsingKeyboardControl(player))
-						|| (Input::inputs[player].binaryToggle(getContextMenuOptionBindingName(player, PROMPT_GRAB).c_str())
+					if ( (Input::inputs[player].binaryToggle("MenuLeftClick") && usingKeyboardControl)
+						|| (Input::inputs[player].binaryToggle(getContextMenuOptionBindingName(player, PROMPT_GRAB))
 							&& hotbarGamepadControlEnabled(player))
 						&& (players[player]->inventoryUI.bFirstTimeSnapCursor) )
 					{
 						toggleclick = false;
 						if ( (keystatus[SDLK_LSHIFT] || keystatus[SDLK_RSHIFT])
-							&& Input::inputs[player].binaryToggle("MenuLeftClick") && inputs.bPlayerUsingKeyboardControl(player) )
+							&& Input::inputs[player].binaryToggle("MenuLeftClick") && usingKeyboardControl )
 						{
 							hotbar[num].item = 0;
 							hotbar[num].resetLastItem();
@@ -2197,32 +2204,32 @@ void drawStatusNew(const int player)
 							hotbar[num].item = 0;
 							hotbar[num].resetLastItem();
 
-							if ( inputs.getVirtualMouse(player)->draw_cursor )
+							if ( virtualMouse->draw_cursor )
 							{
 								// this is the inventory cursor, not the hotbar-specific one.
 								players[player]->inventoryUI.cursor.lastUpdateTick = ticks;
 							}
 
-							if ( Input::inputs[player].binaryToggle(getContextMenuOptionBindingName(player, PROMPT_GRAB).c_str())
+							if ( Input::inputs[player].binaryToggle(getContextMenuOptionBindingName(player, PROMPT_GRAB))
 								&& !openedChest[player] && gui_mode != (GUI_MODE_SHOP) )
 							{
-								Input::inputs[player].consumeBinaryToggle(getContextMenuOptionBindingName(player, PROMPT_GRAB).c_str());
+								Input::inputs[player].consumeBinaryToggle(getContextMenuOptionBindingName(player, PROMPT_GRAB));
 								toggleclick = true;
-								inputs.getUIInteraction(player)->selectedItemFromHotbar = num;
-								inputs.getUIInteraction(player)->selectedItemFromChest = 0;
+								uiInteraction->selectedItemFromHotbar = num;
+								uiInteraction->selectedItemFromChest = 0;
 								//TODO: Change the mouse cursor to THE HAND.
 							}
 
 							if ( hotbar_t.hotbarFrame )
 							{
-								if ( auto oldSelectedItemFrame = hotbar_t.hotbarFrame->findFrame("hotbar old selected item") )
+								if ( auto oldSelectedItemFrame = hotbar_t.widgets.oldSelectedItemFrame )
 								{
-									if ( Frame* hotbarFrame = hotbar_t.getHotbarSlotFrame(num) )
+									if ( hotbarSlotFrame )
 									{
-										oldSelectedItemFrame->setSize(hotbarFrame->getSize());
+										oldSelectedItemFrame->setSize(hotbarSlotFrame->getSize());
 										hotbar_t.oldSlotFrameTrackSlot = num;
 										oldSelectedItemFrame->setDisabled(false);
-										if ( auto oldImg = oldSelectedItemFrame->findImage("hotbar old selected item") )
+										if ( auto oldImg = hotbar_t.widgets.oldSelectedItemImage )
 										{
 											oldImg->disabled = true;
 											if ( selectedItem )
@@ -2239,7 +2246,7 @@ void drawStatusNew(const int player)
 							}
 						}
 					}
-					if ( Input::inputs[player].binaryToggle("MenuRightClick") && inputs.bPlayerUsingKeyboardControl(player)
+					if ( Input::inputs[player].binaryToggle("MenuRightClick") && usingKeyboardControl
 						&& !players[player]->GUI.isDropdownActive() && !selectedItem )
 					{
 						if ( (keystatus[SDLK_LSHIFT] || keystatus[SDLK_RSHIFT]) ) //TODO: selected shop slot, identify, remove curse?
@@ -2260,13 +2267,13 @@ void drawStatusNew(const int player)
 							}
 							Input::inputs[player].consumeBinaryToggle("MenuRightClick");
 						}
-						else if ( !disableItemUsage && (itemCategory(item) == POTION || itemCategory(item) == SPELLBOOK 
-							|| itemCategory(item) == SPELL_CAT
+						else if ( !disableItemUsage && (itemCategoryValue == POTION || itemCategoryValue == SPELLBOOK
+							|| itemCategoryValue == SPELL_CAT
 							|| item->type == FOOD_CREAMPIE) &&
 							(/*keystatus[SDLK_LALT] || keystatus[SDLK_RALT]*/Input::inputs[player].binary("Alternate Use Modifier") ))
 						{
 							Input::inputs[player].consumeBinaryToggle("MenuRightClick");
-							if ( itemCategory(item) == SPELL_CAT )
+							if ( itemCategoryValue == SPELL_CAT )
 							{
 								players[player]->inventoryUI.activateItemContextMenuOption(item, ItemContextMenuPrompts::PROMPT_SPELL_QUICKCAST);
 							}
@@ -2286,7 +2293,7 @@ void drawStatusNew(const int player)
 							auto interactFrame = players[player]->inventoryUI.interactFrame;
 							if ( interactFrame )
 							{
-								if ( auto interactMenuTop = interactFrame->findImage("interact top background") )
+								if ( auto interactMenuTop = players[player]->inventoryUI.interactWidgets.topBackground )
 								{
 									// 10px is slot half height, minus the top interact text height
 									// mouse will be situated halfway in first menu option
@@ -2325,7 +2332,7 @@ void drawStatusNew(const int player)
 
 							toggleclick = false; //Default reset. Otherwise will break mouse support after using gamepad once to trigger a context menu.
 
-							if ( inputs.getVirtualMouse(player)->draw_cursor )
+							if ( virtualMouse->draw_cursor )
 							{
 								players[player]->inventoryUI.cursor.lastUpdateTick = ticks;
 							}
@@ -2409,11 +2416,12 @@ void drawStatusNew(const int player)
 
 				if ( drawTooltipOnSlot )
 				{
-					if ( appraisal.itemsToNotify.find(item->uid) != appraisal.itemsToNotify.end() )
+					if ( auto itemNotify = appraisal.itemsToNotify.find(item->uid);
+						itemNotify != appraisal.itemsToNotify.end() )
 					{
-						if ( appraisal.itemsToNotify[item->uid] == Player::Inventory_t::Appraisal_t::NOTIFY_ITEM_WAITING_TO_HOVER )
+						if ( itemNotify->second == Player::Inventory_t::Appraisal_t::NOTIFY_ITEM_WAITING_TO_HOVER )
 						{
-							appraisal.itemsToNotify[item->uid] = Player::Inventory_t::Appraisal_t::NOTIFY_ITEM_HOVERED;
+							itemNotify->second = Player::Inventory_t::Appraisal_t::NOTIFY_ITEM_HOVERED;
 						}
 					}
 					for ( auto& itemNotify : appraisal.itemsToNotify )
@@ -2445,7 +2453,7 @@ void drawStatusNew(const int player)
 					}
 
 					if ( hotbar_t.hotbarFrame && players[player]->inventoryUI.tooltipFrame 
-						&& !inputs.getUIInteraction(player)->selectedItem
+								&& !uiInteraction->selectedItem
 						&& !players[player]->GUI.isDropdownActive() )
 					{
 						src.x = hotbarSlotFrame->getSize().x + hotbarSlotFrame->getSize().w / 2;
@@ -2479,7 +2487,7 @@ void drawStatusNew(const int player)
 							if ( hotbar_t.useHotbarFaceMenu )
 							{
 								static ConsoleVariable<int> cvar_tooltip_title_only_facemenu_y("/tooltip_title_only_facemenu_y", 4);
-								if ( inputs.hasController(player) )
+								if ( hasController )
 								{
 									tooltipPos.y -= 12 * hotbar_t.selectedSlotAnimateCurrentValue;
 								}
@@ -2517,7 +2525,7 @@ void drawStatusNew(const int player)
 						if ( players[player]->inventoryUI.tooltipPromptFrame
 							&& !players[player]->inventoryUI.tooltipPromptFrame->isDisabled()
 							&& !(players[player]->inventoryUI.useItemDropdownOnGamepad == Player::Inventory_t::GAMEPAD_DROPDOWN_FULL 
-								&& !inputs.getVirtualMouse(player)->draw_cursor) )
+										&& !virtualMouse->draw_cursor) )
 						{
 							SDL_Rect tooltipPos = players[player]->inventoryUI.tooltipFrame->getSize();
 							SDL_Rect promptPos = players[player]->inventoryUI.tooltipPromptFrame->getSize();
@@ -2536,7 +2544,7 @@ void drawStatusNew(const int player)
 						{
 							tooltipPromptFrameWasDisabled = players[player]->inventoryUI.tooltipPromptFrame->isDisabled();
 							if ( players[player]->inventoryUI.useItemDropdownOnGamepad == Player::Inventory_t::GAMEPAD_DROPDOWN_FULL 
-								&& !inputs.getVirtualMouse(player)->draw_cursor )
+										&& !virtualMouse->draw_cursor )
 							{
 								players[player]->inventoryUI.tooltipPromptFrame->setDisabled(true);
 							}
@@ -2546,7 +2554,7 @@ void drawStatusNew(const int player)
 					if ( !drawHotBarTooltipOnCycle && playerSettings[multiplayer ? 0 : player].hotbar_numkey_quick_add
 						&& players[player]->bControlEnabled && !gamePaused
 						&& !players[player]->usingCommand()
-						&& inputs.bPlayerUsingKeyboardControl(player) )
+						&& usingKeyboardControl )
 					{
 						Uint32 swapItem = 0;
 						if ( Input::inputs[player].binaryToggle("Hotbar Slot 1") )
@@ -2684,9 +2692,10 @@ void drawStatusNew(const int player)
 								hotbar[num].resetLastItem();
 							}
 						}
+						Frame* hotbarSlot10Frame = hotbar_t.getHotbarSlotFrame(9);
 						if ( Input::inputs[player].binaryToggle("Hotbar Slot 10")
-							&& hotbar_t.getHotbarSlotFrame(9)
-							&& !hotbar_t.getHotbarSlotFrame(9)->isDisabled() )
+							&& hotbarSlot10Frame
+							&& !hotbarSlot10Frame->isDisabled() )
 						{
 							Input::inputs[player].consumeBinaryToggle("Hotbar Slot 10");
 							swapItem = hotbar[9].item;
@@ -2709,11 +2718,12 @@ void drawStatusNew(const int player)
 						|| (!shootmode 
 							&& players[player]->GUI.activeModule == Player::GUI_t::MODULE_HOTBAR) )
 					{
-						if ( appraisal.itemsToNotify.find(item->uid) != appraisal.itemsToNotify.end() )
+						if ( auto itemNotify = appraisal.itemsToNotify.find(item->uid);
+							itemNotify != appraisal.itemsToNotify.end() )
 						{
-							if ( appraisal.itemsToNotify[item->uid] == Player::Inventory_t::Appraisal_t::NOTIFY_ITEM_HOVERED )
+							if ( itemNotify->second == Player::Inventory_t::Appraisal_t::NOTIFY_ITEM_HOVERED )
 							{
-								appraisal.itemsToNotify[item->uid] = Player::Inventory_t::Appraisal_t::NOTIFY_ITEM_REMOVE;
+								itemNotify->second = Player::Inventory_t::Appraisal_t::NOTIFY_ITEM_REMOVE;
 							}
 						}
 					}
@@ -2729,7 +2739,7 @@ void drawStatusNew(const int player)
 	{
 		Item* item = NULL;
 		const auto& inventoryUI = players[player]->inventoryUI;
-		if ( inputs.bPlayerUsingKeyboardControl(player)
+		if ( usingKeyboardControl
 			&& players[player]->gui_mode != GUI_MODE_SIGN
 			&& (shootmode || (!shootmode && !(playerSettings[multiplayer ? 0 : player].hotbar_numkey_quick_add && (mouseInsidePlayerHotbar(player) || mouseInsidePlayerInventory(player))))) )
 		{
@@ -2827,9 +2837,10 @@ void drawStatusNew(const int player)
 				}
 				pressed = true;
 			}
+			Frame* hotbarSlot10Frame = hotbar_t.getHotbarSlotFrame(9);
 			if ( Input::inputs[player].binaryToggle("Hotbar Slot 10")
-				&& hotbar_t.getHotbarSlotFrame(9)
-				&& !hotbar_t.getHotbarSlotFrame(9)->isDisabled() )
+				&& hotbarSlot10Frame
+				&& !hotbarSlot10Frame->isDisabled() )
 			{
 				Input::inputs[player].consumeBinaryToggle("Hotbar Slot 10");
 				item = uidToItem(hotbar[9].item);
@@ -2850,39 +2861,44 @@ void drawStatusNew(const int player)
 				}
 			}
 		}
+        bool vrHotbarAlternateUse = false;
+#ifdef AUTOMATIA_OPENXR
+		// Explicit VR radial confirmation is equivalent to pressing the matching
+		// number key. Highlighting or returning the stick to center never reaches
+		// this existing item path.
+		int vrHotbarSlot = -1;
+		if (player == clientnum && AutomatiaVR::consumeHotbarActivation(
+			vrHotbarSlot, vrHotbarAlternateUse)
+			&& vrHotbarSlot >= 0 && vrHotbarSlot < NUM_HOTBAR_SLOTS)
+		{
+			hotbar_t.current_hotbar = vrHotbarSlot;
+			item = uidToItem(hotbar[vrHotbarSlot].item);
+		}
+#endif
 
 		if ( players[player]->hotbar.useHotbarFaceMenu
 			&& !openedChest[player]
 			&& gui_mode != (GUI_MODE_SHOP)
 			&& !GenericGUI[player].isGUIOpen()
-			&& !inputs.getUIInteraction(player)->selectedItem
+					&& !uiInteraction->selectedItem
 			&& shootmode )
 		{
 			Player::Hotbar_t::FaceMenuGroup pressed = Player::Hotbar_t::GROUP_NONE;
+			static constexpr const char* faceMenuInputNames[] = {
+				"Hotbar Left",
+				"Hotbar Up / Select",
+				"Hotbar Right"
+			};
 
 			for ( int i = 0; i < 3; ++i )
 			{
-				std::string inputName = "";
-				switch ( i )
-				{
-					case 0:
-						inputName = "Hotbar Left";
-						break;
-					case 1:
-						inputName = "Hotbar Up / Select";
-						break;
-					case 2:
-						inputName = "Hotbar Right";
-						break;
-					default:
-						break;
-				}
+				const char* inputName = faceMenuInputNames[i];
 
-				if ( Input::inputs[player].binaryToggle(inputName.c_str()) )
+				if ( Input::inputs[player].binaryToggle(inputName) )
 				{
 					if ( Input::inputs[player].binaryToggle("Hotbar Down / Cancel") )
 					{
-						Input::inputs[player].consumeBinaryToggle(inputName.c_str());
+						Input::inputs[player].consumeBinaryToggle(inputName);
 						Input::inputs[player].consumeBinaryToggle("Hotbar Down / Cancel");
 						Input::inputs[player].consumeBindingsSharedWithBinding("Hotbar Down / Cancel");
 
@@ -2891,11 +2907,12 @@ void drawStatusNew(const int player)
 							Uint32 uid = slot.item;
 							if ( uid != 0 )
 							{
-								if ( appraisal.itemsToNotify.find(uid) != appraisal.itemsToNotify.end() )
+								if ( auto itemNotify = appraisal.itemsToNotify.find(uid);
+									itemNotify != appraisal.itemsToNotify.end() )
 								{
-									if ( appraisal.itemsToNotify[uid] == Player::Inventory_t::Appraisal_t::NOTIFY_ITEM_HOVERED )
+									if ( itemNotify->second == Player::Inventory_t::Appraisal_t::NOTIFY_ITEM_HOVERED )
 									{
-										appraisal.itemsToNotify[uid] = Player::Inventory_t::Appraisal_t::NOTIFY_ITEM_REMOVE;
+										itemNotify->second = Player::Inventory_t::Appraisal_t::NOTIFY_ITEM_REMOVE;
 									}
 								}
 							}
@@ -2907,17 +2924,17 @@ void drawStatusNew(const int player)
 
 					int centerSlot = 1;
 					std::array<int, 3> slotOrder = { 0, 1, 2 };
-					if ( inputName == "Hotbar Left" )
+					if ( i == 0 )
 					{
 						pressed = Player::Hotbar_t::GROUP_LEFT;
 					}
-					else if ( inputName == "Hotbar Up / Select" )
+					else if ( i == 1 )
 					{
 						pressed = Player::Hotbar_t::GROUP_MIDDLE;
 						centerSlot = 4;
 						slotOrder = { 3, 4, 5 };
 					}
-					else if ( inputName == "Hotbar Right" )
+					else if ( i == 2 )
 					{
 						pressed = Player::Hotbar_t::GROUP_RIGHT;
 						centerSlot = 7;
@@ -3113,9 +3130,9 @@ void drawStatusNew(const int player)
 			}
 		}
 
-		if ( !players[player]->GUI.isDropdownActive() && !inputs.getUIInteraction(player)->selectedItem && !openedChest[player] && gui_mode != (GUI_MODE_SHOP) )
+		if ( !players[player]->GUI.isDropdownActive() && !uiInteraction->selectedItem && !openedChest[player] && gui_mode != (GUI_MODE_SHOP) )
 		{
-			if ( (!hotbar_t.useHotbarFaceMenu || (hotbar_t.useHotbarFaceMenu && !inputs.hasController(player)))
+			if ( (!hotbar_t.useHotbarFaceMenu || (hotbar_t.useHotbarFaceMenu && !hasController))
                 && input.consumeBinaryToggle("Hotbar Up / Select") && shootmode
 				&& !openedChest[player] && gui_mode != (GUI_MODE_SHOP)
 				&& !players[player]->bookGUI.bBookOpen
@@ -3151,7 +3168,10 @@ void drawStatusNew(const int player)
 					&& !tooltipPromptFrameWasDisabled )
 				{
 					item = uidToItem(hotbar[hotbar_t.current_hotbar].item);
-					auto contextTooltipOptions = getContextTooltipOptionsForItem(player, item, players[player]->inventoryUI.useItemDropdownOnGamepad, true);
+					static thread_local std::vector<ItemContextMenuPrompts> contextTooltipOptions;
+					getContextTooltipOptionsForItem(player, item,
+						players[player]->inventoryUI.useItemDropdownOnGamepad, true,
+						contextTooltipOptions);
 					bool bindingPressed = false;
 					for ( auto& option : contextTooltipOptions )
 					{
@@ -3159,7 +3179,7 @@ void drawStatusNew(const int player)
 						{
 							continue;
 						}
-						if ( Input::inputs[player].binaryToggle(getContextMenuOptionBindingName(player, option).c_str()) )
+						if ( Input::inputs[player].binaryToggle(getContextMenuOptionBindingName(player, option)) )
 						{
 							bindingPressed = true;
 
@@ -3209,7 +3229,7 @@ void drawStatusNew(const int player)
 										players[player]->GUI.dropdownMenu.dropDownItem = hotbar[hotbar_t.current_hotbar].item;
 										SDL_Rect dropdownPos = tooltipSlotFrame->getAbsoluteSize();
 										dropdownPos.y += dropdownPos.h / 2;
-										if ( auto interactMenuTop = players[player]->GUI.dropdownMenu.dropdownFrame->findImage("interact top background") )
+						if ( auto interactMenuTop = players[player]->GUI.dropdownMenu.widgets.topBackground )
 										{
 											// 10px is slot half height, move by 0.5 slots, minus the top interact text height
 											dropdownPos.y -= (interactMenuTop->pos.h + (1 * 10) + 4);
@@ -3239,7 +3259,7 @@ void drawStatusNew(const int player)
 						for ( auto& option : contextTooltipOptions )
 						{
 							// clear the other bindings just in case.
-							Input::inputs[player].consumeBinaryToggle(getContextMenuOptionBindingName(player, option).c_str());
+							Input::inputs[player].consumeBinaryToggle(getContextMenuOptionBindingName(player, option));
 						}
 					}
 					item = nullptr; // we don't need to use this item anymore
@@ -3251,28 +3271,45 @@ void drawStatusNew(const int player)
 
 		if ( item )
 		{
+			const Category itemCategoryValue = itemCategory(item);
 			hotbar_t.hotbarTooltipLastGameTick = 0; // hide tooltip on activation
 			drawHotBarTooltipOnCycle = false;
 
 			bool badpotion = false;
 			bool learnedSpell = false;
-			if ( itemCategory(item) == POTION )
+			if ( itemCategoryValue == POTION )
 			{
 				badpotion = isPotionBad(*item);
 			}
 
-			if ( itemCategory(item) == SPELLBOOK && (item->identified || itemIsEquipped(item, player)) )
+			if ( itemCategoryValue == SPELLBOOK )
 			{
 				// equipped spellbook will unequip on use.
-				learnedSpell = (playerLearnedSpellbook(player, item) || itemIsEquipped(item, player));
+				if ( item->identified )
+				{
+					learnedSpell = playerLearnedSpellbook(player, item);
+					if ( !learnedSpell )
+					{
+						learnedSpell = itemIsEquipped(item, player);
+					}
+				}
+				else if ( itemIsEquipped(item, player) )
+				{
+					learnedSpell = playerLearnedSpellbook(player, item);
+					if ( !learnedSpell )
+					{
+						// The condition above already established that the item is equipped.
+						learnedSpell = true;
+					}
+				}
 			}
 
 			bool quickcastSpell = false;
-			if ( inputs.hasController(player) )
+			if ( hasController )
 			{
 				quickcastSpell = playerSettings[multiplayer ? 0 : player].spell_quickcast_controller;
 			}
-			else if ( inputs.bPlayerUsingKeyboardControl(player) )
+			else if ( usingKeyboardControl )
 			{
 				quickcastSpell = playerSettings[multiplayer ? 0 : player].spell_quickcast_mkb;
 			}
@@ -3282,9 +3319,9 @@ void drawStatusNew(const int player)
 			}
 
 			bool altUse = false;
-			if ( itemCategory(item) == SPELL_CAT && quickcastSpell )
+			if ( itemCategoryValue == SPELL_CAT && quickcastSpell )
 			{
-				if ( input.binary("Alternate Use Modifier") )
+				if ( input.binary("Alternate Use Modifier") || vrHotbarAlternateUse )
 				{
 					// normal equip cycle
 				}
@@ -3293,8 +3330,9 @@ void drawStatusNew(const int player)
 					altUse = true;
 				}
 			}
-			else if ( (/*keystatus[SDLK_LALT] || keystatus[SDLK_RALT]*/ input.binary("Alternate Use Modifier"))
-				&& (itemCategory(item) == POTION || itemCategory(item) == SPELLBOOK || itemCategory(item) == SPELL_CAT
+			else if ( (/*keystatus[SDLK_LALT] || keystatus[SDLK_RALT]*/
+				(input.binary("Alternate Use Modifier") || vrHotbarAlternateUse))
+				&& (itemCategoryValue == POTION || itemCategoryValue == SPELLBOOK || itemCategoryValue == SPELL_CAT
 				|| item->type == FOOD_CREAMPIE) )
 			{
 				badpotion = true;
@@ -3303,7 +3341,7 @@ void drawStatusNew(const int player)
 			}
 
 			if ( !learnedSpell && item->identified
-				&& itemCategory(item) == SPELLBOOK && players[player] && players[player]->entity )
+				&& itemCategoryValue == SPELLBOOK && players[player] && players[player]->entity )
 			{
 				learnedSpell = true; // let's always equip/unequip spellbooks from the hotbar?
 				spell_t* currentSpell = getSpellFromID(getSpellIDFromSpellbook(item->type));
@@ -3322,7 +3360,7 @@ void drawStatusNew(const int player)
 				}
 			}
 
-			if ( itemCategory(item) == SPELLBOOK && stats[player] )
+			if ( itemCategoryValue == SPELLBOOK && stats[player] )
 			{
 				if ( stats[player]->type == GOBLIN || stats[player]->type == CREATURE_IMP
 					|| (stats[player]->playerRace == RACE_GOBLIN && stats[player]->stat_appearance == 0) )
@@ -3343,7 +3381,7 @@ void drawStatusNew(const int player)
 				}
 				else
 				{
-					if ( itemCategory(item) == SPELL_CAT && item->appearance >= 1000 )
+					if ( itemCategoryValue == SPELL_CAT && item->appearance >= 1000 )
 					{
 						if ( canUseShapeshiftSpellInCurrentForm(player, *item) != 1 )
 						{
@@ -3362,7 +3400,7 @@ void drawStatusNew(const int player)
 
 			if ( !disableItemUsage )
 			{
-				if ( altUse && itemCategory(item) == SPELL_CAT )
+				if ( altUse && itemCategoryValue == SPELL_CAT )
 				{
 					players[player]->inventoryUI.activateItemContextMenuOption(item, ItemContextMenuPrompts::PROMPT_SPELL_QUICKCAST);
 				}
@@ -3393,7 +3431,7 @@ void drawStatusNew(const int player)
 						}
 						else
 						{
-							if ( itemCategory(item) == SPELLBOOK || itemCategory(item) == TOME_SPELL )
+							if ( itemCategoryValue == SPELLBOOK || itemCategoryValue == TOME_SPELL )
 							{
 								players[player]->magic.spellbookUidFromHotbarSlot = item->uid;
 							}

@@ -317,11 +317,15 @@ void ghoulMoveBodyparts(Entity* my, Stat* myStats, double dist)
 	Entity* entity = nullptr;
 	Entity* rightbody = nullptr;
 	int bodypart;
+	const real_t yawCos = cos(my->yaw);
+	const real_t yawSin = sin(my->yaw);
+	const real_t yawQuarterCos = -yawSin;
+	const real_t yawQuarterSin = yawCos;
 
 	// set invisibility //TODO: isInvisible()?
 	if ( multiplayer != CLIENT )
 	{
-		if ( myStats->getEffectActive(EFF_INVISIBLE) )
+		if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[BLOCKSIGHT] = false;
@@ -381,8 +385,8 @@ void ghoulMoveBodyparts(Entity* my, Stat* myStats, double dist)
 	}
 
 	//Move bodyparts
-	my->x -= cos(my->yaw);
-	my->y -= sin(my->yaw);
+	my->x -= yawCos;
+	my->y -= yawSin;
 	for (bodypart = 0, node = my->children.first; node != nullptr; node = node->next, bodypart++)
 	{
 		if ( bodypart < LIMB_HUMANOID_TORSO )
@@ -581,37 +585,37 @@ void ghoulMoveBodyparts(Entity* my, Stat* myStats, double dist)
 		{
 			// torso
 			case LIMB_HUMANOID_TORSO:
-				entity->x += .5 * cos(my->yaw);
-				entity->y += .5 * sin(my->yaw);
+				entity->x += .5 * yawCos;
+				entity->y += .5 * yawSin;
 				entity->z += 1.5;
 				entity->pitch = PI / 16;
 				break;
 			// right leg
 			case LIMB_HUMANOID_RIGHTLEG:
-				entity->x -= .5 * cos(my->yaw) - 1 * cos(my->yaw + PI / 2);
-				entity->y -= .5 * sin(my->yaw) - 1 * sin(my->yaw + PI / 2);
+				entity->x -= .5 * yawCos - 1 * yawQuarterCos;
+				entity->y -= .5 * yawSin - 1 * yawQuarterSin;
 				entity->z += 4;
 				entity->yaw += PI / 16;
 				break;
 			// left leg
 			case LIMB_HUMANOID_LEFTLEG:
-				entity->x -= .5 * cos(my->yaw) + 1 * cos(my->yaw + PI / 2);
-				entity->y -= .5 * sin(my->yaw) + 1 * sin(my->yaw + PI / 2);
+				entity->x -= .5 * yawCos + 1 * yawQuarterCos;
+				entity->y -= .5 * yawSin + 1 * yawQuarterSin;
 				entity->z += 4;
 				entity->yaw -= PI / 4;
 				entity->roll = PI / 8;
 				break;
 			// right arm
 			case LIMB_HUMANOID_RIGHTARM:
-				entity->x += 1 * cos(my->yaw) + 2 * cos(my->yaw + PI / 2);
-				entity->y += 1 * sin(my->yaw) + 2 * sin(my->yaw + PI / 2);
+				entity->x += 1 * yawCos + 2 * yawQuarterCos;
+				entity->y += 1 * yawSin + 2 * yawQuarterSin;
 				entity->z -= 1;
 				entity->yaw -= my->monsterWeaponYaw;
 				break;
 			// left arm
 			case LIMB_HUMANOID_LEFTARM:
-				entity->x += 1 * cos(my->yaw) - 2 * cos(my->yaw + PI / 2);
-				entity->y += 1 * sin(my->yaw) - 2 * sin(my->yaw + PI / 2);
+				entity->x += 1 * yawCos - 2 * yawQuarterCos;
+				entity->y += 1 * yawSin - 2 * yawQuarterSin;
 				entity->z -= 1;
 				entity->yaw += my->monsterWeaponYaw;
 				break;
@@ -629,6 +633,6 @@ void ghoulMoveBodyparts(Entity* my, Stat* myStats, double dist)
 	{
 		// do nothing, don't reset attacktime or increment it.
 	}
-	my->x += cos(my->yaw);
-	my->y += sin(my->yaw);
+	my->x += yawCos;
+	my->y += yawSin;
 }

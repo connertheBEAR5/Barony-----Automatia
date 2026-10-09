@@ -115,7 +115,7 @@ void initDuck(Entity* my, Stat* myStats)
 
 	int sprite = 2225;
 	int appearance = 0;
-	if ( myStats && myStats->getAttribute("duck_type") != "" )
+	if ( myStats && myStats->hasAttribute("duck_type") )
 	{
 		int duckType = std::stoi(myStats->getAttribute("duck_type"));
 		if ( duckType >= MAXPLAYERS && duckType < 2 * MAXPLAYERS )
@@ -555,13 +555,15 @@ void createWaterSplash(real_t x, real_t y, int lifetime, const Entity* source)
 		Entity* splashParticle = newEntityWithSpatialContext(
 			2248, 1, map.entities, nullptr, source); //Gib entity.
 		splashParticle->yaw = offsetYaw + i * (PI / 2);
-		splashParticle->x = static_cast<int>(x / 16) * 16.0 + 8.0 + 2.0 * cos(splashParticle->yaw);
-		splashParticle->y = static_cast<int>(y / 16) * 16.0 + 8.0 + 2.0 * sin(splashParticle->yaw);
+		const real_t splashYawCos = cos(splashParticle->yaw);
+		const real_t splashYawSin = sin(splashParticle->yaw);
+		splashParticle->x = static_cast<int>(x / 16) * 16.0 + 8.0 + 2.0 * splashYawCos;
+		splashParticle->y = static_cast<int>(y / 16) * 16.0 + 8.0 + 2.0 * splashYawSin;
 		splashParticle->z = 7.5;
 		splashParticle->pitch = (local_rng.rand() % 360) * PI / 180.0;
 		splashParticle->roll = (local_rng.rand() % 360) * PI / 180.0;
-		splashParticle->vel_x = 0.25 * cos(splashParticle->yaw);
-		splashParticle->vel_y = 0.25 * sin(splashParticle->yaw);
+		splashParticle->vel_x = 0.25 * splashYawCos;
+		splashParticle->vel_y = 0.25 * splashYawSin;
 		splashParticle->vel_z = -0.5 + 0.4 * (local_rng.rand() % 11) / 10.0;
 		splashParticle->skill[0] = 50;
 		splashParticle->behavior = &actWaterSplashParticle;
@@ -603,22 +605,39 @@ bool duckAreaQuck(Entity* my)
 	}
 
 	bool anyTarget = false;
-	std::priority_queue<std::pair<real_t, Entity*>> possibleTargets;
+	Stat* casterStats = caster->getStats();
+	constexpr real_t duckAreaRadius = 2 * TOUCHRANGE;
+	constexpr real_t duckAreaRadiusSquared = duckAreaRadius * duckAreaRadius;
+	struct target_queue_t : std::priority_queue<std::pair<real_t, Entity*>>
+	{
+		void clear()
+		{
+			this->c.clear();
+		}
+	};
+	static thread_local target_queue_t possibleTargets;
+	possibleTargets.clear();
 	for ( auto node = map.creatures->first; node; node = node->next )
 	{
 		if ( Entity* target = (Entity*)node->element )
 		{
-			if ( target->monsterIsTargetable() && entityDist(target, my) < 2 * TOUCHRANGE )
+			Stat* targetStats = target->getStats();
+			const real_t deltaX = target->x - my->x;
+			const real_t deltaY = target->y - my->y;
+			const real_t targetDistanceSquared = deltaX * deltaX + deltaY * deltaY;
+		if ( target->playableFloor == my->playableFloor
+			&& targetDistanceSquared < duckAreaRadiusSquared
+			&& target->monsterIsTargetable(false, targetStats) )
 			{
-				if ( caster->checkEnemy(target) || (my->behavior == &actMonster && target->getUID() == my->monsterTarget) )
+				if ( caster->checkEnemy(target, casterStats, targetStats) || (my->behavior == &actMonster && target->getUID() == my->monsterTarget) )
 				{
 					//if ( Entity* target = uidToEntity(monsterTarget) )
 					{
-						if ( Stat* targetStats = target->getStats() )
+						if ( targetStats )
 						{
-							if ( !targetStats->getEffectActive(EFF_DISORIENTED)
-								&& !targetStats->getEffectActive(EFF_DISTRACTED_COOLDOWN)
-								&& target->behavior == &actMonster && target->isMobile()
+							if ( !targetStats->getEffectActiveUnchecked(EFF_DISORIENTED)
+								&& !targetStats->getEffectActiveUnchecked(EFF_DISTRACTED_COOLDOWN)
+								&& target->behavior == &actMonster && target->isMobile(targetStats)
 								&& !monsterIsImmobileTurret(target, targetStats)
 								&& !target->isBossMonster() && targetStats && !uidToEntity(targetStats->leader_uid) )
 							{
@@ -629,7 +648,7 @@ bool duckAreaQuck(Entity* my)
 									lineTraceTarget(my, my->x, my->y, tangent, 32.0, 0, false, target);
 									if ( hit.entity == target )
 									{
-										possibleTargets.push(std::make_pair(-entityDist(target, my), target));
+									possibleTargets.push(std::make_pair(-targetDistanceSquared, target));
 									}
 								}
 							}
@@ -702,6 +721,7 @@ bool duckAreaQuck(Entity* my)
 			}
 		}
 	}
+	possibleTargets.clear();
 
 	if ( anyTarget || my->behavior == &actDeathGhost )
 	{
@@ -737,7 +757,7 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 	if ( multiplayer != CLIENT )
 	{
 		my->z = limbs[DUCK_SMALL][5][2];
-		if ( myStats && !myStats->getEffectActive(EFF_LEVITATING) )
+		if ( myStats && !myStats->getEffectActiveUnchecked(EFF_LEVITATING) )
 		{
 			myStats->setEffectActive(EFF_LEVITATING, 1);
 			myStats->EFFECTS_TIMERS[EFF_LEVITATING] = 0;
@@ -745,14 +765,14 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 
 		if ( myStats )
 		{
-			if ( !my->isMobile() )
+			if ( !my->isMobile(myStats) )
 			{
 				my->monsterRotate();
 			}
 
 			my->creatureHandleLiftZ();
 
-			if ( myStats->getAttribute("duck_time") != "" )
+			if ( myStats->hasAttribute("duck_time") )
 			{
 				int lifetime = std::stoi(myStats->getAttribute("duck_time"));
 				bool ghostActive = false;
@@ -869,8 +889,9 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 		if ( keystatus[SDLK_h] )
 		{
 			keystatus[SDLK_h] = 0;
-			myStats->setEffectValueUnsafe(EFF_STUNNED, myStats->getEffectActive(EFF_STUNNED) ? 0 : 1);
-			myStats->EFFECTS_TIMERS[EFF_STUNNED] = myStats->getEffectActive(EFF_STUNNED) ? -1 : 0;
+			const bool stunned = myStats->getEffectActiveUnchecked(EFF_STUNNED);
+			myStats->setEffectValueUnsafe(EFF_STUNNED, stunned ? 0 : 1);
+			myStats->EFFECTS_TIMERS[EFF_STUNNED] = stunned ? -1 : 0;
 		}
 		if ( keystatus[SDLK_j] )
 		{
@@ -964,7 +985,7 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 			}
 		}
 
-		if ( safeTile && body && my->isMobile() )
+		if ( safeTile && body && my->isMobile(myStats) )
 		{
 			if ( my->monsterSpecialTimer == 0 )
 			{
@@ -1029,6 +1050,8 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 
 		if ( !spiritDuck && my->ticks % 15 == 1 )
 		{
+			constexpr real_t duckEffectRadius = 1.5 * TOUCHRANGE;
+			constexpr real_t duckEffectRadiusSquared = duckEffectRadius * duckEffectRadius;
 			if ( my )
 			{
 				for ( auto node = map.creatures->first; node; node = node->next )
@@ -1037,7 +1060,11 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 					{
 						if ( entity != my )
 						{
-							if ( entity->behavior == &actMonster && entityDist(my, entity) < 1.5 * TOUCHRANGE )
+							const real_t deltaX = my->x - entity->x;
+							const real_t deltaY = my->y - entity->y;
+							if ( entity->behavior == &actMonster
+								&& entity->playableFloor == my->playableFloor
+								&& deltaX * deltaX + deltaY * deltaY < duckEffectRadiusSquared )
 							{
 								entity->setEffect(EFF_DUCKED, true, 0.5 * TICKS_PER_SECOND, false, false, true, true);
 							}
@@ -1469,7 +1496,7 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 								int bless = 0;
 								if ( myStats )
 								{
-									if ( myStats->getAttribute("duck_bless") != "" )
+								if ( myStats->hasAttribute("duck_bless") )
 									{
 										bless = std::stoi(myStats->getAttribute("duck_bless"));
 									}
@@ -1578,6 +1605,10 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 		{
 		case DUCK_BODY:
 		{
+			const real_t duckBodyYawCos = cos(entity->yaw);
+			const real_t duckBodyYawSin = sin(entity->yaw);
+			const real_t duckBodyYawQuarterCos = -duckBodyYawSin;
+			const real_t duckBodyYawQuarterSin = duckBodyYawCos;
 			if ( appearance == 3 )
 			{
 				entity->sprite = 2308;
@@ -1592,8 +1623,8 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 				entity->flags[INVISIBLE] = !head->flags[INVISIBLE];
 			}
 
-			entity->x += limbs[DUCK_SMALL][6][0] * cos(entity->yaw);
-			entity->y += limbs[DUCK_SMALL][6][1] * sin(entity->yaw);
+			entity->x += limbs[DUCK_SMALL][6][0] * duckBodyYawCos;
+			entity->y += limbs[DUCK_SMALL][6][1] * duckBodyYawSin;
 			entity->z += limbs[DUCK_SMALL][6][2];
 			entity->focalx = limbs[DUCK_SMALL][1][0];
 			entity->focaly = limbs[DUCK_SMALL][1][1];
@@ -1626,7 +1657,8 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 					entity->skill[0] = entity->skill[0] == 0 ? 1 : 0;
 				}
 			}
-			entity->roll = DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE * 0.25 * (sin(DUCK_WALK_CYCLE_ANIM));
+			const real_t walkCycleAnimSin = sin(DUCK_WALK_CYCLE_ANIM);
+			entity->roll = DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE * 0.25 * walkCycleAnimSin;
 
 			if ( my->monsterSpecialState == DUCK_DIVE || my->monsterSpecialState == DUCK_INERT || my->monsterSpecialState == DUCK_RETURN )
 			{
@@ -1638,13 +1670,14 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 				entity->fskill[1] += 0.05 * abs(DUCK_FLOAT_ATK);
 			}
 
+			const real_t duckFloatZAnim = sin(body->fskill[1] * limbs[DUCK_SMALL][11][2]);
 			{
-				DUCK_FLOAT_X = limbs[DUCK_SMALL][10][0] * sin(body->fskill[1] * limbs[DUCK_SMALL][11][0]) * cos(entity->yaw + PI / 2) * (1.0 - DUCK_FLOAT_Z_MULT);
-				DUCK_FLOAT_Y = limbs[DUCK_SMALL][10][1] * sin(body->fskill[1] * limbs[DUCK_SMALL][11][1]) * sin(entity->yaw + PI / 2) * (1.0 - DUCK_FLOAT_Z_MULT);
-				DUCK_FLOAT_Z = limbs[DUCK_SMALL][10][2] * sin(body->fskill[1] * limbs[DUCK_SMALL][11][2]) * (1.0 - DUCK_FLOAT_Z_MULT) * (1.0 - abs(DUCK_FLOAT_ATK));
+				DUCK_FLOAT_X = limbs[DUCK_SMALL][10][0] * sin(body->fskill[1] * limbs[DUCK_SMALL][11][0]) * duckBodyYawQuarterCos * (1.0 - DUCK_FLOAT_Z_MULT);
+				DUCK_FLOAT_Y = limbs[DUCK_SMALL][10][1] * sin(body->fskill[1] * limbs[DUCK_SMALL][11][1]) * duckBodyYawQuarterSin * (1.0 - DUCK_FLOAT_Z_MULT);
+				DUCK_FLOAT_Z = limbs[DUCK_SMALL][10][2] * duckFloatZAnim * (1.0 - DUCK_FLOAT_Z_MULT) * (1.0 - abs(DUCK_FLOAT_ATK));
 
 				DUCK_FLOAT_Z += DUCK_FLOAT_ATK_DIVE;
-				DUCK_FLOAT_Z -= DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE * 0.5 * abs(sin(DUCK_WALK_CYCLE_ANIM));
+				DUCK_FLOAT_Z -= DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE * 0.5 * abs(walkCycleAnimSin);
 			}
 
 			if ( MONSTER_ATTACK == MONSTER_POSE_MELEE_WINDUP2 || MONSTER_ATTACK == MONSTER_POSE_MELEE_WINDUP3 )
@@ -1655,16 +1688,20 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 				}
 			}
 
-			real_t floatAtkZ = -2.0 * sin((PI / 2) * abs(DUCK_FLOAT_ATK));
-			DUCK_FLOAT_X += 4.0 * sin((PI / 2) * abs(DUCK_FLOAT_ATK)) * cos(entity->yaw + (PI - dodgeSpinDir));
-			DUCK_FLOAT_Y += 4.0 * sin((PI / 2) * abs(DUCK_FLOAT_ATK)) * sin(entity->yaw + (PI - dodgeSpinDir));
+			const real_t floatAtkSin = sin((PI / 2) * abs(DUCK_FLOAT_ATK));
+			real_t floatAtkZ = -2.0 * floatAtkSin;
+			DUCK_FLOAT_X += 4.0 * floatAtkSin * cos(entity->yaw + (PI - dodgeSpinDir));
+			DUCK_FLOAT_Y += 4.0 * floatAtkSin * sin(entity->yaw + (PI - dodgeSpinDir));
 			DUCK_FLOAT_Z += floatAtkZ;
 
 			if ( DUCK_INWATER )
 			{
 				DUCK_BOB_WATER += 0.025;
-				DUCK_FLOAT_Z += 0.125 * (1.0 + sin(DUCK_BOB_WATER * 2 * PI + PI / 2));
-				entity->pitch += (PI / 64) * (1.0 + sin(DUCK_BOB_WATER * 2 * PI));
+				const real_t waterBobAngle = DUCK_BOB_WATER * 2 * PI;
+				const real_t waterBobCos = cos(waterBobAngle);
+				const real_t waterBobSin = sin(waterBobAngle);
+				DUCK_FLOAT_Z += 0.125 * (1.0 + waterBobCos);
+				entity->pitch += (PI / 64) * (1.0 + waterBobSin);
 			}
 			else
 			{
@@ -1677,11 +1714,16 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 
 			DUCK_CAM_Z = entity->z;
 
-			DUCK_CAM_Z -= (limbs[DUCK_SMALL][10][2]) * sin(body->fskill[1] * limbs[DUCK_SMALL][11][2]) * (1.0 - DUCK_FLOAT_Z_MULT) * (1.0 - abs(DUCK_FLOAT_ATK));
+			DUCK_CAM_Z -= (limbs[DUCK_SMALL][10][2]) * duckFloatZAnim * (1.0 - DUCK_FLOAT_Z_MULT) * (1.0 - abs(DUCK_FLOAT_ATK));
 			DUCK_CAM_Z += (limbs[DUCK_SMALL][10][2] / 5.0) * sin(body->fskill[1] * limbs[DUCK_SMALL][11][2] * 0.25) * (1.0 - DUCK_FLOAT_Z_MULT) * (1.0 - abs(DUCK_FLOAT_ATK));
 			break;
 		}
 		case DUCK_HEAD:
+		{
+			const real_t duckHeadYawCos = cos(entity->yaw);
+			const real_t duckHeadYawSin = sin(entity->yaw);
+			const real_t duckHeadYawQuarterCos = -duckHeadYawSin;
+			const real_t duckHeadYawQuarterSin = duckHeadYawCos;
 			if ( appearance == 3 )
 			{
 				entity->sprite = 2307;
@@ -1691,8 +1733,8 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 				entity->sprite = 2225 + appearance * 6;
 			}
 
-			entity->x += limbs[DUCK_SMALL][7][0] * cos(entity->yaw);
-			entity->y += limbs[DUCK_SMALL][7][1] * sin(entity->yaw);
+			entity->x += limbs[DUCK_SMALL][7][0] * duckHeadYawCos;
+			entity->y += limbs[DUCK_SMALL][7][1] * duckHeadYawSin;
 			entity->z += limbs[DUCK_SMALL][7][2];
 			entity->focalx = limbs[DUCK_SMALL][2][0];
 			entity->focaly = limbs[DUCK_SMALL][2][1];
@@ -1753,12 +1795,19 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 				entity->y += DUCK_FLOAT_Y;
 				entity->z += DUCK_FLOAT_Z;
 
-				entity->x += DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * 1.5 * sin(entity->roll) * cos(entity->yaw + PI / 2);
-				entity->y += DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * 1.5 * sin(entity->roll) * sin(entity->yaw + PI / 2);
-				entity->z -= DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * (0.2 + 0.2 * (sin(2 * DUCK_WALK_CYCLE_ANIM2 + PI / 2)));
+				const real_t headRollSin = sin(entity->roll);
+				entity->x += DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * 1.5 * headRollSin * duckHeadYawQuarterCos;
+				entity->y += DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * 1.5 * headRollSin * duckHeadYawQuarterSin;
+				entity->z -= DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * (0.2 + 0.2 * cos(2 * DUCK_WALK_CYCLE_ANIM2));
 			}
 			break;
+		}
 		case DUCK_LEFTWING:
+		{
+			const real_t duckLeftWingYawCos = cos(entity->yaw);
+			const real_t duckLeftWingYawSin = sin(entity->yaw);
+			const real_t duckLeftWingYawQuarterCos = -duckLeftWingYawSin;
+			const real_t duckLeftWingYawQuarterSin = duckLeftWingYawCos;
 			if ( appearance == 3 )
 			{
 				entity->sprite = 2309;
@@ -1768,8 +1817,8 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 				entity->sprite = 2227 + appearance * 6;
 			}
 
-			entity->x += limbs[DUCK_SMALL][8][0] * cos(entity->yaw) + limbs[DUCK_SMALL][8][1] * cos(entity->yaw + PI / 2);
-			entity->y += limbs[DUCK_SMALL][8][0] * sin(entity->yaw) + limbs[DUCK_SMALL][8][1] * sin(entity->yaw + PI / 2);
+			entity->x += limbs[DUCK_SMALL][8][0] * duckLeftWingYawCos + limbs[DUCK_SMALL][8][1] * duckLeftWingYawQuarterCos;
+			entity->y += limbs[DUCK_SMALL][8][0] * duckLeftWingYawSin + limbs[DUCK_SMALL][8][1] * duckLeftWingYawQuarterSin;
 			entity->z += limbs[DUCK_SMALL][8][2];
 			entity->focalx = limbs[DUCK_SMALL][3][0];
 			entity->focaly = limbs[DUCK_SMALL][3][1];
@@ -1837,22 +1886,29 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 			entity->scaley = entity->scalex;
 			entity->scalez = entity->scalex;
 
-			entity->x += (1.0 - entity->scalex) * limbs[DUCK_SMALL][24][1] * cos(entity->yaw + PI / 2);
-			entity->y += (1.0 - entity->scalex) * limbs[DUCK_SMALL][24][1] * sin(entity->yaw + PI / 2);
+			entity->x += (1.0 - entity->scalex) * limbs[DUCK_SMALL][24][1] * duckLeftWingYawQuarterCos;
+			entity->y += (1.0 - entity->scalex) * limbs[DUCK_SMALL][24][1] * duckLeftWingYawQuarterSin;
 			entity->z += (1.0 - entity->scalex) * limbs[DUCK_SMALL][24][2];
 
 			if ( body )
 			{
+				const real_t bodyPitchSin = sin(body->pitch);
 				entity->x += DUCK_FLOAT_X;
 				entity->y += DUCK_FLOAT_Y;
 				entity->z += DUCK_FLOAT_Z;
 
-				entity->x += limbs[DUCK_SMALL][12][0] * sin(body->pitch) * cos(entity->yaw);
-				entity->y += limbs[DUCK_SMALL][12][1] * sin(body->pitch) * sin(entity->yaw);
-				entity->z += limbs[DUCK_SMALL][12][2] * sin(body->pitch);
+				entity->x += limbs[DUCK_SMALL][12][0] * bodyPitchSin * duckLeftWingYawCos;
+				entity->y += limbs[DUCK_SMALL][12][1] * bodyPitchSin * duckLeftWingYawSin;
+				entity->z += limbs[DUCK_SMALL][12][2] * bodyPitchSin;
 			}
 			break;
+		}
 		case DUCK_RIGHTWING:
+		{
+			const real_t duckRightWingYawCos = cos(entity->yaw);
+			const real_t duckRightWingYawSin = sin(entity->yaw);
+			const real_t duckRightWingYawQuarterCos = -duckRightWingYawSin;
+			const real_t duckRightWingYawQuarterSin = duckRightWingYawCos;
 			if ( appearance == 3 )
 			{
 				entity->sprite = 2310;
@@ -1866,8 +1922,8 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 				entity->flags[INVISIBLE] = body->flags[INVISIBLE];
 			}*/
 
-			entity->x += limbs[DUCK_SMALL][9][0] * cos(entity->yaw) + limbs[DUCK_SMALL][9][1] * cos(entity->yaw + PI / 2);
-			entity->y += limbs[DUCK_SMALL][9][0] * sin(entity->yaw) + limbs[DUCK_SMALL][9][1] * sin(entity->yaw + PI / 2);
+			entity->x += limbs[DUCK_SMALL][9][0] * duckRightWingYawCos + limbs[DUCK_SMALL][9][1] * duckRightWingYawQuarterCos;
+			entity->y += limbs[DUCK_SMALL][9][0] * duckRightWingYawSin + limbs[DUCK_SMALL][9][1] * duckRightWingYawQuarterSin;
 			entity->z += limbs[DUCK_SMALL][9][2];
 			entity->focalx = limbs[DUCK_SMALL][4][0];
 			entity->focaly = limbs[DUCK_SMALL][4][1];
@@ -1889,24 +1945,30 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 			entity->scaley = leftWing->scalex;
 			entity->scalez = leftWing->scalex;
 
-			entity->x += (1.0 - entity->scalex) * limbs[DUCK_SMALL][24][0] * cos(entity->yaw + PI / 2);
-			entity->y += (1.0 - entity->scalex) * limbs[DUCK_SMALL][24][0] * sin(entity->yaw + PI / 2);
+			entity->x += (1.0 - entity->scalex) * limbs[DUCK_SMALL][24][0] * duckRightWingYawQuarterCos;
+			entity->y += (1.0 - entity->scalex) * limbs[DUCK_SMALL][24][0] * duckRightWingYawQuarterSin;
 			entity->z += (1.0 - entity->scalex) * limbs[DUCK_SMALL][24][2];
 
 			if ( body )
 			{
+				const real_t bodyPitchSin = sin(body->pitch);
 				entity->x += DUCK_FLOAT_X;
 				entity->y += DUCK_FLOAT_Y;
 				entity->z += DUCK_FLOAT_Z;
 
-				entity->x += limbs[DUCK_SMALL][12][0] * sin(body->pitch) * cos(entity->yaw);
-				entity->y += limbs[DUCK_SMALL][12][1] * sin(body->pitch) * sin(entity->yaw);
-				entity->z += limbs[DUCK_SMALL][12][2] * sin(body->pitch);
+				entity->x += limbs[DUCK_SMALL][12][0] * bodyPitchSin * duckRightWingYawCos;
+				entity->y += limbs[DUCK_SMALL][12][1] * bodyPitchSin * duckRightWingYawSin;
+				entity->z += limbs[DUCK_SMALL][12][2] * bodyPitchSin;
 
 			}
 			break;
+		}
 		case DUCK_LEFTLEG:
 			{
+				const real_t duckLeftLegYawCos = cos(entity->yaw);
+				const real_t duckLeftLegYawSin = sin(entity->yaw);
+				const real_t duckLeftLegYawQuarterCos = -duckLeftLegYawSin;
+				const real_t duckLeftLegYawQuarterSin = duckLeftLegYawCos;
 				entity->focalx = limbs[DUCK_SMALL][20][0];
 				entity->focaly = limbs[DUCK_SMALL][20][1];
 				entity->focalz = limbs[DUCK_SMALL][20][2];
@@ -1968,19 +2030,23 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 					entity->flags[INVISIBLE] = body->flags[INVISIBLE] && head->flags[INVISIBLE];
 				}
 
-				entity->x += limbs[DUCK_SMALL][19][0] * cos(entity->yaw) + limbs[DUCK_SMALL][19][1] * cos(entity->yaw + PI / 2);
-				entity->y += limbs[DUCK_SMALL][19][0] * sin(entity->yaw) + limbs[DUCK_SMALL][19][1] * sin(entity->yaw + PI / 2);
+				entity->x += limbs[DUCK_SMALL][19][0] * duckLeftLegYawCos + limbs[DUCK_SMALL][19][1] * duckLeftLegYawQuarterCos;
+				entity->y += limbs[DUCK_SMALL][19][0] * duckLeftLegYawSin + limbs[DUCK_SMALL][19][1] * duckLeftLegYawQuarterSin;
 				entity->z += limbs[DUCK_SMALL][19][2];
 
 				if ( body )
 				{
+					const real_t bodyPitchSin = sin(body->pitch);
+					const real_t bodyPitchCos = cos(body->pitch);
+					const real_t bodyYawCos = cos(body->yaw);
+					const real_t bodyYawSin = sin(body->yaw);
 					entity->x += DUCK_FLOAT_X;
 					entity->y += DUCK_FLOAT_Y;
 					entity->z += DUCK_FLOAT_Z;
 
-					entity->x += limbs[DUCK_SMALL][23][0] * sin(body->pitch) * cos(body->yaw);
-					entity->y += limbs[DUCK_SMALL][23][1] * sin(body->pitch) * sin(body->yaw);
-					entity->z += limbs[DUCK_SMALL][23][2] * cos(body->pitch);
+					entity->x += limbs[DUCK_SMALL][23][0] * bodyPitchSin * bodyYawCos;
+					entity->y += limbs[DUCK_SMALL][23][1] * bodyPitchSin * bodyYawSin;
+					entity->z += limbs[DUCK_SMALL][23][2] * bodyPitchCos;
 
 					entity->roll = body->roll;
 				}
@@ -1997,16 +2063,23 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 				}
 				entity->pitch = entity->fskill[0] + entity->fskill[1] + body->pitch;
 				//entity->pitch += (PI / 4) * DUCK_INERT_ANIM_COMPLETE;
-				entity->pitch += DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE * (PI / 4) * sin(DUCK_WALK_CYCLE_ANIM);
+				const real_t walkCycleAnimSin = sin(DUCK_WALK_CYCLE_ANIM);
+				const real_t leftLegWalkSin = sin(DUCK_WALK_CYCLE_ANIM2 + PI);
+				const real_t leftLegLiftSin = -cos(DUCK_WALK_CYCLE_ANIM2);
+				entity->pitch += DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE * (PI / 4) * walkCycleAnimSin;
 
-				entity->x += DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * (0.5 + 0.5 * sin(DUCK_WALK_CYCLE_ANIM2 + PI)) * cos(entity->yaw);
-				entity->y += DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * (0.5 + 0.5 * sin(DUCK_WALK_CYCLE_ANIM2 + PI)) * sin(entity->yaw);
-				entity->z -= DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * 0.4 * std::max(0.0, sin(DUCK_WALK_CYCLE_ANIM2 + PI + PI / 2));
-				entity->pitch -= DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * (PI / 4) * std::max(0.0, sin(DUCK_WALK_CYCLE_ANIM2 + PI + PI / 2));
+				entity->x += DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * (0.5 + 0.5 * leftLegWalkSin) * duckLeftLegYawCos;
+				entity->y += DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * (0.5 + 0.5 * leftLegWalkSin) * duckLeftLegYawSin;
+				entity->z -= DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * 0.4 * std::max(0.0, leftLegLiftSin);
+				entity->pitch -= DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * (PI / 4) * std::max(0.0, leftLegLiftSin);
 				break;
 			}
 			case DUCK_RIGHTLEG:
 			{
+				const real_t duckRightLegYawCos = cos(entity->yaw);
+				const real_t duckRightLegYawSin = sin(entity->yaw);
+				const real_t duckRightLegYawQuarterCos = -duckRightLegYawSin;
+				const real_t duckRightLegYawQuarterSin = duckRightLegYawCos;
 				entity->focalx = limbs[DUCK_SMALL][22][0];
 				entity->focaly = limbs[DUCK_SMALL][22][1];
 				entity->focalz = limbs[DUCK_SMALL][22][2];
@@ -2069,19 +2142,21 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 					entity->flags[INVISIBLE] = body->flags[INVISIBLE] && head->flags[INVISIBLE];
 				}
 
-				entity->x += limbs[DUCK_SMALL][21][0] * cos(entity->yaw) + limbs[DUCK_SMALL][21][1] * cos(entity->yaw + PI / 2);
-				entity->y += limbs[DUCK_SMALL][21][0] * sin(entity->yaw) + limbs[DUCK_SMALL][21][1] * sin(entity->yaw + PI / 2);
+				entity->x += limbs[DUCK_SMALL][21][0] * duckRightLegYawCos + limbs[DUCK_SMALL][21][1] * duckRightLegYawQuarterCos;
+				entity->y += limbs[DUCK_SMALL][21][0] * duckRightLegYawSin + limbs[DUCK_SMALL][21][1] * duckRightLegYawQuarterSin;
 				entity->z += limbs[DUCK_SMALL][21][2];
 
 				if ( body )
 				{
+					const real_t bodyPitchSin = sin(body->pitch);
+					const real_t bodyPitchCos = cos(body->pitch);
 					entity->x += DUCK_FLOAT_X;
 					entity->y += DUCK_FLOAT_Y;
 					entity->z += DUCK_FLOAT_Z;
 
-					entity->x += limbs[DUCK_SMALL][23][0] * sin(body->pitch) * cos(entity->yaw);
-					entity->y += limbs[DUCK_SMALL][23][1] * sin(body->pitch) * sin(entity->yaw);
-					entity->z += limbs[DUCK_SMALL][23][2] * cos(body->pitch);
+					entity->x += limbs[DUCK_SMALL][23][0] * bodyPitchSin * duckRightLegYawCos;
+					entity->y += limbs[DUCK_SMALL][23][1] * bodyPitchSin * duckRightLegYawSin;
+					entity->z += limbs[DUCK_SMALL][23][2] * bodyPitchCos;
 
 					entity->roll = body->roll;
 				}
@@ -2100,10 +2175,12 @@ void duckAnimate(Entity* my, Stat* myStats, double dist)
 					//entity->pitch += (PI / 4) * DUCK_INERT_ANIM_COMPLETE;
 					entity->pitch -= DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE * (PI / 4) * sin(DUCK_WALK_CYCLE_ANIM * 2);
 
-					entity->x += DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * (0.5 + 0.5 * sin(DUCK_WALK_CYCLE_ANIM2)) * cos(entity->yaw);
-					entity->y += DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * (0.5 + 0.5 * sin(DUCK_WALK_CYCLE_ANIM2)) * sin(entity->yaw);
-					entity->z -= DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * 0.4 * std::max(0.0, sin(DUCK_WALK_CYCLE_ANIM2 + PI / 2));
-					entity->pitch -= DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * (PI / 4) * std::max(0.0, sin(DUCK_WALK_CYCLE_ANIM2 + PI / 2));
+					const real_t rightLegWalkSin = sin(DUCK_WALK_CYCLE_ANIM2);
+					const real_t rightLegLiftSin = cos(DUCK_WALK_CYCLE_ANIM2);
+					entity->x += DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * (0.5 + 0.5 * rightLegWalkSin) * duckRightLegYawCos;
+					entity->y += DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * (0.5 + 0.5 * rightLegWalkSin) * duckRightLegYawSin;
+					entity->z -= DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * 0.4 * std::max(0.0, rightLegLiftSin);
+					entity->pitch -= DUCK_INERT_ANIM_COMPLETE * DUCK_WALK_CYCLE2 * (PI / 4) * std::max(0.0, rightLegLiftSin);
 				}
 				break;
 			}

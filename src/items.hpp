@@ -736,11 +736,12 @@ public:
 	static bool isThisABetterArmor(const Item& newArmor, const Item* armorAlreadyHave); //Also checks shields.
 	bool shouldItemStack(int player, bool ignoreStackLimit = false) const;
 	bool shouldItemStackInShop(bool ignoreStackLimit = false);
-	int getMaxStackLimit(int player) const;
+	int getMaxStackLimit(int player, bool itemAlreadyKnownToStack = false) const;
 
 	bool isShield() const;
 	static bool doesItemProvideBeatitudeAC(ItemType type);
 	bool doesPotionHarmAlliesOnThrown() const;
+	static bool doesPotionHarmAlliesOnThrown(ItemType type);
 
 	Sint32 potionGetEffectHealth(Entity* my, Stat* myStats) const;
 	Sint32 potionGetEffectDamage(Entity* my, Stat* myStats) const;
@@ -824,23 +825,30 @@ public:
 	const char* getUnidentifiedName() const { return item_name_unidentified.c_str(); }
 	void setIdentifiedName(std::string name) { item_name_identified = name; }
 	void setUnidentifiedName(std::string name) { item_name_unidentified = name; }
-	bool hasAttribute(std::string attribute)
+	bool hasAttribute(const std::string& attribute) const
 	{
-		if ( attributes.size() > 0 )
-		{
-			if ( attributes.find(attribute) != attributes.end() )
-			{
-				return true;
-			}
-			return false;
-		}
-		else
-		{
-			return false;
-		}
+		return attributes.find(attribute) != attributes.end();
 	}
 };
 extern ItemGeneric items[NUM_ITEM_SLOTS];
+
+// Weight is queried from movement, AI, and inventory rendering hot paths. Keep
+// the small data-only calculation inline while retaining the runtime S.A.M.
+// quiver trait and the historical integer arithmetic.
+inline Sint32 Item::getWeight() const
+{
+	if ( type >= 0 && type < NUMITEMS )
+	{
+		const int itemType = type;
+		const ItemGeneric& definition = items[itemType];
+		const bool isQuiver = (itemType >= QUIVER_SILVER && itemType <= QUIVER_HUNTING)
+			|| (itemType >= QUIVER_BONE && itemType <= QUIVER_BLACKIRON)
+			|| (definition.samTraits & SAMItemTrait::QUIVER);
+		const Sint32 itemWeight = definition.weight * count;
+		return isQuiver ? std::max(1, itemWeight / 5) : itemWeight;
+	}
+	return 0;
+}
 
 int itemVisualTemplateType(int runtimeItemType);
 const ItemGeneric& itemVisualDefinition(int runtimeItemType);
@@ -905,6 +913,7 @@ bool itemLevelCurvePostProcess(Entity* my, Item* item, BaronyRNG& rng,
 );
 ItemType itemLevelCurve(Category cat, int minLevel, int maxLevel, BaronyRNG& rng);
 Item* newItemFromEntity(const Entity* entity, bool discardUid = false); //Make sure to call free(item). discardUid will free the new items uid if this is for temp purposes
+Sint32 itemModelFromEntity(const Entity* entity, bool shortModel = false);
 Entity* dropItemMonster(Item* item, Entity* monster, Stat* monsterStats, Sint16 count = 1);
 Item** itemSlot(Stat* myStats, Item* item);
 

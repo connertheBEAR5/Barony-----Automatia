@@ -847,9 +847,11 @@ int saveConfig(char const * const _filename)
 
 bool mouseInBounds(const int player, int x1, int x2, int y1, int y2)
 {
-	if ( inputs.getMouse(player, Inputs::OY) >= y1 && inputs.getMouse(player, Inputs::OY) < y2 )
+	const Sint32 mouseX = inputs.getMouse(player, Inputs::OX);
+	const Sint32 mouseY = inputs.getMouse(player, Inputs::OY);
+	if ( mouseY >= y1 && mouseY < y2 )
 	{
-		if ( inputs.getMouse(player, Inputs::OX) >= x1 && inputs.getMouse(player, Inputs::OX) < x2)
+		if ( mouseX >= x1 && mouseX < x2)
 		{
 			return true;
 		}
@@ -2093,11 +2095,12 @@ std::vector<Entity*> getAllOtherFollowersForSendAllCommand(const int gui_player,
 		{
 			if ( follower2 = uidToEntity(*((Uint32*)node->element)) )
 			{
-				if ( follower2 == followerToCommand || !follower2->getStats() )
+				Stat* follower2Stats = follower2->getStats();
+				if ( follower2 == followerToCommand || !follower2Stats )
 				{
 					continue;
 				}
-				auto follower2Type = follower2->getStats()->type;
+				auto follower2Type = follower2Stats->type;
 
 				if ( optionSelected == ALLY_CMD_MOVETO_CONFIRM || optionSelected == ALLY_CMD_FOLLOW 
 					|| optionSelected == ALLY_CMD_DEFEND )
@@ -2191,9 +2194,12 @@ void FollowerRadialMenu::drawFollowerMenu()
 
 		if ( followerToCommand )
 		{
-			if ( followerToCommand->monsterAllyIndex < 0 && followerToCommand->getStats() && 
-				(!followerToCommand->getStats()->getEffectActive(EFF_COMMAND)
-					|| followerToCommand->getStats()->getEffectActive(EFF_COMMAND) - 1 != gui_player) )
+			Stat* followerStats = followerToCommand->getStats();
+			const Uint8 commandEffect = followerStats
+				? followerStats->getEffectActiveUnchecked(EFF_COMMAND)
+				: 0;
+			if ( followerToCommand->monsterAllyIndex < 0 && followerStats &&
+				(!commandEffect || commandEffect - 1 != gui_player) )
 			{
 				selectMoveTo = false;
 				closeFollowerMenuGUI();
@@ -2218,8 +2224,8 @@ void FollowerRadialMenu::drawFollowerMenu()
 	Sint32 omousex = inputs.getMouse(gui_player, Inputs::OX);
 	Sint32 omousey = inputs.getMouse(gui_player, Inputs::OY);
 
-	std::map<int, Frame::image_t*> panelImages;
-	std::map<int, Frame::image_t*> panelIcons;
+	std::array<Frame::image_t*, PANEL_DIRECTION_END + 1> panelImages{};
+	std::array<Frame::image_t*, PANEL_DIRECTION_END + 1> panelIcons{};
 	Frame* bannerFrame = nullptr;
 	Field* bannerTxt = nullptr;
 	Frame::image_t* bannerImgLeft = nullptr;
@@ -2302,9 +2308,9 @@ void FollowerRadialMenu::drawFollowerMenu()
 			closeFollowerMenuGUI();
 			return;
 		}
+		const Uint8 commandEffect = followerStats->getEffectActiveUnchecked(EFF_COMMAND);
 		if ( followerToCommand->monsterAllyIndex < 0 && 
-			(!followerStats->getEffectActive(EFF_COMMAND)
-				|| followerStats->getEffectActive(EFF_COMMAND) - 1 != gui_player))
+			(!commandEffect || commandEffect - 1 != gui_player))
 		{
 			closeFollowerMenuGUI();
 			return;
@@ -2647,6 +2653,7 @@ void FollowerRadialMenu::drawFollowerMenu()
 
 	if ( followerToCommand )
 	{
+		const auto& followerPanelEntries = getPanelEntriesForFollower(tinkeringFollower);
 		if ( !followerGUIHasBeenCreated() )
 		{
 			createFollowerMenuGUI();
@@ -2670,9 +2677,9 @@ void FollowerRadialMenu::drawFollowerMenu()
 			if ( direction < PANEL_DIRECTION_END )
 			{
 				panelImages[direction] = img;
-				img->pos.x = getPanelEntriesForFollower(tinkeringFollower)[direction].x + midx + FollowerRadialMenu::followerWheelFrameOffsetX;
-				img->pos.y = getPanelEntriesForFollower(tinkeringFollower)[direction].y + midy + FollowerRadialMenu::followerWheelFrameOffsetY;
-				img->path = getPanelEntriesForFollower(tinkeringFollower)[direction].path;
+				img->pos.x = followerPanelEntries[direction].x + midx + FollowerRadialMenu::followerWheelFrameOffsetX;
+				img->pos.y = followerPanelEntries[direction].y + midy + FollowerRadialMenu::followerWheelFrameOffsetY;
+				img->path = followerPanelEntries[direction].path;
 			}
 			else if ( direction < 2 * PANEL_DIRECTION_END )
 			{
@@ -2680,15 +2687,15 @@ void FollowerRadialMenu::drawFollowerMenu()
 				img->path = "";
 				int direction2 = direction - PANEL_DIRECTION_END;
 				panelIcons[direction2] = img;
-				panelIcons[direction2]->pos.x = panelImages[direction2]->pos.x + getPanelEntriesForFollower(tinkeringFollower)[direction2].icon_offsetx;
-				panelIcons[direction2]->pos.y = panelImages[direction2]->pos.y + getPanelEntriesForFollower(tinkeringFollower)[direction2].icon_offsety;
+				panelIcons[direction2]->pos.x = panelImages[direction2]->pos.x + followerPanelEntries[direction2].icon_offsetx;
+				panelIcons[direction2]->pos.y = panelImages[direction2]->pos.y + followerPanelEntries[direction2].icon_offsety;
 			}
 			else if ( direction == 2 * PANEL_DIRECTION_END ) // center img
 			{
 				panelImages[PANEL_DIRECTION_END] = img;
-				img->pos.x = getPanelEntriesForFollower(tinkeringFollower)[PANEL_DIRECTION_END].x + midx + FollowerRadialMenu::followerWheelFrameOffsetX;
-				img->pos.y = getPanelEntriesForFollower(tinkeringFollower)[PANEL_DIRECTION_END].y + midy + FollowerRadialMenu::followerWheelFrameOffsetY;
-				img->path = getPanelEntriesForFollower(tinkeringFollower)[PANEL_DIRECTION_END].path;
+				img->pos.x = followerPanelEntries[PANEL_DIRECTION_END].x + midx + FollowerRadialMenu::followerWheelFrameOffsetX;
+				img->pos.y = followerPanelEntries[PANEL_DIRECTION_END].y + midy + FollowerRadialMenu::followerWheelFrameOffsetY;
+				img->path = followerPanelEntries[PANEL_DIRECTION_END].path;
 			}
 			++direction;
 		}
@@ -2820,7 +2827,10 @@ void FollowerRadialMenu::drawFollowerMenu()
 			}
 		}
 
-		bool mouseInCenterButton = sqrt(pow((omousex - menuX), 2) + pow((omousey - menuY), 2)) < (radius - thickness);
+		const real_t centerButtonRadius = radius - thickness;
+		bool mouseInCenterButton = centerButtonRadius > 0.0
+			&& (omousex - menuX) * (omousex - menuX)
+			+ (omousey - menuY) * (omousey - menuY) < centerButtonRadius * centerButtonRadius;
 
 		angleStart = PI / 2 - (PI / numoptions);
 		angleMiddle = angleStart + PI / numoptions;
@@ -2832,11 +2842,15 @@ void FollowerRadialMenu::drawFollowerMenu()
 
 			for ( i = 0; i < numoptions; ++i )
 			{
+				const real_t angleStartCos = cos(angleStart);
+				const real_t angleStartSin = sin(angleStart);
+				const real_t angleEndCos = cos(angleEnd);
+				const real_t angleEndSin = sin(angleEnd);
 				// draw borders around ring.
-				drawLine(centerx + (radius - thickness) * cos(angleStart), centery - (radius - thickness) * sin(angleStart),
-					centerx + (radius + thickness) * cos(angleStart), centery - (radius + thickness) * sin(angleStart), uint32ColorGray, 192);
-				drawLine(centerx + (radius - thickness) * cos(angleEnd), centery - (radius - thickness) * sin(angleEnd),
-					centerx + (radius + thickness - 1) * cos(angleEnd), centery - (radius + thickness - 1) * sin(angleEnd), uint32ColorGray, 192);
+				drawLine(centerx + (radius - thickness) * angleStartCos, centery - (radius - thickness) * angleStartSin,
+					centerx + (radius + thickness) * angleStartCos, centery - (radius + thickness) * angleStartSin, uint32ColorGray, 192);
+				drawLine(centerx + (radius - thickness) * angleEndCos, centery - (radius - thickness) * angleEndSin,
+					centerx + (radius + thickness - 1) * angleEndCos, centery - (radius + thickness - 1) * angleEndSin, uint32ColorGray, 192);
 
 				drawArcInvertedY(centerx, centery, radius - thickness, std::round((angleStart * 180) / PI), ((angleEnd * 180) / PI), uint32ColorGray, 192);
 				drawArcInvertedY(centerx, centery, (radius + thickness), std::round((angleStart * 180) / PI), ((angleEnd * 180) / PI) + 1, uint32ColorGray, 192);
@@ -2854,17 +2868,21 @@ void FollowerRadialMenu::drawFollowerMenu()
 		const real_t mouseDetectionAdjust = PI / 128;
 		for ( i = 0; i < numoptions; ++i )
 		{
+			const real_t angleMiddleCos = cos(angleMiddle);
+			const real_t angleMiddleSin = sin(angleMiddle);
 			// see if mouse cursor is within an option.
 			if ( highlight == -1 )
 			{
 				if ( !mouseInCenterButton )
 				{
-					real_t x1 = menuX + (radius + thickness + 45) * cos(angleEnd + mouseDetectionAdjust);
-					real_t y1 = menuY - (radius + thickness + 45) * sin(angleEnd + mouseDetectionAdjust);
-					real_t x2 = menuX + 5 * cos(angleMiddle);
-					real_t y2 = menuY - 5 * sin(angleMiddle);
-					real_t x3 = menuX + (radius + thickness + 45) * cos(angleStart - mouseDetectionAdjust);
-					real_t y3 = menuY - (radius + thickness + 45) * sin(angleStart - mouseDetectionAdjust);
+					const real_t angleEndAdjusted = angleEnd + mouseDetectionAdjust;
+					const real_t angleStartAdjusted = angleStart - mouseDetectionAdjust;
+					real_t x1 = menuX + (radius + thickness + 45) * cos(angleEndAdjusted);
+					real_t y1 = menuY - (radius + thickness + 45) * sin(angleEndAdjusted);
+					real_t x2 = menuX + 5 * angleMiddleCos;
+					real_t y2 = menuY - 5 * angleMiddleSin;
+					real_t x3 = menuX + (radius + thickness + 45) * cos(angleStartAdjusted);
+					real_t y3 = menuY - (radius + thickness + 45) * sin(angleStartAdjusted);
 					real_t a = ((y2 - y3)*(omousex - x3) + (x3 - x2)*(omousey - y3)) / ((y2 - y3)*(x1 - x3) + (x3 - x2)*(y1 - y3));
 					real_t b = ((y3 - y1)*(omousex - x3) + (x1 - x3)*(omousey - y3)) / ((y2 - y3)*(x1 - x3) + (x3 - x2)*(y1 - y3));
 					real_t c = 1 - a - b;
@@ -2874,6 +2892,10 @@ void FollowerRadialMenu::drawFollowerMenu()
 						highlight = i;
 						if ( *cvar_showoldwheel )
 						{
+							const real_t angleStartCos = cos(angleStart);
+							const real_t angleStartSin = sin(angleStart);
+							const real_t angleEndCos = cos(angleEnd);
+							const real_t angleEndSin = sin(angleEnd);
 							//drawImageRing(fancyWindow_bmp, &src, radius, thickness, (numoptions) * 8, angleStart, angleEnd, 192);
 
 							// draw borders around highlighted item.
@@ -2882,10 +2904,10 @@ void FollowerRadialMenu::drawFollowerMenu()
 							{
 								borderColor = uint32ColorOrange;
 							}
-							drawLine(centerx + (radius - thickness) * cos(angleStart), centery - (radius - thickness) * sin(angleStart),
-								centerx + (radius + thickness) * cos(angleStart), centery - (radius + thickness) * sin(angleStart), borderColor, 192);
-							drawLine(centerx + (radius - thickness) * cos(angleEnd), centery - (radius - thickness) * sin(angleEnd),
-								centerx + (radius + thickness - 1) * cos(angleEnd), centery - (radius + thickness - 1) * sin(angleEnd), borderColor, 192);
+							drawLine(centerx + (radius - thickness) * angleStartCos, centery - (radius - thickness) * angleStartSin,
+								centerx + (radius + thickness) * angleStartCos, centery - (radius + thickness) * angleStartSin, borderColor, 192);
+							drawLine(centerx + (radius - thickness) * angleEndCos, centery - (radius - thickness) * angleEndSin,
+								centerx + (radius + thickness - 1) * angleEndCos, centery - (radius + thickness - 1) * angleEndSin, borderColor, 192);
 
 							drawArcInvertedY(centerx, centery, radius - thickness, std::round((angleStart * 180) / PI), ((angleEnd * 180) / PI), borderColor, 192);
 							drawArcInvertedY(centerx, centery, (radius + thickness), std::round((angleStart * 180) / PI), ((angleEnd * 180) / PI) + 1, borderColor, 192);
@@ -2902,8 +2924,8 @@ void FollowerRadialMenu::drawFollowerMenu()
 			}
 
 			SDL_Rect txt;
-			txt.x = src.x + src.w * cos(angleMiddle);
-			txt.y = src.y - src.h * sin(angleMiddle);
+			txt.x = src.x + src.w * angleMiddleCos;
+			txt.y = src.y - src.h * angleMiddleSin;
 			txt.w = 0;
 			txt.h = 0;
 
@@ -3605,16 +3627,16 @@ void FollowerRadialMenu::drawFollowerMenu()
 			{
 				if ( highlight == i && !mouseInCenterButton )
 				{
-					panelImages[i]->path = getPanelEntriesForFollower(tinkeringFollower)[i].path_locked_hover;
+					panelImages[i]->path = followerPanelEntries[i].path_locked_hover;
 				}
 				else
 				{
-					panelImages[i]->path = getPanelEntriesForFollower(tinkeringFollower)[i].path_locked;
+					panelImages[i]->path = followerPanelEntries[i].path_locked;
 				}
 			}
 			else if ( highlight == i && !mouseInCenterButton )
 			{
-				panelImages[i]->path = getPanelEntriesForFollower(tinkeringFollower)[i].path_hover;
+				panelImages[i]->path = followerPanelEntries[i].path_hover;
 			}
 
 			if ( !lockedOption && panelIcons[i]->path != "" )
@@ -3637,10 +3659,13 @@ void FollowerRadialMenu::drawFollowerMenu()
 		// draw center text.
 		if ( mouseInCenterButton )
 		{
-			bool mouseInCenterHighlightArea = sqrt(pow((omousex - menuX), 2) + pow((omousey - menuY), 2)) < (radius - thickness + centerButtonHighlightOffset);
+		const real_t centerHighlightRadius = radius - thickness + centerButtonHighlightOffset;
+		bool mouseInCenterHighlightArea = centerHighlightRadius > 0.0
+			&& (omousex - menuX) * (omousex - menuX)
+			+ (omousey - menuY) * (omousey - menuY) < centerHighlightRadius * centerHighlightRadius;
 			if ( mouseInCenterHighlightArea )
 			{
-				panelImages[PANEL_DIRECTION_END]->path = getPanelEntriesForFollower(tinkeringFollower)[PANEL_DIRECTION_END].path_hover;
+				panelImages[PANEL_DIRECTION_END]->path = followerPanelEntries[PANEL_DIRECTION_END].path_hover;
 			}
 
 			highlight = -1;
@@ -4253,19 +4278,15 @@ bool FollowerRadialMenu::allowedInteractEntity(Entity& selectedEntity, bool upda
 		skillLVL = SKILL_LEVEL_LEGENDARY;
 	}
 
-	if ( followerToCommand )
+	const Uint8 commandEffect = followerStats->getEffectActiveUnchecked(EFF_COMMAND);
+	if ( commandEffect >= 1 && commandEffect < MAXPLAYERS + 1 )
 	{
-		if ( Stat* followerStats = followerToCommand->getStats() )
-		{
-			if ( followerStats->getEffectActive(EFF_COMMAND) >= 1 && followerStats->getEffectActive(EFF_COMMAND) < MAXPLAYERS + 1 )
-			{
-				interactWorld = false;
-				interactItems = false;
-			}
-		}
+		interactWorld = false;
+		interactItems = false;
 	}
 
 	bool enableAttack = (optionDisabledForCreature(skillLVL, followerStats->type, ALLY_CMD_ATTACK_CONFIRM, followerToCommand) == 0);
+	int selectedMonsterType = NOTHING;
 	
 	if ( !interactItems && !interactWorld && enableAttack )
 	{
@@ -4371,7 +4392,7 @@ bool FollowerRadialMenu::allowedInteractEntity(Entity& selectedEntity, bool upda
 		}
 	}
 	else if ( selectedEntity.behavior == &actMonster 
-		&& enableAttack && selectedEntity.getMonsterTypeFromSprite() != GYROBOT
+		&& enableAttack && (selectedMonsterType = selectedEntity.getMonsterTypeFromSprite()) != GYROBOT
 		&& !selectedEntity.isInertMimic() )
 	{
 		if ( updateInteractText )
@@ -4385,8 +4406,7 @@ bool FollowerRadialMenu::allowedInteractEntity(Entity& selectedEntity, bool upda
 			{
 				strcpy(interactText, Language::get(4043)); // "Attack "
 			}
-			int monsterType = selectedEntity.getMonsterTypeFromSprite();
-			strcat(interactText, getMonsterLocalizedName((Monster)monsterType).c_str());
+			strcat(interactText, getMonsterLocalizedName((Monster)selectedMonsterType).c_str());
 		}
 	}
 	else
@@ -4606,9 +4626,13 @@ int FollowerRadialMenu::optionDisabledForCreature(int playerSkillLVL, int monste
 			{
 				return 0;
 			}
-			if ( followerStats && followerStats->getEffectActive(EFF_COMMAND) >= 1 && followerStats->getEffectActive(EFF_COMMAND) < MAXPLAYERS + 1 )
+			if ( followerStats )
 			{
-				return -4; // unavailable due to spell
+				const Uint8 commandEffect = followerStats->getEffectActiveUnchecked(EFF_COMMAND);
+				if ( commandEffect >= 1 && commandEffect < MAXPLAYERS + 1 )
+				{
+					return -4; // unavailable due to spell
+				}
 			}
 			if ( creatureTier > 0 )
 			{
@@ -4729,9 +4753,13 @@ int FollowerRadialMenu::optionDisabledForCreature(int playerSkillLVL, int monste
 			{
 				return -1; // disabled due to creature.
 			}
-			if ( followerStats && followerStats->getEffectActive(EFF_COMMAND) >= 1 && followerStats->getEffectActive(EFF_COMMAND) < MAXPLAYERS + 1 )
+			if ( followerStats )
 			{
-				return -4; // unavailable due to spell
+				const Uint8 commandEffect = followerStats->getEffectActiveUnchecked(EFF_COMMAND);
+				if ( commandEffect >= 1 && commandEffect < MAXPLAYERS + 1 )
+				{
+					return -4; // unavailable due to spell
+				}
 			}
 			if ( playerSkillLVL < requirement )
 			{
@@ -4749,9 +4777,13 @@ int FollowerRadialMenu::optionDisabledForCreature(int playerSkillLVL, int monste
 			{
 				return 0;
 			}
-			if ( followerStats && followerStats->getEffectActive(EFF_COMMAND) >= 1 && followerStats->getEffectActive(EFF_COMMAND) < MAXPLAYERS + 1 )
+			if ( followerStats )
 			{
-				return -4; // unavailable due to spell
+				const Uint8 commandEffect = followerStats->getEffectActiveUnchecked(EFF_COMMAND);
+				if ( commandEffect >= 1 && commandEffect < MAXPLAYERS + 1 )
+				{
+					return -4; // unavailable due to spell
+				}
 			}
 			if ( playerSkillLVL < requirement )
 			{
@@ -4765,9 +4797,13 @@ int FollowerRadialMenu::optionDisabledForCreature(int playerSkillLVL, int monste
 			{
 				return -1; // disabled due to creature.
 			}
-			if ( followerStats && followerStats->getEffectActive(EFF_COMMAND) >= 1 && followerStats->getEffectActive(EFF_COMMAND) < MAXPLAYERS + 1 )
+			if ( followerStats )
 			{
-				return -4; // unavailable due to spell
+				const Uint8 commandEffect = followerStats->getEffectActiveUnchecked(EFF_COMMAND);
+				if ( commandEffect >= 1 && commandEffect < MAXPLAYERS + 1 )
+				{
+					return -4; // unavailable due to spell
+				}
 			}
 			if ( playerSkillLVL < requirement )
 			{
@@ -4939,7 +4975,8 @@ bool FollowerRadialMenu::attackCommandOnly(int monsterType)
 	{
 		if ( Stat* followerStats = followerToCommand->getStats() )
 		{
-			if ( followerStats->getEffectActive(EFF_COMMAND) >= 1 && followerStats->getEffectActive(EFF_COMMAND) < MAXPLAYERS + 1 )
+			const Uint8 commandEffect = followerStats->getEffectActiveUnchecked(EFF_COMMAND);
+			if ( commandEffect >= 1 && commandEffect < MAXPLAYERS + 1 )
 			{
 				return true;
 			}
@@ -12256,7 +12293,8 @@ int GenericGUIMenu::tinkeringRepairGeneralItemSkillRequirement(Item* item)
 	{
 		return -1;
 	}
-	if ( itemCategory(item) != WEAPON && itemCategory(item) != ARMOR )
+	const Category itemCategoryValue = itemCategory(item);
+	if ( itemCategoryValue != WEAPON && itemCategoryValue != ARMOR )
 	{
 		if ( item->type == BOOMERANG )
 		{
@@ -13065,6 +13103,7 @@ int GenericGUIMenu::scribingToolDegradeOnUse(Item* itemUsedWith)
 	int usageCostMax = 0;
 	scribingGetChargeCost(itemUsedWith, usageCostMin, usageCostMax);
 	int usageCost = usageCostMin;
+	const Category itemUsedWithCategory = itemCategory(itemUsedWith);
 	int randomValue = usageCostMax - usageCostMin;
 	if ( randomValue > 0 )
 	{
@@ -13106,7 +13145,7 @@ int GenericGUIMenu::scribingToolDegradeOnUse(Item* itemUsedWith)
 	}
 	else
 	{
-		if ( (usageCostMin / 2) < durability && itemCategory(itemUsedWith) == SCROLL )
+		if ( (usageCostMin / 2) < durability && itemUsedWithCategory == SCROLL )
 		{
 			// if scroll cost is a little more than the durability, then let it succeed.
 			messagePlayer(gui_player, MESSAGE_EQUIPMENT, Language::get(3727), toDegrade->getName());
@@ -13152,11 +13191,12 @@ void GenericGUIMenu::scribingGetChargeCost(Item* itemUsedWith, int& outChargeCos
 		return;
 	}
 
-	if ( itemCategory(itemUsedWith) == SPELLBOOK )
+	const Category itemUsedWithCategory = itemCategory(itemUsedWith);
+	if ( itemUsedWithCategory == SPELLBOOK )
 	{
 		outChargeCostMin = 16;
 	}
-	else if ( itemCategory(itemUsedWith) == SCROLL )
+	else if ( itemUsedWithCategory == SCROLL )
 	{
 		switch ( itemUsedWith->type )
 		{
@@ -13442,23 +13482,24 @@ void EnemyHPDamageBarHandler::cullExpiredHPBars()
 {
 	for ( auto it = HPBars.begin(); it != HPBars.end(); )
 	{
+		auto& details = it->second;
 		int tickLifetime = EnemyHPDamageBarHandler::maxTickLifetime;
-		if ( (*it).second.barType == BAR_TYPE_FURNITURE )
+		if ( details.barType == BAR_TYPE_FURNITURE )
 		{
 			tickLifetime = EnemyHPDamageBarHandler::maxTickFurnitureLifetime;
 		}
-		if ( ticks - (*it).second.enemy_timer >= tickLifetime )
+		if ( ticks - details.enemy_timer >= tickLifetime )
 		{
 			bool expire = true;
-			if ( (*it).second.detectMonsterCheckStatus )
+			if ( details.detectMonsterCheckStatus )
 			{
 				if ( Entity* parent = uidToEntity((*it).first) )
 				{
 					if ( Stat* stats = parent->getStats() )
 					{
-						if ( stats->getEffectActive(EFF_DETECT_ENEMY) )
+						if ( stats->getEffectActiveUnchecked(EFF_DETECT_ENEMY) )
 						{
-							(*it).second.enemy_timer += tickLifetime / 2; // extend lifetime of bar while effect active
+							details.enemy_timer += tickLifetime / 2; // extend lifetime of bar while effect active
 							expire = false;
 						}
 					}
@@ -13467,8 +13508,8 @@ void EnemyHPDamageBarHandler::cullExpiredHPBars()
 
 			if ( expire )
 			{
-				(*it).second.expired = true;
-				if ( (*it).second.animator.fadeOut <= 0.01 )
+				details.expired = true;
+				if ( details.animator.fadeOut <= 0.01 )
 				{
 					it = HPBars.erase(it); // no need to show this bar, delete it
 				}
@@ -13705,6 +13746,10 @@ void EnemyHPDamageBarHandler::EnemyHPDetails::updateWorldCoordinates()
 	Entity* entity = uidToEntity(enemy_uid);
 	if ( entity )
 	{
+		const auto entityBehavior = entity->behavior;
+		const Monster entityMonsterType = entityBehavior == &actMonster
+			? entity->getMonsterTypeFromSprite()
+			: NOTHING;
 		if ( TimerExperiments::bUseTimerInterpolation && entity->bUseRenderInterpolation )
 		{
 			worldX = entity->lerpRenderState.x.position * 16.0;
@@ -13715,7 +13760,7 @@ void EnemyHPDamageBarHandler::EnemyHPDetails::updateWorldCoordinates()
 			worldZ = entity->lerpRenderState.z.position
 				+ mapLayerWorldZ(entity->structuralMapLayer())
 				+ enemyBarSettings.getHeightOffset(entity);
-			if ( entity->behavior == &actMonster && entity->getMonsterTypeFromSprite() == BAT_SMALL )
+			if ( entityMonsterType == BAT_SMALL )
 			{
 				if ( entity->bodyparts.size() > 0 )
 				{
@@ -13728,7 +13773,7 @@ void EnemyHPDamageBarHandler::EnemyHPDetails::updateWorldCoordinates()
 			worldX = entity->x;
 			worldY = entity->y;
 			worldZ = entity->worldRenderZ() + enemyBarSettings.getHeightOffset(entity);
-			if ( entity->behavior == &actMonster && entity->getMonsterTypeFromSprite() == BAT_SMALL )
+			if ( entityMonsterType == BAT_SMALL )
 			{
 				if ( entity->bodyparts.size() > 0 )
 				{
@@ -13736,7 +13781,7 @@ void EnemyHPDamageBarHandler::EnemyHPDetails::updateWorldCoordinates()
 				}
 			}
 		}
-		if ( (entity->behavior == &actDoor || entity->behavior == &actIronDoor) && entity->flags[PASSABLE] )
+		if ( (entityBehavior == &actDoor || entityBehavior == &actIronDoor) && entity->flags[PASSABLE] )
 		{
 			if ( entity->doorStartAng == 0 )
 			{
@@ -13747,15 +13792,16 @@ void EnemyHPDamageBarHandler::EnemyHPDetails::updateWorldCoordinates()
 				worldX -= 5;
 			}
 		}
-		if ( entity->behavior == &actMonster 
+		if ( entityMonsterType != NOTHING
 			&& entity->monsterAttack == MONSTER_POSE_MAGIC_WINDUP2
-			&& entity->getMonsterTypeFromSprite() == SLIME )
+			&& entityMonsterType == SLIME )
 		{
 			worldZ += entity->focalz / 2;
 		}
-		else if ( entity->behavior == &actMonster && entity->getMonsterTypeFromSprite() == MIMIC )
+		else if ( entityMonsterType == MIMIC )
 		{
-			if ( entity->isInertMimic() )
+			if ( entity->monsterSpecialState == MIMIC_INERT
+				|| entity->monsterSpecialState == MIMIC_INERT_SECOND )
 			{
 				enemy_name = Language::get(675);
 			}
@@ -13801,9 +13847,10 @@ EnemyHPDamageBarHandler::EnemyHPDetails* EnemyHPDamageBarHandler::addEnemyToList
 	}
 	else
 	{
-		HPBars.insert(std::make_pair(uid, EnemyHPDetails(uid, HP, maxHP, oldHP, name, isLowPriority)));
-		auto find = HPBars.find(uid);
-		details = &(*find).second;
+		auto inserted = HPBars.emplace(
+			uid,
+			EnemyHPDetails(uid, HP, maxHP, oldHP, name, isLowPriority));
+		details = &inserted.first->second;
 		details->animator.previousSetpoint = details->enemy_oldhp;
 		details->animator.backgroundValue = details->enemy_oldhp;
 		if ( gibDmgType == DMG_DETECT_MONSTER )
@@ -14209,6 +14256,7 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerScrapHeld(void* metalHeldText, voi
 {
 	Field* metalField = static_cast<Field*>(metalHeldText);
 	Field* magicField = static_cast<Field*>(magicHeldText);
+	char scrapTextBuffer[32];
 
 	bool pauseChangeScrapAnim = false;
 	if ( playerChangeMetalScrap != 0 || playerChangeMagicScrap != 0 )
@@ -14260,7 +14308,8 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerScrapHeld(void* metalHeldText, voi
 				//changeGoldText->setText(s.c_str());
 				int displayedCurrentMetalScrap = playerCurrentMetalScrap
 					+ (playerChangeMetalScrap - displayedChangeMetalScrap);
-				metalField->setText(std::to_string(displayedCurrentMetalScrap).c_str());
+				snprintf(scrapTextBuffer, sizeof(scrapTextBuffer), "%d", displayedCurrentMetalScrap);
+				metalField->setText(scrapTextBuffer);
 			}
 		}
 
@@ -14269,7 +14318,8 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerScrapHeld(void* metalHeldText, voi
 			int displayedChangeMetalScrap = 0;
 			//changeGoldText->setDisabled(true);
 			//changeGoldText->setText(std::to_string(displayedChangeMetalScrap).c_str());
-			metalField->setText(std::to_string(realMetalScrap).c_str());
+			snprintf(scrapTextBuffer, sizeof(scrapTextBuffer), "%d", realMetalScrap);
+			metalField->setText(scrapTextBuffer);
 		}
 	}
 
@@ -14295,7 +14345,8 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerScrapHeld(void* metalHeldText, voi
 				//changeGoldText->setText(s.c_str());
 				int displayedCurrentMagicScrap = playerCurrentMagicScrap
 					+ (playerChangeMagicScrap - displayedChangeMagicScrap);
-				magicField->setText(std::to_string(displayedCurrentMagicScrap).c_str());
+				snprintf(scrapTextBuffer, sizeof(scrapTextBuffer), "%d", displayedCurrentMagicScrap);
+				magicField->setText(scrapTextBuffer);
 			}
 		}
 
@@ -14304,7 +14355,8 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerScrapHeld(void* metalHeldText, voi
 			int displayedChangeMagicScrap = 0;
 			//changeGoldText->setDisabled(true);
 			//changeGoldText->setText(std::to_string(displayedChangeMagicScrap).c_str());
-			magicField->setText(std::to_string(realMagicScrap).c_str());
+			snprintf(scrapTextBuffer, sizeof(scrapTextBuffer), "%d", realMagicScrap);
+			magicField->setText(scrapTextBuffer);
 		}
 	}
 }
@@ -14349,6 +14401,7 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerMenu()
 {
 	const int playernum = parentGUI.getPlayer();
 	auto player = players[playernum];
+	char scrapCostTextBuffer[32];
 
 	if ( !player->isLocalPlayer() )
 	{
@@ -14371,7 +14424,7 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerMenu()
 
 		if ( workStation )
 		{
-			if ( player->entity && (entityDist(player->entity, workStation) > TOUCHRANGE) )
+			if ( player->entity && (entityDistSquared(player->entity, workStation) > TOUCHRANGE * TOUCHRANGE) )
 			{
 				parentGUI.closeGUI();
 				return;
@@ -14383,6 +14436,9 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerMenu()
 	{
 		return;
 	}
+	auto* virtualMouse = inputs.getVirtualMouse(playernum);
+	auto* uiInteraction = inputs.getUIInteraction(playernum);
+	const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 
 	tinkerFrame->setSize(SDL_Rect{ players[playernum]->camera_virtualx1(),
 		players[playernum]->camera_virtualy1(),
@@ -14402,7 +14458,6 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerMenu()
 			createTinkerMenu();
 		}
 
-		const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 		real_t setpointDiffX = fpsScale * std::max(.01, (1.0 - animx)) / 2.0;
 		animx += setpointDiffX;
 		animx = std::min(1.0, animx);
@@ -14414,7 +14469,7 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerMenu()
 				if ( !bFirstTimeSnapCursor )
 				{
 					bFirstTimeSnapCursor = true;
-					if ( !inputs.getUIInteraction(playernum)->selectedItem
+					if ( !uiInteraction->selectedItem
 						&& player->GUI.activeModule == Player::GUI_t::MODULE_TINKERING )
 					{
 						warpMouseToSelectedTinkerItem(nullptr, (Inputs::SET_CONTROLLER));
@@ -14435,7 +14490,7 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerMenu()
 				if ( !bFirstTimeSnapCursor )
 				{
 					bFirstTimeSnapCursor = true;
-					if ( !inputs.getUIInteraction(playernum)->selectedItem
+					if ( !uiInteraction->selectedItem
 						&& player->GUI.activeModule == Player::GUI_t::MODULE_TINKERING )
 					{
 						warpMouseToSelectedTinkerItem(nullptr, (Inputs::SET_CONTROLLER));
@@ -14466,14 +14521,12 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerMenu()
 	bool usingConstructMenu = parentGUI.tinkeringFilter == GenericGUIMenu::TINKER_FILTER_CRAFTABLE;
 	if ( !usingConstructMenu )
 	{
-		const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 		real_t setpointDiffX = fpsScale * std::max(.01, (1.0 - animFilter)) / 2.0;
 		animFilter += setpointDiffX;
 		animFilter = std::min(1.0, animFilter);
 	}
 	else
 	{
-		const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 		real_t setpointDiffX = fpsScale * std::max(.01, (animFilter)) / 2.0;
 		animFilter -= setpointDiffX;
 		animFilter = std::max(0.0, animFilter);
@@ -14753,11 +14806,10 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerMenu()
 		animInvalidAction = 0.0;
 		animInvalidActionTicks = 0;
 	}
-	else 
+	else
 	{
 		// shaking feedback for invalid action
 		// constant decay for animation
-		const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 		real_t setpointDiffX = fpsScale * 1.0 / 25.0;
 		animInvalidAction -= setpointDiffX;
 		animInvalidAction = std::max(0.0, animInvalidAction);
@@ -14819,7 +14871,7 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerMenu()
 		}
 	}
 
-	bool usingGamepad = inputs.hasController(playernum) && !inputs.getVirtualMouse(playernum)->draw_cursor;
+	bool usingGamepad = inputs.hasController(playernum) && !virtualMouse->draw_cursor;
 
 	int filterLeftSideX = 0;
 	int filterStartY = 0;
@@ -14828,7 +14880,7 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerMenu()
 		// filters
 		Button* filterBtn = baseFrame->findButton("filter salvage btn");
 		filterBtn->setDisabled(true);
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			filterBtn->setDisabled(!isInteractable);
 			if ( isInteractable )
@@ -14879,7 +14931,7 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerMenu()
 
 		filterBtn = baseFrame->findButton("filter craft btn");
 		filterBtn->setDisabled(true);
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			filterBtn->setDisabled(!isInteractable);
 			if ( isInteractable )
@@ -14928,7 +14980,7 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerMenu()
 
 		filterBtn = baseFrame->findButton("filter repair btn");
 		filterBtn->setDisabled(true);
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			filterBtn->setDisabled(!isInteractable);
 			if ( isInteractable )
@@ -14978,7 +15030,7 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerMenu()
 		auto closeGlyph = baseFrame->findImage("close tinker glyph");
 		closeBtn->setDisabled(true);
 		closeGlyph->disabled = true;
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			closeBtn->setDisabled(!isInteractable);
 			if ( isInteractable )
@@ -15354,7 +15406,8 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerMenu()
 				}
 				else
 				{
-					metalText->setText(std::to_string(metalScrapPrice).c_str());
+					snprintf(scrapCostTextBuffer, sizeof(scrapCostTextBuffer), "%d", metalScrapPrice);
+					metalText->setText(scrapCostTextBuffer);
 				}
 				if ( magicScrapPrice <= 0 )
 				{
@@ -15362,7 +15415,8 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerMenu()
 				}
 				else
 				{
-					magicText->setText(std::to_string(magicScrapPrice).c_str());
+					snprintf(scrapCostTextBuffer, sizeof(scrapCostTextBuffer), "%d", magicScrapPrice);
+					magicText->setText(scrapCostTextBuffer);
 				}
 				if ( parentGUI.tinkeringFilter == TINKER_FILTER_CRAFTABLE
 					|| parentGUI.tinkeringFilter == TINKER_FILTER_REPAIRABLE )
@@ -15417,7 +15471,6 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerMenu()
 			|| (usingGamepad)
 			|| animTooltip < 0.9999 )
 		{
-			const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 			real_t setpointDiffX = fpsScale * std::max(.01, (animTooltip)) / 2.0;
 			animTooltip -= setpointDiffX;
 			animTooltip = std::max(0.0, animTooltip);
@@ -15496,14 +15549,13 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerMenu()
 
 		if ( ticks - animPromptTicks > TICKS_PER_SECOND / 10 )
 		{
-			const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 			real_t setpointDiffX = fpsScale * std::max(.01, (animPrompt)) / 2.0;
 			animPrompt -= setpointDiffX;
 			animPrompt = std::max(0.0, animPrompt);
 		}
 		SDL_Color color;
 		getColor(actionPromptUnselectedTxt->getColor(), &color.r, &color.g, &color.b, &color.a);
-		color.a = (Uint8)(255 * (pow(1.0 - animPrompt, 2)));
+		color.a = (Uint8)(255 * ((1.0 - animPrompt) * (1.0 - animPrompt)));
 		actionPromptUnselectedTxt->setColor(makeColor(color.r, color.g, color.b, color.a));
 	}
 
@@ -15596,7 +15648,7 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerMenu()
 	bool activateSelection = false;
 	if ( isInteractable )
 	{
-		if ( !inputs.getUIInteraction(playernum)->selectedItem
+		if ( !uiInteraction->selectedItem
 			&& !player->GUI.isDropdownActive()
 			&& player->GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_TINKERING)
 			&& player->bControlEnabled && !gamePaused
@@ -15836,7 +15888,8 @@ void GenericGUIMenu::TinkerGUI_t::updateTinkerMenu()
 					{
 						if ( parentGUI.tinkeringFilter == TINKER_FILTER_SALVAGEABLE )
 						{
-							itemIncrementText->setText(std::to_string(-amountSalvaged).c_str());
+							snprintf(scrapCostTextBuffer, sizeof(scrapCostTextBuffer), "%d", -amountSalvaged);
+							itemIncrementText->setText(scrapCostTextBuffer);
 						}
 						else if ( parentGUI.tinkeringFilter == TINKER_FILTER_REPAIRABLE )
 						{
@@ -16348,10 +16401,13 @@ bool GenericGUIMenu::TinkerGUI_t::isSalvageOrRepairItemSelected(Item* item)
 	{
 		auto& inventoryUI = players[parentGUI.getPlayer()]->inventoryUI;
 		auto& paperDoll = players[parentGUI.getPlayer()]->paperDoll;
-		if ( item->y < 0 && paperDoll.getSlotForItem(*item) != Player::PaperDoll_t::SLOT_MAX )
+		const auto paperDollSlot = item->y < 0
+			? paperDoll.getSlotForItem(*item)
+			: Player::PaperDoll_t::SLOT_MAX;
+		if ( paperDollSlot != Player::PaperDoll_t::SLOT_MAX )
 		{
 			int slotx, sloty;
-			paperDoll.getCoordinatesFromSlotType(paperDoll.getSlotForItem(*item), slotx, sloty);
+			paperDoll.getCoordinatesFromSlotType(paperDollSlot, slotx, sloty);
 			if ( slotx == inventoryUI.getSelectedSlotX() && sloty == inventoryUI.getSelectedSlotY() )
 			{
 				if ( auto slotFrame = inventoryUI.getInventorySlotFrame(slotx, sloty) )
@@ -16398,9 +16454,10 @@ Frame* GenericGUIMenu::TinkerGUI_t::getTinkerSlotFrame(int x, int y) const
 	if ( tinkerFrame )
 	{
 		int key = x + y * 100;
-		if ( tinkerSlotFrames.find(key) != tinkerSlotFrames.end() )
+		const auto it = tinkerSlotFrames.find(key);
+		if ( it != tinkerSlotFrames.end() )
 		{
-			return tinkerSlotFrames.at(key);
+			return it->second;
 		}
 		//assert(tinkerSlotFrames.find(key) == tinkerSlotFrames.end());
 	}
@@ -17033,7 +17090,7 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 
 		if ( alembicStation )
 		{
-			if (player->entity && (entityDist(player->entity, alembicStation) > TOUCHRANGE))
+		if (player->entity && (entityDistSquared(player->entity, alembicStation) > TOUCHRANGE * TOUCHRANGE))
 			{
 				parentGUI.closeGUI();
 				return;
@@ -17045,6 +17102,9 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 	{
 		return;
 	}
+	auto* virtualMouse = inputs.getVirtualMouse(playernum);
+	auto* uiInteraction = inputs.getUIInteraction(playernum);
+	const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 
 	alchFrame->setSize(SDL_Rect{ players[playernum]->camera_virtualx1(),
 		players[playernum]->camera_virtualy1(),
@@ -17058,7 +17118,6 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 			createAlchemyMenu();
 		}
 
-		const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 		real_t setpointDiffX = fpsScale * std::max(.01, (1.0 - animx)) / 2.0;
 		animx += setpointDiffX;
 		animx = std::min(1.0, animx);
@@ -17067,7 +17126,7 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 			if ( !bFirstTimeSnapCursor )
 			{
 				bFirstTimeSnapCursor = true;
-				if ( !inputs.getUIInteraction(playernum)->selectedItem
+				if ( !uiInteraction->selectedItem
 					&& player->GUI.activeModule == Player::GUI_t::MODULE_ALCHEMY )
 				{
 					//warpMouseToSelectedAlchemyItem(nullptr, (Inputs::SET_CONTROLLER));
@@ -17370,7 +17429,6 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 	}
 
 	{
-		const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 		real_t setpointDiffX = fpsScale * std::max(.05, (animPotionResult)) / 3.0;
 		animPotionResult -= setpointDiffX;
 		animPotionResult = std::max(0.0, animPotionResult);
@@ -17390,7 +17448,6 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 		animRecipeAutoAddToSlot1Uid = 0;
 	}
 	{
-		const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 		real_t setpointDiffX = fpsScale * std::max(.05, (animPotion1)) / 3.0;
 		animPotion1 -= setpointDiffX;
 		animPotion1 = std::max(0.0, animPotion1);
@@ -17463,7 +17520,6 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 
 	auto animPotion2Frame = getAlchemySlotFrame(ALCH_SLOT_SECONDARY_POTION_X, 0);
 	{
-		const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 		real_t setpointDiffX = fpsScale * std::max(.05, (animPotion2)) / 3.0;
 		animPotion2 -= setpointDiffX;
 		animPotion2 = std::max(0.0, animPotion2);
@@ -17667,7 +17723,6 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 
 		if ( n.second.state == 0 )
 		{
-			const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 			real_t setpointDiffX = fpsScale * std::max(.01, (1.0 - n.second.animx)) / 2.0;
 			n.second.animx += setpointDiffX;
 			n.second.animx = std::min(1.0, n.second.animx);
@@ -17686,7 +17741,6 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 		}
 		else if ( n.second.state == 2 )
 		{
-			const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 			real_t setpointDiffX = fpsScale * std::max(.05, (n.second.animx)) / 3.0;
 			n.second.animx -= setpointDiffX;
 			n.second.animx = std::max(0.0, n.second.animx);
@@ -17781,7 +17835,7 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 		alembicStatus->setSize(textPos);
 	}
 
-	bool usingGamepad = inputs.hasController(playernum) && !inputs.getVirtualMouse(playernum)->draw_cursor;
+	bool usingGamepad = inputs.hasController(playernum) && !virtualMouse->draw_cursor;
 	auto recipeBtn = baseFrame->findButton("recipe button");
 	recipeBtn->setInvisible(false);
 	auto stationCookBtn = baseFrame->findButton("station cook button");
@@ -17811,7 +17865,7 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 		auto closeGlyph = baseFrame->findImage("close alchemy glyph");
 		closeBtn->setDisabled(true);
 		closeGlyph->disabled = true;
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			closeBtn->setDisabled(!isInteractable);
 			if ( isInteractable )
@@ -17863,7 +17917,7 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 		{
 			recipeBtn->setText(Language::get(4170));
 		}
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor && !recipeBtn->isInvisible() )
+		if ( virtualMouse->draw_cursor && !recipeBtn->isInvisible() )
 		{
 			recipeBtn->setDisabled(!isInteractable);
 			if ( isInteractable )
@@ -17895,7 +17949,7 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 	{
 		stationCookBtn->setDisabled(true);
 		//recipeGlyph->disabled = true;
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor && !stationCookBtn->isInvisible() )
+		if ( virtualMouse->draw_cursor && !stationCookBtn->isInvisible() )
 		{
 			stationCookBtn->setDisabled(!isInteractable);
 			if ( isInteractable )
@@ -18231,7 +18285,7 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 	auto brewGlyph = baseFrame->findImage("brew glyph");
 	brewBtn->setDisabled(true);
 	brewGlyph->disabled = true;
-	if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+	if ( virtualMouse->draw_cursor )
 	{
 		brewBtn->setText(Language::get(4175));
 		if ( (potion1Uid != 0 || potion2Uid != 0) && isInteractable )
@@ -18249,7 +18303,7 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 	{
 		brewBtn->deselect();
 	}
-	if ( usingGamepad && !inputs.getVirtualMouse(playernum)->draw_cursor )
+	if ( usingGamepad && !virtualMouse->draw_cursor )
 	{
 		if ( potionResultFrame->isDisabled() || alchemyMissingIngredientQty(nullptr) )
 		{
@@ -18290,25 +18344,27 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 		&& !gamePaused
 		&& !player->usingCommand()
 		&& !player->GUI.isDropdownActive();
+	const int selectedSlotX = getSelectedAlchemySlotX();
+	const int selectedSlotY = getSelectedAlchemySlotY();
 
-	if ( isInteractable && !inputs.getUIInteraction(playernum)->selectedItem
+	if ( isInteractable && !uiInteraction->selectedItem
 		&& inventoryControlActive
 		&& player->GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_ALCHEMY)
 		&& player->GUI.bActiveModuleUsesInventory()
 		&& player->GUI.activeModule == Player::GUI_t::MODULE_ALCHEMY )
 	{
-		if ( getSelectedAlchemySlotX() >= 0 && getSelectedAlchemySlotX() < MAX_ALCH_X
-			&& getSelectedAlchemySlotY() >= 0 && getSelectedAlchemySlotY() < MAX_ALCH_Y
+		if ( selectedSlotX >= 0 && selectedSlotX < MAX_ALCH_X
+			&& selectedSlotY >= 0 && selectedSlotY < MAX_ALCH_Y
 			&& recipes.bOpen && recipes.isInteractable )
 		{
-			if ( auto slotFrame = getAlchemySlotFrame(getSelectedAlchemySlotX(), getSelectedAlchemySlotY()) )
+			if ( auto slotFrame = getAlchemySlotFrame(selectedSlotX, selectedSlotY) )
 			{
 				if ( !slotFrame->isDisabled() && slotFrame->capturesMouse() )
 				{
 					int index = 0;
 					for ( auto& entry : recipes.recipeList )
 					{
-						if ( entry.x == getSelectedAlchemySlotX() && entry.y == getSelectedAlchemySlotY()
+						if ( entry.x == selectedSlotX && entry.y == selectedSlotY
 							&& !hideRecipeFromList(entry.resultItem.type) )
 						{
 							setItemDisplayNameAndPrice(&entry.resultItem, true, true);
@@ -18361,14 +18417,14 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 				}
 			}
 		}
-		else if ( getSelectedAlchemySlotX() >= ALCH_SLOT_RESULT_POTION_X && getSelectedAlchemySlotX() < 0
-			&& getSelectedAlchemySlotY() == 0 )
+		else if ( selectedSlotX >= ALCH_SLOT_RESULT_POTION_X && selectedSlotX < 0
+			&& selectedSlotY == 0 )
 		{
-			if ( auto slotFrame = getAlchemySlotFrame(getSelectedAlchemySlotX(), getSelectedAlchemySlotY()) )
+			if ( auto slotFrame = getAlchemySlotFrame(selectedSlotX, selectedSlotY) )
 			{
 				if ( !slotFrame->isDisabled() && slotFrame->capturesMouse() )
 				{
-					switch ( getSelectedAlchemySlotX() )
+					switch ( selectedSlotX )
 					{
 						case ALCH_SLOT_BASE_POTION_X:
 							setItemDisplayNameAndPrice(potion1Item, false, false);
@@ -18642,7 +18698,7 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 	bool activateSelection = false;
 	if ( isInteractable )
 	{
-		if ( !inputs.getUIInteraction(playernum)->selectedItem
+		if ( !uiInteraction->selectedItem
 			&& !player->GUI.isDropdownActive()
 			&& (player->GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_ALCHEMY)
 				|| player->GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_INVENTORY))
@@ -18772,8 +18828,8 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 			playSound(90, 64);
 		}
 		if ( player->GUI.activeModule == Player::GUI_t::MODULE_ALCHEMY
-			&& getSelectedAlchemySlotX() >= 0 && getSelectedAlchemySlotX() < MAX_ALCH_X
-			&& getSelectedAlchemySlotY() >= 0 && getSelectedAlchemySlotX() < MAX_ALCH_Y
+			&& selectedSlotX >= 0 && selectedSlotX < MAX_ALCH_X
+			&& selectedSlotY >= 0 && selectedSlotX < MAX_ALCH_Y
 			&& !tryBrew
 			&& recipes.bOpen
 			&& itemActionType == ALCHEMY_ACTION_OK )
@@ -18785,7 +18841,7 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 				int index = 0;
 				for ( auto& entry : recipes.recipeList )
 				{
-					if ( entry.x == getSelectedAlchemySlotX() && entry.y == getSelectedAlchemySlotY()
+					if ( entry.x == selectedSlotX && entry.y == selectedSlotY
 						&& !hideRecipeFromList(entry.resultItem.type) )
 					{
 						if ( recipes.activateRecipeIndex == index )
@@ -18846,10 +18902,10 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 			bool tryRecipeAutofill = false;
 			ItemType oldPotion1Type = WOODEN_SHIELD;
 			ItemType oldPotion2Type = WOODEN_SHIELD;
-			if ( (getSelectedAlchemySlotX() >= ALCH_SLOT_RESULT_POTION_X && getSelectedAlchemySlotX() < 0
-				&& getSelectedAlchemySlotY() == 0) || tryBrew )
+			if ( (selectedSlotX >= ALCH_SLOT_RESULT_POTION_X && selectedSlotX < 0
+				&& selectedSlotY == 0) || tryBrew )
 			{
-				if ( !tryBrew && getSelectedAlchemySlotX() == ALCH_SLOT_BASE_POTION_X )
+				if ( !tryBrew && selectedSlotX == ALCH_SLOT_BASE_POTION_X )
 				{
 					potion1Uid = 0;
 					animPotion1 = 0.0;
@@ -18857,7 +18913,7 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 					recipes.activateRecipeIndex = -1; // clear active recipe
 					Player::soundCancel();
 				}
-				else if ( !tryBrew && getSelectedAlchemySlotX() == ALCH_SLOT_SECONDARY_POTION_X )
+				else if ( !tryBrew && selectedSlotX == ALCH_SLOT_SECONDARY_POTION_X )
 				{
 					potion2Uid = 0;
 					animPotion2 = 0.0;
@@ -18866,7 +18922,7 @@ void GenericGUIMenu::AlchemyGUI_t::updateAlchemyMenu()
 					Player::soundCancel();
 
 				}
-				else if ( tryBrew || getSelectedAlchemySlotX() == ALCH_SLOT_RESULT_POTION_X )
+				else if ( tryBrew || selectedSlotX == ALCH_SLOT_RESULT_POTION_X )
 				{
 					// brew it
 					if ( potion1Item && potion2Item && !potionResultFrame->isDisabled()
@@ -19718,9 +19774,10 @@ Frame* GenericGUIMenu::AlchemyGUI_t::getAlchemySlotFrame(int x, int y) const
 	if ( alchFrame )
 	{
 		int key = x + y * 100;
-		if ( alchemySlotFrames.find(key) != alchemySlotFrames.end() )
+		const auto it = alchemySlotFrames.find(key);
+		if ( it != alchemySlotFrames.end() )
 		{
-			return alchemySlotFrames.at(key);
+			return it->second;
 		}
 		//assert(alchemySlotFrames.find(key) == alchemySlotFrames.end());
 	}
@@ -19760,7 +19817,8 @@ bool GenericGUIMenu::AlchemyGUI_t::inventoryItemAllowedInGUI(Item* item)
 	}
 	if ( currentView == ALCHEMY_VIEW_BREW || currentView == ALCHEMY_VIEW_RECIPES )
 	{
-		if ( itemCategory(item) == POTION && item->type != POTION_EMPTY )
+		const Category itemCategoryValue = itemCategory(item);
+		if ( itemCategoryValue == POTION && item->type != POTION_EMPTY )
 		{
 			return true;
 		}
@@ -19790,16 +19848,25 @@ bool GenericGUIMenu::AlchemyGUI_t::inventoryItemAllowedInGUI(Item* item)
 				return true;
 			}
 		}
-		else if ( itemCategory(item) == FOOD )
+		else
 		{
+			const Category itemCategoryValue = itemCategory(item);
+			if ( itemCategoryValue != FOOD )
+			{
+				return false;
+			}
+
+			const bool item1IsNonRationFood = item1
+				&& itemCategory(item1) == FOOD && item1->type != FOOD_RATION;
+			const bool item2IsNonRationFood = item2
+				&& itemCategory(item2) == FOOD && item2->type != FOOD_RATION;
 			if ( item->type == FOOD_RATION )
 			{
 				if ( !item1 && !item2 )
 				{
 					return true;
 				}
-				if ( (item1 && itemCategory(item1) == FOOD && item1->type != FOOD_RATION)
-					|| (item2 && itemCategory(item2) == FOOD && item2->type != FOOD_RATION) )
+				if ( item1IsNonRationFood || item2IsNonRationFood )
 				{
 					return false;
 				}
@@ -19815,8 +19882,7 @@ bool GenericGUIMenu::AlchemyGUI_t::inventoryItemAllowedInGUI(Item* item)
 				{
 					return true;
 				}
-				if ( (item1 && itemCategory(item1) == FOOD && item1->type != FOOD_RATION)
-					|| (item2 && itemCategory(item2) == FOOD && item2->type != FOOD_RATION) )
+				if ( item1IsNonRationFood || item2IsNonRationFood )
 				{
 					return true;
 				}
@@ -20390,6 +20456,7 @@ void GenericGUIMenu::AlchemyGUI_t::AlchemyRecipes_t::closeRecipePanel()
 
 void buildRecipeList(const int player)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	auto& alchemy = GenericGUI[player].alchemyGUI;
 	auto& recipes = alchemy.recipes;
 
@@ -20440,8 +20507,8 @@ void buildRecipeList(const int player)
 		}
 		else if ( players[player] && players[player]->entity )
 		{
-			auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(players[player]->entity, 2);
-			for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+			TileEntityList.getEntitiesWithinRadiusAroundEntity(players[player]->entity, 2, nearbyTileLists);
+			for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 			{
 				list_t* currentList = *it;
 				node_t* node;
@@ -20449,7 +20516,7 @@ void buildRecipeList(const int player)
 				{
 					if ( Entity* entity = ((Entity*)node->element) )
 					{
-						if ( entity->behavior == &actCampfire && entity->skill[3] > 0 /*fire health */ && entityDist(entity, players[player]->entity) < 32.0 )
+						if ( entity->behavior == &actCampfire && entity->skill[3] > 0 /*fire health */ && entityDistSquared(entity, players[player]->entity) < 32.0 * 32.0 )
 						{
 							alchemy.torchCount.count = -1;
 							break;
@@ -20696,6 +20763,10 @@ void GenericGUIMenu::AlchemyGUI_t::AlchemyRecipes_t::updateRecipePanel()
 
 	const int player = alchemy.parentGUI.getPlayer();
 	const int slotSize = players[player]->inventoryUI.getSlotSize();
+	auto* virtualMouse = inputs.getVirtualMouse(player);
+	auto* uiInteraction = inputs.getUIInteraction(player);
+	const bool hasController = inputs.hasController(player);
+	const bool usingKeyboardControl = inputs.bPlayerUsingKeyboardControl(player);
 	if ( !recipeFrame->isDisabled() && bOpen )
 	{
 		const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
@@ -20707,7 +20778,7 @@ void GenericGUIMenu::AlchemyGUI_t::AlchemyRecipes_t::updateRecipePanel()
 			if ( !bFirstTimeSnapCursor )
 			{
 				bFirstTimeSnapCursor = true;
-				if ( !inputs.getUIInteraction(player)->selectedItem
+				if ( !uiInteraction->selectedItem
 					&& players[player]->GUI.activeModule == Player::GUI_t::MODULE_ALCHEMY )
 				{
 					//player.inventoryUI.warpMouseToSelectedSpell(nullptr, (Inputs::SET_CONTROLLER));
@@ -20967,11 +21038,11 @@ void GenericGUIMenu::AlchemyGUI_t::AlchemyRecipes_t::updateRecipePanel()
 		// do sliders
 		if ( !slider->isDisabled() )
 		{
-			if ( !inputs.getUIInteraction(player)->selectedItem
+			if ( !uiInteraction->selectedItem
 				&& players[player]->GUI.activeModule == Player::GUI_t::MODULE_ALCHEMY )
 			{
 				auto& input = Input::inputs[player];
-				if ( inputs.bPlayerUsingKeyboardControl(player) )
+				if ( usingKeyboardControl )
 				{
 					if ( input.binaryToggle("MenuMouseWheelDown") )
 					{
@@ -21038,7 +21109,7 @@ void GenericGUIMenu::AlchemyGUI_t::AlchemyRecipes_t::updateRecipePanel()
 	actualSize.y = scrollAnimateX;
 	recipeSlotsFrame->setActualSize(actualSize);
 
-	bool usingGamepad = inputs.hasController(player) && !inputs.getVirtualMouse(player)->draw_cursor;
+	bool usingGamepad = hasController && !virtualMouse->draw_cursor;
 
 	clearRecipeBtn->setDisabled(true);
 	clearRecipeBtn->setInvisible(true);
@@ -21047,7 +21118,7 @@ void GenericGUIMenu::AlchemyGUI_t::AlchemyRecipes_t::updateRecipePanel()
 	{
 		clearRecipeBtn->setInvisible(false);
 
-		if ( inputs.getVirtualMouse(player)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			clearRecipeBtn->setDisabled(!isInteractable);
 			if ( isInteractable )
@@ -21239,6 +21310,7 @@ void GenericGUIMenu::FeatherGUI_t::updateFeatherCharge(void* featherChargeText, 
 {
 	Field* featherChargeField = static_cast<Field*>(featherChargeText);
 	Field* featherChangeChargeField = static_cast<Field*>(featherChangeChargeText);
+	char chargeTextBuffer[32];
 
 	bool pauseChangeChargeAnim = false;
 	if ( changeFeatherCharge != 0 )
@@ -21280,18 +21352,12 @@ void GenericGUIMenu::FeatherGUI_t::updateFeatherCharge(void* featherChargeText, 
 			{
 				showChangedCharge = true;
 				featherChangeChargeField->setDisabled(false);
-				std::string s = "+";
-				if ( changeFeatherCharge < 0 )
-				{
-					s = "";
-				}
-				s += std::to_string(displayedChangeCharge);
-				featherChangeChargeField->setText(s.c_str());
+				snprintf(chargeTextBuffer, sizeof(chargeTextBuffer), "%+d", displayedChangeCharge);
+				featherChangeChargeField->setText(chargeTextBuffer);
 				int displayedCurrentCharge = currentFeatherCharge
 					+ (changeFeatherCharge - displayedChangeCharge);
-				char buf[32] = "";
-				snprintf(buf, sizeof(buf), "%d%%", displayedCurrentCharge);
-				featherChargeField->setText(buf);
+				snprintf(chargeTextBuffer, sizeof(chargeTextBuffer), "%d%%", displayedCurrentCharge);
+				featherChargeField->setText(chargeTextBuffer);
 			}
 		}
 
@@ -21299,10 +21365,10 @@ void GenericGUIMenu::FeatherGUI_t::updateFeatherCharge(void* featherChargeText, 
 		{
 			int displayedChangeCharge = 0;
 			featherChangeChargeField->setDisabled(true);
-			featherChangeChargeField->setText(std::to_string(displayedChangeCharge).c_str());
-			char buf[32] = "";
-			snprintf(buf, sizeof(buf), "%d%%", currentCharge);
-			featherChargeField->setText(buf);
+			snprintf(chargeTextBuffer, sizeof(chargeTextBuffer), "%d", displayedChangeCharge);
+			featherChangeChargeField->setText(chargeTextBuffer);
+			snprintf(chargeTextBuffer, sizeof(chargeTextBuffer), "%d%%", currentCharge);
+			featherChargeField->setText(chargeTextBuffer);
 		}
 	}
 }
@@ -21733,6 +21799,9 @@ void GenericGUIMenu::FeatherGUI_t::updateFeatherMenu()
 	{
 		return;
 	}
+	auto* virtualMouse = inputs.getVirtualMouse(playernum);
+	auto* uiInteraction = inputs.getUIInteraction(playernum);
+	const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 
 	featherFrame->setSize(SDL_Rect{ players[playernum]->camera_virtualx1(),
 		players[playernum]->camera_virtualy1(),
@@ -21752,7 +21821,6 @@ void GenericGUIMenu::FeatherGUI_t::updateFeatherMenu()
 			createFeatherMenu();
 		}
 
-		const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 		real_t setpointDiffX = fpsScale * std::max(.01, (1.0 - animx)) / 2.0;
 		animx += setpointDiffX;
 		animx = std::min(1.0, animx);
@@ -21777,7 +21845,7 @@ void GenericGUIMenu::FeatherGUI_t::updateFeatherMenu()
 				if ( !bFirstTimeSnapCursor )
 				{
 					bFirstTimeSnapCursor = true;
-					if ( !inputs.getUIInteraction(playernum)->selectedItem
+					if ( !uiInteraction->selectedItem
 						&& player->GUI.activeModule == Player::GUI_t::MODULE_FEATHER )
 					{
 						warpMouseToSelectedFeatherItem(nullptr, (Inputs::SET_CONTROLLER));
@@ -21809,14 +21877,12 @@ void GenericGUIMenu::FeatherGUI_t::updateFeatherMenu()
 		&& bDrawerOpen;
 	if ( !usingScribingMenu )
 	{
-		const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 		real_t setpointDiffX = fpsScale * std::max(.01, (1.0 - animFilter)) / 2.0;
 		animFilter += setpointDiffX;
 		animFilter = std::min(1.0, animFilter);
 	}
 	else
 	{
-		const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 		real_t setpointDiffX = fpsScale * std::max(.01, (animFilter)) / 2.0;
 		animFilter -= setpointDiffX;
 		animFilter = std::max(0.0, animFilter);
@@ -22100,7 +22166,6 @@ void GenericGUIMenu::FeatherGUI_t::updateFeatherMenu()
 	}
 
 	{
-		const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 		real_t setpointDiffX = fpsScale * std::max(.1, (animQtyChange)) / 10.0;
 		animQtyChange -= setpointDiffX;
 		animQtyChange = std::max(0.0, animQtyChange);
@@ -22151,7 +22216,7 @@ void GenericGUIMenu::FeatherGUI_t::updateFeatherMenu()
 		}
 	}
 
-	bool usingGamepad = inputs.hasController(playernum) && !inputs.getVirtualMouse(playernum)->draw_cursor;
+	bool usingGamepad = inputs.hasController(playernum) && !virtualMouse->draw_cursor;
 	auto bgImg = drawerFrame->findImage("feather drawer img");
 	if ( usingGamepad )
 	{
@@ -22169,7 +22234,7 @@ void GenericGUIMenu::FeatherGUI_t::updateFeatherMenu()
 		// filters
 		Button* filterBtn = baseFrame->findButton("filter inscribe btn");
 		filterBtn->setDisabled(true);
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			filterBtn->setDisabled(!isInteractable);
 			if ( isInteractable )
@@ -22222,7 +22287,7 @@ void GenericGUIMenu::FeatherGUI_t::updateFeatherMenu()
 
 		filterBtn = baseFrame->findButton("filter repair btn");
 		filterBtn->setDisabled(true);
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			filterBtn->setDisabled(!isInteractable);
 			if ( isInteractable )
@@ -22280,7 +22345,7 @@ void GenericGUIMenu::FeatherGUI_t::updateFeatherMenu()
 			//closeBtn->setInvisible(true);
 		}
 		closeGlyph->disabled = true;
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			closeBtn->setDisabled(!isInteractable);
 			if ( isInteractable )
@@ -22671,7 +22736,6 @@ void GenericGUIMenu::FeatherGUI_t::updateFeatherMenu()
 			|| (usingGamepad && !bFeatherDrawerOpen)
 			|| animTooltip < 0.9999 )
 		{
-			const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 			real_t setpointDiffX = fpsScale * std::max(.01, (animTooltip)) / 2.0;
 			animTooltip -= setpointDiffX;
 			animTooltip = std::max(0.0, animTooltip);
@@ -22726,14 +22790,13 @@ void GenericGUIMenu::FeatherGUI_t::updateFeatherMenu()
 
 		if ( ticks - animPromptTicks > TICKS_PER_SECOND / 10 )
 		{
-			const real_t fpsScale = getFPSScale(50.0); // ported from 50Hz
 			real_t setpointDiffX = fpsScale * std::max(.01, (animPrompt)) / 2.0;
 			animPrompt -= setpointDiffX;
 			animPrompt = std::max(0.0, animPrompt);
 		}
 		SDL_Color color;
 		getColor(actionPromptUnselectedTxt->getColor(), &color.r, &color.g, &color.b, &color.a);
-		color.a = (Uint8)(255 * (pow(1.0 - animPrompt, 2)));
+		color.a = (Uint8)(255 * ((1.0 - animPrompt) * (1.0 - animPrompt)));
 		actionPromptUnselectedTxt->setColor(makeColor(color.r, color.g, color.b, color.a));
 	}
 
@@ -22829,7 +22892,7 @@ void GenericGUIMenu::FeatherGUI_t::updateFeatherMenu()
 	bool activateSelection = false;
 	if ( isInteractable )
 	{
-		if ( !inputs.getUIInteraction(playernum)->selectedItem
+		if ( !uiInteraction->selectedItem
 			&& !player->GUI.isDropdownActive()
 			&& player->GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_FEATHER)
 			&& player->bControlEnabled && !gamePaused
@@ -23025,7 +23088,7 @@ void GenericGUIMenu::FeatherGUI_t::updateFeatherMenu()
 		sortTxt->setText(Language::get(4193));
 		sortGlyph->disabled = true;
 		sortBtn->setDisabled(true);
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			sortBtn->setDisabled(!isInteractable);
 			if ( isInteractable )
@@ -23063,7 +23126,7 @@ void GenericGUIMenu::FeatherGUI_t::updateFeatherMenu()
 		auto closeGlyph = drawerFrame->findImage("close drawer glyph");
 		closeBtn->setDisabled(true);
 		closeGlyph->disabled = true;
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			closeBtn->setDisabled(!isInteractable || !bDrawerOpen);
 			if ( isInteractable && bDrawerOpen )
@@ -23147,7 +23210,7 @@ void GenericGUIMenu::FeatherGUI_t::updateFeatherMenu()
 		// do sliders
 		if ( !slider->isDisabled() && !(abs(scrollSetpoint - scrollAnimateX) > 0.00001 && usingGamepad) )
 		{
-			if ( !inputs.getUIInteraction(playernum)->selectedItem
+			if ( !uiInteraction->selectedItem
 				&& players[playernum]->GUI.activeModule == Player::GUI_t::MODULE_FEATHER )
 			{
 				auto& input = Input::inputs[playernum];
@@ -23751,9 +23814,10 @@ Frame* GenericGUIMenu::FeatherGUI_t::getFeatherSlotFrame(int x, int y) const
 	if ( featherFrame )
 	{
 		int key = x + y * 100;
-		if ( featherSlotFrames.find(key) != featherSlotFrames.end() )
+		const auto it = featherSlotFrames.find(key);
+		if ( it != featherSlotFrames.end() )
 		{
-			return featherSlotFrames.at(key);
+			return it->second;
 		}
 		//assert(alchemySlotFrames.find(key) == alchemySlotFrames.end());
 	}
@@ -24160,10 +24224,13 @@ bool GenericGUIMenu::FeatherGUI_t::isItemSelectedToRepairOrInscribe(Item* item)
 	{
 		auto& inventoryUI = players[parentGUI.getPlayer()]->inventoryUI;
 		auto& paperDoll = players[parentGUI.getPlayer()]->paperDoll;
-		if ( item->y < 0 && paperDoll.getSlotForItem(*item) != Player::PaperDoll_t::SLOT_MAX )
+		const auto paperDollSlot = item->y < 0
+			? paperDoll.getSlotForItem(*item)
+			: Player::PaperDoll_t::SLOT_MAX;
+		if ( paperDollSlot != Player::PaperDoll_t::SLOT_MAX )
 		{
 			int slotx, sloty;
-			paperDoll.getCoordinatesFromSlotType(paperDoll.getSlotForItem(*item), slotx, sloty);
+			paperDoll.getCoordinatesFromSlotType(paperDollSlot, slotx, sloty);
 			if ( slotx == inventoryUI.getSelectedSlotX() && sloty == inventoryUI.getSelectedSlotY() )
 			{
 				if ( auto slotFrame = inventoryUI.getInventorySlotFrame(slotx, sloty) )
@@ -25261,10 +25328,13 @@ bool GenericGUIMenu::ItemEffectGUI_t::isItemSelectedToEffect(Item* item)
 	{
 		auto& inventoryUI = players[parentGUI.getPlayer()]->inventoryUI;
 		auto& paperDoll = players[parentGUI.getPlayer()]->paperDoll;
-		if ( item->y < 0 && paperDoll.getSlotForItem(*item) != Player::PaperDoll_t::SLOT_MAX )
+		const auto paperDollSlot = item->y < 0
+			? paperDoll.getSlotForItem(*item)
+			: Player::PaperDoll_t::SLOT_MAX;
+		if ( paperDollSlot != Player::PaperDoll_t::SLOT_MAX )
 		{
 			int slotx, sloty;
-			paperDoll.getCoordinatesFromSlotType(paperDoll.getSlotForItem(*item), slotx, sloty);
+			paperDoll.getCoordinatesFromSlotType(paperDollSlot, slotx, sloty);
 			if ( slotx == inventoryUI.getSelectedSlotX() && sloty == inventoryUI.getSelectedSlotY() )
 			{
 				if ( auto slotFrame = inventoryUI.getInventorySlotFrame(slotx, sloty) )
@@ -25952,7 +26022,8 @@ void GenericGUIMenu::ItemEffectGUI_t::updateItemEffectMenu()
 		bInvalidActionAnimating = true;
 	}
 
-	bool usingGamepad = inputs.hasController(playernum) && !inputs.getVirtualMouse(playernum)->draw_cursor;
+	auto* virtualMouse = inputs.getVirtualMouse(playernum);
+	bool usingGamepad = inputs.hasController(playernum) && !virtualMouse->draw_cursor;
 
 	auto closeGlyph = baseFrame->findImage("close itemfx glyph");
 	{
@@ -25963,7 +26034,7 @@ void GenericGUIMenu::ItemEffectGUI_t::updateItemEffectMenu()
 		closeBtn->setSize(closeBtnPos);
 		closeBtn->setDisabled(true);
 		closeGlyph->disabled = true;
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			closeBtn->setDisabled(!isInteractable);
 			if ( isInteractable )
@@ -26156,7 +26227,7 @@ void GenericGUIMenu::ItemEffectGUI_t::updateItemEffectMenu()
 		//auto closeGlyph = baseFrame->findImage("close itemfx glyph");
 		actionButtonRefresh->setDisabled(true);
 		//closeGlyph->disabled = true;
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor && parentGUI.transmuteItemTarget && isInteractable )
+		if ( virtualMouse->draw_cursor && parentGUI.transmuteItemTarget && isInteractable )
 		{
 			actionButtonRefresh->setDisabled(!isInteractable);
 			if ( isInteractable )
@@ -26244,7 +26315,7 @@ void GenericGUIMenu::ItemEffectGUI_t::updateItemEffectMenu()
 			//auto closeGlyph = baseFrame->findImage("close itemfx glyph");
 			actionButtonCancel->setDisabled(true);
 			//closeGlyph->disabled = true;
-			if ( inputs.getVirtualMouse(playernum)->draw_cursor && parentGUI.transmuteItemTarget && isInteractable )
+			if ( virtualMouse->draw_cursor && parentGUI.transmuteItemTarget && isInteractable )
 			{
 				actionButtonCancel->setDisabled(!isInteractable);
 				if ( isInteractable )
@@ -26300,7 +26371,7 @@ void GenericGUIMenu::ItemEffectGUI_t::updateItemEffectMenu()
 		//auto closeGlyph = baseFrame->findImage("close itemfx glyph");
 		actionButtonConfirm->setDisabled(true);
 		//closeGlyph->disabled = true;
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor && parentGUI.transmuteItemTarget && itemActionType == ITEMFX_ACTION_OK && isInteractable )
+		if ( virtualMouse->draw_cursor && parentGUI.transmuteItemTarget && itemActionType == ITEMFX_ACTION_OK && isInteractable )
 		{
 			actionButtonConfirm->setDisabled(!isInteractable);
 			if ( isInteractable )
@@ -26854,7 +26925,7 @@ void GenericGUIMenu::ItemEffectGUI_t::updateItemEffectMenu()
 		}
 		SDL_Color color;
 		getColor(actionPromptUnselectedTxt->getColor(), &color.r, &color.g, &color.b, &color.a);
-		color.a = (Uint8)(255 * (pow(1.0 - animPrompt, 2)));
+		color.a = (Uint8)(255 * ((1.0 - animPrompt) * (1.0 - animPrompt)));
 		actionPromptUnselectedTxt->setColor(makeColor(color.r, color.g, color.b, color.a));
 	}
 
@@ -27996,6 +28067,14 @@ std::string CalloutRadialMenu::setCalloutText(Field* field, const char* iconName
 				clientCalloutHelpFlags = 0;
 				auto& fx = StatusEffectQueue[player];
 				EntityHungerIntervals hunger = EntityHungerIntervals::HUNGER_INTERVAL_OVERSATIATED;
+				const int hungerStarving = getEntityHungerInterval(
+					player, nullptr, stats[player], HUNGER_INTERVAL_STARVING);
+				const int hungerWeak = getEntityHungerInterval(
+					player, nullptr, stats[player], HUNGER_INTERVAL_WEAK);
+				const int hungerHungry = getEntityHungerInterval(
+					player, nullptr, stats[player], HUNGER_INTERVAL_HUNGRY);
+				const int hungerCritical = getEntityHungerInterval(
+					player, nullptr, stats[player], HUNGER_INTERVAL_AUTOMATON_CRITICAL);
 				bool hungerBlood = false;
 				for ( auto& eff : fx.effectQueue )
 				{
@@ -28005,22 +28084,22 @@ std::string CalloutRadialMenu::setCalloutText(Field* field, const char* iconName
 						{
 							hungerBlood = true;
 						}
-						if ( eff.customVariable <= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_STARVING) )
+						if ( eff.customVariable <= hungerStarving )
 						{
 							clientCalloutHelpFlags |= hungerBlood ? CALLOUT_HELP_BLOOD_STARVING : CALLOUT_HELP_FOOD_STARVING;
 						}
-						else if ( eff.customVariable <= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_WEAK) )
+						else if ( eff.customVariable <= hungerWeak )
 						{
 							clientCalloutHelpFlags |= hungerBlood ? CALLOUT_HELP_BLOOD_WEAK : CALLOUT_HELP_FOOD_WEAK;
 						}
-						else if ( eff.customVariable <= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_HUNGRY) )
+						else if ( eff.customVariable <= hungerHungry )
 						{
 							clientCalloutHelpFlags |= hungerBlood ? CALLOUT_HELP_BLOOD_HUNGRY : CALLOUT_HELP_FOOD_HUNGRY;
 						}
 					}
 					else if ( eff.effect == StatusEffectQueue_t::kEffectAutomatonHunger )
 					{
-						if ( eff.customVariable <= getEntityHungerInterval(player, nullptr, stats[player], HUNGER_INTERVAL_AUTOMATON_CRITICAL) )
+						if ( eff.customVariable <= hungerCritical )
 						{
 							clientCalloutHelpFlags |= CALLOUT_HELP_STEAM_CRITICAL;
 						}
@@ -29226,6 +29305,7 @@ CalloutRadialMenu::CalloutType CalloutRadialMenu::getCalloutTypeForEntity(const 
 	else if ( parent->behavior == &actMonster )
 	{
 		int monsterType = parent->getMonsterTypeFromSprite();
+		Entity* parentPlayerLeader = parent->monsterAllyGetPlayerLeader();
 		bool enemies = false;
 		if ( players[player]->entity )
 		{
@@ -29234,7 +29314,7 @@ CalloutRadialMenu::CalloutType CalloutRadialMenu::getCalloutTypeForEntity(const 
 				enemies = true;
 			}
 			else if ( multiplayer == CLIENT
-				&& !parent->monsterAllyGetPlayerLeader()
+				&& !parentPlayerLeader
 				&& !monsterally[monsterType][stats[player]->type] )
 			{
 				enemies = true;
@@ -29242,7 +29322,7 @@ CalloutRadialMenu::CalloutType CalloutRadialMenu::getCalloutTypeForEntity(const 
 		}
 		else
 		{
-			if ( !parent->monsterAllyGetPlayerLeader()
+			if ( !parentPlayerLeader
 				&& !monsterally[monsterType][stats[player]->type] )
 			{
 				enemies = true;
@@ -29258,7 +29338,7 @@ CalloutRadialMenu::CalloutType CalloutRadialMenu::getCalloutTypeForEntity(const 
 		{
 			type = CALLOUT_TYPE_NPC_ENEMY;
 		}
-		else if ( parent->monsterAllyGetPlayerLeader() )
+		else if ( parentPlayerLeader )
 		{
 			type = CALLOUT_TYPE_NPC_PLAYERALLY;
 		}
@@ -29653,12 +29733,12 @@ void CalloutRadialMenu::drawCallouts(const int playernum)
 	{
 		Uint32 creationTick = 0;
 		real_t dist = 0.0;
-		std::string imgPath = "";
+		const std::string* imgPath = nullptr;
 		Uint32 color = 0;
 		SDL_Rect pos;
-		CalloutToDraw_t(std::string _imgPath, Uint32 _color, SDL_Rect _pos, Uint32 _creationTick, real_t _dist)
+		CalloutToDraw_t(const std::string& _imgPath, Uint32 _color, SDL_Rect _pos, Uint32 _creationTick, real_t _dist)
 		{
-			imgPath = _imgPath;
+			imgPath = &_imgPath;
 			color = _color;
 			pos = _pos;
 			creationTick = _creationTick;
@@ -29670,18 +29750,20 @@ void CalloutRadialMenu::drawCallouts(const int playernum)
 	{
 		return lhs.dist < rhs.dist;
 	};
-	auto compFunc2 = [](CalloutToDraw_t& lhs, CalloutToDraw_t& rhs)
-	{
-		return lhs.creationTick < rhs.creationTick;
-	};
-	std::priority_queue<CalloutToDraw_t, std::vector<CalloutToDraw_t>, decltype(compFunc)> priorityQueue(compFunc);
-	std::priority_queue<CalloutToDraw_t, std::vector<CalloutToDraw_t>, decltype(compFunc2)> priorityQueueSelf(compFunc2);
+	static thread_local std::priority_queue<CalloutToDraw_t, std::vector<CalloutToDraw_t>, decltype(compFunc)> priorityQueue(compFunc);
+	Entity* viewingEntity = Player::getPlayerInteractEntity(playernum);
+	auto camera = &cameras[playernum];
+	auto& player = players[playernum];
+	const int offset = 40;
+	const int leftOfWindow = player->camera_virtualx1() + offset;
+	const int rightOfWindow = player->camera_virtualx1() + player->camera_virtualWidth() - offset;
+	const int topOfWindow = player->camera_virtualy1() + offset;
+	const int bottomOfWindow = player->camera_virtualy2() - offset;
 
 	for ( int i = 0; i < MAXPLAYERS; ++i )
 	{
 		for ( auto& callout : CalloutMenu[i].callouts )
 		{
-			Entity* viewingEntity = Player::getPlayerInteractEntity(playernum);
 			if ( viewingEntity
 				&& callout.second.playableFloor != viewingEntity->playableFloor )
 			{
@@ -29703,19 +29785,21 @@ void CalloutRadialMenu::drawCallouts(const int playernum)
 				}
 			}
 
-			auto* iconPaths = &CalloutRadialMenu::worldIconEntries[CalloutRadialMenu::worldIconIDToEntryKey[callout.second.tagID]];
-			auto& iconPathsMini = CalloutRadialMenu::worldIconEntries[CalloutRadialMenu::worldIconIDToEntryKey[callout.second.tagSmallID]];
+			const std::string& iconKey =
+				CalloutRadialMenu::worldIconIDToEntryKey[callout.second.tagID];
+			const std::string& iconKeyMini =
+				CalloutRadialMenu::worldIconIDToEntryKey[callout.second.tagSmallID];
+			auto* iconPaths = &CalloutRadialMenu::worldIconEntries[iconKey];
+			auto& iconPathsMini = CalloutRadialMenu::worldIconEntries[iconKeyMini];
 			if ( selfCallout )
 			{
-				std::string checkTag = CalloutRadialMenu::worldIconIDToEntryKey[callout.second.tagID] + "_display_self";
+				std::string checkTag = iconKey + "_display_self";
 				if ( CalloutRadialMenu::worldIconEntries.find(checkTag) != CalloutRadialMenu::worldIconEntries.end() )
 				{
 					iconPaths = &CalloutRadialMenu::worldIconEntries[checkTag];
 				}
 			}
 
-			std::string iconPath = "";
-			std::string iconPathMini = "";
 			int playerColor = i;
 			if ( callout.second.cmd == CALLOUT_CMD_SOUTH
 				|| callout.second.cmd == CALLOUT_CMD_SOUTHWEST
@@ -29728,25 +29812,13 @@ void CalloutRadialMenu::drawCallouts(const int playernum)
 				}
 			}
 
-			iconPath = iconPaths->getPlayerIconPath(playerColor);
-			iconPathMini = iconPathsMini.getPlayerIconPath(playerColor);
+			const std::string& iconPath = iconPaths->getPlayerIconPath(playerColor);
+			const std::string& iconPathMini = iconPathsMini.getPlayerIconPath(playerColor);
 
-			if ( iconPath == "" )
+			if ( iconPath.empty() )
 			{
 				continue;
 			}
-
-			vec4_t v;
-			mat4x4_t m, t;
-
-			auto camera = &cameras[playernum];
-			auto& player = players[playernum];
-
-			const int offset = 40;
-			int leftOfWindow = player->camera_virtualx1() + offset;
-			int rightOfWindow = player->camera_virtualx1() + player->camera_virtualWidth() - offset;
-			int topOfWindow = player->camera_virtualy1() + offset;
-			int bottomOfWindow = player->camera_virtualy2() - offset;
 
 			mat4x4_t id;
 			vec4_t world{ (float)callout.second.x * 2.f, -(float)callout.second.z * 2.f, (float)callout.second.y * 2.f, 1.f };
@@ -29873,7 +29945,7 @@ void CalloutRadialMenu::drawCallouts(const int playernum)
 
 			bool drawMini = false;
 
-			Entity* playerEntity = Player::getPlayerInteractEntity(playernum);
+			Entity* playerEntity = viewingEntity;
 			if ( playerEntity && playerEntity->bodyparts.size() > 0 )
 			{
 				auto bodypart = playerEntity->bodyparts[0];
@@ -29906,7 +29978,8 @@ void CalloutRadialMenu::drawCallouts(const int playernum)
 			callout.second.big[playernum] = !drawMini;
 			drawMini = false;
 
-			real_t dist = pow(camera->y * 32.0 - world.z, 2) + pow(camera->x * 32.0 - world.x, 2);
+			real_t dist = (camera->y * 32.0 - world.z) * (camera->y * 32.0 - world.z)
+			+ (camera->x * 32.0 - world.x) * (camera->x * 32.0 - world.x);
 
 			if ( !drawMini )
 			{
@@ -29957,7 +30030,7 @@ void CalloutRadialMenu::drawCallouts(const int playernum)
 	auto& images = pingFrame->getImages();
 	while ( images.size() > priorityQueue.size() )
 	{
-		images.erase(images.begin());
+		images.pop_back();
 	}
 	while ( images.size() < priorityQueue.size() )
 	{
@@ -29976,7 +30049,10 @@ void CalloutRadialMenu::drawCallouts(const int playernum)
 		{
 			auto img = images[index];
 			img->color = top.color;
-			img->path = top.imgPath;
+			if ( top.imgPath )
+			{
+				img->path = *top.imgPath;
+			}
 			img->pos = top.pos;
 			img->disabled = false;
 		}
@@ -30637,8 +30713,8 @@ void CalloutRadialMenu::drawCalloutMenu()
 	Sint32 omousex = inputs.getMouse(gui_player, Inputs::OX);
 	Sint32 omousey = inputs.getMouse(gui_player, Inputs::OY);
 
-	std::map<int, Frame::image_t*> panelImages;
-	std::map<int, Frame::image_t*> panelIcons;
+	std::array<Frame::image_t*, PANEL_DIRECTION_END + 1> panelImages{};
+	std::array<Frame::image_t*, PANEL_DIRECTION_END + 1> panelIcons{};
 	Frame* bannerFrame = nullptr;
 	Field* bannerTxt = nullptr;
 	Frame::image_t* bannerImgLeft = nullptr;
@@ -30931,6 +31007,7 @@ void CalloutRadialMenu::drawCalloutMenu()
 		bannerTxt->setText("");
 
 		int direction = NORTH;
+		const auto& calloutPanelEntries = getPanelEntriesForCallout();
 		const int midx = calloutFrame->getSize().w / 2;
 		const int midy = calloutFrame->getSize().h / 2;
 		for ( auto img : bgFrame->getImages() )
@@ -30938,9 +31015,9 @@ void CalloutRadialMenu::drawCalloutMenu()
 			if ( direction < PANEL_DIRECTION_END )
 			{
 				panelImages[direction] = img;
-				img->pos.x = getPanelEntriesForCallout()[direction].x + midx + CalloutRadialMenu::followerWheelFrameOffsetX;
-				img->pos.y = getPanelEntriesForCallout()[direction].y + midy + CalloutRadialMenu::followerWheelFrameOffsetY;
-				img->path = getPanelEntriesForCallout()[direction].path;
+				img->pos.x = calloutPanelEntries[direction].x + midx + CalloutRadialMenu::followerWheelFrameOffsetX;
+				img->pos.y = calloutPanelEntries[direction].y + midy + CalloutRadialMenu::followerWheelFrameOffsetY;
+				img->path = calloutPanelEntries[direction].path;
 			}
 			else if ( direction < 2 * PANEL_DIRECTION_END )
 			{
@@ -30948,15 +31025,15 @@ void CalloutRadialMenu::drawCalloutMenu()
 				img->path = "";
 				int direction2 = direction - PANEL_DIRECTION_END;
 				panelIcons[direction2] = img;
-				panelIcons[direction2]->pos.x = panelImages[direction2]->pos.x + getPanelEntriesForCallout()[direction2].icon_offsetx;
-				panelIcons[direction2]->pos.y = panelImages[direction2]->pos.y + getPanelEntriesForCallout()[direction2].icon_offsety;
+				panelIcons[direction2]->pos.x = panelImages[direction2]->pos.x + calloutPanelEntries[direction2].icon_offsetx;
+				panelIcons[direction2]->pos.y = panelImages[direction2]->pos.y + calloutPanelEntries[direction2].icon_offsety;
 			}
 			else if ( direction == 2 * PANEL_DIRECTION_END ) // center img
 			{
 				panelImages[PANEL_DIRECTION_END] = img;
-				img->pos.x = getPanelEntriesForCallout()[PANEL_DIRECTION_END].x + midx + CalloutRadialMenu::followerWheelFrameOffsetX;
-				img->pos.y = getPanelEntriesForCallout()[PANEL_DIRECTION_END].y + midy + CalloutRadialMenu::followerWheelFrameOffsetY;
-				img->path = getPanelEntriesForCallout()[PANEL_DIRECTION_END].path;
+				img->pos.x = calloutPanelEntries[PANEL_DIRECTION_END].x + midx + CalloutRadialMenu::followerWheelFrameOffsetX;
+				img->pos.y = calloutPanelEntries[PANEL_DIRECTION_END].y + midy + CalloutRadialMenu::followerWheelFrameOffsetY;
+				img->path = calloutPanelEntries[PANEL_DIRECTION_END].path;
 			}
 			++direction;
 		}
@@ -31052,7 +31129,10 @@ void CalloutRadialMenu::drawCalloutMenu()
 			}
 		}
 
-		bool mouseInCenterButton = sqrt(pow((omousex - menuX), 2) + pow((omousey - menuY), 2)) < (radius - thickness);
+		const real_t centerButtonRadius = radius - thickness;
+		bool mouseInCenterButton = centerButtonRadius > 0.0
+			&& (omousex - menuX) * (omousex - menuX)
+			+ (omousey - menuY) * (omousey - menuY) < centerButtonRadius * centerButtonRadius;
 
 		angleStart = PI / 2 - (PI / numoptions);
 		angleMiddle = angleStart + PI / numoptions;
@@ -31061,17 +31141,21 @@ void CalloutRadialMenu::drawCalloutMenu()
 		const real_t mouseDetectionAdjust = PI / 128;
 		for ( i = 0; i < numoptions; ++i )
 		{
+			const real_t angleMiddleCos = cos(angleMiddle);
+			const real_t angleMiddleSin = sin(angleMiddle);
 			// see if mouse cursor is within an option.
 			if ( highlight == -1 )
 			{
 				if ( !mouseInCenterButton )
 				{
-					real_t x1 = menuX + (radius + thickness + 45) * cos(angleEnd + mouseDetectionAdjust);
-					real_t y1 = menuY - (radius + thickness + 45) * sin(angleEnd + mouseDetectionAdjust);
-					real_t x2 = menuX + 5 * cos(angleMiddle);
-					real_t y2 = menuY - 5 * sin(angleMiddle);
-					real_t x3 = menuX + (radius + thickness + 45) * cos(angleStart - mouseDetectionAdjust);
-					real_t y3 = menuY - (radius + thickness + 45) * sin(angleStart - mouseDetectionAdjust);
+					const real_t angleEndAdjusted = angleEnd + mouseDetectionAdjust;
+					const real_t angleStartAdjusted = angleStart - mouseDetectionAdjust;
+					real_t x1 = menuX + (radius + thickness + 45) * cos(angleEndAdjusted);
+					real_t y1 = menuY - (radius + thickness + 45) * sin(angleEndAdjusted);
+					real_t x2 = menuX + 5 * angleMiddleCos;
+					real_t y2 = menuY - 5 * angleMiddleSin;
+					real_t x3 = menuX + (radius + thickness + 45) * cos(angleStartAdjusted);
+					real_t y3 = menuY - (radius + thickness + 45) * sin(angleStartAdjusted);
 					real_t a = ((y2 - y3) * (omousex - x3) + (x3 - x2) * (omousey - y3)) / ((y2 - y3) * (x1 - x3) + (x3 - x2) * (y1 - y3));
 					real_t b = ((y3 - y1) * (omousex - x3) + (x1 - x3) * (omousey - y3)) / ((y2 - y3) * (x1 - x3) + (x3 - x2) * (y1 - y3));
 					real_t c = 1 - a - b;
@@ -31091,8 +31175,8 @@ void CalloutRadialMenu::drawCalloutMenu()
 			}
 
 			SDL_Rect txt;
-			txt.x = src.x + src.w * cos(angleMiddle);
-			txt.y = src.y - src.h * sin(angleMiddle);
+			txt.x = src.x + src.w * angleMiddleCos;
+			txt.y = src.y - src.h * angleMiddleSin;
 			txt.w = 0;
 			txt.h = 0;
 
@@ -31260,16 +31344,16 @@ void CalloutRadialMenu::drawCalloutMenu()
 			{
 				if ( highlight == i && !mouseInCenterButton )
 				{
-					panelImages[i]->path = getPanelEntriesForCallout()[i].path_hover;
+					panelImages[i]->path = calloutPanelEntries[i].path_hover;
 				}
 				else
 				{
-					panelImages[i]->path = getPanelEntriesForCallout()[i].path;
+					panelImages[i]->path = calloutPanelEntries[i].path;
 				}
 			}
 			else if ( highlight == i && !mouseInCenterButton )
 			{
-				panelImages[i]->path = getPanelEntriesForCallout()[i].path_hover;
+				panelImages[i]->path = calloutPanelEntries[i].path_hover;
 			}
 
 
@@ -31293,10 +31377,13 @@ void CalloutRadialMenu::drawCalloutMenu()
 		// draw center text.
 		if ( mouseInCenterButton )
 		{
-			bool mouseInCenterHighlightArea = sqrt(pow((omousex - menuX), 2) + pow((omousey - menuY), 2)) < (radius - thickness + centerButtonHighlightOffset);
+			const real_t centerHighlightRadius = radius - thickness + centerButtonHighlightOffset;
+			bool mouseInCenterHighlightArea = centerHighlightRadius > 0.0
+				&& (omousex - menuX) * (omousex - menuX)
+				+ (omousey - menuY) * (omousey - menuY) < centerHighlightRadius * centerHighlightRadius;
 			if ( mouseInCenterHighlightArea )
 			{
-				panelImages[PANEL_DIRECTION_END]->path = getPanelEntriesForCallout()[PANEL_DIRECTION_END].path_hover;
+				panelImages[PANEL_DIRECTION_END]->path = calloutPanelEntries[PANEL_DIRECTION_END].path_hover;
 			}
 
 			highlight = -1;
@@ -31632,6 +31719,7 @@ bool CalloutRadialMenu::allowedInteractEntity(Entity& selectedEntity, bool updat
 	bool interactItems = true; //allowedInteractItems(followerStats->type) || allowedInteractFood(followerStats->type);
 	bool interactWorld = true; //allowedInteractWorld(followerStats->type);
 	bool enableAttack = true;
+	int selectedMonsterType = NOTHING;
 
 	if ( updateInteractText )
 	{
@@ -31980,12 +32068,12 @@ bool CalloutRadialMenu::allowedInteractEntity(Entity& selectedEntity, bool updat
 			strcat(interactText, Language::get(675)); // "chest"
 		}
 	}
-	else if ( selectedEntity.behavior == &actMonster && enableAttack && selectedEntity.getMonsterTypeFromSprite() != GYROBOT )
+	else if ( selectedEntity.behavior == &actMonster && enableAttack
+		&& (selectedMonsterType = selectedEntity.getMonsterTypeFromSprite()) != GYROBOT )
 	{
 		if ( updateInteractText )
 		{
-			int monsterType = selectedEntity.getMonsterTypeFromSprite();
-			strcat(interactText, getMonsterLocalizedName((Monster)monsterType).c_str());
+			strcat(interactText, getMonsterLocalizedName((Monster)selectedMonsterType).c_str());
 		}
 	}
 	else if ( selectedEntity.behavior == &actPlayer || selectedEntity.behavior == &actDeathGhost )
@@ -32272,8 +32360,9 @@ void GenericGUIMenu::AssistShrineGUI_t::updateRaceSlots()
 		return;
 	}
 
+	auto* virtualMouse = inputs.getVirtualMouse(parentGUI.gui_player);
 	int index = -1;
-	bool usingGamepad = inputs.hasController(parentGUI.gui_player) && !inputs.getVirtualMouse(parentGUI.gui_player)->draw_cursor;
+	bool usingGamepad = inputs.hasController(parentGUI.gui_player) && !virtualMouse->draw_cursor;
 	for ( auto& race : raceSlots )
 	{
 		++index;
@@ -32304,7 +32393,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateRaceSlots()
 						&& bOpen
 						&& players[parentGUI.gui_player]->GUI.activeModule == Player::GUI_t::MODULE_ASSISTSHRINE )
 					{
-						if ( inputs.getVirtualMouse(parentGUI.gui_player)->draw_cursor )
+						if ( virtualMouse->draw_cursor )
 						{
 							if ( !players[parentGUI.gui_player]->GUI.isDropdownActive()
 								&& slotFrame->capturesMouseInRealtimeCoords() )
@@ -32418,7 +32507,8 @@ void GenericGUIMenu::AssistShrineGUI_t::updateClassSlots()
 		return;
 	}
 
-	bool usingGamepad = inputs.hasController(parentGUI.gui_player) && !inputs.getVirtualMouse(parentGUI.gui_player)->draw_cursor;
+	auto* virtualMouse = inputs.getVirtualMouse(parentGUI.gui_player);
+	bool usingGamepad = inputs.hasController(parentGUI.gui_player) && !virtualMouse->draw_cursor;
 	auto classFrame = assistShrineFrame->findFrame("assist classes");
 	if ( !classFrame )
 	{
@@ -32459,7 +32549,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateClassSlots()
 						&& bOpen
 						&& players[parentGUI.gui_player]->GUI.activeModule == Player::GUI_t::MODULE_ASSISTSHRINE )
 					{
-						if ( inputs.getVirtualMouse(parentGUI.gui_player)->draw_cursor )
+						if ( virtualMouse->draw_cursor )
 						{
 							if ( !players[parentGUI.gui_player]->GUI.isDropdownActive()
 								&& slotFrame->capturesMouseInRealtimeCoords() )
@@ -35062,7 +35152,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 			closeAssistShrine();
 			return;
 		}
-		else if ( player->entity && (entityDist(player->entity, shrine) > TOUCHRANGE) )
+		else if ( player->entity && (entityDistSquared(player->entity, shrine) > TOUCHRANGE * TOUCHRANGE) )
 		{
 			closeAssistShrine();
 			return;
@@ -35310,6 +35400,11 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 		return;
 	}
 
+	auto* virtualMouse = inputs.getVirtualMouse(playernum);
+	auto* uiInteraction = inputs.getUIInteraction(playernum);
+	const bool hasController = inputs.hasController(playernum);
+	const bool usingKeyboardControl = inputs.bPlayerUsingKeyboardControl(playernum);
+
 	/*if ( keystatus[SDLK_LCTRL] || true )
 	{
 		if ( inputs.bPlayerUsingKeyboardControl(playernum) )
@@ -35418,14 +35513,14 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 	auto itemTooltip = tooltipFrame->findFrame("item tooltip");
 	itemTooltip->setDisabled(currentView != ASSIST_SHRINE_VIEW_ITEMS);
 
-	bool usingGamepad = inputs.hasController(playernum) && !inputs.getVirtualMouse(playernum)->draw_cursor;
+	bool usingGamepad = hasController && !virtualMouse->draw_cursor;
 	{
 		// close btn
 		auto closeBtn = baseFrame->findButton("close assist button");
 		auto closeGlyph = baseFrame->findImage("close assist glyph");
 		closeBtn->setDisabled(true);
 		closeGlyph->disabled = true;
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			closeBtn->setDisabled(!isInteractable);
 			if ( isInteractable )
@@ -35588,13 +35683,13 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 			// do sliders
 			if ( !slider->isDisabled() && !(abs(scrollSetpoint1 - scrollAnimateX1) > 0.00001 && usingGamepad) )
 			{
-				if ( !inputs.getUIInteraction(playernum)->selectedItem
+				if ( !uiInteraction->selectedItem
 					&& players[playernum]->GUI.activeModule == Player::GUI_t::MODULE_ASSISTSHRINE
 					&& inventoryControlActive
 					&& currentView == ASSIST_SHRINE_VIEW_CLASSES )
 				{
 					auto& input = Input::inputs[playernum];
-					if ( inputs.bPlayerUsingKeyboardControl(playernum) )
+					if ( usingKeyboardControl )
 					{
 						if ( input.binaryToggle("MenuMouseWheelDown") )
 						{
@@ -35812,13 +35907,13 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 			// do sliders
 			if ( !slider->isDisabled() && !(abs(scrollSetpoint2 - scrollAnimateX2) > 0.00001 && usingGamepad) )
 			{
-				if ( !inputs.getUIInteraction(playernum)->selectedItem
+				if ( !uiInteraction->selectedItem
 					&& players[playernum]->GUI.activeModule == Player::GUI_t::MODULE_ASSISTSHRINE
 					&& inventoryControlActive
 					&& currentView == ASSIST_SHRINE_VIEW_RACE )
 				{
 					auto& input = Input::inputs[playernum];
-					if ( inputs.bPlayerUsingKeyboardControl(playernum) )
+					if ( usingKeyboardControl )
 					{
 						if ( input.binaryToggle("MenuMouseWheelDown") )
 						{
@@ -36068,7 +36163,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 			slotMinus->setInvisible(slotMinus->isDisabled());
 			slotPlus->setInvisible(slotPlus->isDisabled());
 
-			if ( inputs.getVirtualMouse(playernum)->draw_cursor && !slotMinus->isInvisible() )
+			if ( virtualMouse->draw_cursor && !slotMinus->isInvisible() )
 			{
 				slotMinus->setDisabled(!isInteractable);
 				if ( isInteractable )
@@ -36085,7 +36180,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 			{
 				slotMinus->deselect();
 			}
-			if ( inputs.getVirtualMouse(playernum)->draw_cursor && !slotPlus->isInvisible() )
+			if ( virtualMouse->draw_cursor && !slotPlus->isInvisible() )
 			{
 				slotPlus->setDisabled(!isInteractable);
 				if ( isInteractable )
@@ -36204,7 +36299,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 			slotMinus->setInvisible(slotMinus->isDisabled());
 			slotPlus->setInvisible(slotPlus->isDisabled());
 
-			if ( inputs.getVirtualMouse(playernum)->draw_cursor && !slotMinus->isInvisible() )
+			if ( virtualMouse->draw_cursor && !slotMinus->isInvisible() )
 			{
 				slotMinus->setDisabled(!isInteractable);
 				if ( isInteractable )
@@ -36221,7 +36316,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 			{
 				slotMinus->deselect();
 			}
-			if ( inputs.getVirtualMouse(playernum)->draw_cursor && !slotPlus->isInvisible() )
+			if ( virtualMouse->draw_cursor && !slotPlus->isInvisible() )
 			{
 				slotPlus->setDisabled(!isInteractable);
 				if ( isInteractable )
@@ -36340,7 +36435,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 			slotMinus->setInvisible(slotMinus->isDisabled());
 			slotPlus->setInvisible(slotPlus->isDisabled());
 
-			if ( inputs.getVirtualMouse(playernum)->draw_cursor && !slotMinus->isInvisible() )
+			if ( virtualMouse->draw_cursor && !slotMinus->isInvisible() )
 			{
 				slotMinus->setDisabled(!isInteractable);
 				if ( isInteractable )
@@ -36357,7 +36452,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 			{
 				slotMinus->deselect();
 			}
-			if ( inputs.getVirtualMouse(playernum)->draw_cursor && !slotPlus->isInvisible() )
+			if ( virtualMouse->draw_cursor && !slotPlus->isInvisible() )
 			{
 				slotPlus->setDisabled(!isInteractable);
 				if ( isInteractable )
@@ -36476,7 +36571,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 			slotMinus->setInvisible(slotMinus->isDisabled());
 			slotPlus->setInvisible(slotPlus->isDisabled());
 
-			if ( inputs.getVirtualMouse(playernum)->draw_cursor && !slotMinus->isInvisible() )
+			if ( virtualMouse->draw_cursor && !slotMinus->isInvisible() )
 			{
 				slotMinus->setDisabled(!isInteractable);
 				if ( isInteractable )
@@ -36493,7 +36588,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 			{
 				slotMinus->deselect();
 			}
-			if ( inputs.getVirtualMouse(playernum)->draw_cursor && !slotPlus->isInvisible() )
+			if ( virtualMouse->draw_cursor && !slotPlus->isInvisible() )
 			{
 				slotPlus->setDisabled(!isInteractable);
 				if ( isInteractable )
@@ -36527,7 +36622,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 
 		Button* filterBtn = baseFrame->findButton("filter item btn");
 		filterBtn->setDisabled(true);
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			filterBtn->setDisabled(!isInteractable);
 			if ( isInteractable )
@@ -36614,7 +36709,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 			filterBtn->setInvisible(true);
 		}
 
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor && !filterBtn->isInvisible() )
+		if ( virtualMouse->draw_cursor && !filterBtn->isInvisible() )
 		{
 			filterBtn->setDisabled(!isInteractable);
 			if ( isInteractable )
@@ -36688,7 +36783,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 			++numTabs;
 		}
 
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor && !filterBtn->isInvisible() )
+		if ( virtualMouse->draw_cursor && !filterBtn->isInvisible() )
 		{
 			filterBtn->setDisabled(!isInteractable);
 			if ( isInteractable )
@@ -36930,7 +37025,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 
 		claimItemGlyph->disabled = true;
 		claimItemBtn->setText(Language::get(6316));
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			if ( currentView != ASSIST_SHRINE_VIEW_ITEMS )
 			{
@@ -36967,7 +37062,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 		{
 			claimItemBtn->deselect();
 		}
-		if ( usingGamepad && !inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( usingGamepad )
 		{
 			claimItemBtn->setText(Language::get(6316));
 			claimItemBtn->setDisabled(true);
@@ -37005,7 +37100,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 		confirmBtn->setDisabled(true);
 		confirmGlyph->disabled = true;
 		confirmBtn->setText(Language::get(5007));
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			if ( currentView != ASSIST_SHRINE_VIEW_RACE )
 			{
@@ -37045,7 +37140,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 		{
 			confirmBtn->deselect();
 		}
-		if ( usingGamepad && !inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( usingGamepad )
 		{
 			confirmBtn->setText(Language::get(5007));
 			confirmBtn->setDisabled(true);
@@ -37080,7 +37175,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 		confirmBtn->setDisabled(true);
 		confirmGlyph->disabled = true;
 		confirmBtn->setText(Language::get(5007));
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			if ( currentView != ASSIST_SHRINE_VIEW_CLASSES )
 			{
@@ -37120,7 +37215,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 		{
 			confirmBtn->deselect();
 		}
-		if ( usingGamepad && !inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( usingGamepad )
 		{
 			confirmBtn->setText(Language::get(5007));
 			confirmBtn->setDisabled(true);
@@ -37262,7 +37357,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 		sexToggleGlyph1->disabled = true;
 		sexToggleGlyph2->disabled = true;
 
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			if ( currentView != ASSIST_SHRINE_VIEW_RACE )
 			{
@@ -37288,7 +37383,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 		{
 			sexBtn->deselect();
 		}
-		if ( usingGamepad && !inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( usingGamepad )
 		{
 			sexBtn->setDisabled(true);
 
@@ -37340,7 +37435,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 		abilityBtn->setDisabled(true);
 		abilityGlyph->disabled = true;
 
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			if ( currentView != ASSIST_SHRINE_VIEW_RACE )
 			{
@@ -37362,7 +37457,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 		{
 			abilityBtn->deselect();
 		}
-		if ( usingGamepad && !inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( usingGamepad )
 		{
 			abilityBtn->setDisabled(true);
 			if ( disableAbilityTxt->getColor() == makeColor(121, 117, 116, 255) || players[playernum]->GUI.activeModule != Player::GUI_t::MODULE_ASSISTSHRINE )
@@ -37402,7 +37497,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 	clearItemDisplayed();
 
 	bool moduleActive = isInteractable 
-		&& !inputs.getUIInteraction(playernum)->selectedItem
+		&& !uiInteraction->selectedItem
 		&& inventoryControlActive
 		&& player->GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_ASSISTSHRINE)
 		&& player->GUI.activeModule == Player::GUI_t::MODULE_ASSISTSHRINE;
@@ -37413,7 +37508,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 	{
 		// default tooltip for assist items
 		if ( isInteractable
-			&& !inputs.getUIInteraction(playernum)->selectedItem
+			&& !uiInteraction->selectedItem
 			&& inventoryControlActive 
 			&& player->GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_ASSISTSHRINE)
 			&& ( (!usingGamepad && !(player->bUseCompactGUIWidth() && !moduleActive))
@@ -38225,7 +38320,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 	{
 		request_btn->setText(Language::get(6350));
 	}
-	if ( inputs.getVirtualMouse(playernum)->draw_cursor && !request_btn->isInvisible() )
+	if ( virtualMouse->draw_cursor && !request_btn->isInvisible() )
 	{
 		if ( currentView != ASSIST_SHRINE_VIEW_ITEMS )
 		{
@@ -38269,7 +38364,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 	{
 		request_btn->deselect();
 	}
-	if ( usingGamepad && !inputs.getVirtualMouse(playernum)->draw_cursor )
+	if ( usingGamepad )
 	{
 		request_btn->setDisabled(true);
 		if ( !requestAssistItemButtonActive || players[playernum]->GUI.activeModule != Player::GUI_t::MODULE_ASSISTSHRINE )
@@ -38464,7 +38559,7 @@ void GenericGUIMenu::AssistShrineGUI_t::updateAssistShrine()
 	int blessToggle = 0;
 	if ( isInteractable )
 	{
-		if ( !inputs.getUIInteraction(playernum)->selectedItem
+		if ( !uiInteraction->selectedItem
 			&& !player->GUI.isDropdownActive()
 			&& (player->GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_ASSISTSHRINE)
 				|| player->GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_INVENTORY))
@@ -39211,7 +39306,7 @@ void GenericGUIMenu::MailboxGui_t::updateMailMenu()
 
 		if ( mailboxStation )
 		{
-			if ( player->entity && (entityDist(player->entity, mailboxStation) > TOUCHRANGE) )
+			if ( player->entity && (entityDistSquared(player->entity, mailboxStation) > TOUCHRANGE * TOUCHRANGE) )
 			{
 				parentGUI.closeGUI();
 				return;
@@ -39671,7 +39766,9 @@ void GenericGUIMenu::MailboxGui_t::updateMailMenu()
 		mailTitle->setSize(textPos);
 	}
 
-	bool usingGamepad = inputs.hasController(playernum) && !inputs.getVirtualMouse(playernum)->draw_cursor;
+	auto* virtualMouse = inputs.getVirtualMouse(playernum);
+	auto* uiInteraction = inputs.getUIInteraction(playernum);
+	bool usingGamepad = inputs.hasController(playernum) && !virtualMouse->draw_cursor;
 
 	{
 		// close btn
@@ -39679,7 +39776,7 @@ void GenericGUIMenu::MailboxGui_t::updateMailMenu()
 		auto closeGlyph = baseFrame->findImage("close mail glyph");
 		closeBtn->setDisabled(true);
 		closeGlyph->disabled = true;
-		if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			closeBtn->setDisabled(!isInteractable);
 			if ( isInteractable )
@@ -40017,7 +40114,7 @@ void GenericGUIMenu::MailboxGui_t::updateMailMenu()
 	auto brewGlyph = baseFrame->findImage("brew glyph");
 	brewBtn->setDisabled(true);
 	brewGlyph->disabled = true;
-	if ( inputs.getVirtualMouse(playernum)->draw_cursor )
+	if ( virtualMouse->draw_cursor )
 	{
 		brewBtn->setText(Language::get(4175));
 		if ( (potion1Uid != 0 || potion2Uid != 0) && isInteractable )
@@ -40035,7 +40132,7 @@ void GenericGUIMenu::MailboxGui_t::updateMailMenu()
 	{
 		brewBtn->deselect();
 	}
-	if ( usingGamepad && !inputs.getVirtualMouse(playernum)->draw_cursor )
+	if ( usingGamepad )
 	{
 		if ( potionResultFrame->isDisabled() || alchemyMissingIngredientQty(nullptr) )
 		{
@@ -40076,21 +40173,23 @@ void GenericGUIMenu::MailboxGui_t::updateMailMenu()
 		&& !gamePaused
 		&& !player->usingCommand()
 		&& !player->GUI.isDropdownActive();
+	const int selectedSlotX = getSelectedMailSlotX();
+	const int selectedSlotY = getSelectedMailSlotY();
 
-	if ( isInteractable && !inputs.getUIInteraction(playernum)->selectedItem
+	if ( isInteractable && !uiInteraction->selectedItem
 		&& inventoryControlActive
 		&& player->GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_MAILBOX)
 		&& player->GUI.bActiveModuleUsesInventory()
 		&& player->GUI.activeModule == Player::GUI_t::MODULE_MAILBOX )
 	{
-		if ( getSelectedMailSlotX() >= MAIL_SLOT_RECV && getSelectedMailSlotX() < 0
-			&& getSelectedMailSlotY() == 0 )
+		if ( selectedSlotX >= MAIL_SLOT_RECV && selectedSlotX < 0
+			&& selectedSlotY == 0 )
 		{
-			if ( auto slotFrame = getMailSlotFrame(getSelectedMailSlotX(), getSelectedMailSlotY()) )
+			if ( auto slotFrame = getMailSlotFrame(selectedSlotX, selectedSlotY) )
 			{
 				if ( !slotFrame->isDisabled() && slotFrame->capturesMouse() )
 				{
-					switch ( getSelectedMailSlotX() )
+					switch ( selectedSlotX )
 					{
 					case MAIL_SLOT_SEND:
 						setItemDisplayNameAndPrice(mailSendItem1, false);
@@ -40361,7 +40460,7 @@ void GenericGUIMenu::MailboxGui_t::updateMailMenu()
 	bool activateSelection = false;
 	if ( isInteractable )
 	{
-		if ( !inputs.getUIInteraction(playernum)->selectedItem
+		if ( !uiInteraction->selectedItem
 			&& !player->GUI.isDropdownActive()
 			&& (player->GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_MAILBOX)
 				|| player->GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_INVENTORY))
@@ -40461,17 +40560,17 @@ void GenericGUIMenu::MailboxGui_t::updateMailMenu()
 		{
 			ItemType oldPotion1Type = WOODEN_SHIELD;
 			ItemType oldPotion2Type = WOODEN_SHIELD;
-			if ( (getSelectedMailSlotX() >= MAIL_SLOT_RECV && getSelectedMailSlotX() < 0
-				&& getSelectedMailSlotY() == 0) || tryBrew )
+			if ( (selectedSlotX >= MAIL_SLOT_RECV && selectedSlotX < 0
+				&& selectedSlotY == 0) || tryBrew )
 			{
-				if ( !tryBrew && getSelectedMailSlotX() == MAIL_SLOT_SEND )
+				if ( !tryBrew && selectedSlotX == MAIL_SLOT_SEND )
 				{
 					sendItem1Uid = 0;
 					animSendItem1 = 0.0;
 					animSendItem1Frame->setDisabled(true);
 					Player::soundCancel();
 				}
-				else if ( tryBrew || getSelectedMailSlotX() == MAIL_SLOT_RECV )
+				else if ( tryBrew || selectedSlotX == MAIL_SLOT_RECV )
 				{
 					// recv it
 					if ( !recvItemFrame->isDisabled()

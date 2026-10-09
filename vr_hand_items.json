@@ -1,0 +1,99 @@
+{
+  "version": 3,
+  "defaults": {
+    "bare_hand": {
+      "position_meters": [0.0, 0.0, -0.015],
+      "rotation_degrees": [0.0, 0.0, 0.0],
+      "focal": [0.0, 0.0, -1.5],
+      "model_forward": [0.0, 0.0, -1.0],
+      "model_up": [0.0, 1.0, 0.0],
+      "scale": 0.85
+    },
+    "equipped_item": {
+      "position_meters": [0.0, 0.0, 0.0],
+      "rotation_degrees": [0.0, 0.0, 0.0],
+      "focal": [0.0, 0.0, 0.0],
+      "model_forward": [0.0, 0.0, -1.0],
+      "model_up": [0.0, 1.0, 0.0],
+      "grip_point": [0.5, 0.5, 0.5],
+      "scale": 0.78
+    }
+  },
+  "categories": {},
+  "models": {
+    "87": { "grip_point": [0.5, 0.5, 0.82] },
+    "314": { "grip_point": [0.5, 0.5, 0.86] },
+    "315": { "grip_point": [0.5, 0.5, 0.82] },
+    "316": { "grip_point": [0.5, 0.5, 0.82] },
+    "317": { "grip_point": [0.5, 0.5, 0.86] },
+    "321": { "grip_point": [0.5, 0.5, 0.82] },
+    "322": { "grip_point": [0.5, 0.5, 0.82] },
+    "394": { "grip_point": [0.5, 0.5, 0.82] },
+    "395": { "grip_point": [0.5, 0.5, 0.82] },
+    "396": { "grip_point": [0.5, 0.5, 0.82] },
+    "397": { "grip_point": [0.5, 0.5, 0.82] },
+    "398": { "grip_point": [0.5, 0.5, 0.80] },
+    "399": { "grip_point": [0.5, 0.5, 0.78] },
+    "400": { "grip_point": [0.5, 0.5, 0.82] },
+    "401": { "grip_point": [0.5, 0.5, 0.82] },
+    "402": { "grip_point": [0.5, 0.5, 0.80] },
+    "403": { "grip_point": [0.5, 0.5, 0.86] },
+    "405": { "grip_point": [0.5, 0.5, 0.86] },
+    "406": { "grip_point": [0.5, 0.5, 0.80] },
+    "407": { "grip_point": [0.5, 0.5, 0.82] },
+    "408": { "grip_point": [0.5, 0.5, 0.82] },
+    "411": { "grip_point": [0.5, 0.5, 0.82] },
+    "412": { "grip_point": [0.5, 0.5, 0.82] },
+    "556": { "grip_point": [0.5, 0.5, 0.86] },
+    "558": { "grip_point": [0.5, 0.5, 0.80] },
+    "560": { "grip_point": [0.5, 0.5, 0.82] },
+    "562": { "grip_point": [0.5, 0.5, 0.82] },
+    "564": { "grip_point": [0.5, 0.5, 0.80] },
+    "566": { "grip_point": [0.5, 0.5, 0.84] },
+    "868": { "grip_point": [0.5, 0.5, 0.84] },
+    "1423": { "grip_point": [0.5, 0.5, 0.86] },
+    "1425": { "grip_point": [0.5, 0.5, 0.82] },
+    "1696": { "grip_point": [0.5, 0.5, 0.86] },
+    "1710": { "grip_point": [0.5, 0.5, 0.82] },
+    "1717": { "grip_point": [0.5, 0.5, 0.86] },
+    "1880": { "grip_point": [0.5, 0.5, 0.78] },
+    "1920": { "grip_point": [0.5, 0.5, 0.86] },
+    "2195": { "grip_point": [0.5, 0.5, 0.84] },
+    "2256": { "grip_point": [0.5, 0.5, 0.82] },
+    "2262": { "grip_point": [0.5, 0.5, 0.82] },
+    "2264": { "grip_point": [0.5, 0.5, 0.86] },
+    "2266": { "grip_point": [0.5, 0.5, 0.80] },
+    "2268": { "grip_point": [0.5, 0.5, 0.82] },
+    "2270": { "grip_point": [0.5, 0.5, 0.82] },
+    "2272": { "grip_point": [0.5, 0.5, 0.80] },
+    "2274": { "grip_point": [0.5, 0.5, 0.86] },
+    "2276": { "grip_point": [0.5, 0.5, 0.82] },
+    "2278": { "grip_point": [0.5, 0.5, 0.80] },
+    "2280": { "grip_point": [0.5, 0.5, 0.82] },
+    "2282": { "grip_point": [0.5, 0.5, 0.86] }
+  },
+  "items": {},
+  "interaction_profiles": {
+    "/interaction_profiles/oculus/touch_controller": {
+      "defaults": {
+        "bare_hand": {
+          "position_meters": [0.0, 0.0, -0.015]
+        },
+        "equipped_item": {
+          "position_meters": [0.0, 0.0, 0.0],
+          "model_forward": [0.0, 0.0, -1.0],
+          "model_up": [0.0, 1.0, 0.0]
+        }
+      },
+      "categories": {},
+      "models": {},
+      "items": {}
+    },
+    "/interaction_profiles/valve/index_controller": {
+      "defaults": {},
+      "categories": {},
+      "models": {},
+      "items": {}
+    }
+  }
+}

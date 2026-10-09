@@ -90,6 +90,7 @@ void Button::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const 
 	scaledSize.h = _size.h;
 
 	const char* path;
+	Image* iconImage = nullptr;
 	auto _background = background.empty() ? "images/system/white.png" : background.c_str();
 	if (pressed) {
 		if (!backgroundActivated.empty()) {
@@ -136,10 +137,24 @@ void Button::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const 
 	if (size.y - _actualSize.y < 0) {
 		scroll.y -= size.y - _actualSize.y;
 	}
+	const real_t parentOpacity = frame->getOpacity();
+	const bool parentHasReducedOpacity = parentOpacity < 100.0;
+	const auto getCachedIconImage = [this]() {
+		const size_t imageCacheGeneration = Image::cacheGeneration();
+		if ( cachedIconImageGeneration != imageCacheGeneration
+			|| !cachedIconImage
+			|| strcmp(cachedIconImage->getName(), icon.c_str()) != 0 )
+		{
+			cachedIconImage = Image::get(icon.c_str());
+			cachedIconImageGeneration = Image::cacheGeneration();
+		}
+		return cachedIconImage;
+	};
 
 	if ((style != STYLE_CHECKBOX && style != STYLE_RADIO) || pressed) {
 		if (!icon.empty()) {
-			Image* iconImg = Image::get(icon.c_str());
+			iconImage = getCachedIconImage();
+			Image* iconImg = iconImage;
 			if (iconImg) {
 				int w = iconImg->getWidth();
 				int h = iconImg->getHeight();
@@ -180,7 +195,7 @@ void Button::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const 
 		} else if (!text.empty()) {
 			Font* _font = Font::get(font.c_str());
 
-			int lines = 1;
+		int lines = 1;
 			for (auto c : text) {
 				if (c == '\n') {
 					++lines;
@@ -188,17 +203,26 @@ void Button::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const 
 			}
 			int fullH = lines * (_font->height(false) + paddingPerTextLine) + _font->getOutline() * 2;
 
-			char* buf = (char*)malloc(text.size() + 1);
-			memcpy(buf, text.c_str(), text.size() + 1);
+			// tokenize() only mutates when it finds a newline. Let the common
+			// single-line case read the button's existing string directly.
+			std::string textBuffer;
+			char* buf = nullptr;
+			if ( lines > 1 )
+			{
+				textBuffer = text;
+				buf = textBuffer.data();
+			}
+			else
+			{
+				buf = const_cast<char*>(text.c_str());
+			}
 			int yoff = 0;
 			char* nexttoken;
 			char* token = buf;
 			do {
 				nexttoken = tokenize(token, "\n");
 
-				std::string str = token;
-
-				Text* _text = Text::get(str.c_str(), font.c_str(),
+				Text* _text = Text::get(token, font.c_str(),
 					makeColor(255, 255, 255, 255), makeColor(0, 0, 0, 255));
 				assert(_text);
 
@@ -249,11 +273,11 @@ void Button::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const 
 				scaledPos.w = pos.w;
 				scaledPos.h = pos.h;
 				if (focused) {
-					if ( parent && static_cast<Frame*>(parent)->getOpacity() < 100.0 )
+					if ( parentHasReducedOpacity )
 					{
 						Uint8 r, g, b, a;
 						::getColor(textHighlightColor, &r, &g, &b, &a);
-						a *= static_cast<Frame*>(parent)->getOpacity() / 100.0;
+						a *= parentOpacity / 100.0;
 						_text->drawColor(section, scaledPos, viewport, makeColor(r, g, b, a));
 					}
 					else
@@ -261,11 +285,11 @@ void Button::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const 
 						_text->drawColor(section, scaledPos, viewport, textHighlightColor);
 					}
 				} else {
-					if ( parent && static_cast<Frame*>(parent)->getOpacity() < 100.0 )
+					if ( parentHasReducedOpacity )
 					{
 						Uint8 r, g, b, a;
 						::getColor(textColor, &r, &g, &b, &a);
-						a *= static_cast<Frame*>(parent)->getOpacity() / 100.0;
+						a *= parentOpacity / 100.0;
 						_text->drawColor(section, scaledPos, viewport, makeColor(r, g, b, a));
 					}
 					else
@@ -274,14 +298,13 @@ void Button::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const 
 					}
 				}
 			} while ((token = nexttoken) != NULL);
-			free(buf);
 		}
 	}
 next:
 
 	// drop down buttons have an image on the right side (presumably a down arrow)
 	if (style == STYLE_DROPDOWN) {
-		Image* iconImg = Image::get(icon.c_str());
+		Image* iconImg = iconImage ? iconImage : getCachedIconImage();
 		if (iconImg) {
 			SDL_Rect pos;
 			pos.y = _size.y + border; pos.h = _size.h - border * 2;

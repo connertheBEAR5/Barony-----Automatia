@@ -129,18 +129,17 @@ char* Field::tokenize(char* str, const char* const delimiters) {
 
 static bool bWordHighlightMapAreSame(const std::map<int, Uint32>& textMap, const std::map<int, Uint32>& fieldMap, int currentLine)
 {
-	std::vector<int> fieldKeys;
+	size_t fieldKeyCount = 0;
 	for ( auto& keyValue : fieldMap )
 	{
 		// get the keys applicable to the current line first (within 0-9999)
 		if ( (keyValue.first - currentLine * Field::TEXT_HIGHLIGHT_WORDS_PER_LINE) >= 0 
 			&& (keyValue.first < (currentLine + 1) * Field::TEXT_HIGHLIGHT_WORDS_PER_LINE) )
 		{
-			const int wordIndex = keyValue.first - currentLine * Field::TEXT_HIGHLIGHT_WORDS_PER_LINE;
-			fieldKeys.push_back(wordIndex);
+			++fieldKeyCount;
 		}
 	}
-	if ( textMap.size() != fieldKeys.size() ) // simple size check, if not the same then can reject early.
+	if ( textMap.size() != fieldKeyCount ) // simple size check, if not the same then can reject early.
 	{
 		return false;
 	}
@@ -246,11 +245,19 @@ void Field::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
 	scaledRect.h = rect.h;
 
 	const SDL_Rect viewport{ 0, 0, Frame::virtualScreenX, Frame::virtualScreenY };
+	Image* whiteImage = nullptr;
+	const auto getWhiteImage = [&whiteImage]() {
+		if ( !whiteImage )
+		{
+			whiteImage = Image::get("images/system/white.png");
+		}
+		return whiteImage;
+	};
 	if ( activated && selectAll ) {
 		uint8_t a;
 		::getColor(backgroundSelectAllColor, nullptr, nullptr, nullptr, &a);
 		if ( a ) {
-			auto white = Image::get("images/system/white.png");
+			auto white = getWhiteImage();
 			white->drawColor(nullptr, scaledRect, viewport, backgroundSelectAllColor);
 		}
 	}
@@ -258,7 +265,7 @@ void Field::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
 		uint8_t a;
 		::getColor(backgroundActivatedColor, nullptr, nullptr, nullptr, &a);
 		if ( a ) {
-			auto white = Image::get("images/system/white.png");
+			auto white = getWhiteImage();
 			white->drawColor(nullptr, scaledRect, viewport, backgroundActivatedColor);
 		}
 	}
@@ -266,7 +273,7 @@ void Field::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
 		uint8_t a;
 		::getColor(backgroundColor, nullptr, nullptr, nullptr, &a);
 		if ( a ) {
-			auto white = Image::get("images/system/white.png");
+			auto white = getWhiteImage();
 			white->drawColor(nullptr, scaledRect, viewport, backgroundColor);
 		}
 	}
@@ -279,6 +286,12 @@ void Field::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
 	}
 	int lines = std::max(1, getNumTextLines());
 	int fullH = lines * (actualFont->height(false) + paddingPerLine + actualFont->getOutline() * 2);
+	const auto& wordsToHighlight = getWordsToHighlight();
+	Frame* parentFrame = parent ? static_cast<Frame*>(parent) : nullptr;
+	const real_t parentOpacity = parentFrame ? parentFrame->getOpacity() : 100.0;
+	const bool parentHasReducedOpacity = parentOpacity < 100.0;
+	Frame* toBlit = nullptr;
+	bool toBlitResolved = false;
 
 	for ( int yoff = 0, currentLine = 0; currentLine < cache.size(); ++currentLine ) {
 #ifdef EDITOR
@@ -296,15 +309,15 @@ void Field::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
 		if ( !text ) {
 			continue;
 		}
-		if ( getWordsToHighlight().size() > 0 )
+		if ( wordsToHighlight.size() > 0 )
 		{
 			// Field() has words to highlight, check if the pulled Text() object has a copy of the data.
-			if ( !bWordHighlightMapAreSame(text->getWordsToHighlight(), getWordsToHighlight(), currentLine) )
+			if ( !bWordHighlightMapAreSame(text->getWordsToHighlight(), wordsToHighlight, currentLine) )
 			{
 				text->clearWordsToHighlight();
 				// unrender the Text() object, forcing it to rebuild next draw call
 				bool unrender = false;
-				for ( auto& keyValue : getWordsToHighlight() )
+				for ( auto& keyValue : wordsToHighlight )
 				{
 					int wordIndex = keyValue.first;
 					Uint32 color = keyValue.second;
@@ -397,17 +410,20 @@ void Field::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
 		auto find = linesToColor.find(currentLine);
 		Uint32 blendColor = find == linesToColor.end() ? color : find->second;
 
-		if ( parent && static_cast<Frame*>(parent)->getOpacity() < 100.0 ) {
+		if ( parentHasReducedOpacity ) {
 			Uint8 r, g, b, a;
 			::getColor(blendColor, &r, &g, &b, &a);
-			a *= static_cast<Frame*>(parent)->getOpacity() / 100.0;
+			a *= parentOpacity / 100.0;
 
 			if ( a > 0 )
 			{
-				Frame* toBlit = nullptr;
-				if ( parent )
+				if ( !toBlitResolved )
 				{
-					toBlit = static_cast<Frame*>(parent)->findParentToBlitTo();
+					toBlitResolved = true;
+					if ( parentFrame )
+					{
+						toBlit = parentFrame->findParentToBlitTo();
+					}
 				}
 
 				if ( toBlit )
@@ -429,10 +445,13 @@ void Field::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
 			}
 		}
 		else {
-			Frame* toBlit = nullptr;
-			if ( parent )
+			if ( !toBlitResolved )
 			{
-				toBlit = static_cast<Frame*>(parent)->findParentToBlitTo();
+				toBlitResolved = true;
+				if ( parentFrame )
+				{
+					toBlit = parentFrame->findParentToBlitTo();
+				}
 			}
 
 			if ( toBlit )
@@ -459,7 +478,7 @@ void Field::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const W
 			uint8_t a;
 			::getColor(blendColor, nullptr, nullptr, nullptr, &a);
 			if ( a ) {
-				auto white = Image::get("images/system/white.png");
+				auto white = getWhiteImage();
 				white->drawColor(nullptr, cursorSize, viewport, blendColor);
 			}
 		}
@@ -642,7 +661,9 @@ void reflowTextLine(std::string& input, int width, const char* font, std::vector
 
 	size_t offset = 0;
 	size_t findChar = 0;
-	std::vector<std::string> tokens;
+	static thread_local std::vector<std::string> tokens;
+	static thread_local std::string candidate;
+	tokens.clear();
 	/*switch ( local_rng.rand() % 3 )
 	{
 		case 0:
@@ -672,10 +693,14 @@ void reflowTextLine(std::string& input, int width, const char* font, std::vector
 		{
 			// this is probably OK
 		}
-		else if ( getText = Text::get(std::string(result[currentLine] + " " + token).c_str(), font,
-			makeColor(255, 255, 255, 255), makeColor(0, 0, 0, 255)) )
+		else
 		{
-			if ( getText->getWidth() > width )
+			candidate = result[currentLine];
+			candidate += " ";
+			candidate += token;
+			if ( (getText = Text::get(candidate.c_str(), font,
+				makeColor(255, 255, 255, 255), makeColor(0, 0, 0, 255)))
+				&& getText->getWidth() > width )
 			{
 				++currentLine;
 				result.push_back("");
@@ -893,7 +918,23 @@ void Field::reflowTextToFit(const int characterOffset, bool check) {
 }
 
 int Field::getNumTextLines() const {
-	return Text::get(text, font.c_str(), textColor, outlineColor)->getNumTextLines();
+	if ( !text )
+	{
+		return 0;
+	}
+	int numLines = 1;
+	for ( const char* character = text; *character; ++character )
+	{
+		if ( *character == Text::fontBreak )
+		{
+			break;
+		}
+		if ( *character == '\n' )
+		{
+			++numLines;
+		}
+	}
+	return numLines;
 }
 
 SDL_Rect Field::getAbsoluteSize() const

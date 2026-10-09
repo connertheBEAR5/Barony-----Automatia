@@ -64,6 +64,11 @@
 #include "ui/Image.hpp"
 #include "ui/MainMenu.hpp"
 #include "ui/LoadingScreen.hpp"
+#ifdef AUTOMATIA_OPENXR
+#include "vr/openxr_backend.hpp"
+#include "vr/vr_hands.hpp"
+#include "vr/vr_input.hpp"
+#endif
 
 #include "UnicodeDecoder.h"
 #include <string>
@@ -98,6 +103,34 @@ static void capturePersistentMinimap(bool requirePlayerOnActiveMap = true);
 static void capturePersistentMechanismStates();
 static void capturePersistentMapRemovals();
 static void resetAutomatiaInfiniteDungeonRouteHistories();
+
+static Image* getCachedGameImage(const char* path)
+{
+	static constexpr std::array<const char*, 4> cachedPaths = {{
+		"*#images/system/cursor_hand.png",
+		"*#images/system/cursor_hand2.png",
+		"*#images/ui/Crosshairs/cursor_xB.png",
+		"*#images/system/Broken.png"
+	}};
+	static std::array<Image*, cachedPaths.size()> cachedImages{};
+	static std::array<std::size_t, cachedPaths.size()> cachedGenerations{};
+
+	for ( std::size_t index = 0; index < cachedPaths.size(); ++index )
+	{
+		if ( strcmp(cachedPaths[index], path) != 0 )
+		{
+			continue;
+		}
+		const std::size_t imageCacheGeneration = Image::cacheGeneration();
+		if ( cachedGenerations[index] != imageCacheGeneration || !cachedImages[index] )
+		{
+			cachedImages[index] = Image::get(path);
+			cachedGenerations[index] = Image::cacheGeneration();
+		}
+		return cachedImages[index];
+	}
+	return Image::get(path);
+}
 
 static bool parseAutomatiaMapInstanceKey(
 	const std::string& key,
@@ -6349,6 +6382,7 @@ void syncAutomatiaPlayerSpatialAttachments(
 {
     const SpatialSpawnContext playerSpatialContext =
         playerEntity.spatialSpawnContext();
+	const Uint32 playerEntityUid = playerEntity.getUID();
 	auto syncAttachment = [&](Entity* attachment)
 	{
 		if (!attachment || attachment == &playerEntity)
@@ -6385,14 +6419,14 @@ void syncAutomatiaPlayerSpatialAttachments(
 	// explicit exception: they remain attached to their caster while sustained.
     for (node_t* node = map.entities ? map.entities->first : nullptr;
         node; node = node->next)
-    {
-        Entity* attached = static_cast<Entity*>(node->element);
+	{
+		Entity* attached = static_cast<Entity*>(node->element);
 		const bool playerBoundSustainedLight = attached
-			&& attached->parent == playerEntity.getUID()
+			&& attached->parent == playerEntityUid
 			&& attached->behavior == &actMagiclightBall
 			&& (attached->sprite == 174 || attached->sprite == 1800);
         if (!attached || attached == &playerEntity
-            || attached->parent != playerEntity.getUID()
+			|| attached->parent != playerEntityUid
 			|| (!attached->flags[NOUPDATE]
 				&& !playerBoundSustainedLight))
         {
@@ -6446,6 +6480,7 @@ void translateAutomatiaWorldAttachments(
 	{
 		return;
 	}
+	const Uint32 ownerUid = owner.getUID();
 	auto translateAttachment = [&](Entity* attachment)
 	{
 		if (!attachment || attachment == &owner || attachment->flags[OVERDRAW])
@@ -6476,10 +6511,10 @@ void translateAutomatiaWorldAttachments(
 			continue;
 		}
 		const bool sustainedLight = attachment
-			&& attachment->parent == owner.getUID()
+			&& attachment->parent == ownerUid
 			&& attachment->behavior == &actMagiclightBall
 			&& (attachment->sprite == 174 || attachment->sprite == 1800);
-		if (attachment && attachment->parent == owner.getUID()
+		if (attachment && attachment->parent == ownerUid
 			&& (attachment->flags[NOUPDATE] || sustainedLight))
 		{
 			translateAttachment(attachment);
@@ -20140,11 +20175,10 @@ real_t TimerExperiments::lerpFactor = 30.0;
 void preciseSleep(double seconds);
 
 void TimerExperiments::integrate(TimerExperiments::State& state,
-	std::chrono::time_point<Clock, std::chrono::duration<double>>,
-	std::chrono::duration<double> dt)
+	double dtSeconds)
 {
 	//state.velocity += state.acceleration * dt / std::chrono::seconds{ 1 };
-	state.position += state.velocity * dt / std::chrono::seconds{ 1 };
+	state.position += state.velocity * dtSeconds;
 };
 
 void TimerExperiments::updateEntityInterpolationPosition(Entity* entity)
@@ -20152,25 +20186,23 @@ void TimerExperiments::updateEntityInterpolationPosition(Entity* entity)
 	if ( !TimerExperiments::bUseTimerInterpolation ) { return; }
 	if ( !entity ) { return; }
 
-	entity->bUseRenderInterpolation = true;
-	if ( entity->behavior == &actHudWeapon
-		|| entity->behavior == &actHudShield
-		|| entity->behavior == &actHudArm
-		|| entity->behavior == &actHudAdditional
-		|| entity->behavior == &actHudAdditional2
-		|| entity->behavior == &actHudArrowModel
-		|| entity->behavior == &actLeftHandMagic
-		|| entity->behavior == &actRightHandMagic
-		|| entity->behavior == &actCircuit
-		|| entity->behavior == &actDoor
-		|| entity->behavior == &actIronDoor )
+	const auto entityBehavior = entity->behavior;
+	if ( entityBehavior == &actHudWeapon
+		|| entityBehavior == &actHudShield
+		|| entityBehavior == &actHudArm
+		|| entityBehavior == &actHudAdditional
+		|| entityBehavior == &actHudAdditional2
+		|| entityBehavior == &actHudArrowModel
+		|| entityBehavior == &actLeftHandMagic
+		|| entityBehavior == &actRightHandMagic
+		|| entityBehavior == &actCircuit
+		|| entityBehavior == &actDoor
+		|| entityBehavior == &actIronDoor )
 	{
 		entity->bUseRenderInterpolation = false;
-	}
-	if ( !entity->bUseRenderInterpolation )
-	{
 		return;
 	}
+	entity->bUseRenderInterpolation = true;
 
 	if ( entity->bNeedsRenderPositionInit )
 	{
@@ -20236,22 +20268,24 @@ void TimerExperiments::renderCameras(view_t& camera, int player)
 		return;
 	}
 
-	if ( players[player]->entity )
+	Entity* playerEntity = players[player]->entity;
+	auto& renderState = TimerExperiments::cameraRenderState[player];
+	if ( playerEntity )
 	{
-		if ( players[player]->entity->skill[3] == 2 )
+		if ( playerEntity->skill[3] == 2 )
 		{
-			camera.x = TimerExperiments::cameraRenderState[player].x.position;
-			camera.y = TimerExperiments::cameraRenderState[player].y.position;
-			camera.ang = TimerExperiments::cameraRenderState[player].yaw.position;
-			camera.vang = TimerExperiments::cameraRenderState[player].pitch.position;
-			camera.z = TimerExperiments::cameraRenderState[player].z.position; // this uses PLAYER_CAMERAZ_ACCEL, not entity Z
+			camera.x = renderState.x.position;
+			camera.y = renderState.y.position;
+			camera.ang = renderState.yaw.position;
+			camera.vang = renderState.pitch.position;
+			camera.z = renderState.z.position; // this uses PLAYER_CAMERAZ_ACCEL, not entity Z
 		}
-		else if ( !(players[player]->entity->skill[3] != 0) ) // skill[3] is debug cam
+		else if ( !(playerEntity->skill[3] != 0) ) // skill[3] is debug cam
 		{
 			if ( bDebug )
 			{
 				printTextFormatted(font8x8_bmp, 8, 32, "Timer debug is ON");
-				real_t diff = camera.ang - players[player]->entity->lerpRenderState.yaw.position;
+				real_t diff = camera.ang - playerEntity->lerpRenderState.yaw.position;
 				diff = fmod(diff, 2 * PI);
 				while ( diff >= PI )
 				{
@@ -20261,43 +20295,43 @@ void TimerExperiments::renderCameras(view_t& camera, int player)
 				{
 					diff += 2 * PI;
 				}
-				real_t curStateYaw = players[player]->entity->lerpCurrentState.yaw.position;
-				real_t prevStateYaw = players[player]->entity->lerpPreviousState.yaw.position;
+				real_t curStateYaw = playerEntity->lerpCurrentState.yaw.position;
+				real_t prevStateYaw = playerEntity->lerpPreviousState.yaw.position;
 				if ( abs(diff) > PI / 8 )
 				{
 					messagePlayer(0, MESSAGE_DEBUG, "new: %.4f old: %.4f | current: %.4f | prev: %.4f",
-						players[player]->entity->lerpRenderState.yaw.position, camera.ang, curStateYaw, prevStateYaw);
+						playerEntity->lerpRenderState.yaw.position, camera.ang, curStateYaw, prevStateYaw);
 				}
 				printTextFormatted(font8x8_bmp, 8, 20, "new: %.4f old: %.4f | current: %.4f | prev: %.4f",
-					players[player]->entity->lerpRenderState.yaw.position, camera.ang, curStateYaw, prevStateYaw);
+					playerEntity->lerpRenderState.yaw.position, camera.ang, curStateYaw, prevStateYaw);
 			}
 			if ( bDebug && keystatus[SDLK_i] )
 			{
-				camera.x = players[player]->entity->x / 16.0;
-				camera.y = players[player]->entity->y / 16.0;
-				camera.ang = players[player]->entity->yaw;
-				camera.vang = players[player]->entity->pitch;
+				camera.x = playerEntity->x / 16.0;
+				camera.y = playerEntity->y / 16.0;
+				camera.ang = playerEntity->yaw;
+				camera.vang = playerEntity->pitch;
 
-				camera.z = TimerExperiments::cameraRenderState[player].z.position; // this uses PLAYER_CAMERAZ_ACCEL, not entity Z
+				camera.z = renderState.z.position; // this uses PLAYER_CAMERAZ_ACCEL, not entity Z
 			}
 			else
 			{
-				camera.x = players[player]->entity->lerpRenderState.x.position;
-				camera.y = players[player]->entity->lerpRenderState.y.position;
-				camera.ang = players[player]->entity->lerpRenderState.yaw.position;
-				camera.vang = players[player]->entity->lerpRenderState.pitch.position;
+				camera.x = playerEntity->lerpRenderState.x.position;
+				camera.y = playerEntity->lerpRenderState.y.position;
+				camera.ang = playerEntity->lerpRenderState.yaw.position;
+				camera.vang = playerEntity->lerpRenderState.pitch.position;
 
-				camera.z = TimerExperiments::cameraRenderState[player].z.position; // this uses PLAYER_CAMERAZ_ACCEL, not entity Z
+				camera.z = renderState.z.position; // this uses PLAYER_CAMERAZ_ACCEL, not entity Z
 			}
 		}
 	}
 	else
 	{
-		camera.x = TimerExperiments::cameraRenderState[player].x.position;
-		camera.y = TimerExperiments::cameraRenderState[player].y.position;
-		camera.ang = TimerExperiments::cameraRenderState[player].yaw.position;
-		camera.vang = TimerExperiments::cameraRenderState[player].pitch.position;
-		camera.z = TimerExperiments::cameraRenderState[player].z.position; // this uses PLAYER_CAMERAZ_ACCEL, not entity Z
+		camera.x = renderState.x.position;
+		camera.y = renderState.y.position;
+		camera.ang = renderState.yaw.position;
+		camera.vang = renderState.pitch.position;
+		camera.z = renderState.z.position; // this uses PLAYER_CAMERAZ_ACCEL, not entity Z
 	}
 	return;
 	//if ( players[player]->entity )
@@ -20340,14 +20374,15 @@ void TimerExperiments::renderCameras(view_t& camera, int player)
 void TimerExperiments::postRenderRestore(view_t& camera, int player)
 {
 	// unused for now?
-	if ( !players[player]->entity || !bUseTimerInterpolation )
+	Entity* playerEntity = players[player]->entity;
+	if ( !playerEntity || !bUseTimerInterpolation )
 	{
 		reset();
 		return;
 	}
 
-	players[player]->entity->x = players[player]->entity->lerp_ox;
-	players[player]->entity->y = players[player]->entity->lerp_oy;
+	playerEntity->x = playerEntity->lerp_ox;
+	playerEntity->y = playerEntity->lerp_oy;
 	return;
 	/*players[player]->entity->x = playerBodypartOffsets[player].entity_ox;
 	players[player]->entity->y = playerBodypartOffsets[player].entity_oy;
@@ -20385,7 +20420,13 @@ void TimerExperiments::State::resetPosition()
 void TimerExperiments::State::normalize(real_t min, real_t max)
 {
     real_t range = std::max(fabs(min), fabs(max));
-    position = fmod(position, range);
+	// Most render-state angles are already within the requested range. Avoid
+	// paying for fmod() on every interpolated entity every frame in that case;
+	// retain the original reduction for large positive or negative values.
+	if ( position >= range || position <= -range )
+	{
+		position = fmod(position, range);
+	}
 	while ( position >= max )
 	{
 		position -= 2 * PI;
@@ -20492,7 +20533,12 @@ void TimerExperiments::updateClocks()
 		}
 	}
 
-	std::vector<Entity*> entitiesToInterpolate;
+	static thread_local std::vector<Entity*> entitiesToInterpolate;
+	entitiesToInterpolate.clear();
+	if ( entitiesToInterpolate.capacity() == 0 )
+	{
+		entitiesToInterpolate.reserve(256);
+	}
 	for ( node_t* node = map.entities->first; node != nullptr; node = node->next )
 	{
 		Entity* entity = (Entity*)node->element;
@@ -20504,25 +20550,26 @@ void TimerExperiments::updateClocks()
 
 	while ( accumulator >= dt )
 	{
+		const double dtSeconds = std::chrono::duration<double>{ dt }.count();
 		for ( int i = 0; i < MAXPLAYERS; ++i )
 		{
 			cameraPreviousState[i] = cameraCurrentState[i];
-			integrate(cameraCurrentState[i].x, timepoint, dt);
-			integrate(cameraCurrentState[i].y, timepoint, dt);
-			integrate(cameraCurrentState[i].z, timepoint, dt);
-			integrate(cameraCurrentState[i].yaw, timepoint, dt);
-			integrate(cameraCurrentState[i].pitch, timepoint, dt);
-			integrate(cameraCurrentState[i].roll, timepoint, dt);
+			integrate(cameraCurrentState[i].x, dtSeconds);
+			integrate(cameraCurrentState[i].y, dtSeconds);
+			integrate(cameraCurrentState[i].z, dtSeconds);
+			integrate(cameraCurrentState[i].yaw, dtSeconds);
+			integrate(cameraCurrentState[i].pitch, dtSeconds);
+			integrate(cameraCurrentState[i].roll, dtSeconds);
 		}
 		for ( auto& entity : entitiesToInterpolate )
 		{
 			entity->lerpPreviousState = entity->lerpCurrentState;
-			integrate(entity->lerpCurrentState.x, timepoint, dt);
-			integrate(entity->lerpCurrentState.y, timepoint, dt);
-			integrate(entity->lerpCurrentState.z, timepoint, dt);
-			integrate(entity->lerpCurrentState.yaw, timepoint, dt);
-			integrate(entity->lerpCurrentState.pitch, timepoint, dt);
-			integrate(entity->lerpCurrentState.roll, timepoint, dt);
+			integrate(entity->lerpCurrentState.x, dtSeconds);
+			integrate(entity->lerpCurrentState.y, dtSeconds);
+			integrate(entity->lerpCurrentState.z, dtSeconds);
+			integrate(entity->lerpCurrentState.yaw, dtSeconds);
+			integrate(entity->lerpCurrentState.pitch, dtSeconds);
+			integrate(entity->lerpCurrentState.roll, dtSeconds);
 		}
 		timepoint += dt;
 		accumulator -= dt;
@@ -20578,7 +20625,22 @@ void TimerExperiments::updateClocks()
 real_t TimerExperiments::lerpAngle(real_t angle1, real_t angle2, real_t alpha)
 {
 	real_t adiff = angle2 - angle1;
-	return angle1 + alpha * (fmod(3 * PI + fmod(adiff, 2 * PI), 2 * PI) - PI);
+	// Camera and entity angles are normalized before reaching this helper, so
+	// the common case is already within one revolution. Preserve the original
+	// shortest-angle result in [-PI, PI), including mapping +PI to -PI.
+	if ( adiff >= 2 * PI || adiff <= -2 * PI )
+	{
+		adiff = fmod(adiff, 2 * PI);
+	}
+	if ( adiff >= PI )
+	{
+		adiff -= 2 * PI;
+	}
+	else if ( adiff < -PI )
+	{
+		adiff += 2 * PI;
+	}
+	return angle1 + alpha * adiff;
 }
 
 std::string TimerExperiments::render(State state)
@@ -20767,14 +20829,10 @@ static ConsoleCommand ccmd_demo_play("/demo_play", "play a recorded demo(default
 
 static bool automatiaEntityWasDeleted(Entity* entity)
 {
-	for ( node_t* node = entitiesdeleted.first; node; node = node->next )
-	{
-		if ( node->element == entity )
-		{
-			return true;
-		}
-	}
-	return false;
+	// Entity::~Entity() appends the entity after all destructor-triggered
+	// cleanup. The scheduler calls this only for the entity whose behavior just
+	// ran, so a self-deletion is necessarily the newest deletion.
+	return entity && entitiesdeleted.last && entitiesdeleted.last->element == entity;
 }
 
 static void simulateActiveAutomatiaInstanceEntities()
@@ -20799,21 +20857,26 @@ static void simulateActiveAutomatiaInstanceEntities()
 			{
 				++entity->ticks;
 			}
-			if ( !entity->behavior || gamePaused )
+			const auto entityBehavior = entity->behavior;
+			if ( !entityBehavior || gamePaused )
 			{
 				continue;
 			}
 			if ( gameloopFreezeEntities
-				&& entity->behavior != &actPlayer
-				&& entity->behavior != &actPlayerLimb
-				&& entity->behavior != &actDeathGhost
-				&& entity->behavior != &actFlame )
+				&& entityBehavior != &actPlayer
+				&& entityBehavior != &actPlayerLimb
+				&& entityBehavior != &actDeathGhost
+				&& entityBehavior != &actFlame )
 			{
 				continue;
 			}
 
-			const int oldTileX = static_cast<int>(entity->x) >> 4;
-			const int oldTileY = static_cast<int>(entity->y) >> 4;
+			const int oldTileX = updateTileIndex
+				? static_cast<int>(entity->x) >> 4
+				: 0;
+			const int oldTileY = updateTileIndex
+				? static_cast<int>(entity->y) >> 4
+				: 0;
 			if ( updateTileIndex && !entity->myTileListNode )
 			{
 				TileEntityList.addEntity(*entity);
@@ -20821,16 +20884,19 @@ static void simulateActiveAutomatiaInstanceEntities()
 			{
 				ScopedPlayableFloorRuntimeContext playableFloorRuntimeScope(
 					entity->spatialSpawnContext());
-			(*entity->behavior)(entity);
+			(*entityBehavior)(entity);
 			}
 			const bool deleted = automatiaEntityWasDeleted(entity);
 			if ( !deleted )
 			{
-				if ( updateTileIndex
-					&& (oldTileX != static_cast<int>(entity->x) >> 4
-						|| oldTileY != static_cast<int>(entity->y) >> 4) )
+				if ( updateTileIndex )
 				{
-					TileEntityList.updateEntity(*entity);
+					const int newTileX = static_cast<int>(entity->x) >> 4;
+					const int newTileY = static_cast<int>(entity->y) >> 4;
+					if ( oldTileX != newTileX || oldTileY != newTileY )
+					{
+						TileEntityList.updateEntity(*entity);
+					}
 				}
 				TimerExperiments::updateEntityInterpolationPosition(entity);
 				entity->ranbehavior = true;
@@ -20876,7 +20942,8 @@ static void serverBroadcastActiveAutomatiaEntityUpdates()
 		{
 			continue;
 		}
-		const bool guarantee = entity->getUID() % (TICKS_PER_SECOND * 4)
+		const Uint32 entityUid = entity->getUID();
+		const bool guarantee = entityUid % (TICKS_PER_SECOND * 4)
 			== ticks % (TICKS_PER_SECOND * 4);
 		for ( int player = 1; player < MAXPLAYERS; ++player )
 		{
@@ -20901,8 +20968,8 @@ static void simulateOccupiedAutomatiaInstances()
 		return;
 	}
 	const std::string foregroundKey = activeIdentity->key();
-	const std::vector<std::string> occupiedKeys =
-		worldState.occupiedLoadedInstanceKeys();
+	static thread_local std::vector<std::string> occupiedKeys;
+	worldState.occupiedLoadedInstanceKeys(occupiedKeys);
 	for ( const std::string& key : occupiedKeys )
 	{
 		if ( key == foregroundKey )
@@ -20960,7 +21027,7 @@ static real_t drunkextend[MAXPLAYERS] = { (real_t)0.0 };
 void gameLogic(void)
 {
 	Uint32 x;
-	node_t* node, *nextnode, *node2;
+	node_t* node, *nextnode;
 	Entity* entity;
 	int c = 0;
 	Uint32 i = 0, j;
@@ -21145,7 +21212,8 @@ void gameLogic(void)
 	        {
 	            continue;
 	        }
-	        if ( stats[c]->getEffectActive(EFF_DRUNK) )
+			Stat* playerStats = stats[c];
+	        if ( playerStats->getEffectActiveUnchecked(EFF_DRUNK) )
 		    {
 			    // goat/drunkards no spin!
 			    if ( stats[c]->type == GOATMAN )
@@ -21174,7 +21242,7 @@ void gameLogic(void)
 		    }
 		    else
 		    {
-			    if ( stats[c]->getEffectActive(EFF_WITHDRAWAL) || stats[c]->getEffectActive(EFF_DISORIENTED) )
+			    if ( playerStats->getEffectActiveUnchecked(EFF_WITHDRAWAL) || playerStats->getEffectActiveUnchecked(EFF_DISORIENTED) )
 			    {
 				    // special widthdrawal shakes
 				    if ( drunkextend[c] < 0.2 )
@@ -21320,24 +21388,17 @@ void gameLogic(void)
 			if ( entity && !entity->ranbehavior )
 			{
 				entity->ticks++;
-				if ( entity->behavior != nullptr )
+				const auto behavior = entity->behavior;
+				if ( behavior != nullptr )
 				{
 					{
 						ScopedPlayableFloorRuntimeContext playableFloorRuntimeScope(
 							entity->spatialSpawnContext());
-					(*entity->behavior)(entity);
+						(*behavior)(entity);
 					}
-					if ( entitiesdeleted.first != nullptr )
+				if ( entitiesdeleted.first != nullptr )
 					{
-						entitydeletedself = false;
-						for ( node2 = entitiesdeleted.first; node2 != nullptr; node2 = node2->next )
-						{
-							if ( entity == (Entity*)node2->element )
-							{
-								entitydeletedself = true;
-								break;
-							}
-						}
+						entitydeletedself = automatiaEntityWasDeleted(entity);
 						if ( entitydeletedself == false )
 						{
 							entity->ranbehavior = true;
@@ -21395,54 +21456,69 @@ void gameLogic(void)
 			// animate tiles
 			if ( !gamePaused )
 			{
-				int x, y, z;
-				for ( x = 0; x < map.width; x++ )
+				const Uint32 liquidSoundTick = ticks % (TICKS_PER_SECOND * 4);
+				const Uint32 lavaParticleTick = ticks % 40;
+				const Uint32 liquidSoundPeriod = TICKS_PER_SECOND * 4;
+				const Uint32 lavaParticlePeriod = 40;
+				const bool lavaBubblesEnabled = *cvar_lava_bubbles_enabled;
+				const bool lavaUseVismap = *cvar_lava_use_vismap && !intro;
+				std::array<bool, MAXPLAYERS> localPlayerActive{};
+				for ( int i = 0; i < MAXPLAYERS; ++i )
 				{
-					for ( y = 0; y < map.height; y++ )
+					localPlayerActive[i] = !client_disconnected[i] && players[i]->isLocalPlayer();
+				}
+					int x, y;
+					for ( x = 0; x < map.width; x++ )
 					{
-						for ( z = 0; z < MAPLAYERS; z++ )
+					const int mapColumnOffset = x * map.height;
+					const int mapColumnBase = mapColumnOffset * MAPLAYERS;
+					const int worldX = x * 16;
+					Uint32 liquidSoundPhase = mapColumnOffset % liquidSoundPeriod;
+						Uint32 lavaParticlePhase = mapColumnOffset % lavaParticlePeriod;
+						int mapTileOffset = mapColumnOffset;
+						int columnBase = mapColumnBase;
+						int worldY = 0;
+						for ( y = 0; y < map.height; y++, ++mapTileOffset, columnBase += MAPLAYERS, worldY += 16 )
 						{
-							int index = z + y * MAPLAYERS + x * MAPLAYERS * map.height;
-							if ( animatedtiles[map.tiles[index]] )
+							// Only the base layer has sound/particle side effects below;
+						// upper layers are never used by this animation pass.
+						const int index = columnBase;
+							const Sint32 tile = map.tiles[index];
+							if ( animatedtiles[tile] )
 							{
-								if ( z == 0 )
-								{
 									// water and lava noises
-									if ( ticks % (TICKS_PER_SECOND * 4) == (y + x * map.height) % (TICKS_PER_SECOND * 4) && local_rng.rand() % 3 == 0 )
+									if ( liquidSoundTick == liquidSoundPhase && local_rng.rand() % 3 == 0 )
 									{
 										int coord = x + y * 1000;
-										if ( map.liquidSfxPlayedTiles.find(coord) == map.liquidSfxPlayedTiles.end() )
+										if ( map.liquidSfxPlayedTiles.insert(coord).second )
 										{
-											if ( lavatiles[map.tiles[index]] )
+											if ( lavatiles[tile] )
 											{
 												// bubbling lava
-												playSoundPosLocal( x * 16 + 8, y * 16 + 8, 155, 100 );
+														playSoundPosLocal( worldX + 8, worldY + 8, 155, 100 );
 											}
-											else if ( swimmingtiles[map.tiles[index]] )
+											else if ( swimmingtiles[tile] )
 											{
 												// running water
-												playSoundPosLocal( x * 16 + 8, y * 16 + 8, 135, 32 );
+														playSoundPosLocal( worldX + 8, worldY + 8, 135, 32 );
 											}
-											map.liquidSfxPlayedTiles.insert(coord);
 										}
 									}
 
 									// lava bubbles
-									if ( lavatiles[map.tiles[index]] && !gameloopFreezeEntities )
+									if ( lavatiles[tile] && !gameloopFreezeEntities )
 									{
-										if ( ticks % 40 == (y + x * map.height) % 40 && local_rng.rand() % 3 == 0 )
+										if ( lavaParticleTick == lavaParticlePhase && local_rng.rand() % 3 == 0 )
 										{
-											bool doLavaParticles = *cvar_lava_bubbles_enabled;
+										bool doLavaParticles = lavaBubblesEnabled;
 											if ( doLavaParticles )
 											{
-												if ( *cvar_lava_use_vismap && !intro )
+												if ( lavaUseVismap )
 												{
-													if ( x >= 0 && x < map.width && y >= 0 && y < map.height )
-													{
-														bool anyVismap = false;
-														for ( int i = 0; i < MAXPLAYERS; ++i )
+													bool anyVismap = false;
+													for ( int i = 0; i < MAXPLAYERS; ++i )
 														{
-															if ( !client_disconnected[i] && players[i]->isLocalPlayer() && cameras[i].vismap[y + x * map.height] )
+															if ( localPlayerActive[i] && cameras[i].vismap[mapTileOffset] )
 															{
 																anyVismap = true;
 																break;
@@ -21451,7 +21527,6 @@ void gameLogic(void)
 														if ( !anyVismap )
 														{
 															doLavaParticles = false;
-														}
 													}
 												}
 												int c, j = 1 + local_rng.rand() % 2;
@@ -21459,8 +21534,8 @@ void gameLogic(void)
 												{
 													Entity* entity = newEntity(42, 1, map.entities, nullptr); //Gib entity.
 													entity->behavior = &actGib;
-													entity->x = x * 16 + local_rng.rand() % 16;
-													entity->y = y * 16 + local_rng.rand() % 16;
+														entity->x = worldX + local_rng.rand() % 16;
+														entity->y = worldY + local_rng.rand() % 16;
 													entity->z = 7.5;
                                                     entity->ditheringDisabled = true;
 													entity->flags[PASSABLE] = true;
@@ -21470,10 +21545,12 @@ void gameLogic(void)
 													entity->flags[UNCLICKABLE] = true;
 													entity->sizex = 2;
 													entity->sizey = 2;
-													entity->fskill[3] = 0.01;
-													double vel = (local_rng.rand() % 10) / 20.f;
-													entity->vel_x = vel * cos(entity->yaw);
-													entity->vel_y = vel * sin(entity->yaw);
+								entity->fskill[3] = 0.01;
+								double vel = (local_rng.rand() % 10) / 20.f;
+								const real_t yawCos = cos(entity->yaw);
+								const real_t yawSin = sin(entity->yaw);
+								entity->vel_x = vel * yawCos;
+								entity->vel_y = vel * yawSin;
 													entity->vel_z = -.15 - (local_rng.rand() % 15) / 100.f;
 													entity->yaw = (local_rng.rand() % 360) * PI / 180.0;
 													entity->pitch = (local_rng.rand() % 360) * PI / 180.0;
@@ -21488,7 +21565,13 @@ void gameLogic(void)
 										}
 									}
 								}
-							}
+						if ( ++liquidSoundPhase == liquidSoundPeriod )
+						{
+							liquidSoundPhase = 0;
+						}
+						if ( ++lavaParticlePhase == lavaParticlePeriod )
+						{
+							lavaParticlePhase = 0;
 						}
 					}
 				}
@@ -21519,23 +21602,28 @@ void gameLogic(void)
 
 					{
 						int numsongs = 0;
-						if ( ((int)stats[c]->getEffectActive(EFF_ENSEMBLE_FLUTE) - 1) >= Stat::kEnsembleBreakPointTier4 )
+						const Uint8 ensembleFlute = stats[c]->getEffectActiveUnchecked(EFF_ENSEMBLE_FLUTE);
+						const Uint8 ensembleLute = stats[c]->getEffectActiveUnchecked(EFF_ENSEMBLE_LUTE);
+						const Uint8 ensembleLyre = stats[c]->getEffectActiveUnchecked(EFF_ENSEMBLE_LYRE);
+						const Uint8 ensembleHorn = stats[c]->getEffectActiveUnchecked(EFF_ENSEMBLE_HORN);
+						const Uint8 ensembleDrum = stats[c]->getEffectActiveUnchecked(EFF_ENSEMBLE_DRUM);
+						if ( ((int)ensembleFlute - 1) >= Stat::kEnsembleBreakPointTier4 )
 						{
 							++numsongs;
 						}
-						if ( ((int)stats[c]->getEffectActive(EFF_ENSEMBLE_LUTE) - 1) >= Stat::kEnsembleBreakPointTier4 )
+						if ( ((int)ensembleLute - 1) >= Stat::kEnsembleBreakPointTier4 )
 						{
 							++numsongs;
 						}
-						if ( ((int)stats[c]->getEffectActive(EFF_ENSEMBLE_LYRE) - 1) >= Stat::kEnsembleBreakPointTier4 )
+						if ( ((int)ensembleLyre - 1) >= Stat::kEnsembleBreakPointTier4 )
 						{
 							++numsongs;
 						}
-						if ( ((int)stats[c]->getEffectActive(EFF_ENSEMBLE_HORN) - 1) >= Stat::kEnsembleBreakPointTier4 )
+						if ( ((int)ensembleHorn - 1) >= Stat::kEnsembleBreakPointTier4 )
 						{
 							++numsongs;
 						}
-						if ( ((int)stats[c]->getEffectActive(EFF_ENSEMBLE_DRUM) - 1) >= Stat::kEnsembleBreakPointTier4 )
+						if ( ((int)ensembleDrum - 1) >= Stat::kEnsembleBreakPointTier4 )
 						{
 							++numsongs;
 						}
@@ -21573,9 +21661,9 @@ void gameLogic(void)
 						steamAchievementClient(c, "BARONY_ACH_COMEDIAN");
 					}
 
-					if ( stats[c]->getEffectActive(EFF_SHRINE_RED_BUFF)
-						&& stats[c]->getEffectActive(EFF_SHRINE_GREEN_BUFF)
-						&& stats[c]->getEffectActive(EFF_SHRINE_BLUE_BUFF) )
+					if ( stats[c]->getEffectActiveUnchecked(EFF_SHRINE_RED_BUFF)
+						&& stats[c]->getEffectActiveUnchecked(EFF_SHRINE_GREEN_BUFF)
+						&& stats[c]->getEffectActiveUnchecked(EFF_SHRINE_BLUE_BUFF) )
 					{
 						steamAchievementClient(c, "BARONY_ACH_WELL_PREPARED");
 					}
@@ -21594,6 +21682,7 @@ void gameLogic(void)
 					int badRomance = 0;
 					int familyReunion = 0;
 					int machineHead = 0;
+					const auto playerMonsterType = stats[c]->type;
 
 					if ( followerCount >= 4 )
 					{
@@ -21615,15 +21704,15 @@ void gameLogic(void)
 								{
 									++bodyguards;
 								}
-								if ( followerStats->type == GHOUL && stats[c]->type == SKELETON )
+								if ( followerStats->type == GHOUL && playerMonsterType == SKELETON )
 								{
 									++squadGhouls;
 								}
-								if ( stats[c]->type == SUCCUBUS && (followerStats->type == SUCCUBUS || followerStats->type == INCUBUS) )
+								if ( playerMonsterType == SUCCUBUS && (followerStats->type == SUCCUBUS || followerStats->type == INCUBUS) )
 								{
 									++badRomance;
 								}
-								if ( stats[c]->type == GOATMAN && followerStats->type == GOATMAN )
+								if ( playerMonsterType == GOATMAN && followerStats->type == GOATMAN )
 								{
 									++familyReunion;
 								}
@@ -21643,8 +21732,8 @@ void gameLogic(void)
 											if ( it != achievementObserver.playerAchievements[c].caughtInAMoshTargets.end() )
 											{
 												// key exists.
-												achievementObserver.playerAchievements[c].caughtInAMoshTargets[follower->monsterTarget] += 1; // increase value
-												if ( achievementObserver.playerAchievements[c].caughtInAMoshTargets[follower->monsterTarget] >= 4 )
+												++it->second;
+												if ( it->second >= 4 )
 												{
 													achievementObserver.awardAchievement(c, AchievementObserver::BARONY_ACH_CAUGHT_IN_A_MOSH);
 													achievementObserver.playerAchievements[c].caughtInAMosh = true;
@@ -21708,7 +21797,11 @@ void gameLogic(void)
 				printlog("loop start");
 			}
 			real_t accum = 0.0;
-			std::map<int, real_t> entityAccum;
+			static thread_local std::map<int, real_t> entityAccum;
+			if ( debugMonsterTimer )
+			{
+				entityAccum.clear();
+			}
 			DebugStats.eventsT3 = std::chrono::high_resolution_clock::now();
 
 			// run world UI entities
@@ -21718,32 +21811,24 @@ void gameLogic(void)
 				entity = (Entity*)node->element;
 				if ( entity && !entity->ranbehavior )
 				{
+					const auto entityBehavior = entity->behavior;
 					if ( !gamePaused || (multiplayer && !client_disconnected[0]) )
 					{
 						++entity->ticks;
 					}
-					if ( entity->behavior != nullptr )
+					if ( entityBehavior != nullptr )
 					{
 						if ( !gamePaused || (multiplayer && !client_disconnected[0]) )
 						{
 							{
 								ScopedPlayableFloorRuntimeContext playableFloorRuntimeScope(
 									entity->spatialSpawnContext());
-							(*entity->behavior)(entity);
+							(*entityBehavior)(entity);
 							}
 						}
 						if ( entitiesdeleted.first != nullptr )
 						{
-							entitydeletedself = false;
-							for ( node2 = entitiesdeleted.first; node2 != nullptr; node2 = node2->next )
-							{
-								if ( entity == (Entity*)node2->element )
-								{
-									//printlog("DEBUG: Entity deleted self, sprite: %d", entity->sprite);
-									entitydeletedself = true;
-									break;
-								}
-							}
+							entitydeletedself = automatiaEntityWasDeleted(entity);
 							if ( entitydeletedself == false )
 							{
 								entity->ranbehavior = true;
@@ -21771,27 +21856,32 @@ void gameLogic(void)
 					{
 						++entity->ticks;
 					}
-					if ( entity->behavior != nullptr )
+					const auto entityBehavior = entity->behavior;
+					if ( entityBehavior != nullptr )
 					{
 						if ( gameloopFreezeEntities 
-							&& entity->behavior != &actPlayer
-							&& entity->behavior != &actPlayerLimb
-							&& entity->behavior != &actDeathGhost
-							&& entity->behavior != &actHudWeapon
-							&& entity->behavior != &actHudShield
-							&& entity->behavior != &actHudAdditional
-							&& entity->behavior != &actHudAdditional2
-							&& entity->behavior != &actHudArrowModel
-							&& entity->behavior != &actLeftHandMagic
-							&& entity->behavior != &actRightHandMagic
-							&& entity->behavior != &actFlame )
+							&& entityBehavior != &actPlayer
+							&& entityBehavior != &actPlayerLimb
+							&& entityBehavior != &actDeathGhost
+							&& entityBehavior != &actHudWeapon
+							&& entityBehavior != &actHudShield
+							&& entityBehavior != &actHudAdditional
+							&& entityBehavior != &actHudAdditional2
+							&& entityBehavior != &actHudArrowModel
+							&& entityBehavior != &actLeftHandMagic
+							&& entityBehavior != &actRightHandMagic
+							&& entityBehavior != &actFlame )
 						{
 							TimerExperiments::updateEntityInterpolationPosition(entity);
 							continue;
 						}
 						int ox = -1;
 						int oy = -1;
-						auto t = std::chrono::high_resolution_clock::now();
+						std::chrono::high_resolution_clock::time_point t{};
+						if ( debugMonsterTimer )
+						{
+							t = std::chrono::high_resolution_clock::now();
+						}
 
 						if ( !gamePaused || (multiplayer && !client_disconnected[0]) )
 						{
@@ -21813,27 +21903,19 @@ void gameLogic(void)
 							{
 								ScopedPlayableFloorRuntimeContext playableFloorRuntimeScope(
 									entity->spatialSpawnContext());
-							(*entity->behavior)(entity);
+							(*entityBehavior)(entity);
 							}
 						}
 						if ( entitiesdeleted.first != nullptr )
 						{
-							entitydeletedself = false;
-							for ( node2 = entitiesdeleted.first; node2 != nullptr; node2 = node2->next )
-							{
-								if ( entity == (Entity*)node2->element )
-								{
-									//printlog("DEBUG: Entity deleted self, sprite: %d", entity->sprite);
-									entitydeletedself = true;
-									break;
-								}
-							}
+							entitydeletedself = automatiaEntityWasDeleted(entity);
 							if ( entitydeletedself == false )
 							{
 								if ( ox != -1 && oy != -1 )
 								{
-									if ( ox != static_cast<int>(entity->x) >> 4
-										|| oy != static_cast<int>(entity->y) >> 4 )
+									const int newTileX = static_cast<int>(entity->x) >> 4;
+									const int newTileY = static_cast<int>(entity->y) >> 4;
+									if ( ox != newTileX || oy != newTileY )
 									{
 										// if entity moved into a new tile, update it's tile position in global tile list.
 										TileEntityList.updateEntity(*entity);
@@ -21850,8 +21932,9 @@ void gameLogic(void)
 						{
 							if ( ox != -1 && oy != -1 )
 							{
-								if ( ox != static_cast<int>(entity->x) >> 4
-									|| oy != static_cast<int>(entity->y) >> 4 )
+								const int newTileX = static_cast<int>(entity->x) >> 4;
+								const int newTileY = static_cast<int>(entity->y) >> 4;
+								if ( ox != newTileX || oy != newTileY )
 								{
 									// if entity moved into a new tile, update it's tile position in global tile list.
 									TileEntityList.updateEntity(*entity);
@@ -22578,6 +22661,7 @@ void gameLogic(void)
 					{
 						if (players[c] && players[c]->entity && !client_disconnected[c])
 						{
+							const Uint32 playerEntityUid = players[c]->entity->getUID();
 							if ( stats[c] && stats[c]->getEffectActive(EFF_POLYMORPH) && stats[c]->playerPolymorphStorage != NOTHING )
 							{
 								players[c]->entity->effectPolymorph = stats[c]->playerPolymorphStorage;
@@ -22624,6 +22708,7 @@ void gameLogic(void)
 								Entity* monster = summonMonster(tempStats->type, players[c]->entity->x, players[c]->entity->y);
 								if (monster)
 								{
+									const Uint32 monsterUid = monster->getUID();
 									monster->inheritSpatialContextFrom(players[c]->entity);
 									if ( node == gyrobotNode )
 									{
@@ -22638,7 +22723,7 @@ void gameLogic(void)
 									newNode->size = sizeof(tempStats);
 
 									Stat* monsterStats = (Stat*)newNode->element;
-									monsterStats->leader_uid = players[c]->entity->getUID();
+									monsterStats->leader_uid = playerEntityUid;
 									messagePlayerMonsterEvent(c, 0xFFFFFFFF, *monsterStats, Language::get(721), Language::get(720), MSG_COMBAT_BASIC);
 									monster->flags[USERFLAG2] = true;
 									serverUpdateEntityFlag(monster, USERFLAG2);
@@ -22663,9 +22748,9 @@ void gameLogic(void)
 										{
 											monster->monsterAllySummonRank = (stats[c]->playerSummon2PERCHR & 0x0000FF00) >> 8;
 										}
-										else if ( monsterStats->getAttribute("SUMMONED_CREATURE") != "" )
+										else if ( const std::string summonedCreature = monsterStats->getAttribute("SUMMONED_CREATURE"); !summonedCreature.empty() )
 										{
-											monster->monsterAllySummonRank = std::stoi(monsterStats->getAttribute("SUMMONED_CREATURE"));
+											monster->monsterAllySummonRank = std::stoi(summonedCreature);
 										}
 										serverUpdateEntitySkill(monster, 46); // update monsterAllyClass
 										serverUpdateEntitySkill(monster, 44); // update monsterAllyPickupItems
@@ -22676,7 +22761,7 @@ void gameLogic(void)
 									newNode->deconstructor = &defaultDeconstructor;
 									Uint32* myuid = (Uint32*) malloc(sizeof(Uint32));
 									newNode->element = myuid;
-									*myuid = monster->getUID();
+									*myuid = monsterUid;
 
 									if ( monsterStats->type == HUMAN && currentlevel == 25 && !strncmp(map.name, "Mages Guild", 11) )
 									{
@@ -22687,7 +22772,7 @@ void gameLogic(void)
 									if ( c > 0 && multiplayer == SERVER && !players[c]->isLocalPlayer() && net_packet && net_packet->data )
 									{
 										strcpy((char*)net_packet->data, "LEAD");
-										SDLNet_Write32((Uint32)monster->getUID(), &net_packet->data[4]);
+										SDLNet_Write32(monsterUid, &net_packet->data[4]);
 										std::string name = monsterStats->name;
 										if ( name != "" && name == MonsterData_t::getSpecialNPCName(*monsterStats) )
 										{
@@ -22702,7 +22787,7 @@ void gameLogic(void)
 										net_packet->len = 12 + strlen(name.c_str()) + 1;
 										sendPacketSafe(net_sock, -1, net_packet, c - 1);
 
-										serverUpdateAllyStat(c, monster->getUID(), monsterStats->LVL, monsterStats->HP, monsterStats->MAXHP, monsterStats->type);
+										serverUpdateAllyStat(c, monsterUid, monsterStats->LVL, monsterStats->HP, monsterStats->MAXHP, monsterStats->type);
 									}
                                     
                                     if (players[c]->isLocalPlayer() && monsterStats->name[0] && (!monsterNameIsGeneric(*monsterStats) || monsterStats->type == SLIME)) {
@@ -22718,7 +22803,7 @@ void gameLogic(void)
                                         nametag->flags[UNCLICKABLE] = true;
                                         nametag->flags[BRIGHT] = true;
                                         nametag->behavior = &actSpriteNametag;
-                                        nametag->parent = monster->getUID();
+										nametag->parent = monsterUid;
                                         nametag->scalex = 0.2;
                                         nametag->scaley = 0.2;
                                         nametag->scalez = 0.2;
@@ -22977,21 +23062,23 @@ void gameLogic(void)
 					for ( node = map.entities->first; node != nullptr; node = node->next )
 					{
 						entity = (Entity*)node->element;
+						if ( !entity->flags[UPDATENEEDED] || entity->flags[NOUPDATE] )
+						{
+							continue;
+						}
+						const Uint32 entityUid = entity->getUID();
 						for ( c = 1; c < MAXPLAYERS; ++c )
 						{
 							if ( !client_disconnected[c] )
 							{
-								if ( entity->flags[UPDATENEEDED] == true && entity->flags[NOUPDATE] == false )
+								// update entity for all clients
+								if ( entityUid % (TICKS_PER_SECOND * 4) == ticks % (TICKS_PER_SECOND * 4) )
 								{
-									// update entity for all clients
-									if ( entity->getUID() % (TICKS_PER_SECOND * 4) == ticks % (TICKS_PER_SECOND * 4) )
-									{
-										sendEntityUDP(entity, c, true);
-									}
-									else
-									{
-										sendEntityUDP(entity, c, false);
-									}
+									sendEntityUDP(entity, c, true);
+								}
+								else
+								{
+									sendEntityUDP(entity, c, false);
 								}
 							}
 						}
@@ -23083,27 +23170,29 @@ void gameLogic(void)
 
 			for ( int player = 0; player < MAXPLAYERS; ++player )
 			{
-				if ( !players[player]->isLocalPlayer() )
+				Player* playerObject = players[player];
+				Stat* playerStats = stats[player];
+				if ( !playerObject->isLocalPlayer() )
 				{
 					continue;
 				}
-				backpack_sizey[player] = players[player]->inventoryUI.DEFAULT_INVENTORY_SIZEY;
-				const int inventorySizeX = players[player]->inventoryUI.getSizeX();
-				auto& playerInventory = players[player]->inventoryUI;
+				auto& playerInventory = playerObject->inventoryUI;
+				backpack_sizey[player] = playerInventory.DEFAULT_INVENTORY_SIZEY;
+				const int backpackBonusSizeY = playerInventory.getPlayerBackpackBonusSizeY();
 
-				if ( stats[player]->cloak && stats[player]->cloak->type == CLOAK_BACKPACK && stats[player]->cloak->status != BROKEN
-					&& (shouldInvertEquipmentBeatitude(stats[player]) ? abs(stats[player]->cloak->beatitude) >= 0 : stats[player]->cloak->beatitude >= 0) )
+				if ( playerStats->cloak && playerStats->cloak->type == CLOAK_BACKPACK && playerStats->cloak->status != BROKEN
+					&& (shouldInvertEquipmentBeatitude(playerStats) ? abs(playerStats->cloak->beatitude) >= 0 : playerStats->cloak->beatitude >= 0) )
 				{
-					backpack_sizey[player] = playerInventory.DEFAULT_INVENTORY_SIZEY + playerInventory.getPlayerBackpackBonusSizeY();
+					backpack_sizey[player] = playerInventory.DEFAULT_INVENTORY_SIZEY + backpackBonusSizeY;
 				}
 
-				if ( backpack_sizey[player] == playerInventory.DEFAULT_INVENTORY_SIZEY + playerInventory.getPlayerBackpackBonusSizeY() )
+				if ( backpack_sizey[player] == playerInventory.DEFAULT_INVENTORY_SIZEY + backpackBonusSizeY )
 				{
-					playerInventory.setSizeY(playerInventory.DEFAULT_INVENTORY_SIZEY + playerInventory.getPlayerBackpackBonusSizeY());
+					playerInventory.setSizeY(playerInventory.DEFAULT_INVENTORY_SIZEY + backpackBonusSizeY);
 				}
 				else
 				{
-					playerInventory.setSizeY(players[player]->inventoryUI.DEFAULT_INVENTORY_SIZEY);
+					playerInventory.setSizeY(playerInventory.DEFAULT_INVENTORY_SIZEY);
 				}
 			}
 
@@ -23111,29 +23200,34 @@ void gameLogic(void)
 
 			for ( int player = 0; player < MAXPLAYERS; ++player )
 			{
-				players[player]->magic.bHasUnreadNewSpell = false;
-				if ( !players[player]->isLocalPlayer() )
+				Player* playerObject = players[player];
+				Stat* playerStats = stats[player];
+				playerObject->magic.bHasUnreadNewSpell = false;
+				if ( !playerObject->isLocalPlayer() )
 				{
 					continue;
 				}
+				auto& playerInventory = playerObject->inventoryUI;
+				auto& appraisal = playerInventory.appraisal;
 
 				int bloodCount = 0;
-				std::map<int, int> numKeys;
+				std::array<bool, KEY_MACHINE - KEY_STONE + 1> keyTypesSeen{};
+				int numKeyTypes = 0;
 
 				Item* previousAppraiseItem = nullptr;
 				bool updateItemToAppraise = false;
-				if ( players[player]->inventoryUI.appraisal.current_item != 0 && *cvar_appraisal_auto_switch )
+				if ( appraisal.current_item != 0 && *cvar_appraisal_auto_switch )
 				{
-					if ( previousAppraiseItem = uidToItem(players[player]->inventoryUI.appraisal.current_item) )
+					if ( previousAppraiseItem = uidToItem(appraisal.current_item) )
 					{
-						if ( previousAppraiseItem->uid != players[player]->inventoryUI.appraisal.manual_appraised_item )
+						if ( previousAppraiseItem->uid != appraisal.manual_appraised_item )
 						{
 							updateItemToAppraise = true;
 						}
 					}
 				}
-
-				for ( node = stats[player]->inventory.first; node != NULL; node = nextnode )
+				const bool updateRunCollectionCompendium = ticks % TICKS_PER_SECOND == 25;
+				for ( node = playerStats->inventory.first; node != NULL; node = nextnode )
 				{
 					nextnode = node->next;
 					Item* item = (Item*)node->element;
@@ -23141,18 +23235,20 @@ void gameLogic(void)
 					{
 						continue;
 					}
+					const Category itemCategoryValue = itemCategory(item);
 
-					if ( itemCategory(item) == SPELL_CAT )
+					if ( itemCategoryValue == SPELL_CAT )
 					{
 						if ( item->notifyIcon )
 						{
-							players[player]->magic.bHasUnreadNewSpell = true;
+							playerObject->magic.bHasUnreadNewSpell = true;
 						}
 						item->spellNotifyIcon = false;
 						if ( auto spell = getSpellFromItem(player, item, false) )
 						{
-							if ( stats[player]->getProficiency(spell->skillID) < SKILL_LEVEL_LEGENDARY
-								&& spell->difficulty > (stats[player]->getProficiency(spell->skillID) - 20) )
+							const int spellProficiency = playerStats->getProficiency(spell->skillID);
+							if ( spellProficiency < SKILL_LEVEL_LEGENDARY
+								&& spell->difficulty > (spellProficiency - 20) )
 							{
 								item->spellNotifyIcon = true;
 							}
@@ -23182,13 +23278,20 @@ void gameLogic(void)
 						case KEY_GOLD:
 						case KEY_CRYSTAL:
 						case KEY_MACHINE:
-							numKeys[item->type]++;
+						{
+							const int keyIndex = item->type - KEY_STONE;
+							if ( !keyTypesSeen[keyIndex] )
+							{
+								keyTypesSeen[keyIndex] = true;
+								++numKeyTypes;
+							}
 							break;
+						}
 						default:
 							break;
 					}
 
-					if ( ticks % TICKS_PER_SECOND == 25 )
+					if ( updateRunCollectionCompendium )
 					{
 						if ( item->identified )
 						{
@@ -23210,7 +23313,7 @@ void gameLogic(void)
 						}
 					}
 
-					if ( item->type == FOOD_BLOOD && stats[player]->playerRace == RACE_VAMPIRE && stats[player]->stat_appearance == 0 )
+					if ( item->type == FOOD_BLOOD && playerStats->playerRace == RACE_VAMPIRE && playerStats->stat_appearance == 0 )
 					{
 						bloodCount += item->count;
 						if ( bloodCount >= 20 )
@@ -23219,7 +23322,7 @@ void gameLogic(void)
 						}
 					}
 
-					if ( itemCategory(item) == WEAPON || itemCategory(item) == THROWN )
+					if ( itemCategoryValue == WEAPON || itemCategoryValue == THROWN )
 					{
 						if ( item->beatitude >= 10 )
 						{
@@ -23227,17 +23330,17 @@ void gameLogic(void)
 						}
 					}
 
-					if ( item->status == BROKEN && itemCategory(item) != SPELL_CAT
+					if ( item->status == BROKEN && itemCategoryValue != SPELL_CAT
 						&& item->x == Player::PaperDoll_t::ITEM_PAPERDOLL_COORDINATE )
 					{
 						// item was equipped, but needs a new home in the inventory.
-						if ( !players[player]->inventoryUI.moveItemToFreeInventorySlot(item) )
+						if ( !playerInventory.moveItemToFreeInventorySlot(item) )
 						{
-							item->x = players[player]->inventoryUI.getSizeX(); // force unequip below
+							item->x = playerInventory.getSizeX(); // force unequip below
 						}
 					}
 
-					if ( item->type == TOOL_DUCK && players[player]->entity )
+					if ( item->type == TOOL_DUCK && playerObject->entity )
 					{
 						if ( item->getDuckPlayer() != player || item->status == BROKEN )
 						{
@@ -23253,10 +23356,10 @@ void gameLogic(void)
 					}
 
 					// drop any inventory items you don't have room for
-					if ( itemCategory(item) != SPELL_CAT 
+					if ( itemCategoryValue != SPELL_CAT
 						&& item->x != Player::PaperDoll_t::ITEM_PAPERDOLL_COORDINATE
 						&& item->x != Player::PaperDoll_t::ITEM_RETURN_TO_INVENTORY_COORDINATE
-						&& (item->x >= players[player]->inventoryUI.getSizeX() || item->y >= backpack_sizey[player]) )
+						&& (item->x >= playerInventory.getSizeX() || item->y >= backpack_sizey[player]) )
 					{
 						messagePlayer(player, MESSAGE_INVENTORY, Language::get(727), item->getName());
 						bool droppedAll = false;
@@ -23276,14 +23379,14 @@ void gameLogic(void)
 					else
 					{
 						if ( auto_appraise_new_items 
-							&& (players[player]->inventoryUI.appraisal.timer == 0 || (ticks % 10 == 0 && updateItemToAppraise) )
-							&& !(item->identified) && players[player]->inventoryUI.appraisal.appraisalPossible(item) )
+							&& (appraisal.timer == 0 || (ticks % 10 == 0 && updateItemToAppraise) )
+							&& !(item->identified) && appraisal.appraisalPossible(item) )
 						{
-							int appraisal_time = players[player]->inventoryUI.appraisal.getAppraisalTime(item);
-							if ( players[player]->inventoryUI.appraisal.appraisalProgressionItems.find(item->uid)
-								!= players[player]->inventoryUI.appraisal.appraisalProgressionItems.end() )
+							int appraisal_time = appraisal.getAppraisalTime(item);
+							if ( appraisal.appraisalProgressionItems.find(item->uid)
+								!= appraisal.appraisalProgressionItems.end() )
 							{
-								appraisal_time = std::min(appraisal_time, players[player]->inventoryUI.appraisal.appraisalProgressionItems[item->uid]);
+								appraisal_time = std::min(appraisal_time, appraisal.appraisalProgressionItems[item->uid]);
 							}
 							if ( appraisal_time < auto_appraise_lowest_time[player] )
 							{
@@ -23294,7 +23397,7 @@ void gameLogic(void)
 					}
 				}
 
-				if ( numKeys.size() >= 4 )
+				if ( numKeyTypes >= 4 )
 				{
 					steamAchievement("BARONY_ACH_JANITOR");
 				}
@@ -23401,54 +23504,69 @@ void gameLogic(void)
 			// animate tiles
 			if ( !gamePaused )
 			{
-				int x, y, z;
-				for ( x = 0; x < map.width; x++ )
+				const Uint32 liquidSoundTick = ticks % (TICKS_PER_SECOND * 4);
+				const Uint32 lavaParticleTick = ticks % 40;
+				const Uint32 liquidSoundPeriod = TICKS_PER_SECOND * 4;
+				const Uint32 lavaParticlePeriod = 40;
+				const bool lavaBubblesEnabled = *cvar_lava_bubbles_enabled;
+				const bool lavaUseVismap = *cvar_lava_use_vismap && !intro;
+				std::array<bool, MAXPLAYERS> localPlayerActive{};
+				for ( int i = 0; i < MAXPLAYERS; ++i )
 				{
-					for ( y = 0; y < map.height; y++ )
+					localPlayerActive[i] = !client_disconnected[i] && players[i]->isLocalPlayer();
+				}
+					int x, y;
+					for ( x = 0; x < map.width; x++ )
 					{
-						for ( z = 0; z < MAPLAYERS; z++ )
+					const int mapColumnOffset = x * map.height;
+					const int mapColumnBase = mapColumnOffset * MAPLAYERS;
+					const int worldX = x * 16;
+					Uint32 liquidSoundPhase = mapColumnOffset % liquidSoundPeriod;
+						Uint32 lavaParticlePhase = mapColumnOffset % lavaParticlePeriod;
+						int mapTileOffset = mapColumnOffset;
+						int columnBase = mapColumnBase;
+						int worldY = 0;
+						for ( y = 0; y < map.height; y++, ++mapTileOffset, columnBase += MAPLAYERS, worldY += 16 )
 						{
-							int index = z + y * MAPLAYERS + x * MAPLAYERS * map.height;
-							if ( animatedtiles[map.tiles[index]] )
+							// Only the base layer has sound/particle side effects below;
+						// upper layers are never used by this animation pass.
+						const int index = columnBase;
+							const Sint32 tile = map.tiles[index];
+							if ( animatedtiles[tile] )
 							{
-								if ( z == 0 )
-								{
 									// water and lava noises
-									if ( ticks % (TICKS_PER_SECOND * 4) == (y + x * map.height) % (TICKS_PER_SECOND * 4) && local_rng.rand() % 3 == 0 )
+									if ( liquidSoundTick == liquidSoundPhase && local_rng.rand() % 3 == 0 )
 									{
 										int coord = x + y * 1000;
-										if ( map.liquidSfxPlayedTiles.find(coord) == map.liquidSfxPlayedTiles.end() )
+										if ( map.liquidSfxPlayedTiles.insert(coord).second )
 										{
-											if ( lavatiles[map.tiles[index]] )
+											if ( lavatiles[tile] )
 											{
 												// bubbling lava
-												playSoundPosLocal(x * 16 + 8, y * 16 + 8, 155, 100);
+														playSoundPosLocal(worldX + 8, worldY + 8, 155, 100);
 											}
-											else if ( swimmingtiles[map.tiles[index]] )
+											else if ( swimmingtiles[tile] )
 											{
 												// running water
-												playSoundPosLocal(x * 16 + 8, y * 16 + 8, 135, 32);
+														playSoundPosLocal(worldX + 8, worldY + 8, 135, 32);
 											}
-											map.liquidSfxPlayedTiles.insert(coord);
 										}
 									}
 
 									// lava bubbles
-									if ( lavatiles[map.tiles[index]] && !gameloopFreezeEntities )
+									if ( lavatiles[tile] && !gameloopFreezeEntities )
 									{
-										if ( ticks % 40 == (y + x * map.height) % 40 && local_rng.rand() % 3 == 0 )
+										if ( lavaParticleTick == lavaParticlePhase && local_rng.rand() % 3 == 0 )
 										{
-											bool doLavaParticles = *cvar_lava_bubbles_enabled;
+										bool doLavaParticles = lavaBubblesEnabled;
 											if (doLavaParticles)
 											{
-												if ( *cvar_lava_use_vismap && !intro )
+												if ( lavaUseVismap )
 												{
-													if ( x >= 0 && x < map.width && y >= 0 && y < map.height )
-													{
-														bool anyVismap = false;
-														for ( int i = 0; i < MAXPLAYERS; ++i )
+													bool anyVismap = false;
+													for ( int i = 0; i < MAXPLAYERS; ++i )
 														{
-															if ( !client_disconnected[i] && players[i]->isLocalPlayer() && cameras[i].vismap[y + x * map.height] )
+															if ( localPlayerActive[i] && cameras[i].vismap[mapTileOffset] )
 															{
 																anyVismap = true;
 																break;
@@ -23457,7 +23575,6 @@ void gameLogic(void)
 														if ( !anyVismap )
 														{
 															doLavaParticles = false;
-														}
 													}
 												}
 												int c, j = 1 + local_rng.rand() % 2;
@@ -23465,8 +23582,8 @@ void gameLogic(void)
 												{
 													Entity* entity = newEntity(42, 1, map.entities, nullptr); //Gib entity.
 													entity->behavior = &actGib;
-													entity->x = x * 16 + local_rng.rand() % 16;
-													entity->y = y * 16 + local_rng.rand() % 16;
+														entity->x = worldX + local_rng.rand() % 16;
+														entity->y = worldY + local_rng.rand() % 16;
 													entity->z = 7.5;
                                                     entity->ditheringDisabled = true;
 													entity->flags[PASSABLE] = true;
@@ -23476,10 +23593,12 @@ void gameLogic(void)
 													entity->flags[UNCLICKABLE] = true;
 													entity->sizex = 2;
 													entity->sizey = 2;
-													entity->fskill[3] = 0.01;
-													double vel = (local_rng.rand() % 10) / 20.f;
-													entity->vel_x = vel * cos(entity->yaw);
-													entity->vel_y = vel * sin(entity->yaw);
+								entity->fskill[3] = 0.01;
+								double vel = (local_rng.rand() % 10) / 20.f;
+								const real_t yawCos = cos(entity->yaw);
+								const real_t yawSin = sin(entity->yaw);
+								entity->vel_x = vel * yawCos;
+								entity->vel_y = vel * yawSin;
 													entity->vel_z = -.15 - (local_rng.rand() % 15) / 100.f;
 													entity->yaw = (local_rng.rand() % 360) * PI / 180.0;
 													entity->pitch = (local_rng.rand() % 360) * PI / 180.0;
@@ -23493,8 +23612,14 @@ void gameLogic(void)
 											}
 										}
 									}
-								}
 							}
+						if ( ++liquidSoundPhase == liquidSoundPeriod )
+						{
+							liquidSoundPhase = 0;
+						}
+						if ( ++lavaParticlePhase == lavaParticlePeriod )
+						{
+							lavaParticlePhase = 0;
 						}
 					}
 				}
@@ -23515,23 +23640,26 @@ void gameLogic(void)
 			achievementObserver.updatePlayerAchievement(clientnum, AchievementObserver::BARONY_ACH_DAPPER, AchievementObserver::DAPPER_EQUIPMENT_CHECK);
 
 			// ask for entity delete update
-			if ( ticks % 4 == 0 && list_Size(map.entities) )
+			const Uint32 entityCountForDeleteUpdate = list_Size(map.entities);
+			if ( ticks % 4 == 0 && entityCountForDeleteUpdate )
 			{
-				node_t* nodeToCheck = list_Node(map.entities, ticks % list_Size(map.entities));
+				node_t* nodeToCheck = list_Node(map.entities, ticks % entityCountForDeleteUpdate);
 				if ( nodeToCheck )
 				{
 					Entity* entity = (Entity*)nodeToCheck->element;
 					if ( entity )
 					{
+						const auto entityBehavior = entity->behavior;
+						const Uint32 entityUid = entity->getUID();
 						if ( !entity->flags[NOUPDATE]
-							&& entity->behavior != &actCustomPortal
-							&& entity->behavior != &actLightSource
-							&& entity->getUID() > 0 && entity->getUID() != -2 && entity->getUID() != -3 && entity->getUID() != -4 )
+							&& entityBehavior != &actCustomPortal
+							&& entityBehavior != &actLightSource
+							&& entityUid > 0 && entityUid != -2 && entityUid != -3 && entityUid != -4 )
 						{
 							if (net_packet && net_packet->data) {
 								strcpy((char*)net_packet->data, "ENTE");
 								net_packet->data[4] = clientnum;
-								SDLNet_Write32(entity->getUID(), &net_packet->data[5]);
+								SDLNet_Write32(entityUid, &net_packet->data[5]);
 								net_packet->address.host = net_server.host;
 								net_packet->address.port = net_server.port;
 								net_packet->len = 9;
@@ -23565,16 +23693,7 @@ void gameLogic(void)
 						}
 						if ( entitiesdeleted.first != nullptr )
 						{
-							entitydeletedself = false;
-							for ( node2 = entitiesdeleted.first; node2 != nullptr; node2 = node2->next )
-							{
-								if ( entity == (Entity*)node2->element )
-								{
-									//printlog("DEBUG: Entity deleted self, sprite: %d", entity->sprite);
-									entitydeletedself = true;
-									break;
-								}
-							}
+							entitydeletedself = automatiaEntityWasDeleted(entity);
 							if ( entitydeletedself == false )
 							{
 								entity->ranbehavior = true;
@@ -23598,24 +23717,25 @@ void gameLogic(void)
 				entity = (Entity*)node->element;
 				if ( entity && !entity->ranbehavior )
 				{
+					const auto entityBehavior = entity->behavior;
 					if ( !gamePaused || (multiplayer && !client_disconnected[0]) )
 					{
 						entity->ticks++;
 					}
-					if ( entity->behavior != nullptr )
+					if ( entityBehavior != nullptr )
 					{
 						if ( gameloopFreezeEntities
-							&& entity->behavior != &actPlayer
-							&& entity->behavior != &actDeathGhost
-							&& entity->behavior != &actPlayerLimb
-							&& entity->behavior != &actHudWeapon
-							&& entity->behavior != &actHudShield
-							&& entity->behavior != &actHudAdditional
-							&& entity->behavior != &actHudAdditional2
-							&& entity->behavior != &actHudArrowModel
-							&& entity->behavior != &actLeftHandMagic
-							&& entity->behavior != &actRightHandMagic
-							&& entity->behavior != &actFlame )
+							&& entityBehavior != &actPlayer
+							&& entityBehavior != &actDeathGhost
+							&& entityBehavior != &actPlayerLimb
+							&& entityBehavior != &actHudWeapon
+							&& entityBehavior != &actHudShield
+							&& entityBehavior != &actHudAdditional
+							&& entityBehavior != &actHudAdditional2
+							&& entityBehavior != &actHudArrowModel
+							&& entityBehavior != &actLeftHandMagic
+							&& entityBehavior != &actRightHandMagic
+							&& entityBehavior != &actFlame )
 						{
 							TimerExperiments::updateEntityInterpolationPosition(entity);
 							continue;
@@ -23625,19 +23745,11 @@ void gameLogic(void)
 							{
 								ScopedPlayableFloorRuntimeContext playableFloorRuntimeScope(
 									entity->spatialSpawnContext());
-							(*entity->behavior)(entity);
+							(*entityBehavior)(entity);
 							}
 							if ( entitiesdeleted.first != NULL )
 							{
-								entitydeletedself = false;
-								for ( node2 = entitiesdeleted.first; node2 != NULL; node2 = node2->next )
-								{
-									if ( entity == (Entity*)node2->element )
-									{
-										entitydeletedself = true;
-										break;
-									}
-								}
+								entitydeletedself = automatiaEntityWasDeleted(entity);
 								if ( entitydeletedself == false )
 								{
 									entity->ranbehavior = true;
@@ -23646,24 +23758,30 @@ void gameLogic(void)
 								nextnode = map.entities->first;
 								list_FreeAll(&entitiesdeleted);
 							}
-							else
-							{
-								entity->ranbehavior = true;
-								nextnode = node->next;
-								if ( entity->flags[UPDATENEEDED] && !entity->flags[NOUPDATE] )
-								{
-									// adjust entity position
+			else
+			{
+				entity->ranbehavior = true;
+				nextnode = node->next;
+				if ( entity->flags[UPDATENEEDED] && !entity->flags[NOUPDATE] )
+				{
+					const auto updatedEntityBehavior = entity->behavior;
+					const bool updatedEntityHasBodyparts =
+						updatedEntityBehavior == &actPlayer
+						|| updatedEntityBehavior == &actMonster
+						|| updatedEntityBehavior == &actDeathGhost;
+					const bool updatedEntityHandlesZAndPitch =
+						updatedEntityBehavior != &actArrow;
+					// adjust entity position
 									if ( ticks - entity->lastupdate <= TICKS_PER_SECOND / 16 )
 									{
 										// interpolate to new position
-										if ( (entity->behavior != &actPlayerLimb && entity->behavior != &actDeathGhostLimb)
+										if ( (updatedEntityBehavior != &actPlayerLimb && updatedEntityBehavior != &actDeathGhostLimb)
 											|| entity->skill[2] != clientnum )
 										{
 											double ox = 0, oy = 0, onewx = 0, onewy = 0;
 
 											// move the bodyparts of these otherwise the limbs will get left behind in this adjustment.
-											if ( entity->behavior == &actPlayer || entity->behavior == &actMonster
-												|| entity->behavior == &actDeathGhost )
+											if ( updatedEntityHasBodyparts )
 											{
 												ox = entity->x;
 												oy = entity->y;
@@ -23672,15 +23790,14 @@ void gameLogic(void)
 											}
 											entity->x += (entity->new_x - entity->x) / 4;
 											entity->y += (entity->new_y - entity->y) / 4;
-											if ( entity->behavior != &actArrow )
+											if ( updatedEntityHandlesZAndPitch )
 											{
 												// client handles z in actArrow.
 												entity->z += (entity->new_z - entity->z) / 4;
 											}
 
 											// move the bodyparts of these otherwise the limbs will get left behind in this adjustment.
-											if ( entity->behavior == &actPlayer || entity->behavior == &actMonster
-												|| entity->behavior == &actDeathGhost )
+											if ( updatedEntityHasBodyparts )
 											{
 												for ( Entity *bodypart : entity->bodyparts )
 												{
@@ -23696,9 +23813,7 @@ void gameLogic(void)
 									if ( fabs(entity->vel_x) > 0.0001 || fabs(entity->vel_y) > 0.0001 )
 									{
 										double ox = 0, oy = 0, onewx = 0, onewy = 0;
-										if ( entity->behavior == &actPlayer 
-											|| entity->behavior == &actMonster
-											|| entity->behavior == &actDeathGhost )
+										if ( updatedEntityHasBodyparts )
 										{
 											ox = entity->x;
 											oy = entity->y;
@@ -23707,10 +23822,9 @@ void gameLogic(void)
 										}
 										real_t dist = clipMove(&entity->x, &entity->y, entity->vel_x, entity->vel_y, entity);
 										real_t new_dist = clipMove(&entity->new_x, &entity->new_y, entity->vel_x, entity->vel_y, entity);
-										if ( entity->behavior == &actPlayer || entity->behavior == &actMonster
-											|| entity->behavior == &actDeathGhost )
+										if ( updatedEntityHasBodyparts )
 										{
-											for (Entity *bodypart : entity->bodyparts)
+											for ( Entity *bodypart : entity->bodyparts )
 											{
 												bodypart->x += entity->x - ox;
 												bodypart->y += entity->y - oy;
@@ -23719,7 +23833,7 @@ void gameLogic(void)
 											}
 										}
 									}
-									if ( entity->behavior != &actArrow )
+									if ( updatedEntityHandlesZAndPitch )
 									{
 										// client handles z in actArrow.
 										entity->z += entity->vel_z;
@@ -23727,8 +23841,13 @@ void gameLogic(void)
 									}
 
 									// rotate to new angles
+									if ( entity->new_yaw != entity->yaw )
+									{
 									double dirYaw = entity->new_yaw - entity->yaw;
-									dirYaw = fmod(dirYaw, 2 * PI);
+									if ( dirYaw >= 2 * PI || dirYaw <= -2 * PI )
+									{
+										dirYaw = fmod(dirYaw, 2 * PI);
+									}
 									while ( dirYaw >= PI )
 									{
 										dirYaw -= PI * 2;
@@ -23746,18 +23865,24 @@ void gameLogic(void)
 									{
 										entity->yaw -= 2 * PI;
 									}
-									double dirPitch = entity->new_pitch - entity->pitch;
-									dirPitch = fmod(dirPitch, 2 * PI);
-									while ( dirPitch >= PI )
-									{
-										dirPitch -= PI * 2;
 									}
-									while ( dirPitch < -PI )
+									if ( updatedEntityHandlesZAndPitch )
 									{
-										dirPitch += PI * 2;
-									}
-									if ( entity->behavior != &actArrow )
-									{
+										if ( entity->new_pitch != entity->pitch )
+										{
+										double dirPitch = entity->new_pitch - entity->pitch;
+										if ( dirPitch >= 2 * PI || dirPitch <= -2 * PI )
+										{
+											dirPitch = fmod(dirPitch, 2 * PI);
+										}
+										while ( dirPitch >= PI )
+										{
+											dirPitch -= PI * 2;
+										}
+										while ( dirPitch < -PI )
+										{
+											dirPitch += PI * 2;
+										}
 										// client handles pitch in actArrow.
 										entity->pitch += dirPitch / 3;
 										while ( entity->pitch < 0 )
@@ -23768,9 +23893,15 @@ void gameLogic(void)
 										{
 											entity->pitch -= 2 * PI;
 										}
+										}
 									}
+									if ( entity->new_roll != entity->roll )
+									{
 									double dirRoll = entity->new_roll - entity->roll;
-									dirRoll = fmod(dirRoll, 2 * PI);
+									if ( dirRoll >= 2 * PI || dirRoll <= -2 * PI )
+									{
+										dirRoll = fmod(dirRoll, 2 * PI);
+									}
 									while ( dirRoll >= PI )
 									{
 										dirRoll -= PI * 2;
@@ -23788,8 +23919,9 @@ void gameLogic(void)
 									{
 										entity->roll -= 2 * PI;
 									}
+									}
 
-									if ( entity->behavior == &actPlayer && entity->skill[2] != clientnum )
+									if ( updatedEntityBehavior == &actPlayer && entity->skill[2] != clientnum )
 									{
 										node_t* tmpNode = nullptr;
 										int bodypartNum = 0;
@@ -23844,18 +23976,22 @@ void gameLogic(void)
 
 			AOEIndicators_t::update();
 
-			auto& playerInventory = players[clientnum]->inventoryUI;
+			Player* playerObject = players[clientnum];
+			Stat* playerStats = stats[clientnum];
+			auto& playerInventory = playerObject->inventoryUI;
+			auto& appraisal = playerInventory.appraisal;
 			const int inventorySizeX = playerInventory.getSizeX();
 			int backpack_sizey = playerInventory.DEFAULT_INVENTORY_SIZEY;
-			if ( stats[clientnum]->cloak && stats[clientnum]->cloak->type == CLOAK_BACKPACK && stats[clientnum]->cloak->status != BROKEN
-				&& (shouldInvertEquipmentBeatitude(stats[clientnum]) ? abs(stats[clientnum]->cloak->beatitude) >= 0 : stats[clientnum]->cloak->beatitude >= 0) )
+			const int backpackBonusSizeY = playerInventory.getPlayerBackpackBonusSizeY();
+			if ( playerStats->cloak && playerStats->cloak->type == CLOAK_BACKPACK && playerStats->cloak->status != BROKEN
+				&& (shouldInvertEquipmentBeatitude(playerStats) ? abs(playerStats->cloak->beatitude) >= 0 : playerStats->cloak->beatitude >= 0) )
 			{
-				backpack_sizey += playerInventory.getPlayerBackpackBonusSizeY();
+				backpack_sizey += backpackBonusSizeY;
 			}
 
-			if ( backpack_sizey == playerInventory.DEFAULT_INVENTORY_SIZEY + playerInventory.getPlayerBackpackBonusSizeY() )
+			if ( backpack_sizey == playerInventory.DEFAULT_INVENTORY_SIZEY + backpackBonusSizeY )
 			{
-				playerInventory.setSizeY(playerInventory.DEFAULT_INVENTORY_SIZEY + playerInventory.getPlayerBackpackBonusSizeY());
+				playerInventory.setSizeY(playerInventory.DEFAULT_INVENTORY_SIZEY + backpackBonusSizeY);
 			}
 			else
 			{
@@ -23863,21 +23999,23 @@ void gameLogic(void)
 			}
 
 			int bloodCount = 0;
-			std::map<int, int> numKeys;
-			players[clientnum]->magic.bHasUnreadNewSpell = false;
+			std::array<bool, KEY_MACHINE - KEY_STONE + 1> keyTypesSeen{};
+			int numKeyTypes = 0;
+			playerObject->magic.bHasUnreadNewSpell = false;
 			Item* previousAppraiseItem = nullptr;
 			bool updateItemToAppraise = false;
-			if ( players[clientnum]->inventoryUI.appraisal.current_item != 0 && *cvar_appraisal_auto_switch )
+			if ( appraisal.current_item != 0 && *cvar_appraisal_auto_switch )
 			{
-				if ( previousAppraiseItem = uidToItem(players[clientnum]->inventoryUI.appraisal.current_item) )
+				if ( previousAppraiseItem = uidToItem(appraisal.current_item) )
 				{
-					if ( previousAppraiseItem->uid != players[clientnum]->inventoryUI.appraisal.manual_appraised_item )
+					if ( previousAppraiseItem->uid != appraisal.manual_appraised_item )
 					{
 						updateItemToAppraise = true;
 					}
 				}
 			}
-			for ( node = stats[clientnum]->inventory.first; node != NULL; node = nextnode )
+			const bool updateRunCollectionCompendium = ticks % TICKS_PER_SECOND == 25;
+			for ( node = playerStats->inventory.first; node != NULL; node = nextnode )
 			{
 				nextnode = node->next;
 				Item* item = (Item*)node->element;
@@ -23885,18 +24023,20 @@ void gameLogic(void)
 				{
 					continue;
 				}
+				const Category itemCategoryValue = itemCategory(item);
 
-				if ( itemCategory(item) == SPELL_CAT )
+				if ( itemCategoryValue == SPELL_CAT )
 				{
 					if ( item->notifyIcon )
 					{
-						players[clientnum]->magic.bHasUnreadNewSpell = true;
+						playerObject->magic.bHasUnreadNewSpell = true;
 					}
 					item->spellNotifyIcon = false;
 					if ( auto spell = getSpellFromItem(clientnum, item, false) )
 					{
-						if ( stats[clientnum]->getProficiency(spell->skillID) < SKILL_LEVEL_LEGENDARY
-							&& spell->difficulty > (stats[clientnum]->getProficiency(spell->skillID) - 20) )
+						const int spellProficiency = playerStats->getProficiency(spell->skillID);
+						if ( spellProficiency < SKILL_LEVEL_LEGENDARY
+							&& spell->difficulty > (spellProficiency - 20) )
 						{
 							item->spellNotifyIcon = true;
 						}
@@ -23926,13 +24066,20 @@ void gameLogic(void)
 					case KEY_GOLD:
 					case KEY_CRYSTAL:
 					case KEY_MACHINE:
-						numKeys[item->type]++;
+					{
+						const int keyIndex = item->type - KEY_STONE;
+						if ( !keyTypesSeen[keyIndex] )
+						{
+							keyTypesSeen[keyIndex] = true;
+							++numKeyTypes;
+						}
 						break;
+					}
 					default:
 						break;
 				}
 
-				if ( ticks % TICKS_PER_SECOND == 25 )
+				if ( updateRunCollectionCompendium )
 				{
 					if ( item->identified )
 					{
@@ -23954,7 +24101,7 @@ void gameLogic(void)
 					}
 				}
 
-				if ( itemCategory(item) == WEAPON )
+				if ( itemCategoryValue == WEAPON )
 				{
 					if ( item->beatitude >= 10 )
 					{
@@ -23962,7 +24109,7 @@ void gameLogic(void)
 					}
 				}
 
-				if ( item->type == FOOD_BLOOD && stats[clientnum]->playerRace == RACE_VAMPIRE && stats[clientnum]->stat_appearance == 0 )
+				if ( item->type == FOOD_BLOOD && playerStats->playerRace == RACE_VAMPIRE && playerStats->stat_appearance == 0 )
 				{
 					bloodCount += item->count;
 					if ( bloodCount >= 20 )
@@ -23971,17 +24118,17 @@ void gameLogic(void)
 					}
 				}
 
-				if ( item->status == BROKEN && itemCategory(item) != SPELL_CAT
+				if ( item->status == BROKEN && itemCategoryValue != SPELL_CAT
 					&& item->x == Player::PaperDoll_t::ITEM_PAPERDOLL_COORDINATE )
 				{
 					// item was equipped, but needs a new home in the inventory.
-					if ( !players[clientnum]->inventoryUI.moveItemToFreeInventorySlot(item) )
+					if ( !playerInventory.moveItemToFreeInventorySlot(item) )
 					{
-						item->x = players[clientnum]->inventoryUI.getSizeX(); // force unequip below
+						item->x = inventorySizeX; // force unequip below
 					}
 				}
 
-				if ( item->type == TOOL_DUCK && players[clientnum]->entity )
+				if ( item->type == TOOL_DUCK && playerObject->entity )
 				{
 					if ( item->getDuckPlayer() != clientnum || item->status == BROKEN )
 					{
@@ -23997,10 +24144,10 @@ void gameLogic(void)
 				}
 
 				// drop any inventory items you don't have room for
-				if ( itemCategory(item) != SPELL_CAT 
+				if ( itemCategoryValue != SPELL_CAT
 					&& item->x != Player::PaperDoll_t::ITEM_PAPERDOLL_COORDINATE
 					&& item->x != Player::PaperDoll_t::ITEM_RETURN_TO_INVENTORY_COORDINATE
-					&& (item->x >= players[clientnum]->inventoryUI.getSizeX() || item->y >= backpack_sizey) )
+					&& (item->x >= inventorySizeX || item->y >= backpack_sizey) )
 				{
 					messagePlayer(clientnum, MESSAGE_INVENTORY, Language::get(727), item->getName());
 					bool droppedAll = false;
@@ -24020,14 +24167,14 @@ void gameLogic(void)
 				else
 				{
 					if ( auto_appraise_new_items && 
-						(players[clientnum]->inventoryUI.appraisal.timer == 0 || (ticks % 10 == 0 && updateItemToAppraise)) 
-						&& !(item->identified) && players[clientnum]->inventoryUI.appraisal.appraisalPossible(item) )
+						(appraisal.timer == 0 || (ticks % 10 == 0 && updateItemToAppraise)) 
+						&& !(item->identified) && appraisal.appraisalPossible(item) )
 					{
-						int appraisal_time = players[clientnum]->inventoryUI.appraisal.getAppraisalTime(item);
-						if ( players[clientnum]->inventoryUI.appraisal.appraisalProgressionItems.find(item->uid)
-							!= players[clientnum]->inventoryUI.appraisal.appraisalProgressionItems.end() )
+						int appraisal_time = appraisal.getAppraisalTime(item);
+						if ( appraisal.appraisalProgressionItems.find(item->uid)
+							!= appraisal.appraisalProgressionItems.end() )
 						{
-							appraisal_time = std::min(appraisal_time, players[clientnum]->inventoryUI.appraisal.appraisalProgressionItems[item->uid]);
+							appraisal_time = std::min(appraisal_time, appraisal.appraisalProgressionItems[item->uid]);
 						}
 						if (appraisal_time < auto_appraise_lowest_time[clientnum])
 						{
@@ -24038,7 +24185,7 @@ void gameLogic(void)
 				}
 			}
 
-			if ( numKeys.size() >= 4 )
+			if ( numKeyTypes >= 4 )
 			{
 				steamAchievement("BARONY_ACH_JANITOR");
 			}
@@ -24276,7 +24423,7 @@ void handleButtons(void)
 
 -------------------------------------------------------------------------------*/
 
-static void bindControllerToPlayer(int id, int player) {
+static void bindControllerToPlayer(int id, int player, int initiatingButton = -2) {
     inputs.removeControllerWithDeviceID(id); // clear any other player using this
     inputs.setControllerID(player, id);
     inputs.getVirtualMouse(player)->draw_cursor = false;
@@ -24287,15 +24434,16 @@ static void bindControllerToPlayer(int id, int player) {
 	    input.refresh();
     }
     auto& input = Input::inputs[player];
-    if (event.cbutton.button == SDL_CONTROLLER_BUTTON_A)
+	const int button = initiatingButton == -2 ? event.cbutton.button : initiatingButton;
+	if (button == SDL_CONTROLLER_BUTTON_A)
     {
         input.consumeBinary("MenuConfirm");
     }
-    if (event.cbutton.button == SDL_CONTROLLER_BUTTON_B)
+	if (button == SDL_CONTROLLER_BUTTON_B)
     {
         input.consumeBinary("MenuBack");
     }
-    if (event.cbutton.button == SDL_CONTROLLER_BUTTON_START)
+	if (button == SDL_CONTROLLER_BUTTON_START)
     {
         input.consumeBinary("MenuStart");
     }
@@ -24502,7 +24650,7 @@ bool handleEvents(void)
 		}
 	}
 
-	static std::map<Uint32, int> mouseMotionEventsTimestamp;
+	static std::unordered_map<Uint32, int> mouseMotionEventsTimestamp;
 	static ConsoleVariable<bool> cvar_debug_mouse_motion("/debug_mouse_motion", false);
 	if ( *cvar_debug_mouse_motion )
 	{
@@ -25861,6 +26009,8 @@ void ingameHud()
 		bool& bControlEnabled = players[player]->bControlEnabled;
 
 	    Input& input = Input::inputs[player];
+		auto* frameVirtualMouse = inputs.getVirtualMouse(player);
+		auto* frameUiInteraction = inputs.getUIInteraction(player);
 
         // various UI keybinds
         if ( !gamePaused && bControlEnabled && !players[player]->usingCommand() )
@@ -25932,11 +26082,11 @@ void ingameHud()
 		if ( players[player]->isLocalPlayer() 
 			&& !players[player]->shootmode
 			&& (players[player]->inventoryUI.useItemDropdownOnGamepad != Player::Inventory_t::GAMEPAD_DROPDOWN_DISABLE)
-			&& !inputs.getVirtualMouse(player)->draw_cursor
+			&& !frameVirtualMouse->draw_cursor
 			&& !players[player]->usingCommand() && input.binaryToggle("MenuCancel")
 			&& !players[player]->GUI.isDropdownActive()
 			&& players[player]->GUI.bModuleAccessibleWithMouse(players[player]->GUI.activeModule)
-			&& !inputs.getUIInteraction(player)->selectedItem
+			&& !frameUiInteraction->selectedItem
 			&& !gamePaused
 			&& bControlEnabled
 			&& players[player]->gui_mode == GUI_MODE_INVENTORY
@@ -25975,7 +26125,7 @@ void ingameHud()
 				// no action, gamepad doesn't use this binding
 			}
 			// no dropdowns/no selected item, if controller, has to be in inventory/hotbar + !shootmode
-			else if ( !inputs.getUIInteraction(player)->selectedItem && !players[player]->GUI.isDropdownActive()
+			else if ( !frameUiInteraction->selectedItem && !players[player]->GUI.isDropdownActive()
 				&& !GenericGUI[player].isGUIOpen()
 				&& !inputs.hasController(player) )
 			{
@@ -26445,14 +26595,15 @@ void ingameHud()
 		static ConsoleVariable<bool> cvar_debugmouse("/debugmouse", false);
 		if ( *cvar_debugmouse )
 		{
+			auto* debugVirtualMouse = inputs.getVirtualMouse(player);
 			int x = players[player]->camera_x1() + 12;
 			int y = players[player]->camera_y1() + 12;
 			printTextFormatted(font8x8_bmp, x, y, "mx:  %4d | my:  %4d", mousex, mousey);
 			printTextFormatted(font8x8_bmp, x, y + 12, "mox: %4d | moy: %4d", omousex, omousey);
 			printTextFormatted(font8x8_bmp, x, y + 28, "vx:  %4d |  vy: %4d",
-				inputs.getVirtualMouse(player)->x, inputs.getVirtualMouse(player)->y);
+				debugVirtualMouse->x, debugVirtualMouse->y);
 			printTextFormatted(font8x8_bmp, x, y + 40, "vox: %4d | voy: %4d",
-				inputs.getVirtualMouse(player)->ox, inputs.getVirtualMouse(player)->oy);
+				debugVirtualMouse->ox, debugVirtualMouse->oy);
 
 			if ( inputs.hasController(player) )
 			{
@@ -26498,6 +26649,8 @@ void ingameHud()
 		SDL_Rect pos;
 
 		FollowerRadialMenu& followerMenu = FollowerMenu[player];
+		auto* virtualMouse = inputs.getVirtualMouse(player);
+		auto* uiInteraction = inputs.getUIInteraction(player);
 
 		Frame* frame = players[player]->inventoryUI.frame;
 		Frame* draggingItemFrame = nullptr;
@@ -26514,7 +26667,7 @@ void ingameHud()
 				if ( oldDraggingItemFrame = frame->findFrame("dragging inventory item old") )
 				{
 					oldDraggingItemFrame->setDisabled(true);
-					if ( !inputs.getUIInteraction(player)->selectedItem )
+					if ( !uiInteraction->selectedItem )
 					{
 						if ( auto img = oldDraggingItemFrame->findImage("item sprite img") )
 						{
@@ -26528,9 +26681,9 @@ void ingameHud()
 		if ( players[player]->shootmode == false )
 		{
 			// dragging items, player not needed to be alive
-			if ( inputs.getUIInteraction(player)->selectedItem )
+			if ( uiInteraction->selectedItem )
 			{
-				Item*& selectedItem = inputs.getUIInteraction(player)->selectedItem;
+				Item*& selectedItem = uiInteraction->selectedItem;
 				if ( frame )
 				{
 					if ( draggingItemFrame )
@@ -26542,7 +26695,7 @@ void ingameHud()
 						updateSlotFrameFromItem(draggingItemFrame, selectedItem);
 
 						Frame* selectedSlotCursor = players[player]->inventoryUI.selectedItemCursorFrame;
-						if ( !inputs.getVirtualMouse(player)->draw_cursor )
+						if ( !virtualMouse->draw_cursor )
 						{
 							SDL_Rect selectedItemCursorPos = selectedSlotCursor->getSize();
 							SDL_Rect oldDraggingItemPos = selectedItemCursorPos;
@@ -26585,10 +26738,12 @@ void ingameHud()
 								}
 							}
 						}
-						else if ( inputs.getVirtualMouse(player)->draw_cursor )
-						{
-							pos.x = inputs.getMouse(player, Inputs::X) - 15;
-							pos.y = inputs.getMouse(player, Inputs::Y) - 15;
+		else if ( virtualMouse->draw_cursor )
+		{
+			const Sint32 mouseX = inputs.getMouse(player, Inputs::X);
+			const Sint32 mouseY = inputs.getMouse(player, Inputs::Y);
+			pos.x = mouseX - 15;
+			pos.y = mouseY - 15;
 							pos.x *= ((float)Frame::virtualScreenX / (float)xres);
 							pos.y *= ((float)Frame::virtualScreenY / (float)yres);
 							pos.x -= players[player]->camera_virtualx1();
@@ -26602,16 +26757,16 @@ void ingameHud()
 						// debug for controllers
                         const float factorX = (float)xres / Frame::virtualScreenX;
                         const float factorY = (float)yres / Frame::virtualScreenY;
-						auto cursor = Image::get("*#images/system/cursor_hand.png");
+						auto cursor = getCachedGameImage("*#images/system/cursor_hand.png");
 						if ( enableDebugKeys && keystatus[SDLK_j] )
 						{
-							cursor = Image::get("*#images/ui/Crosshairs/cursor_xB.png");
+							cursor = getCachedGameImage("*#images/ui/Crosshairs/cursor_xB.png");
 						}
 
                         const int w = cursor->getWidth() * factorX;
                         const int h = cursor->getHeight() * factorY;
-						pos.x = inputs.getVirtualMouse(player)->x - (w / 7) - w / 2;
-						pos.y = inputs.getVirtualMouse(player)->y - (h / 7) - h / 2;
+						pos.x = virtualMouse->x - (w / 7) - w / 2;
+						pos.y = virtualMouse->y - (h / 7) - h / 2;
 						pos.x += 4;
 						pos.y += 4;
 						pos.w = w;
@@ -26677,20 +26832,22 @@ void ingameHud()
 					}
 				}*/
 			}
-			else if ( inputs.getVirtualMouse(player)->draw_cursor )
+			else if ( virtualMouse->draw_cursor )
 			{
 #ifndef NINTENDO
+                const Sint32 mouseX = inputs.getMouse(player, Inputs::X);
+                const Sint32 mouseY = inputs.getMouse(player, Inputs::Y);
                 const float factorX = (float)xres / Frame::virtualScreenX;
                 const float factorY = (float)yres / Frame::virtualScreenY;
-				auto cursor = Image::get("*#images/system/cursor_hand.png");
-				real_t& mouseAnim = inputs.getVirtualMouse(player)->mouseAnimationPercent;
+				auto cursor = getCachedGameImage("*#images/system/cursor_hand.png");
+				real_t& mouseAnim = virtualMouse->mouseAnimationPercent;
 				if ( Input::inputs[player].binary("MenuLeftClick") )
 				{
 					mouseAnim = .5;
 				}
 				if ( mouseAnim > .25 )
 				{
-					cursor = Image::get("*#images/system/cursor_hand2.png");
+					cursor = getCachedGameImage("*#images/system/cursor_hand2.png");
 				}
 				if ( mouseAnim > 0.0 )
 				{
@@ -26698,20 +26855,20 @@ void ingameHud()
 				}
 				if ( enableDebugKeys && keystatus[SDLK_j] )
 				{
-					cursor = Image::get("*#images/ui/Crosshairs/cursor_xB.png");
+					cursor = getCachedGameImage("*#images/ui/Crosshairs/cursor_xB.png");
 				}
                 const int w = cursor->getWidth() * factorX;
                 const int h = cursor->getHeight() * factorY;
-                pos.x = inputs.getMouse(player, Inputs::X) - (mouseAnim * w / 7) - w / 2;
-                pos.y = inputs.getMouse(player, Inputs::Y) - (mouseAnim * h / 7) - h / 2;
+				pos.x = mouseX - (mouseAnim * w / 7) - w / 2;
+				pos.y = mouseY - (mouseAnim * h / 7) - h / 2;
                 pos.x += 4;
                 pos.y += 4;
                 pos.w = w;
                 pos.h = h;
-				if ( inputs.getUIInteraction(player)->itemMenuOpen && inputs.getUIInteraction(player)->itemMenuFromHotbar )
+				if ( uiInteraction->itemMenuOpen && uiInteraction->itemMenuFromHotbar )
 				{
 					// adjust cursor to match selection
-					pos.y -= inputs.getUIInteraction(player)->itemMenuOffsetDetectionY;
+					pos.y -= uiInteraction->itemMenuOffsetDetectionY;
 				}
 				cursor->draw(nullptr, pos, SDL_Rect{0, 0, xres, yres});
 #endif
@@ -26724,15 +26881,15 @@ void ingameHud()
 				{
                     const float factorX = (float)xres / Frame::virtualScreenX;
                     const float factorY = (float)yres / Frame::virtualScreenY;
-					auto cursor = Image::get("*#images/system/cursor_hand.png");
+					auto cursor = getCachedGameImage("*#images/system/cursor_hand.png");
 					if ( enableDebugKeys && keystatus[SDLK_j] )
 					{
-						cursor = Image::get("*#images/ui/Crosshairs/cursor_xB.png");
+						cursor = getCachedGameImage("*#images/ui/Crosshairs/cursor_xB.png");
 					}
                     const int w = cursor->getWidth() * factorX;
                     const int h = cursor->getHeight() * factorY;
-                    pos.x = inputs.getVirtualMouse(player)->x - (w / 7) - w / 2;
-                    pos.y = inputs.getVirtualMouse(player)->y - (h / 7) - h / 2;
+					pos.x = virtualMouse->x - (w / 7) - w / 2;
+					pos.y = virtualMouse->y - (h / 7) - h / 2;
                     pos.x += 4;
                     pos.y += 4;
                     pos.w = w;
@@ -26744,7 +26901,7 @@ void ingameHud()
 		}
 		else
 		{
-			real_t& mouseAnim = inputs.getVirtualMouse(player)->mouseAnimationPercent;
+			real_t& mouseAnim = virtualMouse->mouseAnimationPercent;
 			mouseAnim = 0.0;
 		}
 		players[player]->hud.updateWorldTooltipPrompts();
@@ -26795,8 +26952,254 @@ void drawAllPlayerCameras() {
 	    double cosspin = cos(ticks % 360 * PI / 180.f) * 0.25;
 	    double sinspin = sin(ticks % 360 * PI / 180.f) * 0.25;
         
-        // setup a graphics frame
+		// setup a graphics frame
         beginGraphics();
+
+#ifdef AUTOMATIA_OPENXR
+		if ( automatiaVRModeRequested
+			&& playercount == 1
+			&& !splitscreen
+			&& AutomatiaVR::isActive() )
+		{
+				auto& camera = cameras[clientnum];
+				const view_t baseCamera = camera;
+				const real_t appliedHeadYaw = AutomatiaVR::appliedBodyHeadYawRadians();
+				// Desktop camera yaw is interpolated behind the simulation yaw. Removing
+				// the current HMD yaw from that delayed value makes the scene briefly
+				// counter-rotate after the player stops turning their head.
+				const real_t bodyYaw = players[clientnum] && players[clientnum]->entity
+					? players[clientnum]->entity->yaw : baseCamera.ang;
+				const bool submitted = AutomatiaVR::renderFrame(
+					[&camera, &baseCamera, bodyYaw, appliedHeadYaw](const AutomatiaVR::RenderTarget& target) {
+					camera = baseCamera;
+
+					// Build the same world-to-camera rotation used by the desktop
+					// renderer, then apply only the HMD's orientation and fixed IPD.
+					// The legacy camera position remains exactly the simulation camera,
+					// so only normal gameplay movement (WASD/controller) translates it.
+					mat4x4_t baseRotation(1.f), rotationScratch;
+					mat4x4_t identity(1.f);
+					rotate_mat(
+						&rotationScratch,
+						&baseRotation,
+						(bodyYaw - appliedHeadYaw - 3.f * PI / 2.f) * 180.f / PI,
+						&identity.y);
+					baseRotation = rotationScratch;
+
+					// view_t x/y are measured in map-tile coordinates and always need
+					// the renderer's fixed 32x conversion. Physical OpenXR meters use
+					// the separately calibrated world-scale conversion below.
+					constexpr real_t baronyRenderUnitsPerCameraCoordinate = 32.0;
+					// Keep the eye's physical offset in the final view only. Feeding a
+					// left/right eye position into camera.x/y/z would make legacy
+					// occlusion, playable-Z selection, raycasts, and viewmodel placement
+					// alternate around the player's center once per eye.
+
+					// Use the same per-eye orientation that OpenXR supplies for this
+					// render target. Legacy Barony camera/culling state stays anchored
+					// to the gameplay camera.
+					const XrQuaternionf& orientation = target.eyePose.orientation;
+					const mat4x4_t headRotation(
+						1.f - 2.f * (orientation.y * orientation.y + orientation.z * orientation.z),
+						2.f * (orientation.x * orientation.y + orientation.w * orientation.z),
+						2.f * (orientation.x * orientation.z - orientation.w * orientation.y),
+						0.f,
+						2.f * (orientation.x * orientation.y - orientation.w * orientation.z),
+						1.f - 2.f * (orientation.x * orientation.x + orientation.z * orientation.z),
+						2.f * (orientation.y * orientation.z + orientation.w * orientation.x),
+						0.f,
+						2.f * (orientation.x * orientation.z + orientation.w * orientation.y),
+						2.f * (orientation.y * orientation.z - orientation.w * orientation.x),
+						1.f - 2.f * (orientation.x * orientation.x + orientation.y * orientation.y),
+						0.f,
+						0.f, 0.f, 0.f, 1.f);
+					vec4_t forward;
+					const vec4_t localForward(0.f, 0.f, -1.f, 0.f);
+					mul_mat_vec4(&forward, &headRotation, &localForward);
+					// OpenXR uses -Z as forward and reports an active head pose,
+					// while Barony's camera angles describe the inverse world view.
+					// Convert into Barony's signs once here so culling, legacy camera
+					// helpers, and first-person overdraw move with the rendered view.
+					const real_t headYaw = atan2(forward.x, -forward.z);
+					const real_t headPitch = atan2(
+						forward.y,
+						sqrt(forward.x * forward.x + forward.z * forward.z));
+					camera.ang = bodyYaw - appliedHeadYaw + headYaw;
+					// Keep Barony's legacy vertical camera state neutral in VR. The
+					// OpenXR eye pose already supplies the real world pitch through
+					// customView; feeding HMD pitch into vang makes legacy culling,
+					// billboards, and other desktop helpers fight that view and can
+					// make the world swim when the headset tilts.
+					camera.vang = 0.f;
+
+					// First-person overdraw uses Barony's legacy camera-to-world
+					// calibration rather than the world-to-camera matrix used by the
+					// scene.  Do not multiply the raw OpenXR quaternion here: the
+					// legacy viewmodel meshes use Barony's Y/Z camera axes, while an
+					// OpenXR pose is expressed in physical X/Y/Z axes.  The camera
+					// angles above already contain the HMD yaw and pitch, so rebuild
+					// the same transform the desktop renderer uses.  This keeps the
+					// weapon attached to the forward direction instead of producing
+					// the reversed diagonal motion seen with the raw quaternion.
+					mat4x4_t overdrawRotation(1.f);
+					rotate_mat(
+						&rotationScratch,
+						&overdrawRotation,
+						(360.f - camera.ang * 180.f / PI),
+						&identity.y);
+					overdrawRotation = rotationScratch;
+					rotate_mat(
+						&rotationScratch,
+						&overdrawRotation,
+						(360.f - headPitch * 180.f / PI),
+						&identity.z);
+					overdrawRotation = rotationScratch;
+					camera.customOverdrawRotation = overdrawRotation;
+
+					// Build the eye view from the recentered OpenXR pose. In this
+					// keyboard/mouse-style mode the pose contains HMD rotation and
+					// fixed IPD only; live room-scale translation is deliberately not
+					// fed into the world camera.
+					mat4x4_t baseView;
+					// The default 1.40 m preset is the desktop camera's authored eye
+					// height, not an additional offset above it. Keep optional tuning
+					// relative to that baseline so normal Barony eye height is restored.
+					constexpr real_t desktopEyeHeightPresetMeters = 1.40;
+					const real_t eyeHeightOffset =
+						(AutomatiaVR::standingEyeHeightMeters() - desktopEyeHeightPresetMeters)
+							* AutomatiaVR::kBaronyRenderUnitsPerMeter;
+					camera.z = baseCamera.z - eyeHeightOffset;
+					const vec4_t baseTranslation(
+						-baseCamera.x * baronyRenderUnitsPerCameraCoordinate,
+						camera.z,
+						-baseCamera.y * baronyRenderUnitsPerCameraCoordinate,
+						0.f);
+					translate_mat(&baseView, &baseRotation, &baseTranslation);
+
+					const XrQuaternionf& eyeOrientation = target.eyePose.orientation;
+					const mat4x4_t eyeRotation(
+						1.f - 2.f * (eyeOrientation.y * eyeOrientation.y + eyeOrientation.z * eyeOrientation.z),
+						2.f * (eyeOrientation.x * eyeOrientation.y + eyeOrientation.w * eyeOrientation.z),
+						2.f * (eyeOrientation.x * eyeOrientation.z - eyeOrientation.w * eyeOrientation.y),
+						0.f,
+						2.f * (eyeOrientation.x * eyeOrientation.y - eyeOrientation.w * eyeOrientation.z),
+						1.f - 2.f * (eyeOrientation.x * eyeOrientation.x + eyeOrientation.z * eyeOrientation.z),
+						2.f * (eyeOrientation.y * eyeOrientation.z + eyeOrientation.w * eyeOrientation.x),
+						0.f,
+						2.f * (eyeOrientation.x * eyeOrientation.z + eyeOrientation.w * eyeOrientation.y),
+						2.f * (eyeOrientation.y * eyeOrientation.z - eyeOrientation.w * eyeOrientation.x),
+						1.f - 2.f * (eyeOrientation.x * eyeOrientation.x + eyeOrientation.y * eyeOrientation.y),
+						0.f,
+						0.f, 0.f, 0.f, 1.f);
+					const mat4x4_t inverseEyeRotation(
+						eyeRotation.x.x,
+						eyeRotation.y.x,
+						eyeRotation.z.x,
+						0.f,
+						eyeRotation.x.y,
+						eyeRotation.y.y,
+						eyeRotation.z.y,
+						0.f,
+						eyeRotation.x.z,
+						eyeRotation.y.z,
+						eyeRotation.z.z,
+						0.f,
+						0.f, 0.f, 0.f, 1.f);
+					mat4x4_t eyeTranslation(1.f), inverseEyePose;
+					const vec4_t negativeEyePosition(
+						-target.eyePose.position.x * AutomatiaVR::kBaronyRenderUnitsPerMeter,
+						-target.eyePose.position.y * AutomatiaVR::kBaronyRenderUnitsPerMeter,
+						-target.eyePose.position.z * AutomatiaVR::kBaronyRenderUnitsPerMeter,
+						0.f);
+					translate_mat(&eyeTranslation, &identity, &negativeEyePosition);
+					mul_mat(&inverseEyePose, &inverseEyeRotation, &eyeTranslation);
+					mul_mat(&camera.customView, &inverseEyePose, &baseView);
+					// Barony's frustum() takes unit-near-plane tangent slopes,
+					// matching slow_perspective(); it does not take glFrustum-style
+					// near-scaled extents. Multiplying these OpenXR slopes by
+					// CLIPNEAR (2) doubled the rendered frustum while SteamVR still
+					// composited it with the runtime FOV. That projection mismatch
+					// made the world stretch and swim as the HMD pitched.
+					frustum(
+						&camera.customProjection,
+						tanf(target.view.fov.angleLeft),
+						tanf(target.view.fov.angleRight),
+						tanf(target.view.fov.angleDown),
+						tanf(target.view.fov.angleUp),
+						CLIPNEAR,
+						CLIPFAR);
+					static bool projectionDiagnosticsLogged = false;
+					if ( !projectionDiagnosticsLogged && target.eye == 0 )
+					{
+						printlog(
+							"[AUTOMATIA VR] Projection model: native OpenXR tangent slopes; legacy vang projection bypassed (scale %.4f, %.4f offset %.4f, %.4f)",
+							camera.customProjection.x.x,
+							camera.customProjection.y.y,
+							camera.customProjection.z.x,
+							camera.customProjection.z.y);
+						projectionDiagnosticsLogged = true;
+					}
+					static unsigned int viewDiagnosticFrame = 0;
+					if ( target.eye == 0 && (++viewDiagnosticFrame % 120) == 0 )
+					{
+						printlog(
+							"[AUTOMATIA VR] View separation: HMD yaw %.3f pitch %.3f degrees; legacy vang %.3f degrees",
+							headYaw * 180.f / PI,
+							headPitch * 180.f / PI,
+							baseCamera.vang * 180.f / PI);
+					}
+					camera.useCustomMatrices = true;
+					camera.externalRenderTarget = true;
+					camera.renderPlayer = clientnum;
+					camera.winx = 0;
+					camera.winy = 0;
+					camera.winw = static_cast<Sint32>(target.width);
+					camera.winh = static_cast<Sint32>(target.height);
+
+					glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
+					glDisable(GL_SCISSOR_TEST);
+					glViewport(0, 0, camera.winw, camera.winh);
+					glClearColor(0.f, 0.f, 0.f, 1.f);
+					glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+					// Both eyes share one body position, playable floor, and the VR
+					// culler's conservative 360-degree candidate set. Reuse the left-eye
+					// visibility mask instead of repeating the CPU ray solver for the
+					// right eye; authored stacked maps already submit all layers.
+					if (target.eye == 0)
+					{
+						occlusionCulling(map, camera);
+					}
+					glBeginCamera(&camera, false, map);
+					if (players[clientnum] && players[clientnum]->entity)
+					{
+						if (target.eye == 0 && !players[clientnum]->entity->isBlind())
+						{
+							raycast(camera, minimap, true);
+						}
+						glDrawWorld(&camera, REALCOLORS);
+					}
+					drawEntities3D(&camera, REALCOLORS);
+					AutomatiaVR::renderTrackedHands(camera, baseRotation, target.headPose);
+					glEndCamera(&camera, false, map);
+					return true;
+				});
+			camera = baseCamera;
+			if (submitted)
+			{
+				// Do not resolve the mirror here. The normal desktop HUD is still
+				// drawn later in this loop; resolving now lets that flat UI overwrite
+				// the eye image and creates duplicate HUDs. The final resolve lives
+				// immediately before SwapBuffers below.
+				camera.drawnFrames = baseCamera.drawnFrames + 1;
+				::fov = oldFov;
+				if (!intro && multiplayer == CLIENT)
+				{
+					syncClientPersistentMinimap(false);
+				}
+				return;
+			}
+		}
+#endif
 
 		//int maximum = splitscreen ? MAXPLAYERS : 1;
 		for (int c = 0; c < MAXPLAYERS; ++c)
@@ -26810,9 +27213,10 @@ void drawAllPlayerCameras() {
 				continue;
 			}
 			auto& camera = players[c]->camera();
-		    auto& globalLightModifier = players[c]->camera().globalLightModifier;
-		    auto& globalLightModifierEntities = players[c]->camera().globalLightModifierEntities;
-		    auto& globalLightModifierActive = players[c]->camera().globalLightModifierActive;
+			auto& globalLightModifier = players[c]->camera().globalLightModifier;
+			auto& globalLightModifierEntities = players[c]->camera().globalLightModifierEntities;
+			auto& globalLightModifierActive = players[c]->camera().globalLightModifierActive;
+			Stat* playerStats = stats[c];
 			if (shaking && players[c] && players[c]->entity && !gamePaused)
 			{
 				camera.ang += cosspin * drunkextend[c];
@@ -26836,6 +27240,7 @@ void drawAllPlayerCameras() {
 					//messagePlayer(0, "%3.2f | %3.2f", players[c]->entity->yaw, oldYaw);
 				}
 			}
+			const bool playerIsBlind = players[c] && players[c]->entity && players[c]->entity->isBlind();
    
             // activate ghost fog (if necessary)
             if (players[c]->ghost.isActive()) {
@@ -26847,7 +27252,7 @@ void drawAllPlayerCameras() {
 				}
                 *cvar_fogDistance = 350.f;
             }
-			else if ( players[c] && players[c]->entity && players[c]->entity->isBlind() )
+			else if ( playerIsBlind )
 			{
 				*cvar_fogDistance = 0.f; // no fog when blind to ensure black
 			}
@@ -26862,7 +27267,9 @@ void drawAllPlayerCameras() {
 			{
 				for ( int i = 0; i < MAXPLAYERS; ++i )
 				{
-					if ( i != clientnum && players[i] && Player::getPlayerInteractEntity(i) )
+					Entity* sharedViewEntity = i != clientnum && players[i]
+						? Player::getPlayerInteractEntity(i) : nullptr;
+					if ( sharedViewEntity )
 					{
 						if ( !players[i]->entity || (players[i]->entity && !players[i]->entity->isBlind()) )
 						{
@@ -26876,8 +27283,6 @@ void drawAllPlayerCameras() {
 							real_t z = camera.z;
 							real_t ang = camera.ang;
 
-							Entity* sharedViewEntity =
-								Player::getPlayerInteractEntity(i);
 							camera.x = sharedViewEntity->x / 16.0;
 							camera.y = sharedViewEntity->y / 16.0;
 							camera.z = sharedViewEntity->worldRenderZ() * 2.0 - 2.5;
@@ -26894,7 +27299,7 @@ void drawAllPlayerCameras() {
 
 			if ( players[c] && players[c]->entity )
 			{
-				if ( players[c]->entity->isBlind() )
+				if ( playerIsBlind )
 				{
 					if ( globalLightModifierActive == GLOBAL_LIGHT_MODIFIER_STOPPED
 						|| (globalLightModifierActive == GLOBAL_LIGHT_MODIFIER_DISSIPATING && globalLightModifier < 1.f) )
@@ -26904,7 +27309,7 @@ void drawAllPlayerCameras() {
 						globalLightModifierEntities = 0.f;
 						if ( !intro )
 						{
-							bool selfTelepath = stats[c]->mask && stats[c]->mask->type == TOOL_BLINDFOLD_TELEPATHY;
+							bool selfTelepath = playerStats->mask && playerStats->mask->type == TOOL_BLINDFOLD_TELEPATHY;
 							if ( selfTelepath )
 							{
 								for ( node_t* mapNode = map.creatures->first; mapNode != nullptr; mapNode = mapNode->next )
@@ -26930,11 +27335,11 @@ void drawAllPlayerCameras() {
 					}
 
 					int PERModifier = 0;
-					if ( stats[c] && stats[c]->getEffectActive(EFF_BLIND)
-						&& !stats[c]->getEffectActive(EFF_ASLEEP) && !stats[c]->getEffectActive(EFF_MESSY) )
+					if ( playerStats && playerStats->getEffectActiveUnchecked(EFF_BLIND)
+						&& !playerStats->getEffectActiveUnchecked(EFF_ASLEEP) && !playerStats->getEffectActiveUnchecked(EFF_MESSY) )
 					{
 						// blind but not messy or asleep = allow PER to let you see the world a little.
-						PERModifier = players[c]->entity->getPER() / 5;
+						PERModifier = statGetPER(playerStats, players[c]->entity) / 5;
 						if ( PERModifier < 0 )
 						{
 							PERModifier = 0;
@@ -26944,7 +27349,7 @@ void drawAllPlayerCameras() {
 					real_t limit = PERModifier * 0.01;
 					globalLightModifier = std::min(limit, globalLightModifier + 0.0005);
 
-					int telepathyLimit = std::min(64, 48 + players[c]->entity->getPER());
+					int telepathyLimit = std::min(64, 48 + statGetPER(playerStats, players[c]->entity));
 					globalLightModifierEntities = std::min(telepathyLimit / 255.0, globalLightModifierEntities + (0.2 / 255.0));
 				}
 				else
@@ -26973,7 +27378,7 @@ void drawAllPlayerCameras() {
 					}
 				}
 				DebugStats.drawWorldT3 = std::chrono::high_resolution_clock::now();
-				if ( !players[c]->entity->isBlind() )
+				if ( !playerIsBlind )
 				{
 				    raycast(camera, minimap, true); // update minimap
 				}
@@ -27017,6 +27422,9 @@ void drawAllPlayerCameras() {
 
 			DebugStats.drawWorldT5 = std::chrono::high_resolution_clock::now();
 			drawEntities3D(&camera, REALCOLORS);
+			#ifdef AUTOMATIA_OPENXR
+			AutomatiaVR::renderRemoteTrackedHands(camera);
+			#endif
 			glEndCamera(&camera, true, map);
             
             // undo ghost fog
@@ -27521,7 +27929,12 @@ int main(int argc, char** argv)
 #endif
 				if ( argv[c] != NULL )
 				{
-                    if ( !strcmp(argv[c], "--nosteam") )
+					if ( !strcmp(argv[c], "--vr") || !strcmp(argv[c], "-vr") )
+					{
+						automatiaVRModeRequested = true;
+						printlog("[AUTOMATIA VR] VR mode requested");
+					}
+					else if ( !strcmp(argv[c], "--nosteam") )
                     {
 #ifdef STEAMWORKS
 						steamRuntimeDisableByCommandLine();
@@ -27914,6 +28327,34 @@ int main(int argc, char** argv)
 		}
 		initialized = true;
 
+		if ( automatiaVRModeRequested )
+		{
+#ifdef AUTOMATIA_OPENXR
+			if ( !AutomatiaVR::initialize(screen, renderer) )
+			{
+				printlog("[AUTOMATIA VR] OpenXR initialization failed; VR mode cannot continue.");
+				SDL_ShowSimpleMessageBox(
+					SDL_MESSAGEBOX_ERROR,
+					"Barony Automatia VR",
+					"OpenXR could not start. Check the log.txt file and make sure SteamVR is configured as the active OpenXR runtime.",
+					screen);
+				deinitGame();
+				deinitApp();
+				return 1;
+			}
+#else
+			printlog("[AUTOMATIA VR] This build was not compiled with the official OpenXR loader.");
+			SDL_ShowSimpleMessageBox(
+				SDL_MESSAGEBOX_ERROR,
+				"Barony Automatia VR",
+				"This build does not contain OpenXR support. Reconfigure with the official OpenXR loader available.",
+				screen);
+			deinitGame();
+			deinitApp();
+			return 1;
+#endif
+		}
+
 		// initialize player conducts
 		setDefaultPlayerConducts();
 
@@ -27947,6 +28388,29 @@ int main(int argc, char** argv)
 			// record the time at the start of this cycle
 			lastGameTickCount = SDL_GetPerformanceCounter();
 			DebugStats.t1StartLoop = std::chrono::high_resolution_clock::now();
+
+#ifdef AUTOMATIA_OPENXR
+			// Keep the OpenXR lifecycle moving even while Barony is displaying
+			// menus or other screens that do not render a world camera yet.
+			if (automatiaVRModeRequested)
+			{
+				AutomatiaVR::update();
+				static bool vrRecenterKeyHeld = false;
+				const bool vrRecenterKeyDown = keystatus[SDLK_F10] != 0;
+				if (vrRecenterKeyDown && !vrRecenterKeyHeld)
+				{
+					AutomatiaVR::recenter();
+				}
+				vrRecenterKeyHeld = vrRecenterKeyDown;
+				static bool vrStereoMirrorKeyHeld = false;
+				const bool vrStereoMirrorKeyDown = keystatus[SDLK_F11] != 0;
+				if (vrStereoMirrorKeyDown && !vrStereoMirrorKeyHeld)
+				{
+					AutomatiaVR::toggleStereoMirror();
+				}
+				vrStereoMirrorKeyHeld = vrStereoMirrorKeyDown;
+			}
+#endif
 
 #ifdef USE_IMGUI
 			if ( ImGui_t::queueInit )
@@ -28196,6 +28660,89 @@ int main(int argc, char** argv)
 					{
 						// draws the menu level "backdrop"
 						drawClearBuffers();
+#ifdef AUTOMATIA_OPENXR
+						// The title screen is a real Barony mainmenu*.lmp map, not a
+						// separate loading theatre. Render that same authored environment
+						// through the OpenXR eyes before drawing the normal menu widgets;
+						// the captured widgets then become the existing VR tablet.
+						if (automatiaVRModeRequested && AutomatiaVR::isActive()
+							&& !MainMenu::isCutsceneActive() && fadealpha < 255)
+						{
+							const view_t baseMenuCamera = menucam;
+							AutomatiaVR::renderFrame([&baseMenuCamera](const AutomatiaVR::RenderTarget& target) {
+								view_t menuCamera = baseMenuCamera;
+								mat4x4_t baseRotation(1.f), rotationScratch, identity(1.f);
+								rotate_mat(&rotationScratch, &baseRotation,
+									baseMenuCamera.vang * 180.f / PI, &identity.x);
+								baseRotation = rotationScratch;
+								rotate_mat(&rotationScratch, &baseRotation,
+									(baseMenuCamera.ang - 3.f * PI / 2.f) * 180.f / PI, &identity.y);
+								baseRotation = rotationScratch;
+
+								const XrQuaternionf& orientation = target.eyePose.orientation;
+								const mat4x4_t eyeRotation(
+									1.f - 2.f * (orientation.y * orientation.y + orientation.z * orientation.z),
+									2.f * (orientation.x * orientation.y + orientation.w * orientation.z),
+									2.f * (orientation.x * orientation.z - orientation.w * orientation.y), 0.f,
+									2.f * (orientation.x * orientation.y - orientation.w * orientation.z),
+									1.f - 2.f * (orientation.x * orientation.x + orientation.z * orientation.z),
+									2.f * (orientation.y * orientation.z + orientation.w * orientation.x), 0.f,
+									2.f * (orientation.x * orientation.z + orientation.w * orientation.y),
+									2.f * (orientation.y * orientation.z - orientation.w * orientation.x),
+									1.f - 2.f * (orientation.x * orientation.x + orientation.y * orientation.y), 0.f,
+									0.f, 0.f, 0.f, 1.f);
+								const mat4x4_t inverseEyeRotation(
+									eyeRotation.x.x, eyeRotation.y.x, eyeRotation.z.x, 0.f,
+									eyeRotation.x.y, eyeRotation.y.y, eyeRotation.z.y, 0.f,
+									eyeRotation.x.z, eyeRotation.y.z, eyeRotation.z.z, 0.f,
+									0.f, 0.f, 0.f, 1.f);
+								const vec4_t localForward(0.f, 0.f, -1.f, 0.f);
+								vec4_t forward;
+								mul_mat_vec4(&forward, &eyeRotation, &localForward);
+								menuCamera.ang = baseMenuCamera.ang + atan2(forward.x, -forward.z);
+								menuCamera.vang = baseMenuCamera.vang;
+								mat4x4_t baseView;
+								const vec4_t baseTranslation(-baseMenuCamera.x * 32.f,
+									baseMenuCamera.z, -baseMenuCamera.y * 32.f, 0.f);
+								translate_mat(&baseView, &baseRotation, &baseTranslation);
+								mat4x4_t eyeTranslation(1.f), inverseEyePose;
+								const vec4_t negativeEyePosition(
+									-target.eyePose.position.x * AutomatiaVR::kBaronyRenderUnitsPerMeter,
+									-target.eyePose.position.y * AutomatiaVR::kBaronyRenderUnitsPerMeter,
+									-target.eyePose.position.z * AutomatiaVR::kBaronyRenderUnitsPerMeter, 0.f);
+								translate_mat(&eyeTranslation, &identity, &negativeEyePosition);
+								mul_mat(&inverseEyePose, &inverseEyeRotation, &eyeTranslation);
+								mul_mat(&menuCamera.customView, &inverseEyePose, &baseView);
+								frustum(&menuCamera.customProjection,
+									tanf(target.view.fov.angleLeft), tanf(target.view.fov.angleRight),
+									tanf(target.view.fov.angleDown), tanf(target.view.fov.angleUp),
+									CLIPNEAR, CLIPFAR);
+								menuCamera.useCustomMatrices = true;
+								menuCamera.externalRenderTarget = true;
+								menuCamera.renderPlayer = clientnum;
+								menuCamera.winx = menuCamera.winy = 0;
+								menuCamera.winw = static_cast<Sint32>(target.width);
+								menuCamera.winh = static_cast<Sint32>(target.height);
+								glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
+								glDisable(GL_SCISSOR_TEST);
+								glViewport(0, 0, menuCamera.winw, menuCamera.winh);
+								glClearColor(0.f, 0.f, 0.f, 1.f);
+								glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+								auto* menuLight = addLight(menuCamera.x, menuCamera.y, "mainmenu");
+								if (target.eye == 0)
+								{
+									occlusionCulling(map, menuCamera);
+								}
+								glBeginCamera(&menuCamera, false, map);
+								glDrawWorld(&menuCamera, REALCOLORS);
+								drawEntities3D(&menuCamera, REALCOLORS);
+								AutomatiaVR::renderTrackedHands(menuCamera, baseRotation, target.headPose);
+								glEndCamera(&menuCamera, false, map);
+								if (menuLight && menuLight->node) list_RemoveNode(menuLight->node);
+								return true;
+							});
+						}
+#endif
 						if ( !MainMenu::isCutsceneActive() && fadealpha < 255 )
 						{
 							menucam.winx = 0;
@@ -28224,32 +28771,36 @@ int main(int argc, char** argv)
 
 						// draw mouse
 						// only draw 1 cursor in the main menu
-						if ( inputs.getVirtualMouse(inputs.getPlayerIDAllowedKeyboard())->draw_cursor )
+						const int allowedKeyboardPlayer = inputs.getPlayerIDAllowedKeyboard();
+						auto* virtualMouse = inputs.getVirtualMouse(allowedKeyboardPlayer);
+						if ( virtualMouse->draw_cursor )
 						{
+                            const Sint32 mouseX = inputs.getMouse(allowedKeyboardPlayer, Inputs::X);
+                            const Sint32 mouseY = inputs.getMouse(allowedKeyboardPlayer, Inputs::Y);
                             const float factorX = (float)xres / Frame::virtualScreenX;
                             const float factorY = (float)yres / Frame::virtualScreenY;
-							auto cursor = Image::get("*#images/system/cursor_hand.png");
+							auto cursor = getCachedGameImage("*#images/system/cursor_hand.png");
                             const int w = cursor->getWidth() * factorX;
                             const int h = cursor->getHeight() * factorY;
 
-							if ( inputs.getPlayerIDAllowedKeyboard() >= 0 )
+							if ( allowedKeyboardPlayer >= 0 )
 							{
-								real_t& mouseAnim = inputs.getVirtualMouse(inputs.getPlayerIDAllowedKeyboard())->mouseAnimationPercent;
-								if ( Input::inputs[inputs.getPlayerIDAllowedKeyboard()].binary("MenuLeftClick") )
+								real_t& mouseAnim = virtualMouse->mouseAnimationPercent;
+								if ( Input::inputs[allowedKeyboardPlayer].binary("MenuLeftClick") )
 								{
 									mouseAnim = .5;
 								}
 								if ( mouseAnim > .25 )
 								{
-									cursor = Image::get("*#images/system/cursor_hand2.png");
+									cursor = getCachedGameImage("*#images/system/cursor_hand2.png");
 								}
 								if ( mouseAnim > 0.0 )
 								{
 									mouseAnim -= .05 * getFPSScale(144.0);
 								}
 
-								pos.x = inputs.getMouse(inputs.getPlayerIDAllowedKeyboard(), Inputs::X) - (mouseAnim * w / 7) - w / 2;
-								pos.y = inputs.getMouse(inputs.getPlayerIDAllowedKeyboard(), Inputs::Y) - (mouseAnim * h / 7) - h / 2;
+								pos.x = mouseX - (mouseAnim * w / 7) - w / 2;
+								pos.y = mouseY - (mouseAnim * h / 7) - h / 2;
 								pos.x += 4;
 								pos.y += 4;
 								pos.w = w;
@@ -28258,7 +28809,7 @@ int main(int argc, char** argv)
 
 								if ( MainMenu::cursor_delete_mode )
 								{
-									auto icon = Image::get("*#images/system/Broken.png");
+									auto icon = getCachedGameImage("*#images/system/Broken.png");
 									pos.x = pos.x + pos.w;
 									pos.y = pos.y + pos.h;
 									pos.w = icon->getWidth() * 2;
@@ -28268,8 +28819,8 @@ int main(int argc, char** argv)
 							}
 							else
 							{
-								pos.x = inputs.getMouse(inputs.getPlayerIDAllowedKeyboard(), Inputs::X) - w / 2;
-								pos.y = inputs.getMouse(inputs.getPlayerIDAllowedKeyboard(), Inputs::Y) - h / 2;
+								pos.x = mouseX - w / 2;
+								pos.y = mouseY - h / 2;
 								pos.x += 4;
 								pos.y += 4;
 								pos.w = w;
@@ -28278,7 +28829,7 @@ int main(int argc, char** argv)
 
 								if (MainMenu::cursor_delete_mode)
 								{
-									auto icon = Image::get("*#images/system/Broken.png");
+									auto icon = getCachedGameImage("*#images/system/Broken.png");
 									pos.x = pos.x + pos.w;
 									pos.y = pos.y + pos.h;
 									pos.w = icon->getWidth() * 2;
@@ -28336,7 +28887,11 @@ int main(int argc, char** argv)
 							!Input::inputs[i].isDisabled();
 						if ( (Input::inputs[i].consumeBinaryToggle("Pause Game") || escapePressed) && !command )
 						{
-							if ( !players[i]->shootmode )
+							bool vrPauseFromTablet = false;
+							#ifdef AUTOMATIA_OPENXR
+							vrPauseFromTablet = automatiaVRModeRequested && AutomatiaVR::isActive();
+							#endif
+							if ( !players[i]->shootmode && !vrPauseFromTablet )
 							{
 								players[i]->closeAllGUIs(CLOSEGUI_ENABLE_SHOOTMODE, CLOSEGUI_CLOSE_ALL);
 								players[i]->characterSheet.attributespage = 0;
@@ -28475,7 +29030,7 @@ int main(int argc, char** argv)
 					TimerExperiments::renderCameras(camera, c);
 
 					real_t mult = 1.0;
-					if ( !intro && stats[c]->getEffectActive(EFF_DELAY_PAIN) )
+					if ( !intro && stats[c]->getEffectActiveUnchecked(EFF_DELAY_PAIN) )
 					{
 						mult = 0.25;
 					}
@@ -28595,32 +29150,35 @@ int main(int argc, char** argv)
 #ifndef NINTENDO
 				for ( int i = 0; i < MAXPLAYERS; ++i )
 				{
+					auto* virtualMouse = inputs.getVirtualMouse(i);
 					if ( gamePaused || players[i]->GUI.isGameoverActive() )
 					{
-						if ( inputs.bPlayerUsingKeyboardControl(i) && inputs.getVirtualMouse(i)->draw_cursor )
+						if ( inputs.bPlayerUsingKeyboardControl(i) && virtualMouse->draw_cursor )
 						{
+                            const Sint32 mouseX = inputs.getMouse(i, Inputs::X);
+                            const Sint32 mouseY = inputs.getMouse(i, Inputs::Y);
                             const float factorX = (float)xres / Frame::virtualScreenX;
                             const float factorY = (float)yres / Frame::virtualScreenY;
-							auto cursor = Image::get("*#images/system/cursor_hand.png");
+							auto cursor = getCachedGameImage("*#images/system/cursor_hand.png");
                             const int w = cursor->getWidth() * factorX;
                             const int h = cursor->getHeight() * factorY;
 
-							real_t& mouseAnim = inputs.getVirtualMouse(i)->mouseAnimationPercent;
+							real_t& mouseAnim = virtualMouse->mouseAnimationPercent;
 							if ( Input::inputs[i].binary("MenuLeftClick") )
 							{
 								mouseAnim = .5;
 							}
 							if ( mouseAnim > .25 )
 							{
-								cursor = Image::get("*#images/system/cursor_hand2.png");
+									cursor = getCachedGameImage("*#images/system/cursor_hand2.png");
 							}
 							if ( mouseAnim > 0.0 )
 							{
 								mouseAnim -= .05 * getFPSScale(144.0);
 							}
 
-                            pos.x = inputs.getMouse(i, Inputs::X) - (mouseAnim * w / 7) - w / 2;
-                            pos.y = inputs.getMouse(i, Inputs::Y) - (mouseAnim * h / 7) - h / 2;
+                            pos.x = mouseX - (mouseAnim * w / 7) - w / 2;
+                            pos.y = mouseY - (mouseAnim * h / 7) - h / 2;
                             pos.x += 4;
                             pos.y += 4;
                             pos.w = w;
@@ -28712,6 +29270,20 @@ int main(int argc, char** argv)
 			}
 #endif
 
+#ifdef AUTOMATIA_OPENXR
+			// Resolve only after every ordinary desktop draw path has completed.
+			// This deliberately replaces the monitor presentation with the same
+			// completed eye image sent to SteamVR, rather than compositing Barony's
+			// flat screen-space HUD over the VR panels.
+			if (automatiaVRModeRequested && AutomatiaVR::isActive())
+			{
+				AutomatiaVR::mirrorToDesktop(
+					hdrEnabled ? 0u : main_framebuffer.fbo,
+					xres,
+					yres);
+			}
+#endif
+
 			// update screen
 			GO_SwapBuffers(screen);
 
@@ -28777,15 +29349,12 @@ int main(int argc, char** argv)
 					inputs.updateAllRelMouse();
 					for ( int i = 0; i < MAXPLAYERS; ++i )
 					{
-						if ( inputs.hasController(i) )
+						if ( GameController* controller = inputs.getController(i) )
 						{
-							if (inputs.getController(i))
-							{
 #ifndef NINTENDO
-								(void)inputs.getController(i)->handleRumble();
+							(void)controller->handleRumble();
 #endif
-								inputs.getController(i)->updateButtonsReleased();
-							}
+							controller->updateButtonsReleased();
 						}
 					}
 				}
@@ -28809,6 +29378,9 @@ int main(int argc, char** argv)
 		(void)MainMenu::settingsSave();
 
 		// deinit
+		#ifdef AUTOMATIA_OPENXR
+		AutomatiaVR::shutdown();
+		#endif
 		deinitGame();
 		return deinitApp();
 	}

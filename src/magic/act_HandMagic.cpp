@@ -210,9 +210,9 @@ bool spellcasting_animation_manager_t::spellIgnoreAttack()
 	return false;
 }
 
-bool rangefinderTargetEnemyType(spell_t& spell, Entity& entity)
+bool rangefinderTargetEnemyType(spell_t& spell, Entity& entity, Stat* suppliedEntityStats)
 {
-	if ( entity.behavior == &actMonster && !entity.monsterIsTargetable(true) )
+	if ( entity.behavior == &actMonster && !entity.monsterIsTargetable(true, suppliedEntityStats) )
 	{
 		return false;
 	}
@@ -440,6 +440,8 @@ void spellcasting_animation_manager_t::setRangeFinderLocation()
 	{
 		pitch = 0;
 	}
+	const real_t yawCos = cos(yaw);
+	const real_t yawSin = sin(yaw);
 
 	// draw line from the players height and direction until we hit the ground.
 	real_t previousx = startx;
@@ -515,8 +517,8 @@ void spellcasting_animation_manager_t::setRangeFinderLocation()
 			end = caster->z;
 			increment *= -1;
 			startz = *cvar_rangefinderStartZLimit;
-			startx += spellDistance * cos(yaw);
-			starty += spellDistance * sin(yaw);
+			startx += spellDistance * yawCos;
+			starty += spellDistance * yawSin;
 		}
 
 		/*list_t entityList;
@@ -534,7 +536,8 @@ void spellcasting_animation_manager_t::setRangeFinderLocation()
 			{
 				if ( ((entity->behavior == &actGate || entity->behavior == &actIronDoor) && !entity->flags[PASSABLE]) )
 				{
-					if ( entityDist(caster, entity) >= spellDistance + 4.0 )
+					const real_t maxSpellDistance = spellDistance + 4.0;
+					if ( maxSpellDistance <= 0.0 || entityDistSquared(caster, entity) >= maxSpellDistance * maxSpellDistance )
 					{
 						continue;
 					}
@@ -548,8 +551,8 @@ void spellcasting_animation_manager_t::setRangeFinderLocation()
 
 		for ( ; invertZ ? startz > end : startz < end; startz += increment )
 		{
-			startx += (invertZ ? -1.0 : 1.0) * cos(yaw);
-			starty += (invertZ ? -1.0 : 1.0) * sin(yaw);
+			startx += (invertZ ? -1.0 : 1.0) * yawCos;
+			starty += (invertZ ? -1.0 : 1.0) * yawSin;
 			const int index_x = static_cast<int>(startx) >> 4;
 			const int index_y = static_cast<int>(starty) >> 4;
 
@@ -558,18 +561,20 @@ void spellcasting_animation_manager_t::setRangeFinderLocation()
 				break;
 			}
 
-			if ( (map.tileAt(index_x, index_y, 0, caster->playableFloor) || rangefinder != RANGEFINDER_TARGET)
-				&& !map.tileAt(index_x, index_y, OBSTACLELAYER, caster->playableFloor) )
+			const Sint32 floorTile = map.tileAt(index_x, index_y, 0, caster->playableFloor);
+			const Sint32 obstacleTile = map.tileAt(index_x, index_y, OBSTACLELAYER, caster->playableFloor);
+			if ( (floorTile || rangefinder != RANGEFINDER_TARGET) && !obstacleTile )
 			{
 				// store the last known good coordinate
 				previousx = startx;// + 16 * cos(yaw);
 				previousy = starty;// + 16 * sin(yaw);
 			}
-			if ( map.tileAt(index_x, index_y, OBSTACLELAYER, caster->playableFloor) )
+			if ( obstacleTile )
 			{
 				break;
 			}
-			if ( pow(startx - caster->x, 2) + pow(starty - caster->y, 2) > (spellDistance * spellDistance) )
+			if ( (startx - caster->x) * (startx - caster->x)
+				+ (starty - caster->y) * (starty - caster->y) > (spellDistance * spellDistance) )
 			{
 				// break if distance reached
 				break;
@@ -578,7 +583,8 @@ void spellcasting_animation_manager_t::setRangeFinderLocation()
 
 		if ( caster->bodyparts.size() && (*cvar_rangefinder_linetrace || !(svFlags & SV_FLAG_CHEATS)) )
 		{
-			real_t lineTraceDist = sqrt(pow(previousx - caster->x, 2) + pow(previousy - caster->y, 2));
+			real_t lineTraceDist = sqrt((previousx - caster->x) * (previousx - caster->x)
+				+ (previousy - caster->y) * (previousy - caster->y));
 			Entity* ohit = hit.entity;
 			real_t tangent = atan2(caster->y - previousy, caster->x - previousx);
 			auto bodypart = caster->bodyparts[0]; // temporary entity for lineTraceTarget
@@ -610,7 +616,6 @@ void spellcasting_animation_manager_t::setRangeFinderLocation()
 	{
 		real_t maxDist = spellDistance + 8.0;
 		real_t minDist = 4.0;
-		real_t rangeFinderDist = std::max(0.0, sqrt(pow(startx - caster->x, 2) + pow(starty - caster->y, 2)) - 8.0);
 
 		targetUid = 0;
 
@@ -634,6 +639,18 @@ void spellcasting_animation_manager_t::setRangeFinderLocation()
 			interactBonusWidthAllies = true;
 			interactBonusWidthEnemies = false;
 		}
+		const real_t minDistSquared = minDist * minDist;
+		const real_t maxDistSquared = maxDist * maxDist;
+		Stat* casterStats = caster->getStats();
+		real_t playerYaw = caster->yaw;
+		while ( playerYaw >= 2 * PI )
+		{
+			playerYaw -= 2 * PI;
+		}
+		while ( playerYaw < 0 )
+		{
+			playerYaw += 2 * PI;
+		}
 
 		struct EntitySpellTargetLocation
 		{
@@ -651,18 +668,38 @@ void spellcasting_animation_manager_t::setRangeFinderLocation()
 			}
 			return lhs.crossDist > rhs.crossDist;
 		};
-		std::priority_queue<EntitySpellTargetLocation, std::vector<EntitySpellTargetLocation>, decltype(compFunc)> entitiesInRange(compFunc);
+		// Target selection preserves the priority-queue ordering below, but the
+		// scan runs for every interaction cast. Retain the backing storage across
+		// calls so repeated casts do not continually grow and free the same heap.
+		static thread_local std::priority_queue<EntitySpellTargetLocation,
+			std::vector<EntitySpellTargetLocation>, decltype(compFunc)> entitiesInRange(compFunc);
+		while ( !entitiesInRange.empty() )
+		{
+			entitiesInRange.pop();
+		}
 		for ( auto node = entityList->first; node; node = node->next ) // TODO - grab a shortened list from somewhere else iterating entities
 		{
 			if ( Entity* entity = (Entity*)node->element )
 			{
-				if ( rangefinderTargetEnemyType(*spell, *entity) )
+				const auto entityBehavior = entity->behavior;
+				if ( entity->playableFloor != caster->playableFloor )
 				{
-					real_t dist = entityDist(caster, entity);
-					if ( dist > minDist && dist < maxDist 
-						/*&& rangeFinderDist >= dist*/
-						)
-					{
+					continue;
+				}
+				const real_t deltaX = caster->x - entity->x;
+				const real_t deltaY = caster->y - entity->y;
+				const real_t distanceSquared = deltaX * deltaX + deltaY * deltaY;
+				if ( distanceSquared <= minDistSquared || distanceSquared >= maxDistSquared )
+				{
+					continue;
+				}
+				Stat* entityStats = entityBehavior == &actMonster ? entity->getStats() : nullptr;
+				if ( rangefinderTargetEnemyType(*spell, *entity, entityStats) )
+				{
+					Entity* entityPlayerLeader = entityBehavior == &actMonster
+						? entity->monsterAllyGetPlayerLeader()
+						: nullptr;
+					real_t dist = sqrt(distanceSquared);
 						real_t tangent = atan2(entity->y - caster->y, entity->x - caster->x);
 						while ( tangent >= 2 * PI )
 						{
@@ -672,34 +709,24 @@ void spellcasting_animation_manager_t::setRangeFinderLocation()
 						{
 							tangent += 2 * PI;
 						}
-						real_t playerYaw = caster->yaw;
-						while ( playerYaw >= 2 * PI )
-						{
-							playerYaw -= 2 * PI;
-						}
-						while ( playerYaw < 0 )
-						{
-							playerYaw += 2 * PI;
-						}
-
 						real_t interactAngle = PI / 8;
 						bool bonusRange = false;
 						if ( spell->ID == SPELL_BOOBY_TRAP )
 						{
 							bonusRange = true;
 						}
-						else if ( interactBonusWidthAllies && (entity->behavior == &actPlayer
-							|| (entity->behavior == &actMonster && entity->monsterAllyGetPlayerLeader())) )
+						else if ( interactBonusWidthAllies && (entityBehavior == &actPlayer
+							|| (entityBehavior == &actMonster && entityPlayerLeader)) )
 						{
 							// monsters have wider interact angle for aim assist
 							bonusRange = true;
 							
 						}
-						else if ( interactBonusWidthEnemies && entity->behavior == &actMonster
+						else if ( interactBonusWidthEnemies && entityBehavior == &actMonster
 							&& !(entity->isInertMimic())
-							&& ((multiplayer != CLIENT && entity->checkEnemy(caster))
+							&& ((multiplayer != CLIENT && entity->checkEnemy(caster, nullptr, casterStats))
 								|| (multiplayer == CLIENT
-									&& !entity->monsterAllyGetPlayerLeader() && !monsterally[entity->getMonsterTypeFromSprite()][caster->getStats()->type])) )
+									&& !entityPlayerLeader && !monsterally[entity->getMonsterTypeFromSprite()][casterStats->type])) )
 						{
 							// monsters have wider interact angle for aim assist
 							bonusRange = true;
@@ -729,7 +756,7 @@ void spellcasting_animation_manager_t::setRangeFinderLocation()
 
 						if ( (abs(tangent - playerYaw) < (interactAngle)) || (abs(tangent - playerYaw) > (2 * PI - interactAngle)) )
 						{
-							if ( entity->behavior == &actArrowTrap || entity->behavior == &actMagicTrap )
+							if ( entityBehavior == &actArrowTrap || entityBehavior == &actMagicTrap )
 							{
 								Entity* ohit = hit.entity;
 								real_t dist2 = lineTrace(nullptr, caster->x, caster->y, yaw, dist, LINETRACE_TELEKINESIS, false);
@@ -796,14 +823,15 @@ void spellcasting_animation_manager_t::setRangeFinderLocation()
 								if ( hit.entity == caster )
 								{
 									real_t crossDist = abs(dist * sin(tangent - playerYaw));
-									if ( spell->ID == SPELL_TELEKINESIS 
-										&& (entity->behavior == &actItem 
-											|| entity->behavior == &actGoldBag
-											|| entity->behavior == &actSwitch 
-											|| entity->behavior == &actSwitchWithTimer) )
+					if ( spell->ID == SPELL_TELEKINESIS
+						&& (entityBehavior == &actItem
+											|| entityBehavior == &actGoldBag
+							|| entityBehavior == &actSwitch
+											|| entityBehavior == &actSwitchWithTimer) )
 									{
-										real_t targetTileDist = 4.0 + sqrt(pow(target_x - entity->x, 2) + pow(target_y - entity->y, 2));
-										crossDist = sqrt(pow(targetTileDist, 2) + pow(crossDist, 2));
+										real_t targetTileDist = 4.0 + sqrt((target_x - entity->x) * (target_x - entity->x)
+										+ (target_y - entity->y) * (target_y - entity->y));
+									crossDist = sqrt(targetTileDist * targetTileDist + crossDist * crossDist);
 									}
 									entitiesInRange.push(EntitySpellTargetLocation{entity, dist, crossDist, 0});
 								}
@@ -811,7 +839,6 @@ void spellcasting_animation_manager_t::setRangeFinderLocation()
 							}
 						}
 					}
-				}
 			}
 		}
 
@@ -1048,7 +1075,7 @@ void fireOffSpellAnimation(spellcasting_animation_manager_t* animation_manager, 
 		{
 			spellCost = std::max(1, spellCost / 2);
 		}
-		if ( stats[player]->type == SALAMANDER && stats[player]->getEffectActive(EFF_SALAMANDER_HEART) == 2 )
+		if ( stats[player]->type == SALAMANDER && stats[player]->getEffectActiveUnchecked(EFF_SALAMANDER_HEART) == 2 )
 		{
 			spellCost = 0;
 		}
@@ -1539,14 +1566,17 @@ void actLeftHandMagic(Entity* my)
 	}
 
 	Entity*& hudarm = players[HANDMAGIC_PLAYERNUM]->hud.arm;
-	if ( playerRace == SPIDER && hudarm && players[HANDMAGIC_PLAYERNUM]->entity->bodyparts.at(0) )
+	Entity* hudPlayerEntity = players[HANDMAGIC_PLAYERNUM]->entity;
+	Entity* spiderBodypart = (hudPlayerEntity && !hudPlayerEntity->bodyparts.empty())
+		? hudPlayerEntity->bodyparts[0] : nullptr;
+	if ( playerRace == SPIDER && hudarm && spiderBodypart )
 	{
 		my->x = hudarm->x;
 		my->y = -hudarm->y;
 		//my->z = hudArm->z;
 		my->pitch = hudarm->pitch;
 		my->roll = -hudarm->roll;
-		my->yaw = -players[HANDMAGIC_PLAYERNUM]->entity->bodyparts.at(0)->yaw;
+		my->yaw = -spiderBodypart->yaw;
 		my->scalex = hudarm->scalex;
 		my->scaley = hudarm->scaley;
 		my->scalez = hudarm->scalez;
@@ -1710,7 +1740,9 @@ void actLeftHandMagic(Entity* my)
 				my->flags[INVISIBLE] = true;
 				my->flags[INVISIBLE_DITHER] = false;
 
-				bool levitating = isLevitating(stats[HANDMAGIC_PLAYERNUM]);
+				bool levitating = isLevitating(
+					stats[HANDMAGIC_PLAYERNUM],
+					players[HANDMAGIC_PLAYERNUM]->entity);
 
 				//Water walking boots
 				bool waterwalkingboots = false;
@@ -1878,7 +1910,9 @@ void actLeftHandMagic(Entity* my)
 					cast_animation[HANDMAGIC_PLAYERNUM].circle_count++;
 				}
 
-				bool levitating = isLevitating(stats[HANDMAGIC_PLAYERNUM]);
+				bool levitating = isLevitating(
+					stats[HANDMAGIC_PLAYERNUM],
+					players[HANDMAGIC_PLAYERNUM]->entity);
 
 				//Water walking boots
 				bool waterwalkingboots = false;
@@ -1942,14 +1976,14 @@ void actLeftHandMagic(Entity* my)
 	//defaultpitch = (0 - 2.8);
 	//my->x = 6 + HUDWEAPON_MOVEX;
 
-	if ( playerRace == SPIDER && hudarm && players[HANDMAGIC_PLAYERNUM]->entity->bodyparts.at(0) )
+	if ( playerRace == SPIDER && hudarm && spiderBodypart )
 	{
 		my->x = hudarm->x;
 		my->y = -hudarm->y;
 		my->z = hudarm->z;
 		my->pitch = hudarm->pitch;
 		my->roll = -hudarm->roll;
-		my->yaw = -players[HANDMAGIC_PLAYERNUM]->entity->bodyparts.at(0)->yaw;
+		my->yaw = -spiderBodypart->yaw;
 		my->scalex = hudarm->scalex;
 		my->scaley = hudarm->scaley;
 		my->scalez = hudarm->scalez;
@@ -1989,13 +2023,13 @@ void actLeftHandMagic(Entity* my)
 			my->z -= -1.0 * .5;
 		}
 
-		if ( stats[HANDMAGIC_PLAYERNUM]->getEffectActive(EFF_MINIMISE) )
+		if ( stats[HANDMAGIC_PLAYERNUM]->getEffectActiveUnchecked(EFF_MINIMISE) )
 		{
-			my->z += -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (stats[HANDMAGIC_PLAYERNUM]->getEffectActive(EFF_MINIMISE) & 0xF) * .5;
+			my->z += -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (stats[HANDMAGIC_PLAYERNUM]->getEffectActiveUnchecked(EFF_MINIMISE) & 0xF) * .5;
 		}
-		if ( stats[HANDMAGIC_PLAYERNUM]->getEffectActive(EFF_MAXIMISE) )
+		if ( stats[HANDMAGIC_PLAYERNUM]->getEffectActiveUnchecked(EFF_MAXIMISE) )
 		{
-			my->z -= -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (stats[HANDMAGIC_PLAYERNUM]->getEffectActive(EFF_MAXIMISE) & 0xF) * .5;
+			my->z -= -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (stats[HANDMAGIC_PLAYERNUM]->getEffectActiveUnchecked(EFF_MAXIMISE) & 0xF) * .5;
 		}
 	}
 
@@ -2177,13 +2211,13 @@ void actRightHandMagic(Entity* my)
 		my->z -= -1.0 * .5;
 	}
 
-	if ( stats[HANDMAGIC_PLAYERNUM]->getEffectActive(EFF_MINIMISE) )
+	if ( stats[HANDMAGIC_PLAYERNUM]->getEffectActiveUnchecked(EFF_MINIMISE) )
 	{
-		my->z += -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (stats[HANDMAGIC_PLAYERNUM]->getEffectActive(EFF_MINIMISE) & 0xF) * .5;
+		my->z += -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (stats[HANDMAGIC_PLAYERNUM]->getEffectActiveUnchecked(EFF_MINIMISE) & 0xF) * .5;
 	}
-	if ( stats[HANDMAGIC_PLAYERNUM]->getEffectActive(EFF_MAXIMISE) )
+	if ( stats[HANDMAGIC_PLAYERNUM]->getEffectActiveUnchecked(EFF_MAXIMISE) )
 	{
-		my->z -= -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (stats[HANDMAGIC_PLAYERNUM]->getEffectActive(EFF_MAXIMISE) & 0xF) * .5;
+		my->z -= -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (stats[HANDMAGIC_PLAYERNUM]->getEffectActiveUnchecked(EFF_MAXIMISE) & 0xF) * .5;
 	}
 
 	bool noGloves = false;
@@ -2379,15 +2413,18 @@ void actRightHandMagic(Entity* my)
 	}
 
 	Entity*& hudarm = players[HANDMAGIC_PLAYERNUM]->hud.arm;
+	Entity* hudPlayerEntity = players[HANDMAGIC_PLAYERNUM]->entity;
+	Entity* spiderBodypart = (hudPlayerEntity && !hudPlayerEntity->bodyparts.empty())
+		? hudPlayerEntity->bodyparts[0] : nullptr;
 
-	if ( playerRace == SPIDER && hudarm && players[HANDMAGIC_PLAYERNUM]->entity->bodyparts.at(0) )
+	if ( playerRace == SPIDER && hudarm && spiderBodypart )
 	{
 		my->x = hudarm->x;
 		my->y = hudarm->y;
 		//my->z = hudArm->z;
 		my->pitch = hudarm->pitch;
 		my->roll = hudarm->roll;
-		my->yaw = players[HANDMAGIC_PLAYERNUM]->entity->bodyparts.at(0)->yaw;
+		my->yaw = spiderBodypart->yaw;
 		my->scalex = hudarm->scalex;
 		my->scaley = hudarm->scaley;
 		my->scalez = hudarm->scalez;
@@ -2448,14 +2485,14 @@ void actRightHandMagic(Entity* my)
 		return;
 	}
 
-	if ( playerRace == SPIDER && hudarm && players[HANDMAGIC_PLAYERNUM]->entity->bodyparts.at(0) )
+	if ( playerRace == SPIDER && hudarm && spiderBodypart )
 	{
 		my->x = hudarm->x;
 		my->y = hudarm->y;
 		my->z = hudarm->z;
 		my->pitch = hudarm->pitch;
 		my->roll = hudarm->roll;
-		my->yaw = players[HANDMAGIC_PLAYERNUM]->entity->bodyparts.at(0)->yaw;
+		my->yaw = spiderBodypart->yaw;
 		my->scalex = hudarm->scalex;
 		my->scaley = hudarm->scaley;
 		my->scalez = hudarm->scalez;
@@ -2496,13 +2533,13 @@ void actRightHandMagic(Entity* my)
 			my->z -= -1.0 * .5;
 		}
 
-		if ( stats[HANDMAGIC_PLAYERNUM]->getEffectActive(EFF_MINIMISE) )
+		if ( stats[HANDMAGIC_PLAYERNUM]->getEffectActiveUnchecked(EFF_MINIMISE) )
 		{
-			my->z += -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (stats[HANDMAGIC_PLAYERNUM]->getEffectActive(EFF_MINIMISE) & 0xF) * .5;
+			my->z += -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (stats[HANDMAGIC_PLAYERNUM]->getEffectActiveUnchecked(EFF_MINIMISE) & 0xF) * .5;
 		}
-		if ( stats[HANDMAGIC_PLAYERNUM]->getEffectActive(EFF_MAXIMISE) )
+		if ( stats[HANDMAGIC_PLAYERNUM]->getEffectActiveUnchecked(EFF_MAXIMISE) )
 		{
-			my->z -= -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (stats[HANDMAGIC_PLAYERNUM]->getEffectActive(EFF_MAXIMISE) & 0xF) * .5;
+			my->z -= -Player::PlayerMovement_t::minimiseMaximiseCameraZ * (stats[HANDMAGIC_PLAYERNUM]->getEffectActiveUnchecked(EFF_MAXIMISE) & 0xF) * .5;
 		}
 	}
 

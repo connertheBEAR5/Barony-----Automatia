@@ -72,13 +72,15 @@ void actTorch(Entity* my)
 		playSoundEntityLocal(my, 133, 32);
 	}
 #endif
+	const real_t yawCos = cos(my->yaw);
+	const real_t yawSin = sin(my->yaw);
 
 	if ( flickerLights || my->ticks % TICKS_PER_SECOND == 1 )
 	{
 		if ( Entity* entity = spawnFlame(my, SPRITE_FLAME) )
 		{
-			entity->x += .25 * cos(my->yaw);
-			entity->y += .25 * sin(my->yaw);
+			entity->x += .25 * yawCos;
+			entity->y += .25 * yawSin;
 			entity->z -= 2.5;
 			entity->flags[GENIUS] = false;
 			entity->setUID(-3);
@@ -86,9 +88,9 @@ void actTorch(Entity* my)
 	}
 
 	// check wall behind me. (e.g mined or destroyed then remove torch)
-	int checkx = my->x - cos(my->yaw) * 8;
+	int checkx = my->x - yawCos * 8;
 	checkx = checkx >> 4;
-	int checky = my->y - sin(my->yaw) * 8;
+	int checky = my->y - yawSin * 8;
 	checky = checky >> 4;
 	if ( checkx < 0 || checky < 0
 		|| checkx >= static_cast<int>(map.width)
@@ -268,6 +270,8 @@ void actCrystalShard(Entity* my)
 		playSoundEntityLocal(my, 133, 32);
 	}
 #endif
+	const real_t yawCos = cos(my->yaw);
+	const real_t yawSin = sin(my->yaw);
 	if ( flickerLights || my->ticks % TICKS_PER_SECOND == 1 )
 	{
 	    /*Entity* entity = spawnFlame(my, SPRITE_CRYSTALFLAME);
@@ -279,9 +283,9 @@ void actCrystalShard(Entity* my)
 	}
 
 	// check wall behind me. (e.g mined or destroyed then remove torch)
-	int checkx = my->x - cos(my->yaw) * 8;
+	int checkx = my->x - yawCos * 8;
 	checkx = checkx >> 4;
-	int checky = my->y - sin(my->yaw) * 8;
+	int checky = my->y - yawSin * 8;
 	checky = checky >> 4;
 	if ( checkx < 0 || checky < 0
 		|| checkx >= static_cast<int>(map.width)

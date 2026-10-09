@@ -1014,8 +1014,10 @@ void Entity::actChest()
 	{
 		if ( players[chestOpener] && players[chestOpener]->entity )
 		{
-			unsigned int distance = sqrt(pow(x - players[chestOpener]->entity->x, 2) + pow(y - players[chestOpener]->entity->y, 2));
-			if (distance > TOUCHRANGE)
+			const real_t dx = x - players[chestOpener]->entity->x;
+			const real_t dy = y - players[chestOpener]->entity->y;
+			const real_t distanceSquared = dx * dx + dy * dy;
+			if ( distanceSquared >= (TOUCHRANGE + 1) * (TOUCHRANGE + 1) )
 			{
 				closeChest();
 			}
@@ -1876,7 +1878,7 @@ Item* Entity::addItemToVoidChestServer(int player, Item* item, bool forceNewStac
 					{
 						if ( item2->shouldItemStack(player) )
 						{
-							int stackAmount = std::max(0, item2->getMaxStackLimit(player) - item2->count);
+							int stackAmount = std::max(0, item2->getMaxStackLimit(player, true) - item2->count);
 							int qty = std::max(0, std::min((int)item->count, stackAmount));
 							anyItemsInserted = qty > 0;
 							item2->count += qty;
@@ -1892,7 +1894,7 @@ Item* Entity::addItemToVoidChestServer(int player, Item* item, bool forceNewStac
 				{
 					if ( specificDestinationStack == item2 && item2->shouldItemStack(player) )
 					{
-						int stackAmount = std::max(0, item2->getMaxStackLimit(player) - item2->count);
+						int stackAmount = std::max(0, item2->getMaxStackLimit(player, true) - item2->count);
 						int qty = std::max(0, std::min((int)item->count, stackAmount));
 						anyItemsInserted = qty > 0;
 						item2->count += qty;

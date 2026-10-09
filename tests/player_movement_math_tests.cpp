@@ -135,10 +135,12 @@ bool testMovementIntegrationContract()
 		"if ( omnidirectionalMovement )",
 		"PlayerMovementMath::normalize",
 		"real_t speedFactor = getSpeedFactor" }));
+	EXPECT(contains(movement, "const real_t strafeCos = -yawSin;"));
+	EXPECT(contains(movement, "const real_t strafeSin = yawCos;"));
 	EXPECT(contains(movement,
-		"PLAYER_VELX += x_force * cos(my->yaw + PI / 2) * lateralSpeed"));
+		"PLAYER_VELX += x_force * strafeCos * lateralSpeed"));
 	EXPECT(contains(movement,
-		"PLAYER_VELY += x_force * sin(my->yaw + PI / 2) * lateralSpeed"));
+		"PLAYER_VELY += x_force * strafeSin * lateralSpeed"));
 	EXPECT(contains(controller,
 		"float GameController::getLeftXPercentForOmnidirectionalMovement(int player)"));
 	EXPECT(contains(controller,
@@ -157,7 +159,7 @@ bool testMovementIntegrationContract()
 	EXPECT(contains(movement,
 		"real_t speedFactor = getSpeedFactor(weightratio"));
 	EXPECT(contains(movement, "speedFactor *= speedFactorMult;"));
-	EXPECT(contains(movement, "bool rooted = stats[PLAYER_NUM]->getEffectActive(EFF_ROOTED) > 0;"));
+	EXPECT(contains(movement, "bool rooted = playerStats->getEffectActiveUnchecked(EFF_ROOTED) > 0;"));
 	EXPECT(contains(movement, "bool swimming = isPlayerSwimming();"));
 	EXPECT(contains(movement, "my->processEntityWind();"));
 

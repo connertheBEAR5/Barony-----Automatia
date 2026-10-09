@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <cstddef>
 #include <unordered_map>
@@ -83,8 +84,15 @@ class ScopedPlayableFloorRuntimeContext
 public:
     explicit ScopedPlayableFloorRuntimeContext(const SpatialSpawnContext& context)
         : previous(activeRuntimeSpatialContextStorage())
+        , restoreContext(
+            previous.playableFloor != context.playableFloor
+            || previous.spatialRevision != context.spatialRevision
+            || previous.authoredMapLayer != context.authoredMapLayer)
     {
-        activeRuntimeSpatialContextStorage() = context;
+        if ( restoreContext )
+        {
+            activeRuntimeSpatialContextStorage() = context;
+        }
     }
 
     ScopedPlayableFloorRuntimeContext(
@@ -97,7 +105,10 @@ public:
 
     ~ScopedPlayableFloorRuntimeContext()
     {
-        activeRuntimeSpatialContextStorage() = previous;
+        if ( restoreContext )
+        {
+            activeRuntimeSpatialContextStorage() = previous;
+        }
     }
 
     ScopedPlayableFloorRuntimeContext(
@@ -107,6 +118,7 @@ public:
 
 private:
     SpatialSpawnContext previous{};
+    bool restoreContext = true;
 };
 
 inline bool playableFloorsShareRuntimeScope(
@@ -144,15 +156,32 @@ struct PlayableFloorData
 struct PlayableFloorTable
 {
     std::vector<PlayableFloorData> floors{PlayableFloorData{}};
+    std::array<std::int16_t, MAX_PLAYABLE_FLOORS_PER_MAP> floorIndices = [] {
+        std::array<std::int16_t, MAX_PLAYABLE_FLOORS_PER_MAP> result{};
+        result.fill(-1);
+        result[DEFAULT_PLAYABLE_FLOOR] = 0;
+        return result;
+    }();
+    // -1 means unknown, 0 means no authored stack, and 1 means one exists.
+    // Lighting asks this question for many entities per frame, while the
+    // table itself changes only while map/floor geometry is being prepared.
+    mutable std::int8_t authoredLayerStackState = -1;
 
     void resetToDefault()
     {
         floors.clear();
         floors.push_back(PlayableFloorData{});
+        floorIndices.fill(-1);
+        floorIndices[DEFAULT_PLAYABLE_FLOOR] = 0;
+        authoredLayerStackState = -1;
     }
 
     bool hasFloor(const PlayableFloorId id) const
     {
+        if (id >= 0 && id < static_cast<PlayableFloorId>(MAX_PLAYABLE_FLOORS_PER_MAP))
+        {
+            return floorIndices[static_cast<std::size_t>(id)] >= 0;
+        }
         for (const PlayableFloorData& floor : floors)
         {
             if (floor.id == id)
@@ -165,6 +194,11 @@ struct PlayableFloorTable
 
     PlayableFloorData* find(const PlayableFloorId id)
     {
+        if (id >= 0 && id < static_cast<PlayableFloorId>(MAX_PLAYABLE_FLOORS_PER_MAP))
+        {
+            const std::int16_t index = floorIndices[static_cast<std::size_t>(id)];
+            return index >= 0 ? &floors[static_cast<std::size_t>(index)] : nullptr;
+        }
         for (PlayableFloorData& floor : floors)
         {
             if (floor.id == id)
@@ -177,6 +211,11 @@ struct PlayableFloorTable
 
     const PlayableFloorData* find(const PlayableFloorId id) const
     {
+        if (id >= 0 && id < static_cast<PlayableFloorId>(MAX_PLAYABLE_FLOORS_PER_MAP))
+        {
+            const std::int16_t index = floorIndices[static_cast<std::size_t>(id)];
+            return index >= 0 ? &floors[static_cast<std::size_t>(index)] : nullptr;
+        }
         for (const PlayableFloorData& floor : floors)
         {
             if (floor.id == id)
@@ -193,7 +232,14 @@ struct PlayableFloorTable
         {
             return false;
         }
+        const std::size_t index = floors.size();
         floors.push_back(std::move(floor));
+        if (floors.back().id >= 0
+            && floors.back().id < static_cast<PlayableFloorId>(MAX_PLAYABLE_FLOORS_PER_MAP))
+        {
+            floorIndices[static_cast<std::size_t>(floors.back().id)] = static_cast<std::int16_t>(index);
+        }
+        authoredLayerStackState = -1;
         return true;
     }
 };

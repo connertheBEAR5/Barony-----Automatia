@@ -17,6 +17,9 @@
 #include "player.hpp"
 #include "draw.hpp"
 #include "light.hpp"
+#ifdef AUTOMATIA_OPENXR
+#include "vr/openxr_backend.hpp"
+#endif
 
 /*-------------------------------------------------------------------------------
 
@@ -39,6 +42,16 @@
 
 void actFlame(Entity* my)
 {
+#ifdef AUTOMATIA_OPENXR
+	// OVERDRAW flames belong to the legacy camera-attached HUD weapon/shield.
+	// That HUD is suppressed in VR; retaining one of its particles across a
+	// menu/map transition made the flame appear attached to the spatial hotbar.
+	if ( my->flags[OVERDRAW] && automatiaVRModeRequested )
+	{
+		list_RemoveNode(my->mynode);
+		return;
+	}
+#endif
     if ( FLAME_LIFE > 0 )
     {
 	    FLAME_LIFE--;
@@ -150,6 +163,14 @@ Entity* spawnFlame(Entity* parentent, Sint32 sprite )
 	{
 		return nullptr;
 	}
+#ifdef AUTOMATIA_OPENXR
+	// Presentation-only camera HUD entities never own world-space particles in
+	// VR. The tracked-hand renderer is responsible for held-item visuals.
+	if ( parentent->flags[OVERDRAW] && automatiaVRModeRequested )
+	{
+		return nullptr;
+	}
+#endif
 	if ( *cvar_flame_use_vismap && !intro )
 	{
 		if ( parentent->behavior != actPlayer
@@ -244,9 +265,11 @@ Entity* spawnFlame(Entity* parentent, Sint32 sprite )
 	vel = (local_rng.rand() % 10) / 10.0;
 	if (flickerLights)
 	{
+		const real_t yawCos = cos(entity->yaw);
+		const real_t yawSin = sin(entity->yaw);
 	    entity->skill[0] = 5; // life-span
-	    entity->vel_x = vel * cos(entity->yaw) * .1;
-	    entity->vel_y = vel * sin(entity->yaw) * .1;
+	    entity->vel_x = vel * yawCos * .1;
+	    entity->vel_y = vel * yawSin * .1;
 	    entity->vel_z = -.25;
 	}
 	else

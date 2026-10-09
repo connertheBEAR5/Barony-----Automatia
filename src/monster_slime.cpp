@@ -105,14 +105,15 @@ void slimeSetType(Entity* my, Stat* myStats, bool sink, BaronyRNG* rng)
 	int mapIndex = (y)*MAPLAYERS + (x)*MAPLAYERS * map.height;
 	if ( x > 0 && x < map.width && y > 0 && y < map.height )
 	{
-		if ( map.tiles[mapIndex] )
+		const Sint32 terrainTile = map.tiles[mapIndex];
+		if ( terrainTile )
 		{
-			if ( lavatiles[map.tiles[mapIndex]] )
+			if ( lavatiles[terrainTile] )
 			{
 				possibleTypes.clear();
 				possibleTypes.push_back({ "slime red", 3 });
 			}
-			else if ( swimmingtiles[map.tiles[mapIndex]] )
+			else if ( swimmingtiles[terrainTile] )
 			{
 				possibleTypes.clear();
 				possibleTypes.push_back({ "slime blue", 2 });
@@ -200,7 +201,7 @@ void initSlime(Entity* my, Stat* myStats)
     slimeStand = 0;
     slimeBob = 0.0;
 
-	if ( myStats && myStats->getAttribute("slime_type") != "" )
+	if ( myStats && myStats->hasAttribute("slime_type") )
 	{
 		my->initMonster(getSlimeFrame(myStats->getAttribute("slime_type"), 1));
 	}
@@ -229,14 +230,16 @@ void initSlime(Entity* my, Stat* myStats)
 
 
 			std::string color = "slime green";
-			if ( myStats->getAttribute("slime_type") == "" )
+			std::string slimeType = myStats->getAttribute("slime_type");
+			if ( slimeType == "" )
 			{
 				slimeSetType(my, myStats, false, &rng);
+				slimeType = myStats->getAttribute("slime_type");
 			}
 			
-			if ( myStats->getAttribute("slime_type") != "" )
+			if ( !slimeType.empty() )
 			{
-				color = myStats->getAttribute("slime_type");
+				color = slimeType;
 			}
 			my->sprite = getSlimeFrame(color, 1);
 
@@ -396,9 +399,10 @@ void slimeAnimate(Entity* my, Stat* myStats, double dist)
         const real_t squishFactor = dist < 0.1 ? 0.05 : 0.3;
         const real_t inc = squishRate * (PI / TICKS_PER_SECOND);
         slimeBob = fmod(slimeBob + inc, PI * 2);
-        my->scalex = 1.0 - sin(slimeBob) * squishFactor;
-        my->scaley = 1.0 - sin(slimeBob) * squishFactor;
-        my->scalez = 1.0 + sin(slimeBob) * squishFactor;
+        const real_t slimeBobSin = sin(slimeBob);
+        my->scalex = 1.0 - slimeBobSin * squishFactor;
+        my->scaley = 1.0 - slimeBobSin * squishFactor;
+        my->scalez = 1.0 + slimeBobSin * squishFactor;
         if (dist < 0.1) {
 	        if (slimeStand < frame) {
 	            my->sprite = getSlimeFrame(color, 1);
@@ -532,9 +536,10 @@ void slimeAnimate(Entity* my, Stat* myStats, double dist)
 				}
 			}
 
-			my->scalex = 1.0 - sin(slimeBob) * squishFactor;
-			my->scaley = 1.0 - sin(slimeBob) * squishFactor;
-			my->scalez = 1.0 + sin(slimeBob) * squishFactor;
+			const real_t slimeBobSin = sin(slimeBob);
+			my->scalex = 1.0 - slimeBobSin * squishFactor;
+			my->scaley = 1.0 - slimeBobSin * squishFactor;
+			my->scalez = 1.0 + slimeBobSin * squishFactor;
 			if ( my->sprite == getSlimeFrame(color, 1) )
 			{
 				my->focalz = -.5;
@@ -642,15 +647,16 @@ void slimeAnimate(Entity* my, Stat* myStats, double dist)
 	
 	auto& slimeWaterBob = my->fskill[23];
 	bool swimming = false;
-	if ( !isLevitating(myStats) )
+	if ( !isLevitating(myStats, my) )
 	{
 		int x = std::min(std::max<unsigned int>(0, floor(my->x / 16)), map.width - 1);
 		int y = std::min(std::max<unsigned int>(0, floor(my->y / 16)), map.height - 1);
 		int index = y * MAPLAYERS + x * MAPLAYERS * map.height;
-		if ( map.tiles[index] )
+		const Sint32 terrainTile = map.tiles[index];
+		if ( terrainTile )
 		{
-			if ( swimmingtiles[map.tiles[index]]
-				|| lavatiles[map.tiles[index]] )
+			if ( swimmingtiles[terrainTile]
+				|| lavatiles[terrainTile] )
 			{
 				slimeWaterBob = sin(((ticks % (TICKS_PER_SECOND * 2)) / ((real_t)TICKS_PER_SECOND * 2.0)) * (2.0 * PI)) * 0.5;
 				swimming = true;

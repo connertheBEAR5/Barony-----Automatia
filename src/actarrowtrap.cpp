@@ -190,7 +190,7 @@ void actArrowTrap(Entity* my)
 			for ( node_t* node = map.creatures->first; node != nullptr; node = node->next )
 			{
 				Entity* entity = (Entity*)node->element;
-				if ( entity && entity->behavior == &actPlayer && entityDist(my, entity) < TOUCHRANGE )
+				if ( entity && entity->behavior == &actPlayer && entityDistSquared(my, entity) < TOUCHRANGE * TOUCHRANGE )
 				{
 					targetToAutoHit = entity;
 					break;
@@ -230,7 +230,6 @@ void actArrowTrap(Entity* my)
 					// out of bounds.
 					continue;
 				}
-				int index = checky * MAPLAYERS + checkx * MAPLAYERS * map.height;
 				if ( !map.tileAt(checkx, checky, OBSTACLELAYER, my->playableFloor) )
 				{
 					Entity* entity = newEntityWithSpatialContext(
@@ -305,8 +304,10 @@ void actArrowTrap(Entity* my)
 					}
 					entity->arrowQuiverType = ARROWTRAP_TYPE;
 					entity->arrowSpeed = 7;
-					entity->vel_x = cos(entity->yaw) * entity->arrowSpeed;
-					entity->vel_y = sin(entity->yaw) * entity->arrowSpeed;
+					const real_t yawCos = cos(entity->yaw);
+					const real_t yawSin = sin(entity->yaw);
+					entity->vel_x = yawCos * entity->arrowSpeed;
+					entity->vel_y = yawSin * entity->arrowSpeed;
 					if ( multiplayer == SERVER )
 					{
 						Sint32 val = (1 << 31);
@@ -324,15 +325,19 @@ void actArrowTrap(Entity* my)
 						{
 							double tangent = atan2(entity->y - targetToAutoHit->y, entity->x - targetToAutoHit->x);
 							entity->yaw = tangent + PI;
-							entity->vel_x = cos(entity->yaw) * entity->arrowSpeed;
-							entity->vel_y = sin(entity->yaw) * entity->arrowSpeed;
+							const real_t targetYawCos = cos(entity->yaw);
+							const real_t targetYawSin = sin(entity->yaw);
+							entity->vel_x = targetYawCos * entity->arrowSpeed;
+							entity->vel_y = targetYawSin * entity->arrowSpeed;
 							targetToAutoHit = nullptr;
 						}
 						else if ( local_rng.rand() % 2 == 0 )
 						{
 							entity->yaw = entity->yaw - PI / 12 + (0.1 * (local_rng.rand() % 11) * (PI / 6)); // -/+ PI/12 range
-							entity->vel_x = cos(entity->yaw) * entity->arrowSpeed;
-							entity->vel_y = sin(entity->yaw) * entity->arrowSpeed;
+							const real_t targetYawCos = cos(entity->yaw);
+							const real_t targetYawSin = sin(entity->yaw);
+							entity->vel_x = targetYawCos * entity->arrowSpeed;
+							entity->vel_y = targetYawSin * entity->arrowSpeed;
 							targetToAutoHit = nullptr;
 						}
 					}

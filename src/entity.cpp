@@ -648,11 +648,10 @@ int Entity::entityLight()
 		return 255;
 	}
 
-	const int light_x =
-		static_cast<int>(this->x) / 16;
-
-	const int light_y =
-		static_cast<int>(this->y) / 16;
+	// The bounds check above establishes nonnegative coordinates. Use the
+	// tile-shift directly so this hot query performs no integer divisions.
+	const int light_x = static_cast<int>(this->x) >> 4;
+	const int light_y = static_cast<int>(this->y) >> 4;
 
 	const int lightLayer = structuralLightmapLayer();
 	auto& floorLightmap = lightmapForPlayableFloor(
@@ -707,21 +706,31 @@ after reductions depending on the entity stats and another entity observing
 
 -------------------------------------------------------------------------------*/
 
-int Entity::entityLightAfterReductions(Stat& myStats, Entity* observer)
+int Entity::entityLightAfterReductions(
+	Stat& myStats,
+	Entity* observer,
+	Stat* observerStatsOverride,
+	const Entity* resolvedObserverNoisemaker
+)
 {
 	int player = -1;
 	const int minLight = (int)(TOUCHRANGE * 1.5);
+	const auto entityBehavior = behavior;
+	const auto observerBehavior = observer ? observer->behavior : nullptr;
 	int light = std::max(minLight, entityLight()); // max 255 light to start with.
-	bool invis = isInvisible();
+	bool invis = isInvisible(&myStats);
+	Stat* observerStats = observerStatsOverride
+		? observerStatsOverride
+		: (observer ? observer->getStats() : nullptr);
 	if ( !invis )
 	{
 		bool sneaking = false;
-		if ( behavior == &actPlayer )
+		if ( entityBehavior == &actPlayer )
 		{
 			player = skill[2];
-			if ( player > -1 && stats[player] )
+			if ( player > -1 )
 			{
-				if ( stats[player]->sneaking == 1 && !stats[player]->defending )
+				if ( myStats.sneaking == 1 && !myStats.defending )
 				{
 					sneaking = true;
 				}
@@ -736,34 +745,41 @@ int Entity::entityLightAfterReductions(Stat& myStats, Entity* observer)
 
 		if ( observer )
 		{
-			if ( observer->behavior == &actColliderDecoration && observer->colliderSpellEvent > 0 )
+			if ( observerBehavior == &actColliderDecoration && observer->colliderSpellEvent > 0 )
 			{
 				light += 8 * 4;
 			}
 			else
 			{
-				light += observer->getPER() * 4; // add light level for PER x 4
+				light += statGetPER(observerStats, observer) * 4; // add light level for PER x 4
 			}
 			if ( sneaking )
 			{
 				light *= (0.5 + (1.0 - sneakEffectiveness) * 0.3); // halve for sneaking, sneak effectiveness at 0.25 is 72.5%
 			}
 			light -= (std::max(0, light - TOUCHRANGE)) * (sneakEffectiveness * (myStats.getModifiedProficiency(PRO_STEALTH) / 100.0)); // reduce to 32 as sneak approaches 100
-			Stat* observerStats = observer->getStats();
-			if ( observerStats && observerStats->getEffectActive(EFF_BLIND) )
+			if ( observerStats && observerStats->getEffectActiveUnchecked(EFF_BLIND) )
 			{
 				light = TOUCHRANGE;
 			}
-			if ( observerStats && observerStats->getEffectActive(EFF_SEEK_CREATURE) )
+			if ( observerStats && observerStats->getEffectActiveUnchecked(EFF_SEEK_CREATURE) )
 			{
 				light = 16;
 			}
-			if ( observer->behavior == &actMonster
-				&& observer->monsterLastDistractedByNoisemaker > 0 
-				&& uidToEntity(observer->monsterLastDistractedByNoisemaker) )
+			const Entity* observerNoisemaker = resolvedObserverNoisemaker;
+			if ( !observerNoisemaker
+				&& observerBehavior == &actMonster
+				&& observer->monsterLastDistractedByNoisemaker > 0 )
+			{
+				observerNoisemaker =
+					uidToEntity(observer->monsterLastDistractedByNoisemaker);
+			}
+			if ( observerBehavior == &actMonster
+				&& observer->monsterLastDistractedByNoisemaker > 0
+				&& observerNoisemaker )
 			{
 				if ( observer->monsterTarget == observer->monsterLastDistractedByNoisemaker
-					|| myStats.getEffectActive(EFF_DISORIENTED) )
+					|| myStats.getEffectActiveUnchecked(EFF_DISORIENTED) )
 				{
 					// currently hunting noisemaker.
 					light = 16;
@@ -790,22 +806,19 @@ int Entity::entityLightAfterReductions(Stat& myStats, Entity* observer)
 		light = std::max(16 * 5, light + 3 * 16);
 	}
 
-	if ( myStats.getEffectActive(EFF_DUSTED) )
+	if ( myStats.getEffectActiveUnchecked(EFF_DUSTED) )
 	{
 		int increment = 16 * 3;
-		if ( observer && observer->behavior == &actMonster )
+		if ( observer && observerBehavior == &actMonster && observerStats )
 		{
-			if ( Stat* observerStats = observer->getStats() )
+			if ( observerStats->type == MYCONID )
 			{
-				if ( observerStats->type == MYCONID )
-				{
-					light = std::max(light, 5 * 16);
-				}
+				light = std::max(light, 5 * 16);
 			}
 		}
 		light = std::max(increment, light + increment);
 	}
-	if ( Uint8 effectStrength = myStats.getEffectActive(EFF_NOISE_VISIBILITY) )
+	if ( Uint8 effectStrength = myStats.getEffectActiveUnchecked(EFF_NOISE_VISIBILITY) )
 	{
 		int increment = 16 * effectStrength;
 		light = std::max(increment, light + increment);
@@ -816,7 +829,7 @@ int Entity::entityLightAfterReductions(Stat& myStats, Entity* observer)
 	{
 		light = std::max(light, 256); // dummybots can always be seen at least 16 tiles away.
 	}
-	if ( observer && observer->behavior == &actColliderDecoration && observer->colliderSpellEvent > 0 )
+	if ( observer && observerBehavior == &actColliderDecoration && observer->colliderSpellEvent > 0 )
 	{
 		light = std::max(light, TOUCHRANGE * 2);
 	}
@@ -831,18 +844,19 @@ Counts down effect timers and toggles effects whose timers reach zero - server o
 
 -------------------------------------------------------------------------------*/
 
-void sustainedSpellProcess(Entity& entity, Stat& myStats, int effectID, std::map<int, spell_t*>& sustainedSpell_hijacked, 
+void sustainedSpellProcess(Entity& entity, Stat& myStats, int effectID, spell_t** sustainedSpell_hijacked,
 	bool& bOutDissipated, spell_t*& outUnsustainSpell)
 {
-	if ( sustainedSpell_hijacked.find(effectID) != sustainedSpell_hijacked.end() )
+	spell_t* sustainedSpell = sustainedSpell_hijacked[effectID];
+	if ( sustainedSpell )
 	{
 		bool sustained = false;
-		Entity* caster = uidToEntity(sustainedSpell_hijacked[effectID]->caster);
+		Entity* caster = uidToEntity(sustainedSpell->caster);
 		if ( caster == &entity )
 		{
 			//Deduct mana from caster. Cancel spell if not enough mana (simply leave sustained at false).
 			int oldMP = caster->getMP();
-			int sustainCost = getSustainCostOfSpell(sustainedSpell_hijacked[effectID], &entity);
+			int sustainCost = getSustainCostOfSpell(sustainedSpell, &entity);
 			if ( effectID == EFF_FLAME_CLOAK && entity.flags[BURNING] )
 			{
 				sustainCost *= 2;
@@ -859,37 +873,37 @@ void sustainedSpellProcess(Entity& entity, Stat& myStats, int effectID, std::map
 					spellID = SPELL_DIVINE_GUARD;
 				}
 
-				int currentStrength = sustainedSpell_hijacked[effectID]->channel_effectStrength;
+				int currentStrength = sustainedSpell->channel_effectStrength;
 				int effectStrengthMax = getSpellDamageSecondaryFromID(spellID, caster, nullptr, caster);
 				effectStrengthMax = std::min(effectStrengthMax, getSpellEffectDurationSecondaryFromID(spellID, caster, nullptr, caster));
 
 				int increment = std::max(1, getSpellDamageFromID(spellID, caster, nullptr, caster));
 
-				sustainedSpell_hijacked[effectID]->channel_effectStrength += increment;
-				sustainedSpell_hijacked[effectID]->channel_effectStrength = std::min(effectStrengthMax, sustainedSpell_hijacked[effectID]->channel_effectStrength);
-				if ( sustainedSpell_hijacked[effectID]->channel_effectStrength > currentStrength )
+				sustainedSpell->channel_effectStrength += increment;
+				sustainedSpell->channel_effectStrength = std::min(effectStrengthMax, sustainedSpell->channel_effectStrength);
+				if ( sustainedSpell->channel_effectStrength > currentStrength )
 				{
-					sustainCost *= sustainedSpell_hijacked[effectID]->channel_effectStrength - currentStrength;
+					sustainCost *= sustainedSpell->channel_effectStrength - currentStrength;
 				}
 			}
 			bool deducted = caster->safeConsumeMP(sustainCost); //Consume X mana ever duration / mana seconds
 			if ( deducted )
 			{
 				sustained = true;
-				myStats.setEffectActive(effectID, sustainedSpell_hijacked[effectID]->channel_effectStrength);
-				myStats.EFFECTS_TIMERS[effectID] = sustainedSpell_hijacked[effectID]->channel_duration;
+				myStats.setEffectActive(effectID, sustainedSpell->channel_effectStrength);
+				myStats.EFFECTS_TIMERS[effectID] = sustainedSpell->channel_duration;
 
 				if ( caster->behavior == &actPlayer )
 				{
-					players[caster->skill[2]]->mechanics.sustainedSpellIncrementMP(oldMP - caster->getMP(), sustainedSpell_hijacked[effectID]->skillID);
+					players[caster->skill[2]]->mechanics.sustainedSpellIncrementMP(oldMP - caster->getMP(), sustainedSpell->skillID);
 				}
 			}
 			else
 			{
-				messagePlayer(caster->isEntityPlayer(), MESSAGE_STATUS, Language::get(6504), sustainedSpell_hijacked[effectID]->getSpellName());
-				//outUnsustainSpell = sustainedSpell_hijacked[effectID];
-				list_RemoveNode(sustainedSpell_hijacked[effectID]->magic_effects_node); //Remove it from the entity's magic effects. This has the side effect of removing it from the sustained spells list too.
-				sustainedSpell_hijacked.erase(effectID);
+				messagePlayer(caster->isEntityPlayer(), MESSAGE_STATUS, Language::get(6504), sustainedSpell->getSpellName());
+				//outUnsustainSpell = sustainedSpell;
+				list_RemoveNode(sustainedSpell->magic_effects_node); //Remove it from the entity's magic effects. This has the side effect of removing it from the sustained spells list too.
+				sustainedSpell_hijacked[effectID] = nullptr;
 			}
 		}
 		if ( sustained )
@@ -911,7 +925,9 @@ void Entity::effectTimes()
 	{
 		return;
 	}
-	if ( this->behavior == &actPlayer )
+	const bool isPlayerBehavior = this->behavior == &actPlayer;
+	const bool isMonsterBehavior = this->behavior == &actMonster;
+	if ( isPlayerBehavior )
 	{
 		player = this->skill[2];
 	}
@@ -925,7 +941,7 @@ void Entity::effectTimes()
 	spell_t* reflectMagic_hijacked = nullptr;
 	spell_t* amplifyMagic_hijacked = nullptr;
 	spell_t* vampiricAura_hijacked = nullptr;
-	std::map<int, spell_t*> sustainedSpell_hijacked;
+	spell_t* sustainedSpell_hijacked[NUMEFFECTS] = {};
 	//Handle magic effects (like invisibility)
 	for ( node = myStats->magic_effects.first; node; node = node->next, ++count )
 	{
@@ -975,15 +991,26 @@ void Entity::effectTimes()
 
 		bool unsustain = false;
 		int spellID = spell->ID;
+		Entity* spellCaster = nullptr;
+		bool spellCasterResolved = false;
+		auto getSpellCaster = [&]() -> Entity*
+		{
+			if ( !spellCasterResolved )
+			{
+				spellCaster = uidToEntity(spell->caster);
+				spellCasterResolved = true;
+			}
+			return spellCaster;
+		};
 		switch ( spellID )
 		{
 			case SPELL_BLOOD_WARD:
 				sustainedSpell_hijacked[EFF_BLOOD_WARD] = spell;
-				if ( !myStats->getEffectActive(EFF_BLOOD_WARD) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_BLOOD_WARD) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1004,11 +1031,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_TRUE_BLOOD:
 				sustainedSpell_hijacked[EFF_TRUE_BLOOD] = spell;
-				if ( !myStats->getEffectActive(EFF_TRUE_BLOOD) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_TRUE_BLOOD) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1029,11 +1056,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_DIVINE_ZEAL:
 				sustainedSpell_hijacked[EFF_DIVINE_ZEAL] = spell;
-				if ( !myStats->getEffectActive(EFF_DIVINE_ZEAL) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_DIVINE_ZEAL) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1054,11 +1081,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_FLAME_CLOAK:
 				sustainedSpell_hijacked[EFF_FLAME_CLOAK] = spell;
-				if ( !myStats->getEffectActive(EFF_FLAME_CLOAK) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_FLAME_CLOAK) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1079,11 +1106,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_GUARD_BODY:
 				sustainedSpell_hijacked[EFF_GUARD_BODY] = spell;
-				if ( !myStats->getEffectActive(EFF_GUARD_BODY) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_GUARD_BODY) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1104,11 +1131,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_GUARD_SPIRIT:
 				sustainedSpell_hijacked[EFF_GUARD_SPIRIT] = spell;
-				if ( !myStats->getEffectActive(EFF_GUARD_SPIRIT) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_GUARD_SPIRIT) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1129,11 +1156,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_DIVINE_GUARD:
 				sustainedSpell_hijacked[EFF_DIVINE_GUARD] = spell;
-				if ( !myStats->getEffectActive(EFF_DIVINE_GUARD) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_DIVINE_GUARD) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1154,11 +1181,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_ENVENOM_WEAPON:
 				sustainedSpell_hijacked[EFF_ENVENOM_WEAPON] = spell;
-				if ( !myStats->getEffectActive(EFF_ENVENOM_WEAPON) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_ENVENOM_WEAPON) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1179,11 +1206,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_THORNS:
 				sustainedSpell_hijacked[EFF_THORNS] = spell;
-				if ( !myStats->getEffectActive(EFF_THORNS) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_THORNS) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1204,11 +1231,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_BLADEVINES:
 				sustainedSpell_hijacked[EFF_BLADEVINES] = spell;
-				if ( !myStats->getEffectActive(EFF_BLADEVINES) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_BLADEVINES) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1229,11 +1256,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_BASTION_MUSHROOM:
 				sustainedSpell_hijacked[EFF_BASTION_MUSHROOM] = spell;
-				if ( !myStats->getEffectActive(EFF_BASTION_MUSHROOM) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_BASTION_MUSHROOM) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1254,11 +1281,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_BASTION_ROOTS:
 				sustainedSpell_hijacked[EFF_BASTION_ROOTS] = spell;
-				if ( !myStats->getEffectActive(EFF_BASTION_ROOTS) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_BASTION_ROOTS) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1279,11 +1306,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_SPORES:
 				sustainedSpell_hijacked[EFF_SPORES] = spell;
-				if ( !myStats->getEffectActive(EFF_SPORES) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_SPORES) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1304,11 +1331,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_ABUNDANCE:
 				sustainedSpell_hijacked[EFF_ABUNDANCE] = spell;
-				if ( !myStats->getEffectActive(EFF_ABUNDANCE) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_ABUNDANCE) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1329,11 +1356,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_GREATER_ABUNDANCE:
 				sustainedSpell_hijacked[EFF_GREATER_ABUNDANCE] = spell;
-				if ( !myStats->getEffectActive(EFF_GREATER_ABUNDANCE) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_GREATER_ABUNDANCE) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1354,11 +1381,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_PRESERVE:
 				sustainedSpell_hijacked[EFF_PRESERVE] = spell;
-				if ( !myStats->getEffectActive(EFF_PRESERVE) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_PRESERVE) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1379,11 +1406,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_MIST_FORM:
 				sustainedSpell_hijacked[EFF_MIST_FORM] = spell;
-				if ( !myStats->getEffectActive(EFF_MIST_FORM) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_MIST_FORM) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1404,11 +1431,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_LIGHTEN_LOAD:
 				sustainedSpell_hijacked[EFF_LIGHTEN_LOAD] = spell;
-				if ( !myStats->getEffectActive(EFF_LIGHTEN_LOAD) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_LIGHTEN_LOAD) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1429,11 +1456,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_ATTRACT_ITEMS:
 				sustainedSpell_hijacked[EFF_ATTRACT_ITEMS] = spell;
-				if ( !myStats->getEffectActive(EFF_ATTRACT_ITEMS) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_ATTRACT_ITEMS) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1454,11 +1481,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_RETURN_ITEMS:
 				sustainedSpell_hijacked[EFF_RETURN_ITEM] = spell;
-				if ( !myStats->getEffectActive(EFF_RETURN_ITEM) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_RETURN_ITEM) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1479,11 +1506,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_OVERCHARGE:
 				sustainedSpell_hijacked[EFF_OVERCHARGE] = spell;
-				if ( !myStats->getEffectActive(EFF_OVERCHARGE) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_OVERCHARGE) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(6503), spell->getSpellName());    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1504,11 +1531,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_INVISIBILITY:
 				invisibility_hijacked = spell;
-				if ( !myStats->getEffectActive(EFF_INVISIBLE) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_INVISIBLE) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(591));    //If cure ailments or somesuch bombs the status effects.
 						}
@@ -1529,11 +1556,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_LEVITATION:
 				levitation_hijacked = spell;
-				if ( !myStats->getEffectActive(EFF_LEVITATING) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_LEVITATING) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(592));
 						}
@@ -1554,11 +1581,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_REFLECT_MAGIC:
 				reflectMagic_hijacked = spell;
-				if ( !myStats->getEffectActive(EFF_MAGICREFLECT) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_MAGICREFLECT) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(2446));
 						}
@@ -1579,11 +1606,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_AMPLIFY_MAGIC:
 				amplifyMagic_hijacked = spell;
-				if ( !myStats->getEffectActive(EFF_MAGICAMPLIFY) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_MAGICAMPLIFY) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(3441));
 						}
@@ -1604,11 +1631,11 @@ void Entity::effectTimes()
 				break;
 			case SPELL_VAMPIRIC_AURA:
 				vampiricAura_hijacked = spell;
-				if ( !myStats->getEffectActive(EFF_VAMPIRICAURA) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_VAMPIRICAURA) )
 				{
 					for ( int c = 0; c < MAXPLAYERS; ++c )
 					{
-						if ( players[c] && players[c]->entity && players[c]->entity == uidToEntity(spell->caster) )
+						if ( players[c] && players[c]->entity && players[c]->entity == getSpellCaster() )
 						{
 							messagePlayer(c, MESSAGE_COMBAT, Language::get(2447));
 						}
@@ -1629,7 +1656,7 @@ void Entity::effectTimes()
 				break;
 			case SPELL_STORE_MAGIC:
 				sustainedSpell_hijacked[EFF_STORE_MAGIC] = spell;
-				if ( !myStats->getEffectActive(EFF_STORE_MAGIC) )
+				if ( !myStats->getEffectActiveUnchecked(EFF_STORE_MAGIC) )
 				{
 					node_t* temp = node->prev ? node->prev : node->next;
 					unsustain = true;
@@ -1708,18 +1735,18 @@ void Entity::effectTimes()
 				if ( myStats->EFFECTS_TIMERS[c] > 1 && myStats->EFFECTS_TIMERS[c] < (TICKS_PER_SECOND * 5) )
 				{
 					// refresh timer and send to clients
-					this->setEffect(EFF_MAGICIANS_ARMOR, myStats->getEffectActive(EFF_MAGICIANS_ARMOR), 15 * TICKS_PER_SECOND, false, true, true);
+				this->setEffect(EFF_MAGICIANS_ARMOR, myStats->getEffectActiveUnchecked(EFF_MAGICIANS_ARMOR), 15 * TICKS_PER_SECOND, false, true, true);
 					updateClient = true;
 				}
 			}
 
-			if ( c == EFF_SALAMANDER_HEART && behavior == &actPlayer )
+			if ( c == EFF_SALAMANDER_HEART && isPlayerBehavior )
 			{
 				if ( !(myStats->type == SALAMANDER) )
 				{
 					setEffect(EFF_SALAMANDER_HEART, false, 0, true);
 				}
-				else if ( Uint8 effectStrength = myStats->getEffectActive(c) )
+				else if ( Uint8 effectStrength = myStats->getEffectActiveUnchecked(c) )
 				{
 					if ( myStats->EFFECTS_TIMERS[EFF_SALAMANDER_HEART] == 0 )
 					{
@@ -1738,19 +1765,19 @@ void Entity::effectTimes()
 					}
 				}
 			}
-			else if ( c == EFF_GROWTH && behavior == &actPlayer )
+			else if ( c == EFF_GROWTH && isPlayerBehavior )
 			{
 				if ( !(myStats->type == MYCONID || myStats->type == DRYAD) || myStats->helmet )
 				{
 					setEffect(EFF_GROWTH, false, 0, false);
 				}
-				else if ( myStats->getEffectActive(c) >= 1 )
+			else if ( Uint8 effectStrength = myStats->getEffectActiveUnchecked(c) )
+			{
+				if ( myStats->EFFECTS_TIMERS[c] < 10 * TICKS_PER_SECOND )
 				{
-					if ( myStats->EFFECTS_TIMERS[c] < 10 * TICKS_PER_SECOND )
-					{
-						setEffect(EFF_GROWTH, (Uint8)myStats->getEffectActive(c), 30 * TICKS_PER_SECOND, false);
-					}
+					setEffect(EFF_GROWTH, effectStrength, 30 * TICKS_PER_SECOND, false);
 				}
+			}
 				/*else if ( myStats->EFFECTS_TIMERS[c] == 0 )
 				{
 					Uint8 effectStrength = myStats->getEffectActive(c);
@@ -1769,7 +1796,7 @@ void Entity::effectTimes()
 			}
 			else if ( myStats->EFFECTS_TIMERS[c] == 0 )
 			{
-				Uint8 effectStrength = myStats->getEffectActive(c);
+				Uint8 effectStrength = myStats->getEffectActiveUnchecked(c);
 				myStats->clearEffect(c);
 				switch ( c )
 				{
@@ -1949,7 +1976,7 @@ void Entity::effectTimes()
 						}
 						if ( dissipate )
 						{
-							if ( !isLevitating(myStats) )
+							if ( !isLevitating(myStats, this) )
 							{
 								messagePlayer(player, MESSAGE_STATUS, Language::get(607));
 							}
@@ -1965,7 +1992,7 @@ void Entity::effectTimes()
 						else
 						{
 							setEffect(EFF_NAUSEA_PROTECTION, false, 0, true);
-							if ( players[player]->entity->entityCanVomit() && !stats[player]->getEffectActive(EFF_VOMITING) )
+							if ( players[player]->entity->entityCanVomit() && !stats[player]->getEffectActiveUnchecked(EFF_VOMITING) )
 							{
 								messagePlayer(player, MESSAGE_STATUS, Language::get(634));
 								players[player]->entity->char_gonnavomit = 140 + local_rng.rand() % 60;
@@ -2000,24 +2027,29 @@ void Entity::effectTimes()
 						}
 						break;
 					case EFF_VOMITING:
+					{
 						messagePlayer(player, MESSAGE_STATUS, Language::get(609));
-						if ( myStats->HUNGER > getEntityHungerInterval(player, this, myStats, HUNGER_INTERVAL_OVERSATIATED) )
+						const int hungerOversatiated = getEntityHungerInterval(player, this, myStats, HUNGER_INTERVAL_OVERSATIATED);
+						const int hungerWeak = getEntityHungerInterval(player, this, myStats, HUNGER_INTERVAL_WEAK);
+						const int hungerHungry = getEntityHungerInterval(player, this, myStats, HUNGER_INTERVAL_HUNGRY);
+						const int hungerStarving = getEntityHungerInterval(player, this, myStats, HUNGER_INTERVAL_STARVING);
+						if ( myStats->HUNGER > hungerOversatiated )
 						{
 							messagePlayer(player, MESSAGE_STATUS, Language::get(610));
 						}
-						else if ( myStats->HUNGER > getEntityHungerInterval(player, this, myStats, HUNGER_INTERVAL_WEAK)
-							&& myStats->HUNGER <= getEntityHungerInterval(player, this, myStats, HUNGER_INTERVAL_HUNGRY) )
+						else if ( myStats->HUNGER > hungerWeak
+							&& myStats->HUNGER <= hungerHungry )
 						{
 							messagePlayer(player, MESSAGE_STATUS, Language::get(611));
 							playSoundPlayer(player, 32, 128);
 						}
-						else if ( myStats->HUNGER > getEntityHungerInterval(player, this, myStats, HUNGER_INTERVAL_STARVING) 
-							&& myStats->HUNGER <= getEntityHungerInterval(player, this, myStats, HUNGER_INTERVAL_WEAK) )
+						else if ( myStats->HUNGER > hungerStarving
+							&& myStats->HUNGER <= hungerWeak )
 						{
 							messagePlayer(player, MESSAGE_STATUS, Language::get(612));
 							playSoundPlayer(player, 32, 128);
 						}
-						else if ( myStats->HUNGER <= getEntityHungerInterval(player, this, myStats, HUNGER_INTERVAL_STARVING) )
+						else if ( myStats->HUNGER <= hungerStarving )
 						{
 							myStats->HUNGER = 50;
 							messagePlayer(player, MESSAGE_STATUS, Language::get(613));
@@ -2025,6 +2057,7 @@ void Entity::effectTimes()
 						}
 						serverUpdateHunger(player);
 						break;
+					}
 					case EFF_BLEEDING:
 						messagePlayer(player, MESSAGE_STATUS, Language::get(614));
 						break;
@@ -2032,10 +2065,10 @@ void Entity::effectTimes()
 						messagePlayer(player, MESSAGE_STATUS, Language::get(2470));
 						break;
 					case EFF_FLUTTER:
-						if ( !isLevitating(myStats) )
+						if ( !isLevitating(myStats, this) )
 						{
 							messagePlayer(player, MESSAGE_STATUS, Language::get(607));
-							if ( behavior == &actPlayer 
+							if ( isPlayerBehavior
 								&& achievementObserver.playerAchievements[skill[2]].flutterShyCoordinates.first > 0.01
 								&& achievementObserver.playerAchievements[skill[2]].flutterShyCoordinates.second > 0.01 )
 							{
@@ -2193,7 +2226,7 @@ void Entity::effectTimes()
 						break;
 					case EFF_GUARD_BODY:
 						dissipate = true; //Remove the effect by default.
-						if ( sustainedSpell_hijacked.find(EFF_GUARD_BODY) != sustainedSpell_hijacked.end() )
+						if ( sustainedSpell_hijacked[EFF_GUARD_BODY] )
 						{
 							sustainedSpell_hijacked[EFF_GUARD_BODY]->channel_effectStrength = effectStrength;
 						}
@@ -2206,7 +2239,7 @@ void Entity::effectTimes()
 						break;
 					case EFF_GUARD_SPIRIT:
 						dissipate = true; //Remove the effect by default.
-						if ( sustainedSpell_hijacked.find(EFF_GUARD_SPIRIT) != sustainedSpell_hijacked.end() )
+						if ( sustainedSpell_hijacked[EFF_GUARD_SPIRIT] )
 						{
 							sustainedSpell_hijacked[EFF_GUARD_SPIRIT]->channel_effectStrength = effectStrength;
 						}
@@ -2219,7 +2252,7 @@ void Entity::effectTimes()
 						break;
 					case EFF_DIVINE_GUARD:
 						dissipate = true; //Remove the effect by default.
-						if ( sustainedSpell_hijacked.find(EFF_DIVINE_GUARD) != sustainedSpell_hijacked.end() )
+						if ( sustainedSpell_hijacked[EFF_DIVINE_GUARD] )
 						{
 							sustainedSpell_hijacked[EFF_DIVINE_GUARD]->channel_effectStrength = effectStrength;
 						}
@@ -2428,7 +2461,7 @@ void Entity::effectTimes()
 					case EFF_POLYMORPH:
 						effectPolymorph = 0;
 						serverUpdateEntitySkill(this, 50);
-						if ( !myStats->getEffectActive(EFF_SHAPESHIFT) )
+						if ( !myStats->getEffectActiveUnchecked(EFF_SHAPESHIFT) )
 						{
 							messagePlayer(player, MESSAGE_STATUS, Language::get(3185));
 						}
@@ -2445,7 +2478,7 @@ void Entity::effectTimes()
 					case EFF_SHAPESHIFT:
 						effectShapeshift = 0;
 						serverUpdateEntitySkill(this, 53);
-						if ( !myStats->getEffectActive(EFF_POLYMORPH) )
+						if ( !myStats->getEffectActiveUnchecked(EFF_POLYMORPH) )
 						{
 							messagePlayer(player, MESSAGE_STATUS, Language::get(3417));
 						}
@@ -2486,10 +2519,10 @@ void Entity::effectTimes()
 								auto& camera_shakey = cameravars[player].shakey;
 								if ( player >= 0 && players[player]->isLocalPlayer() )
 								{
-									camera_shakex += .3;
-									camera_shakey += 30;
-								}
-								else if ( player > 0 && multiplayer == SERVER && !players[player]->isLocalPlayer() )
+					camera_shakex += .3;
+					camera_shakey += 30;
+				}
+						else if ( player > 0 && multiplayer == SERVER && !players[player]->isLocalPlayer() )
 								{
 									// Shake the Client's screen
 									strcpy((char*)net_packet->data, "SHAK");
@@ -2510,7 +2543,7 @@ void Entity::effectTimes()
 					case EFF_WITHDRAWAL:
 						if ( player >= 0 && player < MAXPLAYERS )
 						{
-							if ( myStats->getEffectActive(EFF_DRUNK) )
+							if ( myStats->getEffectActiveUnchecked(EFF_DRUNK) )
 							{
 								// we still drunk! no need for hangover just yet...
 								// extend another 15 seconds.
@@ -2549,7 +2582,7 @@ void Entity::effectTimes()
 						updateClient = true;
 						break;
 					case EFF_DISORIENTED:
-						if ( behavior == &actMonster && monsterState == MONSTER_STATE_WAIT )
+						if ( isMonsterBehavior && monsterState == MONSTER_STATE_WAIT )
 						{
 							if ( Entity* target = uidToEntity(monsterLastDistractedByNoisemaker) )
 							{
@@ -2627,8 +2660,9 @@ Increases the given skill of the given entity by 1.
 bool Entity::increaseSkill(int skill, bool notify)
 {
 	Stat* myStats = this->getStats();
+	const auto entityBehavior = this->behavior;
 	int player = -1;
-	if ( this->behavior == &actPlayer )
+	if ( entityBehavior == &actPlayer )
 	{
 		player = this->skill[2];
 	}
@@ -2652,7 +2686,7 @@ bool Entity::increaseSkill(int skill, bool notify)
 		return false;
 	}
 
-	if ( this->behavior == &actPlayer )
+	if ( entityBehavior == &actPlayer )
 	{
 		if ( gameModeManager.currentSession.challengeRun.isActive()
 			&& gameModeManager.currentSession.challengeRun.eventType == GameModeManager_t::CurrentSession_t::ChallengeRun_t::CHEVENT_NOSKILLS )
@@ -2754,13 +2788,17 @@ bool Entity::increaseSkill(int skill, bool notify)
 
 		if ( player >= 0 )
 		{
-			if ( myStats->getEffectActive(EFF_NIMBLENESS)
+			const Uint8 nimbleness = myStats->getEffectActiveUnchecked(EFF_NIMBLENESS);
+			const Uint8 greaterMight = myStats->getEffectActiveUnchecked(EFF_GREATER_MIGHT);
+			const Uint8 counsel = myStats->getEffectActiveUnchecked(EFF_COUNSEL);
+			const Uint8 sturdiness = myStats->getEffectActiveUnchecked(EFF_STURDINESS);
+			if ( nimbleness
 				&& (skill == PRO_LOCKPICKING
 					|| skill == PRO_SWORD
 					|| skill == PRO_RANGED
 					|| skill == PRO_STEALTH) )
 			{
-				int caster = StatusEffectOwnerEncoding::decodeOwnerNibbleToPlayer(myStats->getEffectActive(EFF_NIMBLENESS));
+				int caster = StatusEffectOwnerEncoding::decodeOwnerNibbleToPlayer(nimbleness);
 				if ( caster >= 0 && caster < MAXPLAYERS )
 				{
 					if ( players[caster]->entity )
@@ -2769,12 +2807,12 @@ bool Entity::increaseSkill(int skill, bool notify)
 					}
 				}
 			}
-			if ( myStats->getEffectActive(EFF_GREATER_MIGHT)
+			if ( greaterMight
 				&& (skill == PRO_POLEARM
 					|| skill == PRO_AXE
 					|| skill == PRO_MACE) )
 			{
-				int caster = StatusEffectOwnerEncoding::decodeOwnerNibbleToPlayer(myStats->getEffectActive(EFF_GREATER_MIGHT));
+				int caster = StatusEffectOwnerEncoding::decodeOwnerNibbleToPlayer(greaterMight);
 				if ( caster >= 0 && caster < MAXPLAYERS )
 				{
 					if ( players[caster]->entity )
@@ -2783,11 +2821,11 @@ bool Entity::increaseSkill(int skill, bool notify)
 					}
 				}
 			}
-			if ( myStats->getEffectActive(EFF_COUNSEL)
+			if ( counsel
 				&& (skill == PRO_SORCERY
 					|| skill == PRO_MYSTICISM) )
 			{
-				int caster = StatusEffectOwnerEncoding::decodeOwnerNibbleToPlayer(myStats->getEffectActive(EFF_COUNSEL));
+				int caster = StatusEffectOwnerEncoding::decodeOwnerNibbleToPlayer(counsel);
 				if ( caster >= 0 && caster < MAXPLAYERS )
 				{
 					if ( players[caster]->entity )
@@ -2796,10 +2834,10 @@ bool Entity::increaseSkill(int skill, bool notify)
 					}
 				}
 			}
-			if ( myStats->getEffectActive(EFF_STURDINESS)
+			if ( sturdiness
 				&& (skill == PRO_SHIELD) )
 			{
-				int caster = StatusEffectOwnerEncoding::decodeOwnerNibbleToPlayer(myStats->getEffectActive(EFF_STURDINESS));
+				int caster = StatusEffectOwnerEncoding::decodeOwnerNibbleToPlayer(sturdiness);
 				if ( caster >= 0 && caster < MAXPLAYERS )
 				{
 					if ( players[caster]->entity )
@@ -3012,42 +3050,6 @@ bool Entity::applySkillDelta(const int skill, const int delta, const bool notify
 
 /*-------------------------------------------------------------------------------
 
-Entity::stats
-
-Returns a pointer to a Stat instance given a pointer to an entity
-
--------------------------------------------------------------------------------*/
-
-Stat* Entity::getStats() const
-{
-	if ( this->behavior == &actMonster ) // monsters
-	{
-		if ( multiplayer == CLIENT && clientStats )
-		{
-			return clientStats;
-		}
-		if ( this->children.first != nullptr )
-		{
-			if ( this->children.first->next != nullptr )
-			{
-				return (Stat*)this->children.first->next->element;
-			}
-		}
-	}
-	else if ( this->behavior == &actPlayer ) // players
-	{
-		return stats[this->skill[2]];
-	}
-	else if ( this->behavior == &actPlayerLimb ) // player bodyparts
-	{
-		return stats[this->skill[2]];
-	}
-
-	return nullptr;
-}
-
-/*-------------------------------------------------------------------------------
-
 Entity::checkBetterEquipment
 
 Checks the tiles immediately surrounding the given entity for items and
@@ -3127,19 +3129,24 @@ void Entity::checkBetterEquipment(Stat* myStats)
 					else
 					{
 						//Ok, the monster has a weapon already. First check if the monster's weapon is cursed. Can't drop it if it is.
-						if ( myStats->weapon->beatitude >= 0 && itemCategory(myStats->weapon) != MAGICSTAFF && itemCategory(myStats->weapon) != POTION && itemCategory(myStats->weapon) != THROWN && itemCategory(myStats->weapon) != GEM )
+						if ( myStats->weapon->beatitude >= 0 )
 						{
-							//Next compare the two weapons. If the item on the ground is better, drop the weapon it's carrying and equip that one.
-							int weapon_tohit = myStats->weapon->weaponGetAttack();
-							int new_weapon_tohit = item->weaponGetAttack();
-
-							//If the new weapon does more damage than the current weapon.
-							if ( new_weapon_tohit > weapon_tohit )
+							const Category currentWeaponCategory = itemCategory(myStats->weapon);
+							if ( currentWeaponCategory != MAGICSTAFF && currentWeaponCategory != POTION
+								&& currentWeaponCategory != THROWN && currentWeaponCategory != GEM )
 							{
-								dropItemMonster(myStats->weapon, this, myStats);
-								myStats->weapon = item;
-								item = nullptr;
-								list_RemoveNode(entity->mynode);
+								//Next compare the two weapons. If the item on the ground is better, drop the weapon it's carrying and equip that one.
+								int weapon_tohit = myStats->weapon->weaponGetAttack();
+								int new_weapon_tohit = item->weaponGetAttack();
+
+								//If the new weapon does more damage than the current weapon.
+								if ( new_weapon_tohit > weapon_tohit )
+								{
+									dropItemMonster(myStats->weapon, this, myStats);
+									myStats->weapon = item;
+									item = nullptr;
+									list_RemoveNode(entity->mynode);
+								}
 							}
 						}
 					}
@@ -3388,27 +3395,6 @@ void Entity::checkBetterEquipment(Stat* myStats)
 
 /*-------------------------------------------------------------------------------
 
-uidToEntity
-
-Returns an entity pointer from the given entity UID, provided one exists.
-Otherwise returns NULL
-
--------------------------------------------------------------------------------*/
-
-Entity* uidToEntity(Sint32 uidnum)
-{
-	node_t* node;
-	Entity* entity;
-
-	auto it = map.entities_map.find(uidnum);
-	if ( it != map.entities_map.end() )
-		return (Entity*)it->second->element;
-
-	return NULL;
-}
-
-/*-------------------------------------------------------------------------------
-
 Entity::setHP
 
 sets the HP of the given entity
@@ -3422,10 +3408,11 @@ void Entity::setHP(int amount)
 	{
 		return;
 	}
+	const auto entityBehavior = this->behavior;
 
 	int healthDiff = entitystats->HP;
 
-	if ( this->behavior == &actPlayer && godmode )
+	if ( entityBehavior == &actPlayer && godmode )
 	{
 		amount = entitystats->MAXHP;
 	}
@@ -3437,12 +3424,12 @@ void Entity::setHP(int amount)
 	healthDiff -= entitystats->HP;
 	strncpy(entitystats->obituary, Language::get(1500), 127);
 
-	if ( this->behavior == &actPlayer && buddhamode && entitystats->HP < 1 )
+	if ( entityBehavior == &actPlayer && buddhamode && entitystats->HP < 1 )
 	{
 		entitystats->HP = 1; //Buddhas never die!
 	}
 
-	if ( this->behavior == &actPlayer && entitystats->OLDHP >= entitystats->HP )
+	if ( entityBehavior == &actPlayer && entitystats->OLDHP >= entitystats->HP )
 	{
 		inputs.addRumbleForPlayerHPLoss(skill[2], amount);
 	}
@@ -3462,7 +3449,7 @@ void Entity::setHP(int amount)
 				net_packet->len = 12;
 				sendPacketSafe(net_sock, -1, net_packet, i - 1);
 			}
-			if ( this->behavior == &actPlayer && abs(healthDiff) > 0 )
+			if ( entityBehavior == &actPlayer && abs(healthDiff) > 0 )
 			{
 				if ( serverSchedulePlayerHealthUpdate == 0 )
 				{
@@ -3470,18 +3457,11 @@ void Entity::setHP(int amount)
 				}
 			}
 		}
-		if ( this->behavior == &actMonster )
+		if ( entityBehavior == &actMonster )
 		{
 			if ( this->monsterAllyIndex >= 1 && this->monsterAllyIndex < MAXPLAYERS )
 			{
-				if ( abs(healthDiff) == 1 || healthDiff == 0 )
-				{
-					serverUpdateAllyHP(this->monsterAllyIndex, getUID(), entitystats->HP, entitystats->MAXHP, true);
-				}
-				else
-				{
-					serverUpdateAllyHP(this->monsterAllyIndex, getUID(), entitystats->HP, entitystats->MAXHP, true);
-				}
+				serverUpdateAllyHP(this->monsterAllyIndex, getUID(), entitystats->HP, entitystats->MAXHP, true);
 			}
 		}
 	}
@@ -3498,8 +3478,9 @@ modifies the HP of the given entity
 void Entity::modHP(int amount)
 {
 	Stat* entitystats = this->getStats();
+	const auto entityBehavior = this->behavior;
 
-	if ( this->behavior == &actPlayer )
+	if ( entityBehavior == &actPlayer )
 	{
 		if ( godmode && amount < 0 )
 		{
@@ -3511,11 +3492,11 @@ void Entity::modHP(int amount)
 		}
 	}
 
-	if ( entitystats && entitystats->getEffectActive(EFF_STASIS) )
+	if ( entitystats && entitystats->getEffectActiveUnchecked(EFF_STASIS) )
 	{
 		amount = 0;
 	}
-	if ( entitystats && entitystats->getEffectActive(EFF_SALAMANDER_HEART) == 4 && entitystats->type == SALAMANDER )
+	if ( entitystats && entitystats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART) == 4 && entitystats->type == SALAMANDER )
 	{
 		if ( amount < 0 )
 		{
@@ -3535,7 +3516,7 @@ void Entity::modHP(int amount)
 
 	if ( !entitystats || amount == 0 )
 	{
-		if ( this->behavior == &actPlayer )
+		if ( entityBehavior == &actPlayer )
 		{
 			inputs.addRumbleForPlayerHPLoss(skill[2], amount);
 		}
@@ -3546,14 +3527,15 @@ void Entity::modHP(int amount)
 	{
 		if ( entitystats )
 		{
-			if ( int effectStrength = entitystats->getEffectActive(EFF_DELAY_PAIN) )
+			const Uint8 delayPain = entitystats->getEffectActiveUnchecked(EFF_DELAY_PAIN);
+			if ( int effectStrength = delayPain )
 			{
 				while ( amount < 0 && effectStrength < 251 )
 				{
 					effectStrength++;
 					++amount;
 				}
-				if ( effectStrength != entitystats->getEffectActive(EFF_DELAY_PAIN) )
+				if ( effectStrength != delayPain )
 				{
 					setEffect(EFF_DELAY_PAIN, (Uint8)effectStrength, entitystats->EFFECTS_TIMERS[EFF_DELAY_PAIN], false);
 				}
@@ -3561,7 +3543,7 @@ void Entity::modHP(int amount)
 		}
 	}
 
-	if ( behavior == &actMonster && entitystats->type == AUTOMATON
+	if ( entityBehavior == &actMonster && entitystats->type == AUTOMATON
 		&& (monsterSpecialState == AUTOMATON_MALFUNCTION_START || monsterSpecialState == AUTOMATON_MALFUNCTION_RUN) )
 	{
 		if ( amount > 0 )
@@ -3574,7 +3556,7 @@ void Entity::modHP(int amount)
 	this->setHP(entitystats->HP + amount);
 	if ( oldHP > entitystats->HP )
 	{
-		if ( behavior == &actPlayer )
+		if ( entityBehavior == &actPlayer )
 		{
 			Compendium_t::Events_t::eventUpdateCodex(skill[2], Compendium_t::CPDM_HP_LOST_RUN, "hp", oldHP - entitystats->HP);
 			Compendium_t::Events_t::eventUpdateCodex(skill[2], Compendium_t::CPDM_HP_LOST_TOTAL, "hp", oldHP - entitystats->HP);
@@ -3798,9 +3780,10 @@ void Entity::drainMP(int amount, bool notifyOverexpend)
 
 	if ( (oldMP - entitystats->MP) > 0 )
 	{
-		if ( entitystats->getEffectActive(EFF_MAGIC_WELL) )
+		const Uint8 magicWell = entitystats->getEffectActiveUnchecked(EFF_MAGIC_WELL);
+		if ( magicWell )
 		{
-			entitystats->setEffectActive(EFF_MAGIC_WELL, std::min((Uint8)101, (Uint8)(entitystats->getEffectActive(EFF_MAGIC_WELL) + 1)));
+			entitystats->setEffectActive(EFF_MAGIC_WELL, std::min((Uint8)101, (Uint8)(magicWell + 1)));
 		}
 	}
 }
@@ -3915,7 +3898,7 @@ int Entity::getHungerTickRate(Stat* myStats, bool isPlayer, bool checkItemsEffec
 	int vampiricHunger = 0;
 	if ( checkItemsEffects )
 	{
-		if ( myStats->getEffectActive(EFF_VAMPIRICAURA) )
+		if ( myStats->getEffectActiveUnchecked(EFF_VAMPIRICAURA) )
 		{
 			if ( myStats->EFFECTS_TIMERS[EFF_VAMPIRICAURA] == -2 )
 			{
@@ -3956,7 +3939,9 @@ int Entity::getHungerTickRate(Stat* myStats, bool isPlayer, bool checkItemsEffec
 	}
 
 	int playerCount = 0;
-	for ( int i = 0; i < MAXPLAYERS; ++i )
+	// Counts above four have the same hunger multiplier, so avoid scanning
+	// the remaining slots in larger multiplayer sessions.
+	for ( int i = 0; i < MAXPLAYERS && playerCount < 5; ++i )
 	{
 		if ( !client_disconnected[i] )
 		{
@@ -3997,11 +3982,12 @@ int Entity::getHungerTickRate(Stat* myStats, bool isPlayer, bool checkItemsEffec
 			}
 		}
 
-		if ( myStats->getEffectActive(EFF_FOCI_LIGHT_PROVIDENCE) )
+		const Uint8 fociLightProvidence = myStats->getEffectActiveUnchecked(EFF_FOCI_LIGHT_PROVIDENCE);
+		if ( fociLightProvidence )
 		{
 			real_t mult = 1.0;
 			mult += getSpellEffectDurationSecondaryFromID(SPELL_FOCI_LIGHT_PROVIDENCE, nullptr, nullptr, nullptr) / 100.0;
-			int tier = std::max(0, (myStats->getEffectActive(EFF_FOCI_LIGHT_PROVIDENCE) - 1));
+			int tier = std::max(0, (fociLightProvidence - 1));
 			mult += tier * getSpellDamageSecondaryFromID(SPELL_FOCI_LIGHT_PROVIDENCE, nullptr, nullptr, nullptr) / 100.0;
 			hungerTickRate *= mult;
 		}
@@ -4057,61 +4043,66 @@ void Entity::handleEffects(Stat* myStats)
 {
 	int increasestat[3] = { 0, 0, 0 };
 	int player = -1;
+	Player* playerObject = nullptr;
+	static thread_local std::vector<list_t*> nearbyTileLists;
+	static thread_local std::vector<int> effectsToTry;
 
 	if ( !myStats )
 	{
 		return;
 	}
+	const Uint32 myUid = getUID();
 
+	const bool isPlayerBehavior = behavior == &actPlayer;
+	const bool isMonsterBehavior = behavior == &actMonster;
 	for ( int i = 0; i < NUMEFFECTS; ++i )
 	{
-		if ( myStats->getEffectActive(i) )
+		if ( myStats->getEffectActiveUnchecked(i) )
 		{
-			myStats->EFFECTS_ACCRETION_TIME[i]++;
-			if ( myStats->EFFECTS_ACCRETION_TIME[i] % TICKS_PER_SECOND == 0 )
+			const Uint32 accretionTime =
+				++myStats->EFFECTS_ACCRETION_TIME[i];
+			if ( isPlayerBehavior
+				&& accretionTime % TICKS_PER_SECOND == 0 )
 			{
-				if ( behavior == &actPlayer )
+				if ( i == EFF_FOCI_LIGHT_JUSTICE )
 				{
-					if ( i == EFF_FOCI_LIGHT_JUSTICE )
-					{
-						Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_EFFECT_DURATION, TOOL_FOCI_LIGHT_JUSTICE, TICKS_PER_SECOND);
-					}
-					else if ( i == EFF_FOCI_LIGHT_PEACE )
-					{
-						Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_EFFECT_DURATION, TOOL_FOCI_LIGHT_PEACE, TICKS_PER_SECOND);
-					}
-					else if ( i == EFF_FOCI_LIGHT_PROVIDENCE )
-					{
-						Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_EFFECT_DURATION, TOOL_FOCI_LIGHT_PROVIDENCE, TICKS_PER_SECOND);
-					}
-					else if ( i == EFF_FOCI_LIGHT_PURITY )
-					{
-						Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_EFFECT_DURATION, TOOL_FOCI_LIGHT_PURITY, TICKS_PER_SECOND);
-					}
-					else if ( i == EFF_FOCI_LIGHT_SANCTUARY )
-					{
-						Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_EFFECT_DURATION, TOOL_FOCI_LIGHT_SANCTUARY, TICKS_PER_SECOND);
-					}
-					else if ( i == EFF_ENSEMBLE_DRUM )
-					{
-						Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_EFFECT_DURATION, INSTRUMENT_DRUM, TICKS_PER_SECOND);
-					}
-					else if ( i == EFF_ENSEMBLE_FLUTE )
-					{
-						Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_EFFECT_DURATION, INSTRUMENT_FLUTE, TICKS_PER_SECOND);
-					}
-					else if ( i == EFF_ENSEMBLE_LUTE )
-					{
-						Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_EFFECT_DURATION, INSTRUMENT_LUTE, TICKS_PER_SECOND);
-					}
-					else if ( i == EFF_ENSEMBLE_LYRE )
-					{
-						Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_EFFECT_DURATION, INSTRUMENT_LYRE, TICKS_PER_SECOND);
-					}
-					else if ( i == EFF_ENSEMBLE_HORN )
-					{
-						Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_EFFECT_DURATION, INSTRUMENT_HORN, TICKS_PER_SECOND);
-					}
+					Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_EFFECT_DURATION, TOOL_FOCI_LIGHT_JUSTICE, TICKS_PER_SECOND);
+				}
+				else if ( i == EFF_FOCI_LIGHT_PEACE )
+				{
+					Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_EFFECT_DURATION, TOOL_FOCI_LIGHT_PEACE, TICKS_PER_SECOND);
+				}
+				else if ( i == EFF_FOCI_LIGHT_PROVIDENCE )
+				{
+					Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_EFFECT_DURATION, TOOL_FOCI_LIGHT_PROVIDENCE, TICKS_PER_SECOND);
+				}
+				else if ( i == EFF_FOCI_LIGHT_PURITY )
+				{
+					Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_EFFECT_DURATION, TOOL_FOCI_LIGHT_PURITY, TICKS_PER_SECOND);
+				}
+				else if ( i == EFF_FOCI_LIGHT_SANCTUARY )
+				{
+					Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_EFFECT_DURATION, TOOL_FOCI_LIGHT_SANCTUARY, TICKS_PER_SECOND);
+				}
+				else if ( i == EFF_ENSEMBLE_DRUM )
+				{
+					Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_EFFECT_DURATION, INSTRUMENT_DRUM, TICKS_PER_SECOND);
+				}
+				else if ( i == EFF_ENSEMBLE_FLUTE )
+				{
+					Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_EFFECT_DURATION, INSTRUMENT_FLUTE, TICKS_PER_SECOND);
+				}
+				else if ( i == EFF_ENSEMBLE_LUTE )
+				{
+					Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_EFFECT_DURATION, INSTRUMENT_LUTE, TICKS_PER_SECOND);
+				}
+				else if ( i == EFF_ENSEMBLE_LYRE )
+				{
+					Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_EFFECT_DURATION, INSTRUMENT_LYRE, TICKS_PER_SECOND);
+				}
+				else if ( i == EFF_ENSEMBLE_HORN )
+				{
+					Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_EFFECT_DURATION, INSTRUMENT_HORN, TICKS_PER_SECOND);
 				}
 			}
 		}
@@ -4121,9 +4112,10 @@ void Entity::handleEffects(Stat* myStats)
 		}
 	}
 
-	if ( this->behavior == &actPlayer )
+	if ( isPlayerBehavior )
 	{
 		player = this->skill[2];
+		playerObject = players[player];
 
 		// god mode and buddha mode
 		if ( godmode )
@@ -4141,30 +4133,31 @@ void Entity::handleEffects(Stat* myStats)
 
 		if ( myStats->defending )
 		{
+			const Uint8 shapeshiftEffect = myStats->shield ? myStats->getEffectActiveUnchecked(EFF_SHAPESHIFT) : 0;
 			if ( myStats->shield 
-				&& (!myStats->getEffectActive(EFF_SHAPESHIFT) 
-					|| (myStats->getEffectActive(EFF_SHAPESHIFT) && effectShapeshift == CREATURE_IMP && itemTypeIsFoci(myStats->shield->type))) )
+				&& (!shapeshiftEffect
+					|| (shapeshiftEffect && effectShapeshift == CREATURE_IMP && itemTypeIsFoci(myStats->shield->type))) )
 			{
-				if ( players[player]->mechanics.defendTicks == 0 )
+				if ( playerObject->mechanics.defendTicks == 0 )
 				{
-					players[player]->mechanics.defendTicks = ::ticks;
+					playerObject->mechanics.defendTicks = ::ticks;
 				}
 			}
 			else
 			{
-				players[player]->mechanics.defendTicks = 0;
+				playerObject->mechanics.defendTicks = 0;
 			}
 		}
 		else
 		{
-			players[player]->mechanics.defendTicks = 0;
+			playerObject->mechanics.defendTicks = 0;
 		}
 
 		if ( myStats->type == MYCONID || myStats->type == DRYAD )
 		{
 			if ( !myStats->helmet )
 			{
-				if ( !stats[player]->getEffectActive(EFF_GROWTH) || stats[player]->EFFECTS_TIMERS[EFF_GROWTH] == -1 )
+				if ( !myStats->getEffectActiveUnchecked(EFF_GROWTH) || myStats->EFFECTS_TIMERS[EFF_GROWTH] == -1 )
 				{
 					setEffect(EFF_GROWTH, (Uint8)1, 15 * TICKS_PER_SECOND, false);
 				}
@@ -4173,9 +4166,9 @@ void Entity::handleEffects(Stat* myStats)
 
 		if ( myStats->type == GREMLIN || (myStats->playerRace == RACE_GREMLIN && myStats->stat_appearance == 0) )
 		{
-			if ( getUID() % 10 * TICKS_PER_SECOND == ticks % 10 * TICKS_PER_SECOND )
+			if ( myUid % 10 * TICKS_PER_SECOND == ticks % 10 * TICKS_PER_SECOND )
 			{
-				players[player]->mechanics.updateBreakableCounterServer();
+				playerObject->mechanics.updateBreakableCounterServer();
 			}
 		}
 	}
@@ -4204,7 +4197,7 @@ void Entity::handleEffects(Stat* myStats)
 				maxMPMod += 10 * std::min(2, (int)abs(myStats->ring->beatitude));
 			}
 		}
-		if ( myStats->getEffectActive(EFF_STURDINESS) )
+		if ( myStats->getEffectActiveUnchecked(EFF_STURDINESS) )
 		{
 			maxHPMod += 10;
 		}
@@ -4216,7 +4209,7 @@ void Entity::handleEffects(Stat* myStats)
 			myStats->MAXHP = std::max(1, myStats->MAXHP);
 			myStats->OLDHP = std::max(1, (int)(myStats->MAXHP * oldRatio));
 
-			if ( behavior != &actPlayer )
+			if ( !isPlayerBehavior )
 			{
 				setHP(myStats->OLDHP);
 			}
@@ -4242,13 +4235,16 @@ void Entity::handleEffects(Stat* myStats)
 		}
 	}
 
-	auto& camera_shakex = cameravars[player >= 0 ? player : 0].shakex;
-	auto& camera_shakey = cameravars[player >= 0 ? player : 0].shakey;
-	auto& camera_shakex2 = cameravars[player >= 0 ? player : 0].shakex2;
-	auto& camera_shakey2 = cameravars[player >= 0 ? player : 0].shakey2;
+	const int cameraPlayer = player >= 0 ? player : 0;
+	auto& camera_shakex = cameravars[cameraPlayer].shakex;
+	auto& camera_shakey = cameravars[cameraPlayer].shakey;
+	auto& camera_shakex2 = cameravars[cameraPlayer].shakex2;
+	auto& camera_shakey2 = cameravars[cameraPlayer].shakey2;
 
 	// sleep Zs
-	if ( (myStats->getEffectActive(EFF_ASLEEP) || myStats->getEffectActive(EFF_PROJECT_SPIRIT)) && ticks % 30 == 0 )
+	const Uint8 asleep = myStats->getEffectActiveUnchecked(EFF_ASLEEP);
+	const Uint8 projectSpirit = myStats->getEffectActiveUnchecked(EFF_PROJECT_SPIRIT);
+	if ( (asleep || projectSpirit) && ticks % 30 == 0 )
 	{
 		spawnSleepZ(this->x + cos(this->yaw) * 2, this->y + sin(this->yaw) * 2, this->z);
 	}
@@ -4266,7 +4262,7 @@ void Entity::handleEffects(Stat* myStats)
 		else
 		{
 			Stat* tagStats = tagged->getStats();
-			if ( tagStats && !tagStats->getEffectActive(EFF_SHADOW_TAGGED) ) // effect timed out.
+			if ( tagStats && !tagStats->getEffectActiveUnchecked(EFF_SHADOW_TAGGED) ) // effect timed out.
 			{
 				creatureShadowTaggedThisUid = 0;
 				serverUpdateEntitySkill(this, 54);
@@ -4275,9 +4271,9 @@ void Entity::handleEffects(Stat* myStats)
 	}
 
 
-	if ( Uint8 effectStrength = myStats->getEffectActive(EFF_DETECT_ENEMY) )
+	if ( Uint8 effectStrength = myStats->getEffectActiveUnchecked(EFF_DETECT_ENEMY) )
 	{
-		if ( ticks % 60 == 0 && behavior == &actMonster )
+		if ( ticks % 60 == 0 && isMonsterBehavior )
 		{
 			Entity* caster = nullptr;
 			if ( effectStrength >= 1 && effectStrength < 1 + MAXPLAYERS )
@@ -4317,9 +4313,9 @@ void Entity::handleEffects(Stat* myStats)
 			{
 				myStats->LVL++;
 			}
-			players[player]->mechanics.baseSpellIncrementMP(stats[player]->getProficiency(PRO_SORCERY), PRO_SORCERY);
-			players[player]->mechanics.baseSpellIncrementMP(stats[player]->getProficiency(PRO_MYSTICISM), PRO_MYSTICISM);
-			players[player]->mechanics.baseSpellIncrementMP(stats[player]->getProficiency(PRO_THAUMATURGY), PRO_THAUMATURGY);
+			playerObject->mechanics.baseSpellIncrementMP(myStats->getProficiency(PRO_SORCERY), PRO_SORCERY);
+			playerObject->mechanics.baseSpellIncrementMP(myStats->getProficiency(PRO_MYSTICISM), PRO_MYSTICISM);
+			playerObject->mechanics.baseSpellIncrementMP(myStats->getProficiency(PRO_THAUMATURGY), PRO_THAUMATURGY);
 		}
 		else
 		{
@@ -4328,11 +4324,11 @@ void Entity::handleEffects(Stat* myStats)
 
 		if ( player >= 0 )
 		{
-			if ( myStats->getEffectActive(EFF_ENSEMBLE_FLUTE)
-				|| myStats->getEffectActive(EFF_ENSEMBLE_LUTE)
-				|| myStats->getEffectActive(EFF_ENSEMBLE_LYRE)
-				|| myStats->getEffectActive(EFF_ENSEMBLE_HORN)
-				|| myStats->getEffectActive(EFF_ENSEMBLE_DRUM) )
+			if ( myStats->getEffectActiveUnchecked(EFF_ENSEMBLE_FLUTE)
+				|| myStats->getEffectActiveUnchecked(EFF_ENSEMBLE_LUTE)
+				|| myStats->getEffectActiveUnchecked(EFF_ENSEMBLE_LYRE)
+				|| myStats->getEffectActiveUnchecked(EFF_ENSEMBLE_HORN)
+				|| myStats->getEffectActiveUnchecked(EFF_ENSEMBLE_DRUM) )
 			{
 				serverUpdatePlayerGameplayStats(player, STATISTICS_BARDIC_INSPIRATION, 1);
 			}
@@ -4341,10 +4337,10 @@ void Entity::handleEffects(Stat* myStats)
 				serverUpdatePlayerGameplayStats(player, STATISTICS_BARDIC_INSPIRATION, 0);
 			}
 		}
-		if ( player >= 0 && players[player]->isLocalPlayer() )
+		if ( player >= 0 && playerObject->isLocalPlayer() )
 		{
-			players[player]->hud.xpBar.animateState = Player::HUD_t::AnimateStates::ANIMATE_LEVELUP_RISING;
-			players[player]->hud.xpBar.xpLevelups++;
+			playerObject->hud.xpBar.animateState = Player::HUD_t::AnimateStates::ANIMATE_LEVELUP_RISING;
+			playerObject->hud.xpBar.xpLevelups++;
 		}
 
 		Uint32 color = makeColorRGB(255, 255, 0);
@@ -4363,7 +4359,7 @@ void Entity::handleEffects(Stat* myStats)
 
 			if ( this->effectShapeshift != NOTHING )
 			{
-				switch ( stats[player]->type )
+				switch ( myStats->type )
 				{
 				case RAT:
 					magicOnSpellCastEvent(this, this, nullptr, SPELL_RAT_FORM, spell_t::SPELL_LEVEL_EVENT_SHAPESHIFT, 1);
@@ -4383,7 +4379,7 @@ void Entity::handleEffects(Stat* myStats)
 				}
 			}
 		}
-		else if ( behavior == &actMonster && monsterAllySummonRank != 0 && myStats->type == SKELETON )
+		else if ( isMonsterBehavior && monsterAllySummonRank != 0 && myStats->type == SKELETON )
 		{
 			bool secondSummon = false;
 			if ( MonsterData_t::nameMatchesSpecialNPCName(*myStats, "skeleton knight") )
@@ -4738,9 +4734,9 @@ void Entity::handleEffects(Stat* myStats)
 				}
 			}
 
-			if ( players[player]->isLocalPlayer() )
+			if ( playerObject->isLocalPlayer() )
 			{
-				levelUpAnimation[player].addLevelUp(stats[player]->LVL, 1, StatUps);
+				levelUpAnimation[player].addLevelUp(myStats->LVL, 1, StatUps);
 			}
 
 			auto& baseGrowths = ClassBaseGrowths::getClassBaseGrowths(client_classes[player]);
@@ -4764,7 +4760,7 @@ void Entity::handleEffects(Stat* myStats)
 		modHP(hpRestore);
 
 		myStats->HP = std::min(myStats->HP, myStats->MAXHP);
-		if ( !(behavior == &actMonster && monsterAllySummonRank != 0) )
+		if ( !(isMonsterBehavior && monsterAllySummonRank != 0) )
 		{
 			Sint32 oldMP = myStats->MP;
 			myStats->MP += mpRestore;
@@ -4775,7 +4771,7 @@ void Entity::handleEffects(Stat* myStats)
 			}
 			myStats->MAXMP += mpMod;
 
-			if ( behavior == &actPlayer && myStats->playerRace == RACE_INSECTOID && myStats->stat_appearance == 0 )
+			if ( isPlayerBehavior && myStats->playerRace == RACE_INSECTOID && myStats->stat_appearance == 0 )
 			{
 				myStats->MAXMP = std::min(100, myStats->MAXMP);
 				if ( myStats->MISC_FLAGS[STAT_FLAG_MP_BONUS] != 0 )
@@ -4794,7 +4790,7 @@ void Entity::handleEffects(Stat* myStats)
 			myStats->MP = std::min(myStats->MP, myStats->MAXMP);
 		}
 
-		if ( behavior == &actMonster )
+		if ( isMonsterBehavior )
 		{
 			if ( myStats->leader_uid )
 			{
@@ -4808,7 +4804,7 @@ void Entity::handleEffects(Stat* myStats)
 							color = makeColorRGB(0, 255, 0);
 							messagePlayerMonsterEvent(i, color, *myStats, Language::get(2379), Language::get(2379), MSG_GENERIC);
 							playSoundEntity(this, *cvar_lvlup_ally_sfx, 128);
-							serverUpdateAllyStat(i, getUID(), myStats->LVL, myStats->HP, myStats->MAXHP, myStats->type);
+							serverUpdateAllyStat(i, myUid, myStats->LVL, myStats->HP, myStats->MAXHP, myStats->type);
 						}
 					}
 				}
@@ -4818,7 +4814,7 @@ void Entity::handleEffects(Stat* myStats)
 		// inform clients of stat changes
 		if ( multiplayer == SERVER )
 		{
-			if ( player > 0 && !players[player]->isLocalPlayer() )
+			if ( player > 0 && !playerObject->isLocalPlayer() )
 			{
 				strcpy((char*)net_packet->data, "ATTR");
 				net_packet->data[4] = clientnum;
@@ -4861,18 +4857,19 @@ void Entity::handleEffects(Stat* myStats)
 			serverUpdatePlayerLVL(); // update all clients of party levels.
 		}
 
-		if ( behavior == &actPlayer )
+		if ( isPlayerBehavior )
 		{
-			Uint8 effectStrength = myStats->getEffectActive(EFF_GROWTH);
+			Uint8 effectStrength = myStats->getEffectActiveUnchecked(EFF_GROWTH);
 			if ( effectStrength >= 1 )
 			{
 				int stages = 1;
 				setEffect(EFF_GROWTH, (Uint8)(std::min(4, effectStrength + stages)), 15 * TICKS_PER_SECOND, false);
-				if ( myStats->getEffectActive(EFF_GROWTH) - effectStrength == 2 )
+				const Uint8 updatedGrowth = myStats->getEffectActiveUnchecked(EFF_GROWTH);
+				if ( updatedGrowth - effectStrength == 2 )
 				{
 					messagePlayerColor(skill[2], MESSAGE_STATUS, makeColorRGB(0, 255, 0), Language::get(6924));
 				}
-				else if ( myStats->getEffectActive(EFF_GROWTH) > effectStrength )
+				else if ( updatedGrowth > effectStrength )
 				{
 					messagePlayerColor(skill[2], MESSAGE_STATUS, makeColorRGB(0, 255, 0), Language::get(6925));
 				}
@@ -4886,9 +4883,10 @@ void Entity::handleEffects(Stat* myStats)
 	}
 
 	// hunger
-	int hungerTickRate = Entity::getHungerTickRate(myStats, behavior == &actPlayer, true);
+	int hungerTickRate = Entity::getHungerTickRate(myStats, isPlayerBehavior, true);
 	int vampiricHunger = 0;
-	if ( myStats->getEffectActive(EFF_VAMPIRICAURA) )
+	const Uint8 fociLightProvidence = myStats->getEffectActiveUnchecked(EFF_FOCI_LIGHT_PROVIDENCE);
+	if ( myStats->getEffectActiveUnchecked(EFF_VAMPIRICAURA) )
 	{
 		if ( myStats->EFFECTS_TIMERS[EFF_VAMPIRICAURA] == -2 )
 		{
@@ -4949,7 +4947,7 @@ void Entity::handleEffects(Stat* myStats)
 	
 	if ( !processHunger && !playerAutomaton )
 	{
-		if ( behavior == &actMonster )
+		if ( isMonsterBehavior )
 		{
 			myStats->HUNGER = 500;
 		}
@@ -4984,12 +4982,12 @@ void Entity::handleEffects(Stat* myStats)
 					// Shake the Host's screen
 					if ( myStats->HP <= 10 )
 					{
-						if ( player >= 0 && players[player]->isLocalPlayer() )
+						if ( player >= 0 && playerObject->isLocalPlayer() )
 						{
 							camera_shakex += .1;
 							camera_shakey += 10;
 						}
-						else if ( player > 0 && multiplayer == SERVER && !players[player]->isLocalPlayer() )
+						else if ( player > 0 && multiplayer == SERVER && !playerObject->isLocalPlayer() )
 						{
 							// Shake the Client's screen
 							strcpy((char*)net_packet->data, "SHAK");
@@ -5002,8 +5000,8 @@ void Entity::handleEffects(Stat* myStats)
 						}
 					}
 				}
-			}
 		}
+	}
 	}
 	else
 	{
@@ -5016,8 +5014,9 @@ void Entity::handleEffects(Stat* myStats)
 				Sint32 youFeelHungry = getEntityHungerInterval(player, this, myStats, HUNGER_INTERVAL_HUNGRY);
 				Sint32 youFeelWeak = getEntityHungerInterval(player, this, myStats, HUNGER_INTERVAL_WEAK);
 				Sint32 youFeelFaint = getEntityHungerInterval(player, this, myStats, HUNGER_INTERVAL_STARVING);
+				const Uint8 vomiting = myStats->getEffectActiveUnchecked(EFF_VOMITING);
 
-				if ( myStats->HUNGER <= youFeelWeak && myStats->getEffectActive(EFF_FOCI_LIGHT_PROVIDENCE) )
+				if ( myStats->HUNGER <= youFeelWeak && fociLightProvidence )
 				{
 					// stall hunger
 				}
@@ -5026,7 +5025,7 @@ void Entity::handleEffects(Stat* myStats)
 					myStats->HUNGER--;
 					if ( myStats->HUNGER == noLongerFull )
 					{
-						if ( !myStats->getEffectActive(EFF_VOMITING) )
+						if ( !vomiting )
 						{
 							messagePlayer(player, MESSAGE_STATUS, Language::get(629));
 						}
@@ -5034,7 +5033,7 @@ void Entity::handleEffects(Stat* myStats)
 					}
 					else if ( myStats->HUNGER == youFeelHungry )
 					{
-						if ( !myStats->getEffectActive(EFF_VOMITING) )
+						if ( !vomiting )
 						{
 							messagePlayer(player, MESSAGE_STATUS, Language::get(630));
 							playSoundPlayer(player, 32, 128);
@@ -5043,7 +5042,7 @@ void Entity::handleEffects(Stat* myStats)
 					}
 					else if ( myStats->HUNGER == youFeelWeak )
 					{
-						if ( !myStats->getEffectActive(EFF_VOMITING) )
+						if ( !vomiting )
 						{
 							messagePlayer(player, MESSAGE_STATUS, Language::get(631));
 							playSoundPlayer(player, 32, 128);
@@ -5052,7 +5051,7 @@ void Entity::handleEffects(Stat* myStats)
 					}
 					else if ( myStats->HUNGER == youFeelFaint )
 					{
-						if ( !myStats->getEffectActive(EFF_VOMITING) )
+						if ( !vomiting )
 						{
 							messagePlayer(player, MESSAGE_STATUS, Language::get(632));
 							playSoundPlayer(player, 32, 128);
@@ -5087,7 +5086,7 @@ void Entity::handleEffects(Stat* myStats)
 			}
 
 			// Deal Hunger damage every three seconds
-			if ( doStarvation && !myStats->getEffectActive(EFF_VOMITING) && ticks % 150 == 0 && !myStats->getEffectActive(EFF_FOCI_LIGHT_PROVIDENCE) )
+			if ( doStarvation && !myStats->getEffectActiveUnchecked(EFF_VOMITING) && ticks % 150 == 0 && !fociLightProvidence )
 			{
 				serverUpdateHunger(player);
 				bool allowStarve = true;
@@ -5150,12 +5149,12 @@ void Entity::handleEffects(Stat* myStats)
 					}
 
 					// Shake the Host's screen
-					if ( player >= 0 && players[player]->isLocalPlayer() )
+					if ( player >= 0 && playerObject->isLocalPlayer() )
 					{
 						camera_shakex += .1;
 						camera_shakey += 10;
 					}
-					else if ( player > 0 && multiplayer == SERVER && !players[player]->isLocalPlayer() )
+					else if ( player > 0 && multiplayer == SERVER && !playerObject->isLocalPlayer() )
 					{
 						// Shake the Client's screen
 						strcpy((char*)net_packet->data, "SHAK");
@@ -5173,10 +5172,10 @@ void Entity::handleEffects(Stat* myStats)
 
 	if ( myStats->mask && myStats->mask->type == MASK_PIPE )
 	{
-		if ( !(behavior == &actPlayer && effectShapeshift != NOTHING)
-			&& ((getHealthRegenInterval(this, *myStats, behavior == &actPlayer) == -1)
+		if ( !(isPlayerBehavior && effectShapeshift != NOTHING)
+			&& ((getHealthRegenInterval(this, *myStats, isPlayerBehavior) == -1)
 				|| myStats->type == INSECTOID
-				|| (behavior == &actPlayer && myStats->playerRace == RACE_INSECTOID && myStats->stat_appearance == 0)) )
+				|| (isPlayerBehavior && myStats->playerRace == RACE_INSECTOID && myStats->stat_appearance == 0)) )
 		{
 			if ( ticks % (HEAL_TIME / 4) == 0 )
 			{
@@ -5185,7 +5184,7 @@ void Entity::handleEffects(Stat* myStats)
 				int damage = 1;
 				bool insect = false;
 				if ( myStats->type == INSECTOID
-					|| (behavior == &actPlayer && myStats->playerRace == RACE_INSECTOID && myStats->stat_appearance == 0) )
+					|| (isPlayerBehavior && myStats->playerRace == RACE_INSECTOID && myStats->stat_appearance == 0) )
 				{
 					insect = true;
 					damage = 1 + local_rng.rand() % 3;
@@ -5221,12 +5220,12 @@ void Entity::handleEffects(Stat* myStats)
 						// Shake the Host's screen
 						if ( myStats->HP <= 10 )
 						{
-							if ( player >= 0 && players[player]->isLocalPlayer() )
+							if ( player >= 0 && playerObject->isLocalPlayer() )
 							{
 								camera_shakex += .1;
 								camera_shakey += 10;
 							}
-							else if ( player > 0 && multiplayer == SERVER && !players[player]->isLocalPlayer() )
+							else if ( player > 0 && multiplayer == SERVER && !playerObject->isLocalPlayer() )
 							{
 								// Shake the Client's screen
 								strcpy((char*)net_packet->data, "SHAK");
@@ -5240,12 +5239,12 @@ void Entity::handleEffects(Stat* myStats)
 						}
 						else
 						{
-							if ( player >= 0 && players[player]->isLocalPlayer() )
+							if ( player >= 0 && playerObject->isLocalPlayer() )
 							{
 								camera_shakex += .04;
 								camera_shakey += 5;
 							}
-							else if ( player > 0 && multiplayer == SERVER && !players[player]->isLocalPlayer() )
+							else if ( player > 0 && multiplayer == SERVER && !playerObject->isLocalPlayer() )
 							{
 								// Shake the Client's screen
 								strcpy((char*)net_packet->data, "SHAK");
@@ -5264,7 +5263,7 @@ void Entity::handleEffects(Stat* myStats)
 	}
 
 	// "random" vomiting
-	if ( !this->char_gonnavomit && !myStats->getEffectActive(EFF_VOMITING) 
+	if ( !this->char_gonnavomit && !myStats->getEffectActiveUnchecked(EFF_VOMITING)
 		&& this->entityCanVomit() )
 	{
 		if ( myStats->HUNGER > 1500 && local_rng.rand() % 1000 == 0 )
@@ -5280,7 +5279,7 @@ void Entity::handleEffects(Stat* myStats)
 				this->char_gonnavomit = 140 + local_rng.rand() % 60;
 			}
 		}
-		else if ( ticks % 60 == 0 && local_rng.rand() % 200 == 0 && myStats->getEffectActive(EFF_DRUNK) && myStats->type != GOATMAN )
+		else if ( ticks % 60 == 0 && local_rng.rand() % 200 == 0 && myStats->getEffectActiveUnchecked(EFF_DRUNK) && myStats->type != GOATMAN )
 		{
 			// drunkenness
 			messagePlayer(player, MESSAGE_STATUS, Language::get(634));
@@ -5296,14 +5295,7 @@ void Entity::handleEffects(Stat* myStats)
 			myStats->setEffectActive(EFF_VOMITING, 1);
 			myStats->EFFECTS_TIMERS[EFF_VOMITING] = 50 + local_rng.rand() % 20;
 
-			std::vector<int> effectsToClear;
-			for ( int i = EFF_RATION_SPICY; i <= EFF_RATION_SWEET; ++i )
-			{
-				effectsToClear.push_back(i);
-			}
-			effectsToClear.push_back(EFF_HP_MP_REGEN);
-			effectsToClear.push_back(EFF_BLESS_FOOD);
-			for ( auto effectID : effectsToClear )
+			auto clearVomitEffect = [myStats](int effectID)
 			{
 				if ( myStats->getEffectActive(effectID) )
 				{
@@ -5311,14 +5303,20 @@ void Entity::handleEffects(Stat* myStats)
 					myStats->EFFECTS_TIMERS[effectID] = 0;
 					myStats->EFFECTS_ACCRETION_TIME[effectID] = 0;
 				}
+			};
+			for ( int i = EFF_RATION_SPICY; i <= EFF_RATION_SWEET; ++i )
+			{
+				clearVomitEffect(i);
 			}
+			clearVomitEffect(EFF_HP_MP_REGEN);
+			clearVomitEffect(EFF_BLESS_FOOD);
 
 			serverUpdateEffects(player);
-			if ( player >= 0 && players[player]->isLocalPlayer() )
+			if ( player >= 0 && playerObject->isLocalPlayer() )
 			{
 				camera_shakey += 9;
 			}
-			else if ( player > 0 && multiplayer == SERVER && !players[player]->isLocalPlayer() )
+			else if ( player > 0 && multiplayer == SERVER && !playerObject->isLocalPlayer() )
 			{
 				strcpy((char*)net_packet->data, "SHAK");
 				net_packet->data[4] = 0; // turns into 0
@@ -5339,7 +5337,7 @@ void Entity::handleEffects(Stat* myStats)
 	}
 
 	// vomiting
-	if ( myStats->getEffectActive(EFF_VOMITING) && ticks % 2 == 0 )
+	if ( myStats->getEffectActiveUnchecked(EFF_VOMITING) && ticks % 2 == 0 )
 	{
 		Entity* entity = spawnGib(this);
 		if ( entity )
@@ -5377,43 +5375,38 @@ void Entity::handleEffects(Stat* myStats)
 	int mpMod = 1;
 	if ( myStats->mask && myStats->mask->type == MASK_PIPE )
 	{
-		if ( !(behavior == &actPlayer && effectShapeshift != NOTHING)
-			&& !(behavior == &actPlayer && myStats->playerRace == RACE_INSECTOID && myStats->stat_appearance == 0) )
+		if ( !(isPlayerBehavior && effectShapeshift != NOTHING)
+			&& !(isPlayerBehavior && myStats->playerRace == RACE_INSECTOID && myStats->stat_appearance == 0) )
 		{
-			if ( myStats->mask->beatitude >= 0 || shouldInvertEquipmentBeatitude(myStats) )
+			const bool positiveBeatitude = myStats->mask->beatitude >= 0
+				|| shouldInvertEquipmentBeatitude(myStats);
+			const int chance = std::min(25 + (10 * abs(myStats->mask->beatitude)), 50);
+			if ( local_rng.rand() % 100 < chance )
 			{
-				int chance = std::min(25 + (10 * abs(myStats->mask->beatitude)), 50);
-				if ( local_rng.rand() % 100 < chance )
+				if ( positiveBeatitude )
 				{
 					mpMod += 1;
-					hpMod -= 1;
 				}
-			}
-			else
-			{
-				int chance = std::min(25 + (10 * abs(myStats->mask->beatitude)), 50);
-				if ( local_rng.rand() % 100 < chance )
+				else
 				{
 					mpMod -= 1;
-					hpMod -= 1;
 				}
+				hpMod -= 1;
 			}
 		}
 	}
 	if ( myStats->helmet && myStats->helmet->type == HAT_HOOD_APPRENTICE )
 	{
-		if ( myStats->helmet->beatitude >= 0 || shouldInvertEquipmentBeatitude(myStats) )
+		const bool positiveBeatitude = myStats->helmet->beatitude >= 0
+			|| shouldInvertEquipmentBeatitude(myStats);
+		const int chance = std::min(30 + (10 * abs(myStats->helmet->beatitude)), 50);
+		if ( local_rng.rand() % 100 < chance )
 		{
-			int chance = std::min(30 + (10 * abs(myStats->helmet->beatitude)), 50);
-			if ( local_rng.rand() % 100 < chance )
+			if ( positiveBeatitude )
 			{
 				mpMod += 1;
 			}
-		}
-		else
-		{
-			int chance = std::min(30 + (10 * abs(myStats->helmet->beatitude)), 50);
-			if ( local_rng.rand() % 100 < chance )
+			else
 			{
 				mpMod -= 1;
 			}
@@ -5423,7 +5416,7 @@ void Entity::handleEffects(Stat* myStats)
 	if ( myStats->type == GNOME )
 	{
 		int chance = 0;
-		if ( behavior == &actPlayer )
+		if ( isPlayerBehavior )
 		{
 			chance = 10 * players[skill[2]]->mechanics.getWealthTier();
 		}
@@ -5439,13 +5432,13 @@ void Entity::handleEffects(Stat* myStats)
 		}
 	}
 
-	if ( int bonusFollowerRegen = getFollowerBonusHPRegen() )
+	if ( int bonusFollowerRegen = getFollowerBonusHPRegen(myStats) )
 	{
 		hpMod += abs(2 * bonusFollowerRegen);
 	}
 
 	// healing over time
-	int healthRegenInterval = getHealthRegenInterval(this, *myStats, behavior == &actPlayer);
+	int healthRegenInterval = getHealthRegenInterval(this, *myStats, isPlayerBehavior);
 	bool naturalHeal = false;
 	if ( healthRegenInterval >= 0 )
 	{
@@ -5462,7 +5455,7 @@ void Entity::handleEffects(Stat* myStats)
 						Sint32 oldHP = myStats->HP;
 						this->modHP(hpMod);
 						naturalHeal = true;
-						if ( behavior == &actPlayer )
+						if ( isPlayerBehavior )
 						{
 							if ( oldHP < myStats->HP )
 							{
@@ -5481,9 +5474,10 @@ void Entity::handleEffects(Stat* myStats)
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_FOCI_LIGHT_PEACE) )
+	const Uint8 fociLightPeace = myStats->getEffectActiveUnchecked(EFF_FOCI_LIGHT_PEACE);
+	if ( fociLightPeace )
 	{
-		int effectStrength = std::min(4, (int)myStats->getEffectActive(EFF_FOCI_LIGHT_PEACE));
+		int effectStrength = std::min(4, (int)fociLightPeace);
   		int interval = getSpellEffectDurationSecondaryFromID(SPELL_FOCI_LIGHT_PEACE, nullptr, nullptr, nullptr);
 		interval -= (effectStrength - 1) * getSpellDamageSecondaryFromID(SPELL_FOCI_LIGHT_PEACE, nullptr, nullptr, nullptr);
 		interval = std::max(1, interval);
@@ -5492,7 +5486,7 @@ void Entity::handleEffects(Stat* myStats)
 			Sint32 oldHP = myStats->HP;
 			this->modHP(1);
 			naturalHeal = true;
-			if ( behavior == &actPlayer )
+			if ( isPlayerBehavior )
 			{
 				if ( oldHP < myStats->HP )
 				{
@@ -5504,24 +5498,29 @@ void Entity::handleEffects(Stat* myStats)
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_FOCI_LIGHT_PURITY) )
+	const Uint8 fociLightPurity = myStats->getEffectActiveUnchecked(EFF_FOCI_LIGHT_PURITY);
+	if ( fociLightPurity )
 	{
-		int effectStrength = std::min(4, (int)myStats->getEffectActive(EFF_FOCI_LIGHT_PURITY));
+		int effectStrength = std::min(4, (int)fociLightPurity);
 		int interval = getSpellEffectDurationSecondaryFromID(SPELL_FOCI_LIGHT_PURITY, nullptr, nullptr, nullptr);
 		interval -= (effectStrength - 1) * getSpellDamageSecondaryFromID(SPELL_FOCI_LIGHT_PURITY, nullptr, nullptr, nullptr);
 		interval = std::max(1, interval);
 		
 		if ( ((myStats->EFFECTS_ACCRETION_TIME[EFF_FOCI_LIGHT_PURITY]) % interval == 0) )
 		{
-			std::vector<int> effectsToTry;
+			effectsToTry.clear();
+			if ( effectsToTry.capacity() < NUMEFFECTS + 2 )
+			{
+				effectsToTry.reserve(NUMEFFECTS + 2);
+			}
 			for ( int i = 0; i < NUMEFFECTS; ++i )
 			{
-				if ( myStats->getEffectActive(i) && myStats->statusEffectRemovedByCureAilment(i, this) )
+				if ( myStats->getEffectActiveUnchecked(i) && myStats->statusEffectRemovedByCureAilment(i, this) )
 				{
 					effectsToTry.push_back(i);
 				}
 			}
-			if ( myStats->getEffectActive(EFF_WITHDRAWAL) )
+			if ( myStats->getEffectActiveUnchecked(EFF_WITHDRAWAL) )
 			{
 				effectsToTry.push_back(EFF_WITHDRAWAL);
 			}
@@ -5558,7 +5557,10 @@ void Entity::handleEffects(Stat* myStats)
 					}
 					cured = true;
 					--numToCure;
-					effectsToTry.erase(effectsToTry.begin() + pick);
+					// The remaining candidates are only sampled uniformly; their order
+					// has no gameplay meaning. Avoid shifting the tail after each cure.
+					effectsToTry[pick] = effectsToTry.back();
+					effectsToTry.pop_back();
 				}
 
 				if ( cured )
@@ -5572,10 +5574,10 @@ void Entity::handleEffects(Stat* myStats)
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_MARIGOLD) && (svFlags & SV_FLAG_HUNGER)
+	if ( myStats->getEffectActiveUnchecked(EFF_MARIGOLD) && (svFlags & SV_FLAG_HUNGER)
 		&& myStats->EFFECTS_TIMERS[EFF_MARIGOLD] > 0 && myStats->HP > 0 )
 	{
-		if ( behavior == &actPlayer )
+		if ( isPlayerBehavior )
 		{
 			if ( myStats->mask && myStats->mask->type == MASK_MARIGOLD )
 			{
@@ -5592,7 +5594,7 @@ void Entity::handleEffects(Stat* myStats)
 						Sint32 oldHP = myStats->HP;
 						this->modHP(1);
 						naturalHeal = true;
-						if ( behavior == &actPlayer )
+						if ( isPlayerBehavior )
 						{
 							if ( oldHP < myStats->HP )
 							{
@@ -5607,10 +5609,10 @@ void Entity::handleEffects(Stat* myStats)
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_HP_MP_REGEN) && (svFlags & SV_FLAG_HUNGER)
+	if ( myStats->getEffectActiveUnchecked(EFF_HP_MP_REGEN) && (svFlags & SV_FLAG_HUNGER)
 		&& myStats->EFFECTS_TIMERS[EFF_HP_MP_REGEN] > 0 && myStats->HP > 0 )
 	{
-		if ( behavior == &actPlayer )
+		if ( isPlayerBehavior )
 		{
 			int foodMod = 5;
 			int interval = std::max(1, (30 * TICKS_PER_SECOND) / foodMod);
@@ -5621,7 +5623,7 @@ void Entity::handleEffects(Stat* myStats)
 					Sint32 oldHP = myStats->HP;
 					this->modHP(1);
 					naturalHeal = true;
-					if ( behavior == &actPlayer )
+					if ( isPlayerBehavior )
 					{
 						if ( oldHP < myStats->HP )
 						{
@@ -5648,11 +5650,13 @@ void Entity::handleEffects(Stat* myStats)
 	}
 
 	// regaining energy over time
+	const Uint8 salamanderHeartForRegen =
+		myStats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART);
 	if ( player >= 0
 		&& ((myStats->playerRace == RACE_SALAMANDER
 			&& myStats->stat_appearance == 0)
 			|| myStats->type == SALAMANDER)
-		&& (myStats->getEffectActive(EFF_SALAMANDER_HEART) == 1 || myStats->getEffectActive(EFF_SALAMANDER_HEART) == 2) )
+		&& (salamanderHeartForRegen == 1 || salamanderHeartForRegen == 2) )
 	{
 		this->char_energize++;
 		if ( this->char_energize >= TICKS_PER_SECOND * 3 )
@@ -5667,7 +5671,7 @@ void Entity::handleEffects(Stat* myStats)
 	}
 	else if ( myStats->type == AUTOMATON && player >= 0 )
 	{
-		int manaRegenInterval = Entity::getManaRegenInterval(this, *myStats, behavior == &actPlayer);
+		int manaRegenInterval = Entity::getManaRegenInterval(this, *myStats, isPlayerBehavior);
 		this->char_energize++;
 
 		if ( myStats->HUNGER <= 300 )
@@ -5727,7 +5731,7 @@ void Entity::handleEffects(Stat* myStats)
 				this->modMP(mpMod);
 				if ( oldMP < myStats->MP )
 				{
-					if ( behavior == &actPlayer )
+					if ( isPlayerBehavior )
 					{
 						Compendium_t::Events_t::eventUpdateCodex(skill[2], Compendium_t::CPDM_RGN_MP_RUN, "rgn", myStats->MP - oldMP);
 						Compendium_t::Events_t::eventUpdateCodex(skill[2], Compendium_t::CPDM_RGN_MP_SUM, "rgn", myStats->MP - oldMP);
@@ -5736,7 +5740,7 @@ void Entity::handleEffects(Stat* myStats)
 			}
 		}
 	}
-	else if ( this->behavior == &actPlayer && myStats->playerRace == RACE_INSECTOID && myStats->stat_appearance == 0 )
+	else if ( isPlayerBehavior && myStats->playerRace == RACE_INSECTOID && myStats->stat_appearance == 0 )
 	{
 		if ( (svFlags & SV_FLAG_HUNGER) && !MFLAG_DISABLEHUNGER )
 		{
@@ -5809,10 +5813,10 @@ void Entity::handleEffects(Stat* myStats)
 	}
 	else if ( myStats->MP < myStats->MAXMP )
 	{
-		int manaRegenInterval = Entity::getManaRegenInterval(this, *myStats, behavior == &actPlayer);
+		int manaRegenInterval = Entity::getManaRegenInterval(this, *myStats, isPlayerBehavior);
 		// summons don't regen MP. we use this to refund mana to the caster.
 		bool doManaRegen = true;
-		if ( this->behavior == &actMonster && this->monsterAllySummonRank != 0 )
+		if ( isMonsterBehavior && this->monsterAllySummonRank != 0 )
 		{
 			doManaRegen = false;
 		}
@@ -5825,12 +5829,16 @@ void Entity::handleEffects(Stat* myStats)
 			{
 				this->char_energize = 0;
 
+				bool salamanderHeartBlocksManaRegen = false;
 				if ( player >= 0
 					&& ((myStats->playerRace == RACE_SALAMANDER
 						&& myStats->stat_appearance == 0)
-						|| myStats->type == SALAMANDER)
-					&& (myStats->getEffectActive(EFF_SALAMANDER_HEART) == 1
-						|| myStats->getEffectActive(EFF_SALAMANDER_HEART) == 2) )
+						|| myStats->type == SALAMANDER) )
+				{
+					const Uint8 salamanderHeart = myStats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART);
+					salamanderHeartBlocksManaRegen = salamanderHeart == 1 || salamanderHeart == 2;
+				}
+				if ( salamanderHeartBlocksManaRegen )
 				{
 
 				}
@@ -5852,7 +5860,7 @@ void Entity::handleEffects(Stat* myStats)
 					{
 						Sint32 oldMP = myStats->MP;
 						this->modMP(mpMod);
-						if ( behavior == &actPlayer )
+						if ( isPlayerBehavior )
 						{
 							if ( oldMP < myStats->MP )
 							{
@@ -5865,10 +5873,10 @@ void Entity::handleEffects(Stat* myStats)
 				}
 			}
 
-			if ( myStats->getEffectActive(EFF_HP_MP_REGEN)
+			if ( myStats->getEffectActiveUnchecked(EFF_HP_MP_REGEN)
 				&& myStats->EFFECTS_TIMERS[EFF_HP_MP_REGEN] > 0 )
 			{
-				if ( behavior == &actPlayer )
+				if ( isPlayerBehavior )
 				{
 					int foodMod = 5;
 					int interval = std::max(1, (30 * TICKS_PER_SECOND) / foodMod);
@@ -5879,7 +5887,7 @@ void Entity::handleEffects(Stat* myStats)
 							Sint32 oldMP = myStats->MP;
 							int mpAmount = this->modMP(mpMod);
 							this->playerInsectoidIncrementHungerToMP(mpAmount);
-							if ( behavior == &actPlayer )
+							if ( isPlayerBehavior )
 							{
 								if ( oldMP < myStats->MP )
 								{
@@ -5904,13 +5912,13 @@ void Entity::handleEffects(Stat* myStats)
 	}
 
 	// effects of greasy fingers
-	if ( myStats->getEffectActive(EFF_GREASY) )
+	if ( myStats->getEffectActiveUnchecked(EFF_GREASY) )
 	{
 		// add some weird timing so it doesn't auto drop out of your hand immediately.
 		// intended to fix multiplayer duplication.
 		if ( ticks % 70 == 0 || ticks % 130 == 0 ) 
 		{
-			if ( behavior == &actMonster && myStats->HP > 0 )
+			if ( isMonsterBehavior && myStats->HP > 0 )
 			{
 				if ( myStats->weapon != NULL && itemCategory(myStats->weapon) != SPELLBOOK )
 				{
@@ -5930,15 +5938,15 @@ void Entity::handleEffects(Stat* myStats)
 	bool fociCharging = false;
 	if ( behavior == &actPlayer )
 	{
-		previousEnsemblePlaying = players[player]->mechanics.ensemblePlaying;
-   		players[player]->mechanics.ensemblePlaying = -1;
+		previousEnsemblePlaying = playerObject->mechanics.ensemblePlaying;
+	   	playerObject->mechanics.ensemblePlaying = -1;
 		if ( !myStats->defending )
 		{
-			if ( players[player]->mechanics.ensembleRequireRecast )
+			if ( playerObject->mechanics.ensembleRequireRecast )
 			{
-				players[player]->mechanics.ensembleRequireRecast = false;
+				playerObject->mechanics.ensembleRequireRecast = false;
 			}
-			players[player]->mechanics.ensembleTakenInitialMP = false;
+			playerObject->mechanics.ensembleTakenInitialMP = false;
 		}
 	}
 
@@ -5946,14 +5954,14 @@ void Entity::handleEffects(Stat* myStats)
 	{
 		if ( behavior == &actPlayer && (effectShapeshift == NOTHING || effectShapeshift == CREATURE_IMP) )
 		{
-			if ( myStats->defending && players[player]->mechanics.defendTicks > 0 )
+			if ( myStats->defending && playerObject->mechanics.defendTicks > 0 )
 			{
 				if ( itemTypeIsFoci(myStats->shield->type) )
 				{
 					int spellID = getSpellIDFromFoci(myStats->shield->type);
 					if ( spellID > SPELL_NONE )
 					{
-						Uint32 defendTime = ::ticks - players[player]->mechanics.defendTicks;
+						Uint32 defendTime = ::ticks - playerObject->mechanics.defendTicks;
 						if ( spellID == SPELL_FOCI_LIGHT_JUSTICE
 							|| spellID == SPELL_FOCI_LIGHT_PEACE
 							|| spellID == SPELL_FOCI_LIGHT_PROVIDENCE
@@ -5971,12 +5979,12 @@ void Entity::handleEffects(Stat* myStats)
 							darkIconCharging = true;
 						}
 						fociCharging = true;
-						if ( players[player]->mechanics.lastFociHeldType != myStats->shield->type )
+						if ( playerObject->mechanics.lastFociHeldType != myStats->shield->type )
 						{
-							players[player]->mechanics.fociDarkChargeTime = 0;
-							players[player]->mechanics.fociHolyChargeTime = 0;
+							playerObject->mechanics.fociDarkChargeTime = 0;
+							playerObject->mechanics.fociHolyChargeTime = 0;
 						}
-						players[player]->mechanics.lastFociHeldType = myStats->shield->type;
+						playerObject->mechanics.lastFociHeldType = myStats->shield->type;
 
 						static ConsoleVariable<float> cvar_foci_charge_init("/foci_charge_init", 1.f);
 						int chargeTimeInit = (float)(TICKS_PER_SECOND / 4);
@@ -6133,13 +6141,13 @@ void Entity::handleEffects(Stat* myStats)
 											|| spell->ID == SPELL_FOCI_LIGHT_PURITY
 											|| spell->ID == SPELL_FOCI_LIGHT_SANCTUARY )
 										{
-											players[player]->mechanics.fociHolyChargeTime++;
-											if ( players[player]->mechanics.fociHolyChargeTime == 32 )
+										playerObject->mechanics.fociHolyChargeTime++;
+										if ( playerObject->mechanics.fociHolyChargeTime == 32 )
 											{
 												messagePlayer(this->isEntityPlayer(), MESSAGE_INTERACTION, Language::get(6922));
 											}
-											players[player]->mechanics.fociHolyChargeTime = std::min(32, players[player]->mechanics.fociHolyChargeTime);
-											props.optionalData = players[player]->mechanics.fociHolyChargeTime;
+										playerObject->mechanics.fociHolyChargeTime = std::min(32, playerObject->mechanics.fociHolyChargeTime);
+										props.optionalData = playerObject->mechanics.fociHolyChargeTime;
 										}
 										else if ( spellID == SPELL_FOCI_DARK_LIFE
 											|| spellID == SPELL_FOCI_DARK_RIFT
@@ -6147,13 +6155,13 @@ void Entity::handleEffects(Stat* myStats)
 											|| spellID == SPELL_FOCI_DARK_SUPPRESS
 											|| spellID == SPELL_FOCI_DARK_VENGEANCE )
 										{
-											players[player]->mechanics.fociDarkChargeTime++;
-											if ( players[player]->mechanics.fociDarkChargeTime == 32 )
+										playerObject->mechanics.fociDarkChargeTime++;
+										if ( playerObject->mechanics.fociDarkChargeTime == 32 )
 											{
 												messagePlayer(this->isEntityPlayer(), MESSAGE_INTERACTION, Language::get(6923));
 											}
-											players[player]->mechanics.fociDarkChargeTime = std::min(32, players[player]->mechanics.fociDarkChargeTime);
-											props.optionalData = players[player]->mechanics.fociDarkChargeTime;
+										playerObject->mechanics.fociDarkChargeTime = std::min(32, playerObject->mechanics.fociDarkChargeTime);
+										props.optionalData = playerObject->mechanics.fociDarkChargeTime;
 											createParticleFociDark(this, spellID, true);
 										}
 
@@ -6167,7 +6175,7 @@ void Entity::handleEffects(Stat* myStats)
 										}
 										else
 										{
-											castSpell(this->getUID(), spell, false, false, false, &props, true);
+											castSpell(myUid, spell, false, false, false, &props, true);
 										}
 									}
 									else
@@ -6177,13 +6185,13 @@ void Entity::handleEffects(Stat* myStats)
 
 									if ( failedCast )
 									{
-										if ( players[player]->isLocalPlayer() )
+						if ( playerObject->isLocalPlayer() )
 										{
 											messagePlayer(player, MESSAGE_MISC, Language::get(375));
 											playSound(563, 64);
-											if ( players[player]->magic.noManaProcessedOnTick == 0 )
-											{
-												players[player]->magic.flashNoMana();
+							if ( playerObject->magic.noManaProcessedOnTick == 0 )
+							{
+								playerObject->magic.flashNoMana();
 											}
 
 											Input& input = Input::inputs[player];
@@ -6192,7 +6200,7 @@ void Entity::handleEffects(Stat* myStats)
 												input.consumeBinaryToggle("Defend");
 											}
 										}
-										else if ( multiplayer == SERVER && !players[player]->isLocalPlayer() )
+						else if ( multiplayer == SERVER && !playerObject->isLocalPlayer() )
 										{
 											strcpy((char*)net_packet->data, "NOMP");
 											SDLNet_Write32((Uint32)myStats->shield->type, &net_packet->data[4]); // force stop defending with shield
@@ -6210,7 +6218,7 @@ void Entity::handleEffects(Stat* myStats)
 				else if ( itemTypeIsInstrument(myStats->shield->type) )
 				{
 					int chargeTimeInit = (float)(TICKS_PER_SECOND / 4);
-					Uint32 defendTime = ::ticks - players[player]->mechanics.defendTicks;
+					Uint32 defendTime = ::ticks - playerObject->mechanics.defendTicks;
 					if ( defendTime >= chargeTimeInit )
 					{
 						Sint32 CHR = statGetCHR(myStats, this);
@@ -6249,7 +6257,7 @@ void Entity::handleEffects(Stat* myStats)
 						mpcost = std::max(1, myStats->MAXMP * mpcost / 100);
 
 						bool failedCast = false;
-						if ( players[player]->mechanics.ensembleRequireRecast )
+						if ( playerObject->mechanics.ensembleRequireRecast )
 						{
 							if ( (effect >= 0 && previousEnsemblePlaying >= 0 && previousEnsemblePlaying != effect) )
 							{
@@ -6272,22 +6280,22 @@ void Entity::handleEffects(Stat* myStats)
 							if ( takeMP && !this->safeConsumeMP(mpcost) )
 							{
 								effect = -1;
-								players[player]->mechanics.ensembleRequireRecast = true;
+								playerObject->mechanics.ensembleRequireRecast = true;
 								failedCast = true;
 							}
 							else
 							{
 								if ( takeMP )
 								{
-									players[player]->mechanics.ensembleTakenInitialMP = true;
+									playerObject->mechanics.ensembleTakenInitialMP = true;
 									Compendium_t::Events_t::eventUpdateCodex(player, Compendium_t::CPDM_OFFHAND_CASTING_MP, "offhand casting", mpcost);
 									Compendium_t::Events_t::eventUpdate(player, Compendium_t::CPDM_OFFHAND_CASTING_MP, myStats->shield->type, mpcost);
 								}
 								if ( (effect >= 0 && previousEnsemblePlaying >= 0 && previousEnsemblePlaying != effect) )
 								{
 									// swapping equipped shield, reset the defend ticks
-									players[player]->mechanics.defendTicks = ::ticks - chargeTimeInit;
-									defendTime = ::ticks - players[player]->mechanics.defendTicks;
+								playerObject->mechanics.defendTicks = ::ticks - chargeTimeInit;
+								defendTime = ::ticks - playerObject->mechanics.defendTicks;
 								}
 							}
 						}
@@ -6297,12 +6305,12 @@ void Entity::handleEffects(Stat* myStats)
 							if ( !this->safeConsumeMP(mpcost) )
 							{
 								effect = -1;
-								players[player]->mechanics.ensembleRequireRecast = true;
+								playerObject->mechanics.ensembleRequireRecast = true;
 								failedCast = true;
 							}
 							else
 							{
-								players[player]->mechanics.ensembleTakenInitialMP = true;
+								playerObject->mechanics.ensembleTakenInitialMP = true;
 								Compendium_t::Events_t::eventUpdateCodex(player, Compendium_t::CPDM_OFFHAND_CASTING_MP, "offhand casting", mpcost);
 								Compendium_t::Events_t::eventUpdate(player, Compendium_t::CPDM_OFFHAND_CASTING_MP, myStats->shield->type, mpcost);
 							}
@@ -6318,13 +6326,13 @@ void Entity::handleEffects(Stat* myStats)
 
 						if ( failedCast )
 						{
-							if ( players[player]->isLocalPlayer() )
+						if ( playerObject->isLocalPlayer() )
 							{
 								messagePlayer(player, MESSAGE_MISC, Language::get(375));
 								playSound(563, 64);
-								if ( players[player]->magic.noManaProcessedOnTick == 0 )
-								{
-									players[player]->magic.flashNoMana();
+							if ( playerObject->magic.noManaProcessedOnTick == 0 )
+							{
+								playerObject->magic.flashNoMana();
 								}
 
 								Input& input = Input::inputs[player];
@@ -6333,7 +6341,7 @@ void Entity::handleEffects(Stat* myStats)
 									input.consumeBinaryToggle("Defend");
 								}
 							}
-							else if ( multiplayer == SERVER && !players[player]->isLocalPlayer() )
+						else if ( multiplayer == SERVER && !playerObject->isLocalPlayer() )
 							{
 								strcpy((char*)net_packet->data, "NOMP");
 								SDLNet_Write32((Uint32)myStats->shield->type, &net_packet->data[4]); // force stop defending with shield
@@ -6343,9 +6351,9 @@ void Entity::handleEffects(Stat* myStats)
 								sendPacketSafe(net_sock, -1, net_packet, player - 1);
 							}
 						}
-						if ( effect >= 0 && players[player]->mechanics.ensembleTakenInitialMP )
-						{
-							players[player]->mechanics.ensemblePlaying = effect;
+					if ( effect >= 0 && playerObject->mechanics.ensembleTakenInitialMP )
+					{
+						playerObject->mechanics.ensemblePlaying = effect;
 							int skillLVL = std::max(0, myStats->getModifiedProficiency(PRO_APPRAISAL));
 							int durationMinimum = TICKS_PER_SECOND;
 							durationMinimum += (skillLVL / 20) * TICKS_PER_SECOND;
@@ -6364,7 +6372,7 @@ void Entity::handleEffects(Stat* myStats)
 									createEnsembleHUDParticleCircling(this);
 									doParticle = true;
 									castCycle += 1 + (defendTime - (chargeTime + chargeTimeInit)) / chargeTime;
-									if ( behavior == &actPlayer && !players[skill[2]]->isLocalPlayer() )
+									if ( isPlayerBehavior && !players[skill[2]]->isLocalPlayer() )
 									{
 										serverSpawnMiscParticles(this, PARTICLE_EFFECT_ENSEMBLE_SELF_CAST, 0);
 									}
@@ -6374,7 +6382,7 @@ void Entity::handleEffects(Stat* myStats)
 							if ( !myStats->getEffectActive(effect) )
 							{
 								createEnsembleHUDParticleCircling(this);
-								if ( behavior == &actPlayer && !players[skill[2]]->isLocalPlayer() )
+								if ( isPlayerBehavior && !players[skill[2]]->isLocalPlayer() )
 								{
 									serverSpawnMiscParticles(this, PARTICLE_EFFECT_ENSEMBLE_SELF_CAST, 0);
 								}
@@ -6392,20 +6400,40 @@ void Entity::handleEffects(Stat* myStats)
 								effectStrength = std::max(1, std::min(static_cast<int>(effectStrength), (1 + 5 * (castCycle - 1))));
 							}
 
-							for ( node_t* node = map.creatures->first; node && effect >= 0; node = node->next )
-							{
-								if ( Entity* entity = (Entity*)(node->element) )
-								{
-									if ( entity->behavior != &actPlayer && entity->behavior != &actMonster )
-									{
-										continue;
-									}
-									if ( Stat* entitystats = entity->getStats() )
-									{
-										if ( entity == this || (entityDist(entity, this) <= HEAL_RADIUS && entity->checkFriend(this)) )
+							const int healRadiusSquared = HEAL_RADIUS * HEAL_RADIUS;
+			for ( node_t* node = map.creatures->first; node && effect >= 0; node = node->next )
+			{
+				if ( Entity* entity = (Entity*)(node->element) )
+				{
+					const auto entityBehavior = entity->behavior;
+					if ( entityBehavior != &actPlayer && entityBehavior != &actMonster )
+					{
+						continue;
+					}
+					bool withinHealRadius = entity == this;
+					if ( !withinHealRadius )
+					{
+						if ( entity->playableFloor != playableFloor )
+						{
+							continue;
+						}
+						const real_t deltaX = entity->x - this->x;
+						const real_t deltaY = entity->y - this->y;
+						withinHealRadius = deltaX * deltaX + deltaY * deltaY <= healRadiusSquared;
+						if ( !withinHealRadius )
+						{
+							continue;
+						}
+					}
+					Stat* entitystats = entity == this ? myStats : entity->getStats();
+					if ( entitystats )
+					{
+					if ( entity == this
+						|| (withinHealRadius && entity->checkFriend(this, entitystats, myStats)) )
 										{
-											bool wasActive = entitystats->getEffectActive(effect) > 0;
-											bool effectIncrease = effectStrength > entitystats->getEffectActive(effect);
+							const Uint8 activeEffect = entitystats->getEffectActiveUnchecked(effect);
+							bool wasActive = activeEffect > 0;
+							bool effectIncrease = effectStrength > activeEffect;
 
 											int durationTotal = entitystats->EFFECTS_TIMERS[effect] + duration;
 											static ConsoleVariable<int> cvar_ensemble_max_length("/ensemble_max_length", (TICKS_PER_SECOND * 60 * 5));
@@ -6413,7 +6441,7 @@ void Entity::handleEffects(Stat* myStats)
 
 											if ( entity == this && durationTotal > durationMax + 5 )
 											{
-												if ( entity->behavior == &actPlayer )
+								if ( entityBehavior == &actPlayer )
 												{
 													messagePlayer(skill[2], MESSAGE_INTERACTION, Language::get(6431));
 												}
@@ -6427,7 +6455,7 @@ void Entity::handleEffects(Stat* myStats)
 												{
 													if ( *cvar_ensemble_debug_length )
 													{
-														if ( entity->behavior == &actPlayer )
+														if ( entityBehavior == &actPlayer )
 														{
 															Uint32 sec = (durationTotal / TICKS_PER_SECOND) % 60;
 															Uint32 min = ((durationTotal / TICKS_PER_SECOND) / 60) % 60;
@@ -6440,7 +6468,7 @@ void Entity::handleEffects(Stat* myStats)
 											}
 
 
-											if ( entity->behavior == &actPlayer )
+											if ( entityBehavior == &actPlayer )
 											{
 												if ( guarantee || !wasActive || effectIncrease )
 												{
@@ -6458,12 +6486,12 @@ void Entity::handleEffects(Stat* myStats)
 												entity->setEffect(effect, effectStrength, durationTotal, false);
 											}
 
-											if ( entitystats->getEffectActive(effect) )
+							if ( entitystats->getEffectActiveUnchecked(effect) )
 											{
 												if ( !wasActive )
 												{
 													//spawnMagicEffectParticles(entity->x, entity->y, entity->z, 169);
-													if ( entity->behavior == &actPlayer )
+															if ( entityBehavior == &actPlayer )
 													{
 														playSoundEntity(entity, 168, 64);
 													}
@@ -6520,16 +6548,16 @@ void Entity::handleEffects(Stat* myStats)
 					{
 						messagePlayer(player, MESSAGE_EQUIPMENT, Language::get(4101), itemName.c_str()); // you reignite another torch
 						playSoundEntity(this, 134, 64); // ignite
-						if ( player >= 0 && players[player]->isLocalPlayer() )
+						if ( player >= 0 && playerObject->isLocalPlayer() )
 						{
-							players[player]->hud.shieldSwitch = true;
+							playerObject->hud.shieldSwitch = true;
 						}
 					}
 					if ( !item )
 					{
 						myStats->shield = nullptr;
 					}
-					if ( multiplayer == SERVER && player > 0 && !players[player]->isLocalPlayer() )
+					if ( multiplayer == SERVER && player > 0 && !playerObject->isLocalPlayer() )
 					{
 						strcpy((char*)net_packet->data, "TORC");
 						SDLNet_Write16((Sint16)itemType, &net_packet->data[4]);
@@ -6543,7 +6571,7 @@ void Entity::handleEffects(Stat* myStats)
 				}
 				else // lanterns, monster torches
 				{
-					if ( player >= 0 && players[player]->isLocalPlayer() )
+					if ( player >= 0 && playerObject->isLocalPlayer() )
 					{
 						if ( myStats->shield->count > 1 )
 						{
@@ -6560,7 +6588,7 @@ void Entity::handleEffects(Stat* myStats)
 					{
 						messagePlayer(player, MESSAGE_EQUIPMENT, Language::get(638), myStats->shield->getName());
 					}
-					if ( multiplayer == SERVER && player > 0 && !players[player]->isLocalPlayer() )
+					if ( multiplayer == SERVER && player > 0 && !playerObject->isLocalPlayer() )
 					{
 						strcpy((char*)net_packet->data, "ARMR");
 						net_packet->data[4] = 4;
@@ -6578,15 +6606,15 @@ void Entity::handleEffects(Stat* myStats)
 
 	if ( behavior == &actPlayer )
 	{
-		if ( !holySymbolCharging && players[player]->mechanics.fociHolyChargeTime > 0 )
+		if ( !holySymbolCharging && playerObject->mechanics.fociHolyChargeTime > 0 )
 		{
-			int chargeTime = players[player]->mechanics.fociHolyChargeTime;
-			players[player]->mechanics.fociHolyChargeTime = 0;
+			int chargeTime = playerObject->mechanics.fociHolyChargeTime;
+			playerObject->mechanics.fociHolyChargeTime = 0;
 			if ( myStats->shield != NULL && (effectShapeshift == NOTHING || effectShapeshift == CREATURE_IMP) )
 			{
 				if ( itemTypeIsFoci(myStats->shield->type) )
 				{
-					if ( myStats->shield->type == players[player]->mechanics.lastFociHeldType )
+					if ( myStats->shield->type == playerObject->mechanics.lastFociHeldType )
 					{
 						if ( auto spellID = getSpellIDFromFoci(myStats->shield->type) )
 						{
@@ -6595,22 +6623,22 @@ void Entity::handleEffects(Stat* myStats)
 								CastSpellProps_t props;
 								props.optionalData = std::min(127, chargeTime);
 								props.optionalData |= (1 << 7);
-								castSpell(this->getUID(), spell, false, false, false, &props, true);
+								castSpell(myUid, spell, false, false, false, &props, true);
 							}
 						}
 					}
 				}
 			}
 		}
-		if ( !darkIconCharging && players[player]->mechanics.fociDarkChargeTime > 0 )
+		if ( !darkIconCharging && playerObject->mechanics.fociDarkChargeTime > 0 )
 		{
-			int chargeTime = players[player]->mechanics.fociDarkChargeTime;
-			players[player]->mechanics.fociDarkChargeTime = 0;
+			int chargeTime = playerObject->mechanics.fociDarkChargeTime;
+			playerObject->mechanics.fociDarkChargeTime = 0;
 			if ( myStats->shield != NULL && (effectShapeshift == NOTHING || effectShapeshift == CREATURE_IMP) )
 			{
 				if ( itemTypeIsFoci(myStats->shield->type) )
 				{
-					if ( myStats->shield->type == players[player]->mechanics.lastFociHeldType )
+					if ( myStats->shield->type == playerObject->mechanics.lastFociHeldType )
 					{
 						if ( auto spellID = getSpellIDFromFoci(myStats->shield->type) )
 						{
@@ -6619,7 +6647,7 @@ void Entity::handleEffects(Stat* myStats)
 								CastSpellProps_t props;
 								props.optionalData = std::min(127, chargeTime);
 								props.optionalData |= (1 << 7);
-								castSpell(this->getUID(), spell, false, false, false, &props, true);
+								castSpell(myUid, spell, false, false, false, &props, true);
 							}
 						}
 					}
@@ -6628,17 +6656,17 @@ void Entity::handleEffects(Stat* myStats)
 		}
 		if ( !fociCharging )
 		{
-			players[player]->mechanics.lastFociHeldType = 0;
+			playerObject->mechanics.lastFociHeldType = 0;
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_SALAMANDER_HEART) && myStats->type != SALAMANDER )
+	if ( myStats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART) && myStats->type != SALAMANDER )
 	{
 		this->setEffect(EFF_SALAMANDER_HEART, false, 0, true, true, true);
 	}
 	if ( behavior == &actPlayer && myStats->type == SALAMANDER )
 	{
-		Uint8 effectStrength = myStats->getEffectActive(EFF_SALAMANDER_HEART);
+		Uint8 effectStrength = myStats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART);
 		int particle = 0;
 		// check stone form
 		if ( myStats->MP <= myStats->MAXMP * 0.25 && effectStrength <= 2 )
@@ -6702,7 +6730,7 @@ void Entity::handleEffects(Stat* myStats)
 	}
 
 	// effects of being poisoned
-	if ( myStats->getEffectActive(EFF_POISONED) )
+	if ( myStats->getEffectActiveUnchecked(EFF_POISONED) )
 	{
 		if ( myStats->type == INSECTOID )
 		{
@@ -6726,15 +6754,16 @@ void Entity::handleEffects(Stat* myStats)
 
 		this->char_poison++;
 		int poisonDamageBonus = 0;
-		if ( myStats->poisonKiller != getUID() )
+		if ( myStats->poisonKiller != myUid )
 		{
 			Entity* poisonKillerInflicted = uidToEntity(myStats->poisonKiller);
-			if ( poisonKillerInflicted && poisonKillerInflicted->behavior == &actPlayer
-				&& stats[poisonKillerInflicted->skill[2]]->type == MYCONID
-				&& stats[poisonKillerInflicted->skill[2]]->getEffectActive(EFF_GROWTH) >= 2 )
+			if ( poisonKillerInflicted && poisonKillerInflicted->behavior == &actPlayer )
 			{
-				Uint8 effectStrength = stats[poisonKillerInflicted->skill[2]]->getEffectActive(EFF_GROWTH);
-				if ( effectStrength == 2 )
+				Stat* poisonKillerStats = stats[poisonKillerInflicted->skill[2]];
+				const Uint8 growth = poisonKillerStats && poisonKillerStats->type == MYCONID
+					? poisonKillerStats->getEffectActiveUnchecked(EFF_GROWTH)
+					: 0;
+				if ( growth == 2 )
 				{
 					if ( ticks % 5 == 0 )
 					{
@@ -6742,7 +6771,7 @@ void Entity::handleEffects(Stat* myStats)
 					}
 					poisonDamageBonus += 1;
 				}
-				else if ( effectStrength == 3 )
+				else if ( growth == 3 )
 				{
 					if ( ticks % 2 == 0 )
 					{
@@ -6750,7 +6779,7 @@ void Entity::handleEffects(Stat* myStats)
 					}
 					poisonDamageBonus += 2;
 				}
-				else if ( effectStrength == 4 )
+				else if ( growth == 4 )
 				{
 					this->char_poison++;
 					poisonDamageBonus += 3;
@@ -6758,7 +6787,7 @@ void Entity::handleEffects(Stat* myStats)
 			}
 		}
 
-		if ( myStats->getEffectActive(EFF_BLOOD_WARD) )
+		if ( myStats->getEffectActiveUnchecked(EFF_BLOOD_WARD) )
 		{
 			if ( this->char_poison > 150 )
 			{
@@ -6806,9 +6835,10 @@ void Entity::handleEffects(Stat* myStats)
 				}
 				else
 				{
-					if ( achievementObserver.checkUidIsFromPlayer(myStats->poisonKiller) >= 0 )
+					const int poisonKillerPlayer = achievementObserver.checkUidIsFromPlayer(myStats->poisonKiller);
+					if ( poisonKillerPlayer >= 0 )
 					{
-						steamAchievementClient(achievementObserver.checkUidIsFromPlayer(myStats->poisonKiller), "BARONY_ACH_TAKING_WITH");
+						steamAchievementClient(poisonKillerPlayer, "BARONY_ACH_TAKING_WITH");
 					}
 				}
 			}
@@ -6830,12 +6860,12 @@ void Entity::handleEffects(Stat* myStats)
 			myStats->killer = KilledBy::POISON;
 			this->setObituary(Language::get(1531));
 			playSoundEntity(this, 28, 64);
-			if ( player >= 0 && players[player]->isLocalPlayer() )
+			if ( player >= 0 && playerObject->isLocalPlayer() )
 			{
 				camera_shakex += .1;
 				camera_shakey += 10;
 			}
-			else if ( player > 0 && multiplayer == SERVER && !players[player]->isLocalPlayer() )
+			else if ( player > 0 && multiplayer == SERVER && !playerObject->isLocalPlayer() )
 			{
 				strcpy((char*)net_packet->data, "SHAK");
 				net_packet->data[4] = 10; // turns into .1
@@ -6845,7 +6875,7 @@ void Entity::handleEffects(Stat* myStats)
 				net_packet->len = 6;
 				sendPacketSafe(net_sock, -1, net_packet, player - 1);
 			}
-			if ( local_rng.rand() % 5 == 0 && getCON() >= -3 )
+			if ( local_rng.rand() % 5 == 0 && statGetCON(myStats, this) >= -3 )
 			{
 				if ( myStats->mask != nullptr && myStats->mask->type == MASK_PLAGUE
 					&& !(myStats->type != HUMAN && effectShapeshift != NOTHING)
@@ -6869,7 +6899,7 @@ void Entity::handleEffects(Stat* myStats)
 		myStats->poisonKiller = 0;
 	}
 
-	if ( !myStats->getEffectActive(EFF_WEBBED) )
+	if ( !myStats->getEffectActiveUnchecked(EFF_WEBBED) )
 	{
 		if ( creatureWebbedSlowCount > 0 )
 		{
@@ -6882,11 +6912,11 @@ void Entity::handleEffects(Stat* myStats)
 	}
 
 	// bleeding
-	if ( myStats->getEffectActive(EFF_BLEEDING) )
+	if ( myStats->getEffectActiveUnchecked(EFF_BLEEDING) )
 	{
 		if ( ticks % 120 == 0 )
 		{
-			if ( myStats->getEffectActive(EFF_BLOOD_WARD) )
+			if ( myStats->getEffectActiveUnchecked(EFF_BLOOD_WARD) )
 			{
 				messagePlayerColor(player, MESSAGE_STATUS, makeColorRGB(0, 255, 0), Language::get(6935));
 				myStats->clearEffect(EFF_BLEEDING);
@@ -6899,16 +6929,19 @@ void Entity::handleEffects(Stat* myStats)
 					this->safeConsumeMP(1);
 				}
 			}
-			else if ( myStats->HP > 5 + (std::max(0, getCON())) ) // CON increases when bleeding stops.
+			else
 			{
+				const Sint32 constitution = statGetCON(myStats, this);
+				if ( myStats->HP > 5 + std::max(0, constitution) )
+				{
 				int bleedhurt = 1 + myStats->MAXHP / 30;
 				if ( bleedhurt > 1 )
 				{
 					bleedhurt -= local_rng.rand() % (std::max(1, bleedhurt / 2));
 				}
-				if ( getCON() > 0 )
+				if ( constitution > 0 )
 				{
-					bleedhurt -= (getCON() / 5);
+					bleedhurt -= (constitution / 5);
 				}
 				if ( myStats->type == LICH_ICE
 					|| myStats->type == LICH_FIRE
@@ -6923,12 +6956,12 @@ void Entity::handleEffects(Stat* myStats)
 				myStats->killer = KilledBy::BLEEDING;
 				Entity* gib = spawnGib(this);
 				serverSpawnGibForClient(gib);
-				if ( player >= 0 && players[player]->isLocalPlayer() )
+			if ( player >= 0 && playerObject->isLocalPlayer() )
 				{
 					camera_shakex -= .03;
 					camera_shakey += 3;
 				}
-				else if ( player > 0 && multiplayer == SERVER && !players[player]->isLocalPlayer() )
+			else if ( player > 0 && multiplayer == SERVER && !playerObject->isLocalPlayer() )
 				{
 					strcpy((char*)net_packet->data, "SHAK");
 					net_packet->data[4] = -3; // turns into -.03
@@ -6994,13 +7027,14 @@ void Entity::handleEffects(Stat* myStats)
 			}
 		}
 	}
+	}
 	else
 	{
 		myStats->bleedInflictedBy = 0;
 	}
 	
 	// webbed
-	if ( myStats->getEffectActive(EFF_WEBBED) )
+	if ( myStats->getEffectActiveUnchecked(EFF_WEBBED) )
 	{
 		if ( ticks % 25 == 0 )
 		{
@@ -7036,7 +7070,7 @@ void Entity::handleEffects(Stat* myStats)
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_THORNS) )
+	if ( myStats->getEffectActiveUnchecked(EFF_THORNS) )
 	{
 		if ( ticks % 25 == 0 )
 		{
@@ -7053,7 +7087,7 @@ void Entity::handleEffects(Stat* myStats)
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_CONFUSED) )
+	if ( myStats->getEffectActiveUnchecked(EFF_CONFUSED) )
 	{
 		if ( ticks % 25 == 0 )
 		{
@@ -7075,7 +7109,7 @@ void Entity::handleEffects(Stat* myStats)
 	}
 
 	bool stasisDither = flags[STASIS_DITHER];
-	if ( myStats->getEffectActive(EFF_STASIS) )
+	if ( myStats->getEffectActiveUnchecked(EFF_STASIS) )
 	{
 		if ( ticks % 25 == 0 )
 		{
@@ -7095,7 +7129,7 @@ void Entity::handleEffects(Stat* myStats)
 		serverUpdateEntityFlag(this, STASIS_DITHER);
 	}
 
-	if ( myStats->getEffectActive(EFF_STATIC) )
+	if ( myStats->getEffectActiveUnchecked(EFF_STATIC) )
 	{
 		int interval = 40;
 		if ( ticks % interval == 0 )
@@ -7111,7 +7145,7 @@ void Entity::handleEffects(Stat* myStats)
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_MAXIMISE) )
+	if ( myStats->getEffectActiveUnchecked(EFF_MAXIMISE) )
 	{
 		int interval = 40;
 		if ( (ticks + 20) % interval == 0 )
@@ -7126,7 +7160,7 @@ void Entity::handleEffects(Stat* myStats)
 			fx->actmagicNoLight = 1;
 		}
 	}
-	else if ( myStats->getEffectActive(EFF_MINIMISE) )
+	else if ( myStats->getEffectActiveUnchecked(EFF_MINIMISE) )
 	{
 		int interval = 40;
 		if ( (ticks + 20) % interval == 0 )
@@ -7165,7 +7199,7 @@ void Entity::handleEffects(Stat* myStats)
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_MAGICIANS_ARMOR) )
+	if ( myStats->getEffectActiveUnchecked(EFF_MAGICIANS_ARMOR) )
 	{
 		int interval = 80;
 		if ( ticks % interval == 0 )
@@ -7208,7 +7242,7 @@ void Entity::handleEffects(Stat* myStats)
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_BLOOD_WARD) )
+	if ( myStats->getEffectActiveUnchecked(EFF_BLOOD_WARD) )
 	{
 		int interval = 80;
 		if ( ticks % interval == 10 )
@@ -7251,7 +7285,10 @@ void Entity::handleEffects(Stat* myStats)
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_GUARD_BODY) || myStats->getEffectActive(EFF_GUARD_SPIRIT) || myStats->getEffectActive(EFF_DIVINE_GUARD) )
+	const Uint8 guardBody = myStats->getEffectActiveUnchecked(EFF_GUARD_BODY);
+	const Uint8 guardSpirit = myStats->getEffectActiveUnchecked(EFF_GUARD_SPIRIT);
+	const Uint8 guardDivine = myStats->getEffectActiveUnchecked(EFF_DIVINE_GUARD);
+	if ( guardBody || guardSpirit || guardDivine )
 	{
 		int interval = 80;
 		if ( ticks % interval == 0 )
@@ -7276,7 +7313,7 @@ void Entity::handleEffects(Stat* myStats)
 			}
 		}
 
-		if ( myStats->getEffectActive(EFF_GUARD_BODY) )
+		if ( guardBody )
 		{
 			if ( ticks % interval == 20 )
 			{
@@ -7298,7 +7335,7 @@ void Entity::handleEffects(Stat* myStats)
 				fx->actmagicNoLight = 1;
 			}
 		}
-		if ( myStats->getEffectActive(EFF_GUARD_SPIRIT) )
+		if ( guardSpirit )
 		{
 			if ( ticks % interval == 40 )
 			{
@@ -7320,7 +7357,7 @@ void Entity::handleEffects(Stat* myStats)
 				fx->actmagicNoLight = 1;
 			}
 		}
-		if ( myStats->getEffectActive(EFF_DIVINE_GUARD) )
+		if ( guardDivine )
 		{
 			if ( ticks % interval == 60 )
 			{
@@ -7344,8 +7381,13 @@ void Entity::handleEffects(Stat* myStats)
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_FLAME_CLOAK) || 
-		(myStats->type == SALAMANDER && myStats->getEffectActive(EFF_SALAMANDER_HEART) >= 1 && myStats->getEffectActive(EFF_SALAMANDER_HEART) <= 2) )
+	const Uint8 salamanderHeart = myStats->type == SALAMANDER
+		? myStats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART)
+		: 0;
+	const bool salamanderHeartActive =
+		salamanderHeart >= 1 && salamanderHeart <= 2;
+	const Uint8 flameCloak = myStats->getEffectActiveUnchecked(EFF_FLAME_CLOAK);
+	if ( flameCloak || salamanderHeartActive )
 	{
 		int interval = 40;
 		if ( ticks % interval == 0 )
@@ -7363,7 +7405,7 @@ void Entity::handleEffects(Stat* myStats)
 			fx->yaw = fx->fskill[2];
 			fx->actmagicNoLight = 0;
 		}
-		if ( (myStats->type == SALAMANDER && myStats->getEffectActive(EFF_SALAMANDER_HEART) >= 1 && myStats->getEffectActive(EFF_SALAMANDER_HEART) <= 2) )
+		if ( salamanderHeartActive )
 		{
 			if ( ((ticks % 10 == 0) && (abs(this->vel_x) > 0.1 || abs(this->vel_y) > 0.1)) )
 			{
@@ -7396,7 +7438,7 @@ void Entity::handleEffects(Stat* myStats)
 			}
 		}
 
-		if ( myStats->getEffectActive(EFF_FLAME_CLOAK) && (ticks % interval == 0) )
+		if ( flameCloak && (ticks % interval == 0) )
 		{
 			if ( Entity* fx = createParticleAOEIndicator(this, this->x, this->y, 0.0, TICKS_PER_SECOND, 16.0) )
 			{
@@ -7421,11 +7463,10 @@ void Entity::handleEffects(Stat* myStats)
 		int x = this->x / 16;
 		int y = this->y / 16;
 
-		if ( x >= 0 && x < map.width && y >= 0 && y < map.height && myStats->getEffectActive(EFF_FLAME_CLOAK) )
+		if ( x >= 0 && x < map.width && y >= 0 && y < map.height && flameCloak )
 		{
-			int mapIndex = y * MAPLAYERS + x * MAPLAYERS * map.height;
-			auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(this, 2);
-			for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+			TileEntityList.getEntitiesWithinRadiusAroundEntity(this, 2, nearbyTileLists);
+			for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 			{
 				list_t* currentList = *it;
 				for ( node_t* node = currentList->first; node != nullptr; node = node->next )
@@ -7436,7 +7477,8 @@ void Entity::handleEffects(Stat* myStats)
 						continue;
 					}
 
-					if ( (entity->behavior == &actCampfire && entity->skill[3] > 0) || entity->behavior == &actTorch )
+					const auto entityBehavior = entity->behavior;
+					if ( (entityBehavior == &actCampfire && entity->skill[3] > 0) || entityBehavior == &actTorch )
 					{
 						if ( entityInsideEntity(entity, this) )
 						{
@@ -7448,14 +7490,15 @@ void Entity::handleEffects(Stat* myStats)
 					}
 					else if ( entity->flags[BURNING] && entity->flags[BURNABLE] )
 					{
-						if ( !entity->getStats() || (entity->behavior == &actMonster || entity->behavior == &actPlayer) )
+						Stat* entityStats = entity->getStats();
+						if ( !entityStats || (entityBehavior == &actMonster || entityBehavior == &actPlayer) )
 						{
 							if ( entityInsideEntity(entity, this) )
 							{
 								if ( this->SetEntityOnFire(entity) )
 								{
 									myStats->burningInflictedBy = 0;
-									if ( entity->getStats() )
+									if ( entityStats )
 									{
 										myStats->burningInflictedBy = entity->getUID();
 									}
@@ -7468,20 +7511,34 @@ void Entity::handleEffects(Stat* myStats)
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_MAGIC_GREASE) )
+	const bool every25Ticks = ticks % 25 == 0;
+	const bool every40Ticks = ticks % 40 == 0;
+	const bool ambientParticleTick = every25Ticks || every40Ticks;
+	if ( myStats->getEffectActiveUnchecked(EFF_MAGIC_GREASE) )
 	{
-		if ( ticks % 25 == 0 )
+		if ( every25Ticks )
 		{
 			if ( Entity* fx = spawnMagicParticleCustom(this, 245, 1.0, 0.5) )
 			{
 				fx->ditheringDisabled = true;
-				real_t dir = atan2(this->vel_y, this->vel_x);
-				//dir += local_rng.rand() % 2 == 0 ? PI / 32 : -PI / 32;
-				real_t spd = sqrt(this->vel_x * this->vel_x + this->vel_y * this->vel_y);
-				fx->vel_x = spd * 0.05 * cos(dir);
-				fx->vel_y = spd * 0.05 * sin(dir);
-				fx->x += 2.0 * cos(dir);
-				fx->y += 2.0 * sin(dir);
+				// The particle follows the entity's horizontal velocity. Keep the
+				// direction for the sprite yaw, but derive the velocity and spawn
+				// offset directly to avoid reconstructing it through trig functions.
+				const real_t dir = atan2(this->vel_y, this->vel_x);
+				const real_t speedSquared = this->vel_x * this->vel_x + this->vel_y * this->vel_y;
+				fx->vel_x = this->vel_x * 0.05;
+				fx->vel_y = this->vel_y * 0.05;
+				if ( speedSquared > 0.0 )
+				{
+					const real_t inverseSpeed = 1.0 / sqrt(speedSquared);
+					fx->x += 2.0 * this->vel_x * inverseSpeed;
+					fx->y += 2.0 * this->vel_y * inverseSpeed;
+				}
+				else
+				{
+					// atan2(0, 0) supplies the original zero-velocity fallback.
+					fx->x += 2.0;
+				}
 				fx->flags[BRIGHT] = true;
 				fx->pitch = PI / 2;
 				fx->roll = 0.0;
@@ -7492,7 +7549,7 @@ void Entity::handleEffects(Stat* myStats)
 		}
 	}
 
-	if ( player >= 0 && (myStats->getEffectActive(EFF_LEVITATING) || myStats->getEffectActive(EFF_FLUTTER)) && MFLAG_DISABLELEVITATION)
+	if ( player >= 0 && (myStats->getEffectActiveUnchecked(EFF_LEVITATING) || myStats->getEffectActiveUnchecked(EFF_FLUTTER)) && MFLAG_DISABLELEVITATION)
 	{
 		Uint32 color = makeColorRGB(255, 0, 255);
 		messagePlayerColor(player, MESSAGE_HINT, color, Language::get(2382)); // disabled levitation.
@@ -7500,32 +7557,32 @@ void Entity::handleEffects(Stat* myStats)
 		this->setEffect(EFF_FLUTTER, false, 0, true);
 	}
 
-	if ( myStats->getEffectActive(EFF_MAGICREFLECT) )
+	if ( myStats->getEffectActiveUnchecked(EFF_MAGICREFLECT) )
 	{
 		spawnAmbientParticles(80, 579, 10 + local_rng.rand() % 40, 1.0, false);
 	}
 
-	if (myStats->getEffectActive(EFF_VAMPIRICAURA))
+	if (myStats->getEffectActiveUnchecked(EFF_VAMPIRICAURA))
 	{
 		spawnAmbientParticles(40, 600, 20 + local_rng.rand() % 30, 0.5, true);
 	}
 
-	if ( myStats->getEffectActive(EFF_FEAR) )
+	if ( myStats->getEffectActiveUnchecked(EFF_FEAR) )
 	{
-		if ( ticks % 25 == 0 || ticks % 40 == 0 )
+		if ( ambientParticleTick )
 		{
 			spawnAmbientParticles(1, 864, 20 + local_rng.rand() % 10, 0.5, true);
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_TROLLS_BLOOD) )
+	if ( myStats->getEffectActiveUnchecked(EFF_TROLLS_BLOOD) )
 	{
 		spawnAmbientParticles(80, 169, 20 + local_rng.rand() % 10, 0.5, true);
 	}
 
-	if ( myStats->getEffectActive(EFF_PACIFY) )
+	if ( myStats->getEffectActiveUnchecked(EFF_PACIFY) )
 	{
-		if ( ticks % 25 == 0 || ticks % 40 == 0 )
+		if ( ambientParticleTick )
 		{
 			spawnAmbientParticles(1, 685, 20 + local_rng.rand() % 10, 0.5, true);
 		}
@@ -7538,30 +7595,30 @@ void Entity::handleEffects(Stat* myStats)
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_SHADOW_TAGGED) )
+	if ( myStats->getEffectActiveUnchecked(EFF_SHADOW_TAGGED) )
 	{
-		if ( ticks % 25 == 0 || ticks % 40 == 0 )
+		if ( ambientParticleTick )
 		{
 			spawnAmbientParticles(1, 871, 20 + local_rng.rand() % 10, 0.5, true);
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_POLYMORPH) )
+	if ( myStats->getEffectActiveUnchecked(EFF_POLYMORPH) )
 	{
-		if ( ticks % 25 == 0 || ticks % 40 == 0 )
+		if ( ambientParticleTick )
 		{
 			spawnAmbientParticles(1, 593, 20 + local_rng.rand() % 10, 0.5, true);
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_INVISIBLE) && myStats->type == SHADOW )
+	if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) && myStats->type == SHADOW )
 	{
 		spawnAmbientParticles(20, 175, 20 + local_rng.rand() % 30, 0.5, true);
 	}
 
-	if ( myStats->getEffectActive(EFF_DUSTED) )
+	if ( myStats->getEffectActiveUnchecked(EFF_DUSTED) )
 	{
-		if ( ticks % 25 == 0 || ticks % 40 == 0 )
+		if ( ambientParticleTick )
 		{
 			if ( Entity* fx = spawnAmbientParticles(1, local_rng.rand() % 2 ? 156 : 155, 20 + local_rng.rand() % 10, 1.0, true) )
 			{
@@ -7583,13 +7640,14 @@ void Entity::handleEffects(Stat* myStats)
 	// Process Burning Status Effect
 	if ( this->flags[BURNING] )
 	{
+		const Uint8 flameCloak = myStats->getEffectActiveUnchecked(EFF_FLAME_CLOAK);
 		this->char_fire--; // Decrease the fire counter
 		
-		if ( myStats->getEffectActive(EFF_FLAME_CLOAK) )
+		if ( flameCloak )
 		{
 			// sustain the fire effect
 			int chance = local_rng.rand() % 100;
-			if ( myStats->getEffectActive(EFF_FLAME_CLOAK) < chance )
+			if ( flameCloak < chance )
 			{
 				this->char_fire++;
 			}
@@ -7623,7 +7681,7 @@ void Entity::handleEffects(Stat* myStats)
 		else
 		{
 			// If 0.6 seconds have passed (30 ticks), process the Burning Status Effect
-			if ( myStats->getEffectActive(EFF_FLAME_CLOAK) )
+			if ( flameCloak )
 			{
 				// sustain the fire effect without damage
 			}
@@ -7660,7 +7718,7 @@ void Entity::handleEffects(Stat* myStats)
 								int damageCap = -(2 + killerStats->LVL / 2);
 								damage = std::max(damage, damageCap);
 							}
-							if ( killerStats->getEffectActive(EFF_FLAME_CLOAK) )
+							if ( killerStats->getEffectActiveUnchecked(EFF_FLAME_CLOAK) )
 							{
 								int damageCap = -3;
 								damage = std::max(damage, damageCap);
@@ -7672,9 +7730,10 @@ void Entity::handleEffects(Stat* myStats)
 					{
 						int extraDmg = 1;
 						int extraDmgRoll = 1;
-						if ( !myStats->helmet && myStats->getEffectActive(EFF_GROWTH) > 1 )
+						const Uint8 growth = myStats->getEffectActiveUnchecked(EFF_GROWTH);
+						if ( !myStats->helmet && growth > 1 )
 						{
-							int bonus = std::min(3, myStats->getEffectActive(EFF_GROWTH) - 1);
+							int bonus = std::min(3, growth - 1);
 							extraDmgRoll += bonus;
 						}
 						damage -= (extraDmg + local_rng.rand() % extraDmgRoll);
@@ -7700,8 +7759,8 @@ void Entity::handleEffects(Stat* myStats)
 					}
 					if ( myStats->type == SALAMANDER )
 					{
-						if ( myStats->getEffectActive(EFF_SALAMANDER_HEART) == 1
-							|| myStats->getEffectActive(EFF_SALAMANDER_HEART) == 2 )
+						const Uint8 salamanderHeart = myStats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART);
+						if ( salamanderHeart == 1 || salamanderHeart == 2 )
 						{
 							fireMultiplier = 0.0;
 						}
@@ -7726,9 +7785,10 @@ void Entity::handleEffects(Stat* myStats)
 						}
 						else 
 						{
-							if ( achievementObserver.checkUidIsFromPlayer(static_cast<Uint32>(myStats->burningInflictedBy)) >= 0 )
+							const int burningInflictedByPlayer = achievementObserver.checkUidIsFromPlayer(static_cast<Uint32>(myStats->burningInflictedBy));
+							if ( burningInflictedByPlayer >= 0 )
 							{
-								steamAchievementClient(achievementObserver.checkUidIsFromPlayer(myStats->burningInflictedBy), "BARONY_ACH_TAKING_WITH");
+								steamAchievementClient(burningInflictedByPlayer, "BARONY_ACH_TAKING_WITH");
 							}
 						}
 					}
@@ -7764,11 +7824,11 @@ void Entity::handleEffects(Stat* myStats)
 				// Shake the Camera
 				if ( oldHP > myStats->HP )
 				{
-					if ( player >= 0 && players[player]->isLocalPlayer() )
+					if ( player >= 0 && playerObject->isLocalPlayer() )
 					{
 						camera_shakey += 5;
 					}
-					else if ( player > 0 && multiplayer == SERVER && !players[player]->isLocalPlayer() )
+					else if ( player > 0 && multiplayer == SERVER && !playerObject->isLocalPlayer() )
 					{
 						strcpy((char*)net_packet->data, "SHAK");
 						net_packet->data[4] = 0; // turns into 0
@@ -7790,7 +7850,7 @@ void Entity::handleEffects(Stat* myStats)
 						&& myStats->cloak->type != CLOAK_BACKPACK
 						&& !spellEffectPreserveItem(myStats->cloak) )
 					{
-						if ( player >= 0 && players[player]->isLocalPlayer() )
+						if ( player >= 0 && playerObject->isLocalPlayer() )
 						{
 							if ( myStats->cloak->count > 1 )
 							{
@@ -7809,7 +7869,7 @@ void Entity::handleEffects(Stat* myStats)
 							//Compendium_t::Events_t::eventUpdate(player, Compendium_t::CPDM_CLOAK_BURNED, myStats->cloak->type, 1);
 							Compendium_t::Events_t::eventUpdate(player, Compendium_t::CPDM_BROKEN, myStats->cloak->type, 1);
 						}
-						if ( player > 0 && multiplayer == SERVER && !players[player]->isLocalPlayer() )
+						if ( player > 0 && multiplayer == SERVER && !playerObject->isLocalPlayer() )
 						{
 							strcpy((char*)net_packet->data, "ARMR");
 							net_packet->data[4] = 6;
@@ -7916,7 +7976,7 @@ void Entity::handleEffects(Stat* myStats)
 				if ( safeConsumeMP(myStats->MP) )
 				{
 					this->setHP(std::min(manaTotal, myStats->MAXHP));
-					if ( player > 0 && multiplayer == SERVER && !players[player]->isLocalPlayer() )
+					if ( player > 0 && multiplayer == SERVER && !playerObject->isLocalPlayer() )
 					{
 						strcpy((char*)net_packet->data, "ATTR");
 						net_packet->data[4] = clientnum;
@@ -8018,7 +8078,7 @@ void Entity::handleEffects(Stat* myStats)
 						myStats->amulet->count = 1;
 						myStats->amulet->status = BROKEN;
 						playSoundEntity(this, 76, 64);
-						if ( player > 0 && multiplayer == SERVER && !players[player]->isLocalPlayer() )
+						if ( player > 0 && multiplayer == SERVER && !playerObject->isLocalPlayer() )
 						{
 							strcpy((char*)net_packet->data, "ARMR");
 							net_packet->data[4] = 7;
@@ -8030,11 +8090,11 @@ void Entity::handleEffects(Stat* myStats)
 							sendPacketSafe(net_sock, -1, net_packet, player - 1);
 						}
 					}
-					if ( player >= 0 && players[player]->isLocalPlayer() )
+					if ( player >= 0 && playerObject->isLocalPlayer() )
 					{
 						camera_shakey += 8;
 					}
-					else if ( player > 0 && multiplayer == SERVER && !players[player]->isLocalPlayer() )
+					else if ( player > 0 && multiplayer == SERVER && !playerObject->isLocalPlayer() )
 					{
 						strcpy((char*)net_packet->data, "SHAK");
 						net_packet->data[4] = 0; // turns into 0
@@ -8061,7 +8121,7 @@ void Entity::handleEffects(Stat* myStats)
 					myStats->amulet->status = BROKEN;
 					Compendium_t::Events_t::eventUpdate(player, Compendium_t::CPDM_BROKEN, myStats->amulet->type, 1);
 					playSoundEntity(this, 76, 64);
-					if ( player > 0 && multiplayer == SERVER && !players[player]->isLocalPlayer() )
+					if ( player > 0 && multiplayer == SERVER && !playerObject->isLocalPlayer() )
 					{
 						strcpy((char*)net_packet->data, "ARMR");
 						net_packet->data[4] = 7;
@@ -8106,7 +8166,7 @@ void Entity::handleEffects(Stat* myStats)
 					if ( myStats->MAXHP < 10 )
 					{
 						myStats->MAXHP = 10;
-						if ( player > 0 && multiplayer == SERVER && !players[player]->isLocalPlayer() )
+						if ( player > 0 && multiplayer == SERVER && !playerObject->isLocalPlayer() )
 						{
 							strcpy((char*)net_packet->data, "ATTR");
 							net_packet->data[4] = clientnum;
@@ -8177,7 +8237,7 @@ void Entity::handleEffects(Stat* myStats)
 					myStats->amulet->status = BROKEN;
 					Compendium_t::Events_t::eventUpdate(player, Compendium_t::CPDM_BROKEN, myStats->amulet->type, 1);
 					playSoundEntity(this, 76, 64);
-					if ( player > 0 && multiplayer == SERVER && !players[player]->isLocalPlayer() )
+					if ( player > 0 && multiplayer == SERVER && !playerObject->isLocalPlayer() )
 					{
 						strcpy((char*)net_packet->data, "ARMR");
 						net_packet->data[4] = 7;
@@ -8194,22 +8254,23 @@ void Entity::handleEffects(Stat* myStats)
 		}
 	}
 
+	const bool periodicMaskEffectTick = ticks % 45 == 0;
 	if ( player >= 0 && myStats->mask != nullptr )
 	{
 		if ( myStats->mask->type == TOOL_BLINDFOLD_TELEPATHY
-			&& (ticks % 45 == 0 || !myStats->getEffectActive(EFF_TELEPATH)) )
+			&& (periodicMaskEffectTick || !myStats->getEffectActiveUnchecked(EFF_TELEPATH)) )
 		{
 			setEffect(EFF_TELEPATH, true, 60, true);
 		}
 		else if ( (myStats->mask->type == MASK_PLAGUE) && !(myStats->type != HUMAN && effectShapeshift != NOTHING) )
 		{
-			if ( ticks % 45 == 0 || !myStats->getEffectActive(EFF_NAUSEA_PROTECTION) )
+			if ( periodicMaskEffectTick || !myStats->getEffectActiveUnchecked(EFF_NAUSEA_PROTECTION) )
 			{
 				setEffect(EFF_NAUSEA_PROTECTION, true, 60, true);
 			}
 			if ( myStats->mask->type == MASK_PLAGUE )
 			{
-				if ( ticks % 45 == 0 || !myStats->getEffectActive(EFF_POISONED) )
+				if ( periodicMaskEffectTick || !myStats->getEffectActiveUnchecked(EFF_POISONED) )
 				{
 					if ( !(myStats->type == INSECTOID || (myStats->amulet && myStats->amulet->type == AMULET_POISONRESISTANCE)) )
 					{
@@ -8220,9 +8281,9 @@ void Entity::handleEffects(Stat* myStats)
 						}
 						else
 						{
-							bool poisoned = myStats->getEffectActive(EFF_POISONED) > 0;
+							bool poisoned = myStats->getEffectActiveUnchecked(EFF_POISONED) > 0;
 							setEffect(EFF_POISONED, true, (TICKS_PER_SECOND + 1) * 3, true);
-							if ( !poisoned && myStats->getEffectActive(EFF_POISONED) )
+							if ( !poisoned && myStats->getEffectActiveUnchecked(EFF_POISONED) )
 							{
 								myStats->poisonKiller = 0;
 								messagePlayerColor(player, MESSAGE_STATUS, makeColorRGB(255, 0, 0), 
@@ -8239,7 +8300,7 @@ void Entity::handleEffects(Stat* myStats)
 	if ( player >= 0
 		&& myStats->mask != nullptr
 		&& (myStats->mask->type == TOOL_BLINDFOLD || myStats->mask->type == TOOL_BLINDFOLD_FOCUS || myStats->mask->type == TOOL_BLINDFOLD_TELEPATHY )
-		&& (ticks % 45 == 0 || !myStats->getEffectActive(EFF_BLIND)) )
+		&& (periodicMaskEffectTick || !myStats->getEffectActiveUnchecked(EFF_BLIND)) )
 	{
 		setEffect(EFF_BLIND, true, 60, true);
 		if ( myStats->mask->type == TOOL_BLINDFOLD_FOCUS )
@@ -8248,7 +8309,7 @@ void Entity::handleEffects(Stat* myStats)
 		}
 	}
 
-	if ( ticks % 45 == 0 && myStats->type == GOATMAN && myStats->getEffectActive(EFF_DRUNK) )
+	if ( periodicMaskEffectTick && myStats->type == GOATMAN && myStats->getEffectActiveUnchecked(EFF_DRUNK) )
 	{
 		freeAction = true;
 	}
@@ -8283,20 +8344,21 @@ void Entity::handleEffects(Stat* myStats)
 	}
 
 	// unparalyze certain boss characters
-	if ( myStats->getEffectActive(EFF_PARALYZED) && ((myStats->type >= LICH && myStats->type < KOBOLD)
+	if ( myStats->getEffectActiveUnchecked(EFF_PARALYZED) && ((myStats->type >= LICH && myStats->type < KOBOLD)
 		|| myStats->type == COCKATRICE || myStats->type == LICH_FIRE || myStats->type == LICH_ICE) )
 	{
 		myStats->clearEffect(EFF_PARALYZED);
 		myStats->EFFECTS_TIMERS[EFF_PARALYZED] = 0;
 	}
 
-	if ( myStats->getEffectActive(EFF_ATTRACT_ITEMS) )
+	if ( myStats->getEffectActiveUnchecked(EFF_ATTRACT_ITEMS) )
 	{
 		real_t dist = std::max(16, std::min(getSpellDamageSecondaryFromID(SPELL_ATTRACT_ITEMS, this, nullptr, this, 0.0, false),
 			getSpellDamageFromID(SPELL_ATTRACT_ITEMS, this, nullptr, this, 0.0, false)));
 		int tiles = 1 + (dist / 16.0);
-		std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(this, tiles);
-		for ( auto it = entLists.begin(); it != entLists.end(); ++it )
+		const real_t attractionRadiusSquared = dist * dist;
+		TileEntityList.getEntitiesWithinRadiusAroundEntity(this, tiles, nearbyTileLists);
+		for ( auto it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 		{
 			list_t* currentList = *it;
 			node_t* node;
@@ -8304,16 +8366,21 @@ void Entity::handleEffects(Stat* myStats)
 			{
 				Entity* entity = (Entity*)node->element;
 				if ( !entity ) { continue; }
-				if ( entity && !entity->flags[INVISIBLE] && entity->behavior == &actItem && entityDist(entity, this) < dist )
+				if ( !entity->flags[INVISIBLE] && entity->behavior == &actItem )
 				{
-					this->attractItem(*entity);
+					const real_t deltaX = entity->x - this->x;
+					const real_t deltaY = entity->y - this->y;
+					if ( deltaX * deltaX + deltaY * deltaY < attractionRadiusSquared )
+					{
+						this->attractItem(*entity);
+					}
 				}
 			}
 		}
 	}
 
 	// wake up
-	if ( myStats->getEffectActive(EFF_ASLEEP) && (myStats->OLDHP > myStats->HP || (myStats->type >= LICH && myStats->type < KOBOLD)
+	if ( myStats->getEffectActiveUnchecked(EFF_ASLEEP) && (myStats->OLDHP > myStats->HP || (myStats->type >= LICH && myStats->type < KOBOLD)
 		|| myStats->type == COCKATRICE || myStats->type == LICH_FIRE || myStats->type == LICH_ICE) )
 	{
 		messagePlayer(player, MESSAGE_STATUS, Language::get(658));
@@ -8336,7 +8403,7 @@ void Entity::handleEffects(Stat* myStats)
 		}
 		serverUpdateEffects(player);
 	}
-	else if ( myStats->getEffectActive(EFF_ASLEEP) && monsterAllyGetPlayerLeader() && monsterAllySpecial == ALLY_SPECIAL_CMD_REST )
+	else if ( myStats->getEffectActiveUnchecked(EFF_ASLEEP) && monsterAllyGetPlayerLeader() && monsterAllySpecial == ALLY_SPECIAL_CMD_REST )
 	{
 		if ( myStats->HP == myStats->MAXHP )
 		{
@@ -8349,25 +8416,27 @@ void Entity::handleEffects(Stat* myStats)
 		}
 	}
 
-	if ( myStats->OLDHP > myStats->HP && myStats->getEffectActive(EFF_PROJECT_SPIRIT) )
+	if ( myStats->OLDHP > myStats->HP && myStats->getEffectActiveUnchecked(EFF_PROJECT_SPIRIT) )
 	{
 		myStats->EFFECTS_TIMERS[EFF_PROJECT_SPIRIT] = 1;
 		steamAchievementClient(player, "BARONY_ACH_DISTRACTED");
 		serverUpdateEffects(player);
 	}
 
-	if ( myStats->OLDHP > myStats->HP && myStats->getEffectActive(EFF_HEALING_WORD) )
+	if ( myStats->OLDHP > myStats->HP && myStats->getEffectActiveUnchecked(EFF_HEALING_WORD) )
 	{
 		setEffect(EFF_HEALING_WORD, false, 0, false);
 	}
 
-	if ( (myStats->type == DUMMYBOT || myStats->type == HUMAN) && myStats->getAttribute("dummy_target") != "" )
+	if ( (myStats->type == DUMMYBOT || myStats->type == HUMAN) && myStats->hasAttribute("dummy_target") )
 	{
-		if ( myStats->getAttribute("dummy_ticks") == "" )
+		std::string dummyTicks = myStats->getAttribute("dummy_ticks");
+		if ( dummyTicks.empty() )
 		{
-			myStats->setAttribute("dummy_ticks", std::to_string(this->ticks));
+			dummyTicks = std::to_string(this->ticks);
+			myStats->setAttribute("dummy_ticks", dummyTicks);
 		}
-		Uint32 dummyTick = std::stoi(myStats->getAttribute("dummy_ticks"));
+		Uint32 dummyTick = std::stoi(dummyTicks);
 		int damage = std::stoi(myStats->getAttribute("dummy_target"));
 		if ( myStats->HP < myStats->OLDHP )
 		{
@@ -8376,11 +8445,13 @@ void Entity::handleEffects(Stat* myStats)
 		}
 		if ( damage == 0 )
 		{
-			myStats->setAttribute("dummy_ticks", std::to_string(this->ticks));
+			dummyTicks = std::to_string(this->ticks);
+			myStats->setAttribute("dummy_ticks", dummyTicks);
 		}
 		if ( this->ticks - dummyTick >= 5 * TICKS_PER_SECOND )
 		{
-			myStats->setAttribute("dummy_ticks", std::to_string(this->ticks));
+			dummyTicks = std::to_string(this->ticks);
+			myStats->setAttribute("dummy_ticks", dummyTicks);
 			myStats->setAttribute("dummy_target", "0");
 			int dps = damage / ((this->ticks - dummyTick) / (real_t)(5 * TICKS_PER_SECOND));
 			for ( int i = 0; i < MAXPLAYERS; ++i )
@@ -8401,8 +8472,18 @@ real_t Entity::getACEffectiveness(Entity* my, Stat* myStats, bool isPlayer, Enti
 		return 1.0;
 	}
 
-	if ( (myStats->defending && !(myStats->shield && !Item::doesItemProvideBeatitudeAC(myStats->shield->type)))
-		|| (myStats->parrying && myStats->weapon && itemCategory(myStats->weapon) == WEAPON) )
+	const Item* const helmet = myStats->helmet;
+	const Item* const breastplate = myStats->breastplate;
+	const Item* const gloves = myStats->gloves;
+	const Item* const shoes = myStats->shoes;
+	const Item* const shield = myStats->shield;
+	const Item* const weapon = myStats->weapon;
+	const Item* const cloak = myStats->cloak;
+	const Item* const ring = myStats->ring;
+	const Item* const mask = myStats->mask;
+	const Item* const amulet = myStats->amulet;
+	if ( (myStats->defending && !(shield && !Item::doesItemProvideBeatitudeAC(shield->type)))
+		|| (myStats->parrying && weapon && itemCategory(weapon) == WEAPON) )
 	{
 		return 1.0;
 	}
@@ -8410,41 +8491,41 @@ real_t Entity::getACEffectiveness(Entity* my, Stat* myStats, bool isPlayer, Enti
 	int blessings = 0;
 	bool cursedItemIsBuff = shouldInvertEquipmentBeatitude(myStats);
 
-	if ( myStats->helmet && Item::doesItemProvideBeatitudeAC(myStats->helmet->type) )
+	if ( helmet && Item::doesItemProvideBeatitudeAC(helmet->type) )
 	{
-		blessings += cursedItemIsBuff ? abs(myStats->helmet->beatitude) : myStats->helmet->beatitude;
+		blessings += cursedItemIsBuff ? abs(helmet->beatitude) : helmet->beatitude;
 	}
-	if ( myStats->breastplate && Item::doesItemProvideBeatitudeAC(myStats->breastplate->type) )
+	if ( breastplate && Item::doesItemProvideBeatitudeAC(breastplate->type) )
 	{
-		blessings += cursedItemIsBuff ? abs(myStats->breastplate->beatitude) : myStats->breastplate->beatitude;
+		blessings += cursedItemIsBuff ? abs(breastplate->beatitude) : breastplate->beatitude;
 	}
-	if ( myStats->gloves && Item::doesItemProvideBeatitudeAC(myStats->gloves->type) )
+	if ( gloves && Item::doesItemProvideBeatitudeAC(gloves->type) )
 	{
-		blessings += cursedItemIsBuff ? abs(myStats->gloves->beatitude) : myStats->gloves->beatitude;
+		blessings += cursedItemIsBuff ? abs(gloves->beatitude) : gloves->beatitude;
 	}
-	if ( myStats->shoes && Item::doesItemProvideBeatitudeAC(myStats->shoes->type) )
+	if ( shoes && Item::doesItemProvideBeatitudeAC(shoes->type) )
 	{
-		blessings += cursedItemIsBuff ? abs(myStats->shoes->beatitude) : myStats->shoes->beatitude;
+		blessings += cursedItemIsBuff ? abs(shoes->beatitude) : shoes->beatitude;
 	}
-	if ( myStats->shield && Item::doesItemProvideBeatitudeAC(myStats->shield->type) )
+	if ( shield && Item::doesItemProvideBeatitudeAC(shield->type) )
 	{
-		blessings += cursedItemIsBuff ? abs(myStats->shield->beatitude) : myStats->shield->beatitude;
+		blessings += cursedItemIsBuff ? abs(shield->beatitude) : shield->beatitude;
 	}
-	if ( myStats->cloak && Item::doesItemProvideBeatitudeAC(myStats->cloak->type) )
+	if ( cloak && Item::doesItemProvideBeatitudeAC(cloak->type) )
 	{
-		blessings += cursedItemIsBuff ? abs(myStats->cloak->beatitude) : myStats->cloak->beatitude;
+		blessings += cursedItemIsBuff ? abs(cloak->beatitude) : cloak->beatitude;
 	}
-	if ( myStats->ring && Item::doesItemProvideBeatitudeAC(myStats->ring->type) )
+	if ( ring && Item::doesItemProvideBeatitudeAC(ring->type) )
 	{
-		blessings += cursedItemIsBuff ? abs(myStats->ring->beatitude) : myStats->ring->beatitude;
+		blessings += cursedItemIsBuff ? abs(ring->beatitude) : ring->beatitude;
 	}
-	if ( myStats->mask && Item::doesItemProvideBeatitudeAC(myStats->mask->type) )
+	if ( mask && Item::doesItemProvideBeatitudeAC(mask->type) )
 	{
-		blessings += cursedItemIsBuff ? abs(myStats->mask->beatitude) : myStats->mask->beatitude;
+		blessings += cursedItemIsBuff ? abs(mask->beatitude) : mask->beatitude;
 	}
-	if ( myStats->amulet && Item::doesItemProvideBeatitudeAC(myStats->amulet->type) )
+	if ( amulet && Item::doesItemProvideBeatitudeAC(amulet->type) )
 	{
-		blessings += cursedItemIsBuff ? abs(myStats->amulet->beatitude) : myStats->amulet->beatitude;
+		blessings += cursedItemIsBuff ? abs(amulet->beatitude) : amulet->beatitude;
 	}
 	outNumBlessings = blessings;
 	return std::max(0.0, std::min(1.0, .75 + 0.025 * blessings));
@@ -8471,10 +8552,13 @@ Sint32 Entity::getAttack(Entity* my, Stat* myStats, bool isPlayer, int chargeMod
 	{
 		return 0;
 	}
+	Item* const weapon = myStats->weapon;
+	Item* const gloves = myStats->gloves;
+	Item* const ring = myStats->ring;
 
 	attack = BASE_MELEE_DAMAGE; // base attack strength
 	bool shapeshifted = (my && my->behavior == &actPlayer && my->effectShapeshift != NOTHING);
-	if ( myStats->weapon == nullptr || shapeshifted )
+	if ( weapon == nullptr || shapeshifted )
 	{
 		// bare handed.
 		if ( isPlayer )
@@ -8501,31 +8585,34 @@ Sint32 Entity::getAttack(Entity* my, Stat* myStats, bool isPlayer, int chargeMod
 				}
 			}
 		}
-		if ( myStats->gloves && !shapeshifted )
+		const bool invertEquipmentBeatitude =
+			(ring || (gloves && !shapeshifted))
+			&& shouldInvertEquipmentBeatitude(myStats);
+		if ( gloves && !shapeshifted )
 		{
-			int beatitude = myStats->gloves->beatitude;
-			if ( myStats->gloves->type == BRASS_KNUCKLES )
+			int beatitude = gloves->beatitude;
+			if ( gloves->type == BRASS_KNUCKLES )
 			{
-				attack += 1 + (shouldInvertEquipmentBeatitude(myStats) ? abs(beatitude) : beatitude);
+				attack += 1 + (invertEquipmentBeatitude ? abs(beatitude) : beatitude);
 			}
-			else if ( myStats->gloves->type == IRON_KNUCKLES )
+			else if ( gloves->type == IRON_KNUCKLES )
 			{
-				attack += 2 + (shouldInvertEquipmentBeatitude(myStats) ? abs(beatitude) : beatitude);
+				attack += 2 + (invertEquipmentBeatitude ? abs(beatitude) : beatitude);
 			}
-			else if ( myStats->gloves->type == SPIKED_GAUNTLETS )
+			else if ( gloves->type == SPIKED_GAUNTLETS )
 			{
-				attack += 3 + (shouldInvertEquipmentBeatitude(myStats) ? abs(beatitude) : beatitude);
+				attack += 3 + (invertEquipmentBeatitude ? abs(beatitude) : beatitude);
 			}
 		}
-		if ( myStats->ring )
+		if ( ring )
 		{
-			int beatitude = myStats->ring->beatitude;
-			attack += 1 + (shouldInvertEquipmentBeatitude(myStats) ? abs(beatitude) : beatitude);
+			int beatitude = ring->beatitude;
+			attack += 1 + (invertEquipmentBeatitude ? abs(beatitude) : beatitude);
 		}
 	}
-	else if ( myStats->weapon != nullptr )
+	else if ( weapon != nullptr )
 	{
-		attack += myStats->weapon->weaponGetAttack(myStats);
+		attack += weapon->weaponGetAttack(myStats);
 	}
 
 	if ( returnWeaponAttackValue )
@@ -8533,7 +8620,7 @@ Sint32 Entity::getAttack(Entity* my, Stat* myStats, bool isPlayer, int chargeMod
 		*returnWeaponAttackValue = attack;
 	}
 
-	if ( !shapeshifted && myStats->weapon && myStats->weapon->type == RAPIER )
+	if ( !shapeshifted && weapon && weapon->type == RAPIER )
 	{
 		int atk = statGetDEX(myStats, my);
 		if ( chargeModifier >= 0 && chargeModifier < Stat::getMaxAttackCharge(myStats) && my && my->behavior == &actPlayer )
@@ -8549,7 +8636,7 @@ Sint32 Entity::getAttack(Entity* my, Stat* myStats, bool isPlayer, int chargeMod
 			attack += atk;
 		}
 	}
-	else if ( !shapeshifted && myStats->weapon && myStats->weapon->type == TOOL_WHIP )
+	else if ( !shapeshifted && weapon && weapon->type == TOOL_WHIP )
 	{
 		int atk = statGetSTR(myStats, my) + statGetDEX(myStats, my);
 		atk = std::min(atk / 2, atk);
@@ -8562,7 +8649,7 @@ Sint32 Entity::getAttack(Entity* my, Stat* myStats, bool isPlayer, int chargeMod
 			attack += atk;
 		}
 	}
-	else if ( !shapeshifted && myStats->weapon && myStats->weapon->type == MAGICSTAFF_SCEPTER )
+	else if ( !shapeshifted && weapon && weapon->type == MAGICSTAFF_SCEPTER )
 	{
 		int atk = statGetSTR(myStats, my);
 		atk = std::min(atk / 2, atk);
@@ -8586,7 +8673,7 @@ Sint32 Entity::getAttack(Entity* my, Stat* myStats, bool isPlayer, int chargeMod
 		{
 			attack += atk;
 		}
-		if ( !shapeshifted && myStats->weapon && myStats->weapon->type == STEEL_FLAIL )
+		if ( !shapeshifted && weapon && weapon->type == STEEL_FLAIL )
 		{
 			if ( (my && my->behavior == &actMonster) )
 			{
@@ -8602,7 +8689,7 @@ Sint32 Entity::getAttack(Entity* my, Stat* myStats, bool isPlayer, int chargeMod
 		}
 	}
 
-	if ( Uint8 effectStrength = myStats->getEffectActive(EFF_WEAKNESS) )
+	if ( Uint8 effectStrength = myStats->getEffectActiveUnchecked(EFF_WEAKNESS) )
 	{
 		real_t mult = std::min(0.9, 0.2 + (effectStrength - 1) * 0.1);
 		attack *= 1.0 - mult;
@@ -8629,21 +8716,22 @@ Sint32 Entity::getRangedAttack(int atkFromQuivers)
 	{
 		return 0;
 	}
+	Item* const weapon = entitystats->weapon;
 
-	if ( entitystats->weapon )
+	if ( weapon )
 	{
-		attack += entitystats->weapon->weaponGetAttack(entitystats);
+		attack += weapon->weaponGetAttack(entitystats);
 		if ( behavior == &actPlayer )
 		{
-			attack *= (1.0 + getDEX() * Entity::PlayerAttackRangedStatFactor);
+			attack *= (1.0 + statGetDEX(entitystats, this) * Entity::PlayerAttackRangedStatFactor);
 		}
 		else
 		{
-			attack += getDEX();
+			attack += statGetDEX(entitystats, this);
 		}
 		if ( behavior == &actMonster )
 		{
-			attack += getPER(); // monsters take PER into their ranged attacks to avoid having to increase their speed.
+			attack += statGetPER(entitystats, this); // monsters take PER into their ranged attacks to avoid having to increase their speed.
 			attack += entitystats->getModifiedProficiency(PRO_RANGED) / 20; // 0 to 5 bonus attack for monsters
 		}
 	}
@@ -8678,58 +8766,63 @@ Sint32 Entity::getThrownAttack()
 	{
 		return attack;
 	}
+	Item* const weapon = entitystats->weapon;
 
 	int skillLVL = entitystats->getModifiedProficiency(PRO_RANGED) / 20;
 
-	if ( entitystats->weapon )
+	if ( weapon )
 	{
 		real_t statToAtkRatio = Entity::PlayerAttackThrownStatFactor;
 
-		if ( entitystats->weapon->type == BOLAS )
+		if ( weapon->type == BOLAS )
 		{
-			attack = entitystats->weapon->weaponGetAttack(entitystats);
+			attack = weapon->weaponGetAttack(entitystats);
 		}
-		else if ( entitystats->weapon->type == DUST_BALL
-			|| entitystats->weapon->type == SLOP_BALL
-			|| entitystats->weapon->type == GREASE_BALL )
+		else if ( weapon->type == DUST_BALL
+			|| weapon->type == SLOP_BALL
+			|| weapon->type == GREASE_BALL )
 		{
-			attack = entitystats->weapon->weaponGetAttack(entitystats);
-		}
-		else if ( itemCategory(entitystats->weapon) == THROWN  )
-		{
-			attack += entitystats->weapon->weaponGetAttack(entitystats);
-			if ( behavior == &actPlayer )
-			{
-				attack *= (1.0 + (getDEX() / 4.0) * statToAtkRatio);
-			}
-			else
-			{
-				int dex = getDEX() / 4;
-				attack += dex;
-			}
-			attack *= thrownDamageSkillMultipliers[std::min(skillLVL, 5)];
-		}
-		else if ( itemCategory(entitystats->weapon) == POTION )
-		{
-			int skillLVL = entitystats->getModifiedProficiency(PRO_ALCHEMY) / 20;
-			attack += entitystats->weapon->weaponGetAttack(entitystats);
-			/*int dex = getDEX() / 4;
-			attack += dex;*/
-			attack *= potionDamageSkillMultipliers[std::min(skillLVL, 5)];
+			attack = weapon->weaponGetAttack(entitystats);
 		}
 		else
 		{
-			attack += entitystats->weapon->weaponGetAttack(entitystats);
-			if ( behavior == &actPlayer )
+			const Category weaponCategory = itemCategory(weapon);
+			if ( weaponCategory == THROWN )
 			{
-				attack *= (1.0 + (getDEX() / 4.0) * statToAtkRatio);
+				attack += weapon->weaponGetAttack(entitystats);
+				if ( behavior == &actPlayer )
+				{
+					attack *= (1.0 + (statGetDEX(entitystats, this) / 4.0) * statToAtkRatio);
+				}
+				else
+				{
+					int dex = statGetDEX(entitystats, this) / 4;
+					attack += dex;
+				}
+				attack *= thrownDamageSkillMultipliers[std::min(skillLVL, 5)];
+			}
+			else if ( weaponCategory == POTION )
+			{
+				int skillLVL = entitystats->getModifiedProficiency(PRO_ALCHEMY) / 20;
+				attack += weapon->weaponGetAttack(entitystats);
+				/*int dex = getDEX() / 4;
+				attack += dex;*/
+				attack *= potionDamageSkillMultipliers[std::min(skillLVL, 5)];
 			}
 			else
 			{
-				int dex = getDEX() / 4;
-				attack += dex;
+				attack += weapon->weaponGetAttack(entitystats);
+				if ( behavior == &actPlayer )
+				{
+					attack *= (1.0 + (statGetDEX(entitystats, this) / 4.0) * statToAtkRatio);
+				}
+				else
+				{
+					int dex = statGetDEX(entitystats, this) / 4;
+					attack += dex;
+				}
+				attack += entitystats->getModifiedProficiency(PRO_RANGED) / 10; // 0 to 10 bonus attack.
 			}
-			attack += entitystats->getModifiedProficiency(PRO_RANGED) / 10; // 0 to 10 bonus attack.
 		}
 	}
 	else
@@ -8765,7 +8858,7 @@ Sint32 Entity::getBonusAttackOnTarget(Stat& hitstats)
 
 	if ( entitystats->weapon )
 	{
-		if ( hitstats.getEffectActive(EFF_VAMPIRICAURA) )
+		if ( hitstats.getEffectActiveUnchecked(EFF_VAMPIRICAURA) )
 		{
 			// blessed weapons deal more damage under this effect.
 			bonusAttack += entitystats->weapon->beatitude;
@@ -8802,6 +8895,18 @@ Sint32 statGetSTR(Stat* entitystats, Entity* my)
 	{
 		return 0;
 	}
+	const Uint8 shrineRedBuff = entitystats->getEffectActiveUnchecked(EFF_SHRINE_RED_BUFF);
+	const Uint8 rationHearty = entitystats->getEffectActiveUnchecked(EFF_RATION_HEARTY);
+	const Uint8 rationSpicy = entitystats->getEffectActiveUnchecked(EFF_RATION_SPICY);
+	const Uint8 cowardice = entitystats->getEffectActiveUnchecked(EFF_COWARDICE);
+	const Uint8 courage = entitystats->getEffectActiveUnchecked(EFF_COURAGE);
+	const Uint8 demesneDoor = entitystats->getEffectActiveUnchecked(EFF_DEMESNE_DOOR);
+	const Uint8 vampiricAura = entitystats->getEffectActiveUnchecked(EFF_VAMPIRICAURA);
+	const Uint8 maximise = entitystats->getEffectActiveUnchecked(EFF_MAXIMISE);
+	const Uint8 minimise = entitystats->getEffectActiveUnchecked(EFF_MINIMISE);
+	const Uint8 potionStrength = entitystats->getEffectActiveUnchecked(EFF_POTION_STR);
+	const Uint8 greaterMight = entitystats->getEffectActiveUnchecked(EFF_GREATER_MIGHT);
+	const Uint8 drunk = entitystats->getEffectActiveUnchecked(EFF_DRUNK);
 
 	STR = entitystats->STR;
 
@@ -8838,15 +8943,18 @@ Sint32 statGetSTR(Stat* entitystats, Entity* my)
 	{
 		if ( entitystats->type != AUTOMATON )
 		{
-			if ( entitystats->HUNGER >= getEntityHungerInterval(-1, my, entitystats, HUNGER_INTERVAL_OVERSATIATED) )
+			const int hungerOversatiated = getEntityHungerInterval(-1, my, entitystats, HUNGER_INTERVAL_OVERSATIATED);
+			const int hungerWeak = getEntityHungerInterval(-1, my, entitystats, HUNGER_INTERVAL_WEAK);
+			const int hungerStarving = getEntityHungerInterval(-1, my, entitystats, HUNGER_INTERVAL_STARVING);
+			if ( entitystats->HUNGER >= hungerOversatiated )
 			{
 				STR--;
 			}
-			if ( entitystats->HUNGER <= getEntityHungerInterval(-1, my, entitystats, HUNGER_INTERVAL_WEAK) )
+			if ( entitystats->HUNGER <= hungerWeak )
 			{
 				STR--;
 			}
-			if ( entitystats->HUNGER <= getEntityHungerInterval(-1, my, entitystats, HUNGER_INTERVAL_STARVING) )
+			if ( entitystats->HUNGER <= hungerStarving )
 			{
 				STR--;
 			}
@@ -8886,31 +8994,31 @@ Sint32 statGetSTR(Stat* entitystats, Entity* my)
 			STR += (cursedItemIsBuff ? abs(entitystats->ring->beatitude) : entitystats->ring->beatitude);
 		}
 	}
-	if ( entitystats->getEffectActive(EFF_SHRINE_RED_BUFF) )
+	if ( shrineRedBuff )
 	{
 		STR += 8;
 	}
-	if ( entitystats->getEffectActive(EFF_RATION_HEARTY) )
+	if ( rationHearty )
 	{
 		STR += 4;
 	}
-	if ( entitystats->getEffectActive(EFF_RATION_SPICY) )
+	if ( rationSpicy )
 	{
 		STR += 4;
 	}
-	if ( entitystats->getEffectActive(EFF_COWARDICE) )
+	if ( cowardice )
 	{
-		STR -= entitystats->getEffectActive(EFF_COWARDICE);
+		STR -= cowardice;
 	}
-	if ( entitystats->getEffectActive(EFF_COURAGE) )
+	if ( courage )
 	{
-		STR += entitystats->getEffectActive(EFF_COURAGE);
+		STR += courage;
 	}
-	if ( entitystats->getEffectActive(EFF_DEMESNE_DOOR) )
+	if ( demesneDoor )
 	{
-		STR += entitystats->getEffectActive(EFF_DEMESNE_DOOR);
+		STR += demesneDoor;
 	}
-	if ( entitystats->getEffectActive(EFF_VAMPIRICAURA) && my && my->behavior == &actPlayer )
+	if ( vampiricAura && my && my->behavior == &actPlayer )
 	{
 		if ( entitystats->EFFECTS_TIMERS[EFF_VAMPIRICAURA] == -2 )
 		{
@@ -8922,40 +9030,26 @@ Sint32 statGetSTR(Stat* entitystats, Entity* my)
 		}
 	}
 
-	if ( entitystats->getEffectActive(EFF_MAXIMISE) )
+	if ( maximise )
 	{
-		Uint8 effectStrength = entitystats->getEffectActive(EFF_MAXIMISE) & 0xF;
-		if ( my && my->behavior == &actPlayer )
-		{
-			STR += std::max((real_t)effectStrength, STR * 0.1 * effectStrength);
-		}
-		else
-		{
-			STR += std::max((real_t)effectStrength, STR * 0.1 * effectStrength);
-		}
+		const Uint8 effectStrength = maximise & 0xF;
+		STR += std::max((real_t)effectStrength, STR * 0.1 * effectStrength);
 	}
-	if ( entitystats->getEffectActive(EFF_MINIMISE) )
+	if ( minimise )
 	{
-		Uint8 effectStrength = entitystats->getEffectActive(EFF_MINIMISE) & 0xF;
-		if ( my && my->behavior == &actPlayer )
-		{
-			STR -= std::max((real_t)effectStrength, STR * 0.1 * effectStrength);
-		}
-		else
-		{
-			STR -= std::max((real_t)effectStrength, STR * 0.1 * effectStrength);
-		}
+		const Uint8 effectStrength = minimise & 0xF;
+		STR -= std::max((real_t)effectStrength, STR * 0.1 * effectStrength);
 	}
 
-	if ( entitystats->getEffectActive(EFF_POTION_STR) )
+	if ( potionStrength )
 	{
 		STR += (std::max(5, STR / 4));
 	}
-	if ( entitystats->getEffectActive(EFF_GREATER_MIGHT) )
+	if ( greaterMight )
 	{
 		STR += entitystats->getThaumProficiencySpellStatBonus(STAT_STR, STR);
 	}
-	if ( entitystats->getEffectActive(EFF_DRUNK) )
+	if ( drunk )
 	{
 		switch ( entitystats->type )
 		{
@@ -8977,7 +9071,7 @@ Sint32 statGetSTR(Stat* entitystats, Entity* my)
 
 	if ( entitystats->type == SALAMANDER )
 	{
-		if ( Uint8 effectStrength = entitystats->getEffectActive(EFF_SALAMANDER_HEART) )
+		if ( Uint8 effectStrength = entitystats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART) )
 		{
 			if ( effectStrength == 3 || effectStrength == 4 )
 			{
@@ -8991,7 +9085,7 @@ Sint32 statGetSTR(Stat* entitystats, Entity* my)
 
 	if ( entitystats->type == MIMIC )
 	{
-		if ( entitystats->getEffectActive(EFF_MIMIC_VOID) )
+		if ( entitystats->getEffectActiveUnchecked(EFF_MIMIC_VOID) )
 		{
 			STR += 15;
 		}
@@ -9029,14 +9123,28 @@ Sint32 statGetDEX(Stat* entitystats, Entity* my)
 	}
 
 	// paralyzed
-	if ( entitystats->getEffectActive(EFF_PARALYZED) )
+	if ( entitystats->getEffectActiveUnchecked(EFF_PARALYZED) )
 	{
 		return -10;
 	}
-	if ( entitystats->getEffectActive(EFF_ASLEEP) )
+	if ( entitystats->getEffectActiveUnchecked(EFF_ASLEEP) )
 	{
 		return -10;
 	}
+
+	const Uint8 vampiricAura = entitystats->getEffectActiveUnchecked(EFF_VAMPIRICAURA);
+	const Uint8 fast = entitystats->getEffectActiveUnchecked(EFF_FAST);
+	const Uint8 slow = entitystats->getEffectActiveUnchecked(EFF_SLOW);
+	const Uint8 disrupted = entitystats->getEffectActiveUnchecked(EFF_DISRUPTED);
+	const Uint8 agility = entitystats->getEffectActiveUnchecked(EFF_AGILITY);
+	const Uint8 nimbleness = entitystats->getEffectActiveUnchecked(EFF_NIMBLENESS);
+	const Uint8 webbed = entitystats->getEffectActiveUnchecked(EFF_WEBBED);
+	const Uint8 rationSpicy = entitystats->getEffectActiveUnchecked(EFF_RATION_SPICY);
+	const Uint8 drunk = entitystats->getEffectActiveUnchecked(EFF_DRUNK);
+	const Uint8 withdrawal = entitystats->getEffectActiveUnchecked(EFF_WITHDRAWAL);
+	const Uint8 shrineGreenBuff = entitystats->getEffectActiveUnchecked(EFF_SHRINE_GREEN_BUFF);
+	const Uint8 maximise = entitystats->getEffectActiveUnchecked(EFF_MAXIMISE);
+	const Uint8 minimise = entitystats->getEffectActiveUnchecked(EFF_MINIMISE);
 
 	DEX = entitystats->DEX;
 
@@ -9069,7 +9177,7 @@ Sint32 statGetDEX(Stat* entitystats, Entity* my)
 		}
 	}
 
-	if ( entitystats->getEffectActive(EFF_VAMPIRICAURA) && !entitystats->getEffectActive(EFF_FAST) && !entitystats->getEffectActive(EFF_SLOW) )
+	if ( vampiricAura && !fast && !slow )
 	{
 		if ( entitystats->EFFECTS_TIMERS[EFF_VAMPIRICAURA] == -2 )
 		{
@@ -9088,7 +9196,7 @@ Sint32 statGetDEX(Stat* entitystats, Entity* my)
 			}
 		}
 	}
-	else if ( entitystats->getEffectActive(EFF_FAST) && !entitystats->getEffectActive(EFF_SLOW) )
+	else if ( fast && !slow )
 	{
 		if ( my && my->behavior == &actPlayer )
 		{
@@ -9099,16 +9207,11 @@ Sint32 statGetDEX(Stat* entitystats, Entity* my)
 			DEX += 10;
 		}
 	}
-	if ( entitystats->getEffectActive(EFF_STUNNED) )
-	{
-		//DEX -= 5;
-	}
-
-	if ( entitystats->getEffectActive(EFF_AGILITY) )
+	if ( agility )
 	{
 		DEX += (std::max(5, DEX / 4));
 	}
-	if ( entitystats->getEffectActive(EFF_NIMBLENESS) )
+	if ( nimbleness )
 	{
 		DEX += entitystats->getThaumProficiencySpellStatBonus(STAT_DEX, DEX);
 	}
@@ -9140,15 +9243,18 @@ Sint32 statGetDEX(Stat* entitystats, Entity* my)
 	}
 	else if ( svFlags & SV_FLAG_HUNGER )
 	{
-		if ( entitystats->HUNGER >= getEntityHungerInterval(-1, my, entitystats, HUNGER_INTERVAL_OVERSATIATED) )
+		const int hungerOversatiated = getEntityHungerInterval(-1, my, entitystats, HUNGER_INTERVAL_OVERSATIATED);
+		const int hungerWeak = getEntityHungerInterval(-1, my, entitystats, HUNGER_INTERVAL_WEAK);
+		const int hungerStarving = getEntityHungerInterval(-1, my, entitystats, HUNGER_INTERVAL_STARVING);
+		if ( entitystats->HUNGER >= hungerOversatiated )
 		{
 			DEX--;
 		}
-		if ( entitystats->HUNGER <= getEntityHungerInterval(-1, my, entitystats, HUNGER_INTERVAL_WEAK) )
+		if ( entitystats->HUNGER <= hungerWeak )
 		{
 			DEX--;
 		}
-		if ( entitystats->HUNGER <= getEntityHungerInterval(-1, my, entitystats, HUNGER_INTERVAL_STARVING) )
+		if ( entitystats->HUNGER <= hungerStarving )
 		{
 			DEX--;
 		}
@@ -9156,11 +9262,11 @@ Sint32 statGetDEX(Stat* entitystats, Entity* my)
 
 	DEX += (Sint32)entitystats->getEnsembleEffectBonus(Stat::ENSEMBLE_FLUTE_EFF_1);
 
-	if ( entitystats->getEffectActive(EFF_WEBBED) && !entitystats->getEffectActive(EFF_SLOW) )
+	if ( webbed && !slow )
 	{
 		DEX = std::max(std::min(DEX, 2) - 2 * (my ? my->creatureWebbedSlowCount : 0), -4);
 	}
-	if ( !entitystats->getEffectActive(EFF_FAST) && entitystats->getEffectActive(EFF_SLOW) )
+	if ( !fast && slow )
 	{
 		if ( my && my->behavior == &actPlayer )
 		{
@@ -9172,11 +9278,11 @@ Sint32 statGetDEX(Stat* entitystats, Entity* my)
 		}
 	}
 
-	if ( !entitystats->getEffectActive(EFF_FAST) && entitystats->getEffectActive(EFF_DISRUPTED) )
+	if ( !fast && disrupted )
 	{
 		if ( my && my->behavior == &actMonster )
 		{
-			if ( entitystats->getEffectActive(EFF_DISRUPTED) == 1 )
+			if ( disrupted == 1 )
 			{
 				DEX = std::min(DEX - 3, 1);
 			}
@@ -9220,12 +9326,12 @@ Sint32 statGetDEX(Stat* entitystats, Entity* my)
 			DEX += (cursedItemIsBuff ? abs(entitystats->gloves->beatitude) : entitystats->gloves->beatitude);
 		}
 	}
-	if ( entitystats->getEffectActive(EFF_RATION_SPICY) )
+	if ( rationSpicy )
 	{
 		DEX += 4;
 	}
 
-	if ( entitystats->getEffectActive(EFF_DRUNK) )
+	if ( drunk )
 	{
 		switch ( entitystats->type )
 		{
@@ -9240,7 +9346,7 @@ Sint32 statGetDEX(Stat* entitystats, Entity* my)
 
 	if ( entitystats->type == SALAMANDER )
 	{
-		if ( Uint8 effectStrength = entitystats->getEffectActive(EFF_SALAMANDER_HEART) )
+		if ( Uint8 effectStrength = entitystats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART) )
 		{
 			if ( effectStrength == 3 || effectStrength == 4 )
 			{
@@ -9271,7 +9377,7 @@ Sint32 statGetDEX(Stat* entitystats, Entity* my)
 		}
 	}
 
-	if ( entitystats->getEffectActive(EFF_WITHDRAWAL) && !entitystats->getEffectActive(EFF_DRUNK) )
+	if ( withdrawal && !drunk )
 	{
 		DEX -= 3; // hungover.
 		int minusDex = DEX;
@@ -9280,39 +9386,25 @@ Sint32 statGetDEX(Stat* entitystats, Entity* my)
 			DEX -= (minusDex / 4); // -1 DEX for every 4 DEX we have.
 		}
 	}
-	if ( entitystats->getEffectActive(EFF_SHRINE_GREEN_BUFF) )
+	if ( shrineGreenBuff )
 	{
 		DEX += 8;
 	}
 
-	if ( entitystats->getEffectActive(EFF_MAXIMISE) )
+	if ( maximise )
 	{
-		Uint8 effectStrength = entitystats->getEffectActive(EFF_MAXIMISE) & 0xF;
-		if ( my && my->behavior == &actPlayer )
-		{
-			DEX -= std::max(5.0, DEX * 0.1 * effectStrength);
-		}
-		else
-		{
-			DEX -= std::max(5.0, DEX * 0.1 * effectStrength);
-		}
+		const Uint8 effectStrength = maximise & 0xF;
+		DEX -= std::max(5.0, DEX * 0.1 * effectStrength);
 	}
-	if ( entitystats->getEffectActive(EFF_MINIMISE) )
+	if ( minimise )
 	{
-		Uint8 effectStrength = entitystats->getEffectActive(EFF_MINIMISE) & 0xF;
-		if ( my && my->behavior == &actPlayer )
-		{
-			DEX += std::max((real_t)effectStrength, DEX * 0.1 * effectStrength);
-		}
-		else
-		{
-			DEX += std::max((real_t)effectStrength, DEX * 0.1 * effectStrength);
-		}
+		const Uint8 effectStrength = minimise & 0xF;
+		DEX += std::max((real_t)effectStrength, DEX * 0.1 * effectStrength);
 	}
 
 	if ( entitystats->type == MIMIC )
 	{
-		if ( entitystats->getEffectActive(EFF_MIMIC_VOID) )
+		if ( entitystats->getEffectActiveUnchecked(EFF_MIMIC_VOID) )
 		{
 			DEX += 3;
 		}
@@ -9347,6 +9439,17 @@ Sint32 statGetCON(Stat* entitystats, Entity* my)
 	{
 		return 0;
 	}
+	const Uint8 shrineRedBuff = entitystats->getEffectActiveUnchecked(EFF_SHRINE_RED_BUFF);
+	const Uint8 rationHearty = entitystats->getEffectActiveUnchecked(EFF_RATION_HEARTY);
+	const Uint8 rationBitter = entitystats->getEffectActiveUnchecked(EFF_RATION_BITTER);
+	const Uint8 cowardice = entitystats->getEffectActiveUnchecked(EFF_COWARDICE);
+	const Uint8 courage = entitystats->getEffectActiveUnchecked(EFF_COURAGE);
+	const Uint8 demesneDoor = entitystats->getEffectActiveUnchecked(EFF_DEMESNE_DOOR);
+	const Uint8 drunk = entitystats->getEffectActiveUnchecked(EFF_DRUNK);
+	const Uint8 sturdiness = entitystats->getEffectActiveUnchecked(EFF_STURDINESS);
+	const Uint8 conBonus = entitystats->getEffectActiveUnchecked(EFF_CON_BONUS);
+	const Uint8 maximise = entitystats->getEffectActiveUnchecked(EFF_MAXIMISE);
+	const Uint8 minimise = entitystats->getEffectActiveUnchecked(EFF_MINIMISE);
 
 	CON = entitystats->CON;
 
@@ -9408,42 +9511,42 @@ Sint32 statGetCON(Stat* entitystats, Entity* my)
 			CON += (cursedItemIsBuff ? abs(entitystats->gloves->beatitude) : entitystats->gloves->beatitude);
 		}
 	}
-	if ( entitystats->getEffectActive(EFF_SHRINE_RED_BUFF) )
+	if ( shrineRedBuff )
 	{
 		CON += 8;
 	}
-	if ( entitystats->getEffectActive(EFF_RATION_HEARTY) )
+	if ( rationHearty )
 	{
 		CON += 4;
 	}
-	if ( entitystats->getEffectActive(EFF_RATION_BITTER) )
+	if ( rationBitter )
 	{
 		CON += 4;
 	}
 
-	if ( entitystats->getEffectActive(EFF_COWARDICE) )
+	if ( cowardice )
 	{
-		CON -= entitystats->getEffectActive(EFF_COWARDICE);
+		CON -= cowardice;
 	}
-	if ( entitystats->getEffectActive(EFF_COURAGE) )
+	if ( courage )
 	{
-		CON += entitystats->getEffectActive(EFF_COURAGE);
+		CON += courage;
 	}
-	if ( entitystats->getEffectActive(EFF_DEMESNE_DOOR) )
+	if ( demesneDoor )
 	{
-		CON += entitystats->getEffectActive(EFF_DEMESNE_DOOR);
+		CON += demesneDoor;
 	}
-	if ( my && entitystats->getEffectActive(EFF_DRUNK) && entitystats->type == GOATMAN )
+	if ( my && drunk && entitystats->type == GOATMAN )
 	{
 		CON += std::max(4, static_cast<int>(CON * 0.25));
 	}
 	CON += (Sint32)entitystats->getEnsembleEffectBonus(Stat::ENSEMBLE_HORN_EFF_1);
-	if ( entitystats->getEffectActive(EFF_STURDINESS) )
+	if ( sturdiness )
 	{
 		CON += entitystats->getThaumProficiencySpellStatBonus(STAT_CON, CON);
 	}
 
-	if ( entitystats->getEffectActive(EFF_CON_BONUS) )
+	if ( conBonus )
 	{
 		CON += 3;
 		int percentHP = static_cast<int>(100.0 * (real_t)entitystats->HP / std::max(1, entitystats->MAXHP));
@@ -9452,34 +9555,20 @@ Sint32 statGetCON(Stat* entitystats, Entity* my)
 		CON += percentHP / 10;
 	}
 
-	if ( entitystats->getEffectActive(EFF_MAXIMISE) )
+	if ( maximise )
 	{
-		Uint8 effectStrength = entitystats->getEffectActive(EFF_MAXIMISE) & 0xF;
-		if ( my && my->behavior == &actPlayer )
-		{
-			CON += std::max((real_t)effectStrength, CON * 0.1 * effectStrength);
-		}
-		else
-		{
-			CON += std::max((real_t)effectStrength, CON * 0.1 * effectStrength);
-		}
+		const Uint8 effectStrength = maximise & 0xF;
+		CON += std::max((real_t)effectStrength, CON * 0.1 * effectStrength);
 	}
-	if ( entitystats->getEffectActive(EFF_MINIMISE) )
+	if ( minimise )
 	{
-		Uint8 effectStrength = entitystats->getEffectActive(EFF_MINIMISE) & 0xF;
-		if ( my && my->behavior == &actPlayer )
-		{
-			CON -= std::max((real_t)effectStrength, CON * 0.1 * effectStrength);
-		}
-		else
-		{
-			CON -= std::max((real_t)effectStrength, CON * 0.1 * effectStrength);
-		}
+		const Uint8 effectStrength = minimise & 0xF;
+		CON -= std::max((real_t)effectStrength, CON * 0.1 * effectStrength);
 	}
 
 	if ( entitystats->type == SALAMANDER )
 	{
-		if ( Uint8 effectStrength = entitystats->getEffectActive(EFF_SALAMANDER_HEART) )
+		if ( Uint8 effectStrength = entitystats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART) )
 		{
 			if ( effectStrength == 1 || effectStrength == 2 )
 			{
@@ -9496,7 +9585,7 @@ Sint32 statGetCON(Stat* entitystats, Entity* my)
 
 	if ( entitystats->type == MIMIC )
 	{
-		if ( entitystats->getEffectActive(EFF_MIMIC_VOID) )
+		if ( entitystats->getEffectActiveUnchecked(EFF_MIMIC_VOID) )
 		{
 			CON += 10;
 		}
@@ -9532,6 +9621,11 @@ Sint32 statGetINT(Stat* entitystats, Entity* my)
 	{
 		return 0;
 	}
+	const Uint8 shrineBlueBuff = entitystats->getEffectActiveUnchecked(EFF_SHRINE_BLUE_BUFF);
+	const Uint8 rationSour = entitystats->getEffectActiveUnchecked(EFF_RATION_SOUR);
+	const Uint8 demesneDoor = entitystats->getEffectActiveUnchecked(EFF_DEMESNE_DOOR);
+	const Uint8 counsel = entitystats->getEffectActiveUnchecked(EFF_COUNSEL);
+	const Uint8 drunk = entitystats->getEffectActiveUnchecked(EFF_DRUNK);
 
 	INT = entitystats->INT;
 
@@ -9601,23 +9695,23 @@ Sint32 statGetINT(Stat* entitystats, Entity* my)
 			INT += (cursedItemIsBuff ? abs(entitystats->breastplate->beatitude) : entitystats->breastplate->beatitude);
 		}
 	}
-	if ( entitystats->getEffectActive(EFF_SHRINE_BLUE_BUFF) )
+	if ( shrineBlueBuff )
 	{
 		INT += 8;
 	}
-	if ( entitystats->getEffectActive(EFF_RATION_SOUR) )
+	if ( rationSour )
 	{
 		INT += 4;
 	}
-	if ( entitystats->getEffectActive(EFF_DEMESNE_DOOR) )
+	if ( demesneDoor )
 	{
-		INT += entitystats->getEffectActive(EFF_DEMESNE_DOOR);
+		INT += demesneDoor;
 	}
-	if ( entitystats->getEffectActive(EFF_COUNSEL) )
+	if ( counsel )
 	{
 		INT += entitystats->getThaumProficiencySpellStatBonus(STAT_INT, INT);
 	}
-	if ( my && entitystats->getEffectActive(EFF_DRUNK) && my->behavior == &actPlayer && entitystats->type == GOATMAN )
+	if ( my && drunk && my->behavior == &actPlayer && entitystats->type == GOATMAN )
 	{
 		INT -= std::max(8, static_cast<int>(INT * 0.25));
 	}
@@ -9651,6 +9745,10 @@ Sint32 statGetPER(Stat* entitystats, Entity* my)
 	{
 		return 0;
 	}
+	const Uint8 rationBitter = entitystats->getEffectActiveUnchecked(EFF_RATION_BITTER);
+	const Uint8 shrineGreenBuff = entitystats->getEffectActiveUnchecked(EFF_SHRINE_GREEN_BUFF);
+	const Uint8 potionStrength = entitystats->getEffectActiveUnchecked(EFF_POTION_STR);
+	const Uint8 dusted = entitystats->getEffectActiveUnchecked(EFF_DUSTED);
 
 	PER = entitystats->PER;
 
@@ -9758,7 +9856,7 @@ Sint32 statGetPER(Stat* entitystats, Entity* my)
 		}
 	}
 
-	if ( entitystats->getEffectActive(EFF_RATION_BITTER) )
+	if ( rationBitter )
 	{
 		PER += 4;
 	}
@@ -9786,15 +9884,15 @@ Sint32 statGetPER(Stat* entitystats, Entity* my)
 		}
 	}
 
-	if ( entitystats->getEffectActive(EFF_SHRINE_GREEN_BUFF) )
+	if ( shrineGreenBuff )
 	{
 		PER += 8;
 	}
-	if ( entitystats->getEffectActive(EFF_POTION_STR) )
+	if ( potionStrength )
 	{
 		PER -= std::max(5, PER / 2);
 	}
-	if ( entitystats->getEffectActive(EFF_DUSTED) )
+	if ( dusted )
 	{
 		PER = 0;
 	}
@@ -9828,6 +9926,8 @@ Sint32 statGetCHR(Stat* entitystats, Entity* my)
 	{
 		return 0;
 	}
+	const Uint8 rationHerbal = entitystats->getEffectActiveUnchecked(EFF_RATION_HERBAL);
+	const Uint8 drunk = entitystats->getEffectActiveUnchecked(EFF_DRUNK);
 
 	CHR = entitystats->CHR;
 
@@ -9882,7 +9982,7 @@ Sint32 statGetCHR(Stat* entitystats, Entity* my)
 		}
 	}
 
-	if ( entitystats->getEffectActive(EFF_RATION_HERBAL) )
+	if ( rationHerbal )
 	{
 		CHR += 4;
 	}
@@ -9891,7 +9991,7 @@ Sint32 statGetCHR(Stat* entitystats, Entity* my)
 	{
 		CHR += 5;
 	}
-	if ( my && entitystats->getEffectActive(EFF_DRUNK) && my->behavior == &actPlayer && entitystats->type == GOATMAN )
+	if ( my && drunk && my->behavior == &actPlayer && entitystats->type == GOATMAN )
 	{
 		CHR += std::max(4, static_cast<int>(CHR * .25));
 	}
@@ -9924,19 +10024,19 @@ bool Entity::isBlind()
 	}
 
 	// being blind
-	if ( entitystats->getEffectActive(EFF_BLIND) )
+	if ( entitystats->getEffectActiveUnchecked(EFF_BLIND) )
 	{
 		return true;
 	}
 
 	// asleep
-	if ( entitystats->getEffectActive(EFF_ASLEEP) )
+	if ( entitystats->getEffectActiveUnchecked(EFF_ASLEEP) )
 	{
 		return true;
 	}
 
 	// messy face
-	if ( entitystats->getEffectActive(EFF_MESSY) )
+	if ( entitystats->getEffectActiveUnchecked(EFF_MESSY) )
 	{
 		return true;
 	}
@@ -9955,74 +10055,59 @@ bool Entity::isBlind()
 	return false;
 }
 
+void Entity::getWaterAndLavaWalking(bool& waterWalking, bool& lavaWalking, const Stat* suppliedStats) const
+{
+	waterWalking = false;
+	lavaWalking = false;
+	if ( behavior != &actMonster )
+	{
+		return;
+	}
+
+	const Stat* stats = suppliedStats ? suppliedStats : getStats();
+	if ( !stats )
+	{
+		return;
+	}
+	if ( stats->shoes && stats->shoes->type == IRON_BOOTS_WATERWALKING )
+	{
+		waterWalking = true;
+		lavaWalking = true;
+		return;
+	}
+	if ( stats->type == SLIME )
+	{
+		if ( stats->getAttribute("slime_type") == "terrain_spawn_override" )
+		{
+			waterWalking = true;
+			lavaWalking = true;
+			return;
+		}
+		auto& color = MonsterData_t::getKeyFromSprite(sprite, SLIME);
+		waterWalking = color == "slime blue" || color == "slime tar";
+		lavaWalking = color == "slime red";
+	}
+	else if ( stats->type == EARTH_ELEMENTAL || stats->type == DUCK_SMALL )
+	{
+		waterWalking = true;
+		lavaWalking = true;
+	}
+}
+
 bool Entity::isWaterWalking() const
 {
-	if ( behavior == &actMonster )
-	{
-		if ( Stat* stats = getStats() )
-		{
-			if ( stats->shoes && stats->shoes->type == IRON_BOOTS_WATERWALKING )
-			{
-				return true;
-			}
-			if ( stats->type == SLIME )
-			{
-				if ( stats->getAttribute("slime_type") == "terrain_spawn_override" )
-				{
-					return true;
-				}
-				auto& color = MonsterData_t::getKeyFromSprite(sprite, SLIME);
-				if ( color == "slime blue"
-					|| color == "slime tar" )
-				{
-					return true;
-				}
-			}
-			else if ( stats->type == EARTH_ELEMENTAL )
-			{
-				return true;
-			}
-			else if ( stats->type == DUCK_SMALL )
-			{
-				return true;
-			}
-		}
-	}
-	return false;
+	bool waterWalking = false;
+	bool lavaWalking = false;
+	getWaterAndLavaWalking(waterWalking, lavaWalking);
+	return waterWalking;
 }
+
 bool Entity::isLavaWalking() const
 {
-	if ( behavior == &actMonster )
-	{
-		if ( Stat* stats = getStats() )
-		{
-			if ( stats->shoes && stats->shoes->type == IRON_BOOTS_WATERWALKING )
-			{
-				return true;
-			}
-			if ( stats->type == SLIME )
-			{
-				if ( stats->getAttribute("slime_type") == "terrain_spawn_override" )
-				{
-					return true;
-				}
-				auto& color = MonsterData_t::getKeyFromSprite(sprite, SLIME);
-				if ( color == "slime red" )
-				{
-					return true;
-				}
-			}
-			else if ( stats->type == EARTH_ELEMENTAL )
-			{
-				return true;
-			}
-			else if ( stats->type == DUCK_SMALL )
-			{
-				return true;
-			}
-		}
-	}
-	return false;
+	bool waterWalking = false;
+	bool lavaWalking = false;
+	getWaterAndLavaWalking(waterWalking, lavaWalking);
+	return lavaWalking;
 }
 
 /*-------------------------------------------------------------------------------
@@ -10034,7 +10119,7 @@ that would make it invisible
 
 -------------------------------------------------------------------------------*/
 
-bool Entity::isInvisible() const
+bool Entity::isInvisible(Stat* suppliedStats) const
 {
 	if ( intro ) 
 	{
@@ -10042,18 +10127,18 @@ bool Entity::isInvisible() const
 		return false;
 	}
 	Stat* entitystats;
-	if ( (entitystats = getStats()) == NULL )
+	if ( (entitystats = suppliedStats ? suppliedStats : getStats()) == NULL )
 	{
 		return false;
 	}
 
-	if ( entitystats->getEffectActive(EFF_DUSTED) )
+	if ( entitystats->getEffectActiveUnchecked(EFF_DUSTED) )
 	{
 		return false;
 	}
 
 	// being invisible
-	if ( entitystats->getEffectActive(EFF_INVISIBLE) )
+	if ( entitystats->getEffectActiveUnchecked(EFF_INVISIBLE) )
 	{
 		return true;
 	}
@@ -10080,7 +10165,7 @@ bool Entity::isInvisible() const
 	{
 		if ( this->skill[2] >= 0 && this->skill[2] < MAXPLAYERS )
 		{
-			if ( skillCapstoneUnlockedEntity(PRO_STEALTH) && (stats[this->skill[2]]->sneaking && !stats[this->skill[2]]->defending) )
+			if ( skillCapstoneUnlockedEntity(PRO_STEALTH, entitystats) && (entitystats->sneaking && !entitystats->defending) )
 			{
 				if ( this->skill[9] == 0 ) // player attack variable.
 				{
@@ -10105,99 +10190,101 @@ returns true if the given entity can move, or false if it cannot
 
 -------------------------------------------------------------------------------*/
 
-bool Entity::isMobile()
+bool Entity::isMobile(Stat* suppliedStats)
 {
 	Stat* entitystats;
-	if ( (entitystats = getStats()) == nullptr )
+	if ( (entitystats = suppliedStats ? suppliedStats : getStats()) == nullptr )
 	{
 		return true;
 	}
+	const Monster entityType = entitystats->type;
 
-	if ( behavior == &actPlayer && (entitystats->getEffectActive(EFF_PACIFY) || entitystats->getEffectActive(EFF_FEAR)) )
+	if ( behavior == &actPlayer )
 	{
-		return false;
+		if ( entitystats->getEffectActiveUnchecked(EFF_PACIFY)
+			|| entitystats->getEffectActiveUnchecked(EFF_FEAR) )
+		{
+			return false;
+		}
+		if ( entitystats->HP <= 0 )
+		{
+			return false;
+		}
+		if ( entitystats->getEffectActiveUnchecked(EFF_PROJECT_SPIRIT) )
+		{
+			return false;
+		}
+		if ( this->skill[9] == MONSTER_POSE_SPECIAL_WINDUP1
+			|| this->skill[9] == PLAYER_POSE_GOLEM_SMASH ) // special strike attack
+		{
+			return false;
+		}
 	}
-	else if ( behavior == &actPlayer && entitystats->HP <= 0 )
-	{
-		return false;
-	}
-	else if ( behavior == &actPlayer && (entitystats->getEffectActive(EFF_PROJECT_SPIRIT)) )
-	{
-		return false;
-	}
-
-	if ( behavior == &actPlayer && 
-		(this->skill[9] == MONSTER_POSE_SPECIAL_WINDUP1 || this->skill[9] == PLAYER_POSE_GOLEM_SMASH) // special strike attack
-		)
-	{
-		return false;
-	}
-
-	if ( behavior == &actMonster && MainMenu::isCutsceneActive() )
-	{
-		return false;
-	}
-
-	// paralyzed
-	if ( entitystats->getEffectActive(EFF_PARALYZED) )
+	else if ( behavior == &actMonster && MainMenu::isCutsceneActive() )
 	{
 		return false;
 	}
 
 	// paralyzed
-	if ( entitystats->getEffectActive(EFF_STASIS) )
+	if ( entitystats->getEffectActiveUnchecked(EFF_PARALYZED) )
+	{
+		return false;
+	}
+
+	// paralyzed
+	if ( entitystats->getEffectActiveUnchecked(EFF_STASIS) )
 	{
 		return false;
 	}
 
 	// asleep
-	if ( entitystats->getEffectActive(EFF_ASLEEP) )
+	if ( entitystats->getEffectActiveUnchecked(EFF_ASLEEP) )
 	{
 		return false;
 	}
 
 	// stunned
-	if ( entitystats->getEffectActive(EFF_STUNNED) )
+	if ( entitystats->getEffectActiveUnchecked(EFF_STUNNED) )
 	{
 		return false;
 	}
 
-	if ( isInertMimic() || (entitystats->type == MIMIC 
-		&& (entitystats->getEffectActive(EFF_MIMIC_LOCKED) || monsterSpecialState == MIMIC_MAGIC)) )
+	if ( isInertMimic() || (entityType == MIMIC
+		&& (entitystats->getEffectActiveUnchecked(EFF_MIMIC_LOCKED) || monsterSpecialState == MIMIC_MAGIC)) )
 	{
 		return false;
 	}
 
-	if ( entitystats->type == BAT_SMALL && monsterSpecialState == BAT_REST )
+	if ( entityType == BAT_SMALL && monsterSpecialState == BAT_REST )
 	{
 		return false;
 	}
 
-	if ( entitystats->type == DUCK_SMALL && (monsterSpecialState == DUCK_RETURN || monsterSpecialState == DUCK_DIVE) )
+	if ( entityType == DUCK_SMALL && (monsterSpecialState == DUCK_RETURN || monsterSpecialState == DUCK_DIVE) )
 	{
 		return false;
 	}
 
-	if ( (entitystats->type == LICH_FIRE || entitystats->type == LICH_ICE)
+	if ( (entityType == LICH_FIRE || entityType == LICH_ICE)
 		&& monsterLichBattleState < LICH_BATTLE_READY )
 	{
 		return false;
 	}
 
-	if ( entitystats->type == GYROBOT 
+	if ( entityType == GYROBOT
 		&& (monsterSpecialState == GYRO_RETURN_LANDING 
 			|| monsterSpecialState == GYRO_INTERACT_LANDING
 			|| monsterSpecialState == GYRO_START_FLYING) )
 	{
 		return false;
 	}
-	else if ( (entitystats->type == DUMMYBOT || entitystats->type == SENTRYBOT || entitystats->type == SPELLBOT)
+	else if ( (entityType == DUMMYBOT || entityType == SENTRYBOT || entityType == SPELLBOT)
 		&& (monsterSpecialState == DUMMYBOT_RETURN_FORM) )
 	{
 		return false;
 	}
 
-	if ( entitystats->type == HOLOGRAM )
+	if ( entityType == HOLOGRAM )
 	{
 		return false;
 	}
@@ -10221,7 +10308,14 @@ returns a list of entities that are occupying the map tile specified at
 
 list_t* checkTileForEntity(int x, int y)
 {
-	return checkTileForEntity(x, y, DEFAULT_PLAYABLE_FLOOR);
+	if ( x < 0 || y < 0 || x > 255 || y > 255 )
+	{
+		return nullptr; // invalid grid reference!
+	}
+	// Legacy callers always target the Z0 compatibility grid. Avoid the
+	// floor-aware dispatch here because this function is used by path and gate
+	// scans that already operate on the default floor.
+	return &TileEntityList.gridEntities[x][y];
 }
 
 list_t* checkTileForEntity(
@@ -10372,9 +10466,14 @@ void Entity::attack(int pose, int charge, Entity* target)
 	{
 		return;
 	}
+	const bool attackerIsPlayer = behavior == &actPlayer;
+	const bool attackerIsMonster = behavior == &actMonster;
+	const Uint32 attackerUid = getUID();
+	const int maxAttackCharge = Stat::getMaxAttackCharge(myStats);
+	const Uint8 vampiricAura = myStats->getEffectActiveUnchecked(EFF_VAMPIRICAURA);
 
 	// get the player number, if applicable
-	if ( behavior == &actPlayer )
+	if ( attackerIsPlayer )
 	{
 		player = skill[2];
 	}
@@ -10567,7 +10666,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 		}
 
 		// special AoE attack.
-		if ( behavior == &actPlayer && pose == MONSTER_POSE_AUTOMATON_MALFUNCTION )
+		if ( attackerIsPlayer && pose == MONSTER_POSE_AUTOMATON_MALFUNCTION )
 		{
 			list_t* aoeTargets = nullptr;
 			getTargetsAroundEntity(this, this, 24, PI, MONSTER_TARGET_ALL, &aoeTargets);
@@ -10662,7 +10761,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 
 		if ( myStats->type == SHADOW )
 		{
-			if ( myStats->getEffectActive(EFF_INVISIBLE) )
+			if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) )
 			{
 				//Shadows lose invisibility when they attack.
 				//TODO: How does this play with the passive invisibility?
@@ -10670,9 +10769,9 @@ void Entity::attack(int pose, int charge, Entity* target)
 			}
 		}
 
-		if ( behavior == &actMonster && monsterAllyIndex != -1 )
+		if ( attackerIsMonster && monsterAllyIndex != -1 )
 		{
-			Entity* myTarget = uidToEntity(monsterTarget);
+			Entity* myTarget = monsterTarget != 0 ? uidToEntity(monsterTarget) : nullptr;
 			if ( myTarget )
 			{
 				if ( myTarget->monsterAllyIndex != -1 || myTarget->behavior == &actPlayer )
@@ -10696,7 +10795,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 		}*/
 
 		bool shapeshifted = false;
-		if ( this->behavior == &actPlayer && this->effectShapeshift != NOTHING )
+		if ( attackerIsPlayer && this->effectShapeshift != NOTHING )
 		{
 			shapeshifted = true;
 		}
@@ -10722,7 +10821,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 			castSpell(uid, &spell_fireball, true, false);
 			return;
 		}
-		if ( myStats->type == MONSTER_ADORCISED_WEAPON && myStats->getAttribute("spirit_weapon") != "" 
+		if ( myStats->type == MONSTER_ADORCISED_WEAPON && myStats->hasAttribute("spirit_weapon")
 			&& target == nullptr )
 		{
 			return; // don't hit basic hits, only slide through targeted hits
@@ -10731,7 +10830,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 		Entity* sweepAttackTimer = nullptr;
 		if ( player >= 0 
 			&& pose == 2 && !shapeshifted && myStats->weapon && myStats->weapon->type == CLAYMORE_SWORD
-			&& charge >= Stat::getMaxAttackCharge(myStats) / 2 
+			&& charge >= maxAttackCharge / 2
 			&& target == nullptr )
 		{
 			sweepAttackTimer = createParticleTimer(this, 3, -1);
@@ -10740,10 +10839,11 @@ void Entity::attack(int pose, int charge, Entity* target)
 			playSoundEntity(this, 770 + local_rng.rand() % 4, 108); // whoosh noise
 		}
 
+		const Category attackWeaponCategory = itemCategory(myStats->weapon);
 		bool magicstaffStrike = false;
 
 		if ( myStats->weapon != nullptr && !(myStats->type == BUGBEAR && pose == MONSTER_POSE_BUGBEAR_SHIELD)
-			&& (!shapeshifted || (shapeshifted && myStats->type == CREATURE_IMP && itemCategory(myStats->weapon) == MAGICSTAFF)) )
+			&& (!shapeshifted || (shapeshifted && myStats->type == CREATURE_IMP && attackWeaponCategory == MAGICSTAFF)) )
 		{
 			// if non-shapeshifted, or you're an imp with a staff then process throwing/magic weapons
 
@@ -10754,9 +10854,9 @@ void Entity::attack(int pose, int charge, Entity* target)
 				item_ToolBeartrap(item, this);
 				return;
 			}
-			else if ( itemCategory(myStats->weapon) == SPELLBOOK || itemCategory(myStats->weapon) == MAGICSTAFF )
+			else if ( attackWeaponCategory == SPELLBOOK || attackWeaponCategory == MAGICSTAFF )
 			{
-				if ( itemCategory(myStats->weapon) == MAGICSTAFF )
+				if ( attackWeaponCategory == MAGICSTAFF )
 				{
 					Entity* castSpellResult = nullptr;
 					switch ( myStats->weapon->type )
@@ -10818,7 +10918,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 								magicstaffStrike = true;
 								if ( charge == 99 )
 								{
-									charge = Stat::getMaxAttackCharge(myStats);
+									charge = maxAttackCharge;
 									messagePlayer(isEntityPlayer(), MESSAGE_EQUIPMENT, Language::get(6839), items[myStats->weapon->type].getIdentifiedName());
 									playSoundEntity(this, 163, 128);
 								}
@@ -10829,7 +10929,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							break;
 					}
 
-					if ( behavior == &actPlayer && !magicstaffStrike )
+					if ( attackerIsPlayer && !magicstaffStrike )
 					{
 						Compendium_t::Events_t::eventUpdate(player, Compendium_t::CPDM_MAGICSTAFF_CASTS, myStats->weapon->type, 1);
 					}
@@ -10876,18 +10976,18 @@ void Entity::attack(int pose, int charge, Entity* target)
 						if ( myStats->weapon->status != BROKEN )
 						{
 							messagePlayer(player, MESSAGE_EQUIPMENT, Language::get(659));
-							if ( behavior == &actPlayer )
+							if ( attackerIsPlayer )
 							{
 								Compendium_t::Events_t::eventUpdate(player, Compendium_t::CPDM_DEGRADED, myStats->weapon->type, 1);
 							}
 						}
 						else
 						{
-							if ( itemCategory(myStats->weapon) == MAGICSTAFF && myStats->weapon->beatitude < 0 )
+							if ( attackWeaponCategory == MAGICSTAFF && myStats->weapon->beatitude < 0 )
 							{
 								steamAchievementClient(player, "BARONY_ACH_ONE_MANS_TRASH");
 							}
-							if ( behavior == &actPlayer )
+							if ( attackerIsPlayer )
 							{
 								Compendium_t::Events_t::eventUpdate(player, Compendium_t::CPDM_BROKEN, myStats->weapon->type, 1);
 							}
@@ -10983,7 +11083,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							{
 								if ( Stat* stats = target->getStats() )
 								{
-									if ( target->behavior == &actPlayer && stats->getEffectActive(EFF_ASLEEP) )
+					if ( target->behavior == &actPlayer && stats->getEffectActiveUnchecked(EFF_ASLEEP) )
 									{
 										spell = &spell_magicmissile;
 									}
@@ -11087,7 +11187,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 			// ranged weapons (bows)
 			else if ( isRangedWeapon(*myStats->weapon) )
 			{
-				if ( behavior == &actPlayer )
+				if ( attackerIsPlayer )
 				{
 					Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_SHOTS_FIRED,
 						stats[skill[2]]->weapon->type, 1);
@@ -11095,7 +11195,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 
 				// damage weapon if applicable
 				int bowDegradeChance = 50;
-				if ( behavior == &actPlayer )
+				if ( attackerIsPlayer )
 				{
 					bowDegradeChance += (stats[skill[2]]->getModifiedProficiency(PRO_RANGED) / 20) * 10;
 				}
@@ -11107,7 +11207,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						bowDegradeChance = std::min(bowDegradeChance, 90);
 					}
 				}
-				if ( myStats->type == SKELETON && behavior == &actMonster && monsterAllySummonRank > 0 )
+				if ( myStats->type == SKELETON && attackerIsMonster && monsterAllySummonRank > 0 )
 				{
 					bowDegradeChance = 100; // conjured skeleton weapon doesn't break.
 				}
@@ -11178,7 +11278,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					if ( myStats->weapon->type == HEAVY_CROSSBOW )
 					{
 						playSoundEntity(this, 411 + local_rng.rand() % 3, 128);
-						if ( this->behavior == &actPlayer && this->skill[2] > 0 )
+						if ( attackerIsPlayer && this->skill[2] > 0 )
 						{
 							this->setEffect(EFF_KNOCKBACK, true, 30, false);
 						}
@@ -11229,7 +11329,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 				if ( entity->arrowQuiverType != 0 && myStats->shield && itemTypeIsQuiver(myStats->shield->type) )
 				{
 					//TODO: Refactor this so that we don't have to copy paste this check a million times whenever some-one uses up an item.
-					if ( behavior == &actPlayer && pose != MONSTER_POSE_RANGED_SHOOT2 )
+					if ( attackerIsPlayer && pose != MONSTER_POSE_RANGED_SHOOT2 )
 					{
 						if ( players[skill[2]]->isLocalPlayer() )
 						{
@@ -11253,7 +11353,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					}
 				}
 
-				if ( behavior == &actMonster && entity )
+				if ( attackerIsMonster && entity )
 				{
 					int accuracy = myStats->monsterRangedAccuracy.getAccuracy(monsterTarget);
 					if ( accuracy > 0 )
@@ -11266,18 +11366,18 @@ void Entity::attack(int pose, int charge, Entity* target)
 			}
 
 			// potions & gems (throwing), and thrown weapons
-			if ( itemCategory(myStats->weapon) == POTION 
-				|| itemCategory(myStats->weapon) == GEM 
-				|| itemCategory(myStats->weapon) == THROWN
+			if ( attackWeaponCategory == POTION
+				|| attackWeaponCategory == GEM
+				|| attackWeaponCategory == THROWN
 				|| myStats->weapon->type == FOOD_CREAMPIE
 				|| itemIsThrowableTinkerTool(myStats->weapon)
 				|| myStats->weapon->type == TOOL_DUCK )
 			{
 				bool drankPotion = false;
-				if ( behavior == &actMonster && myStats->type == GOATMAN && itemCategory(myStats->weapon) == POTION )
+				if ( attackerIsMonster && myStats->type == GOATMAN && attackWeaponCategory == POTION )
 				{
 					//Goatmen chug potions & then toss them at you.
-					if ( myStats->weapon->type == POTION_BOOZE && !myStats->getEffectActive(EFF_DRUNK) )
+			if ( myStats->weapon->type == POTION_BOOZE && !myStats->getEffectActiveUnchecked(EFF_DRUNK) )
 					{
 						item_PotionBooze(myStats->weapon, this, this, false);
 						drankPotion = true;
@@ -11353,10 +11453,27 @@ void Entity::attack(int pose, int charge, Entity* target)
 					entity->skill[15] = myStats->weapon->identified;
 				}
 
-				if ( itemCategory(myStats->weapon) == THROWN )
+				// A projectile emitted by a player must clear the complete avatar,
+				// including equipment/bodypart children at its launch point. The
+				// generic collision path honors this set before resolving a hit.
+				if ( attackerIsPlayer && entity )
 				{
+					entity->collisionIgnoreTargets.insert(getUID());
+					for ( Entity* bodypart : bodyparts )
+					{
+						if ( bodypart && bodypart->getUID() != 0 )
+						{
+							entity->collisionIgnoreTargets.insert(bodypart->getUID());
+						}
+					}
+				}
+
+				if ( attackWeaponCategory == THROWN )
+				{
+					const real_t throwYawCos = cos(yaw);
+					const real_t throwYawSin = sin(yaw);
 					real_t speed = 5.f;
-					real_t normalisedCharge = (charge * 1.5 / Stat::getMaxAttackCharge(myStats)); // 0-1.5
+					real_t normalisedCharge = (charge * 1.5 / maxAttackCharge); // 0-1.5
 					if ( myStats->weapon->type == BOOMERANG )
 					{
 						speed = 3.75 + normalisedCharge; //3.75
@@ -11372,34 +11489,34 @@ void Entity::attack(int pose, int charge, Entity* target)
 						|| myStats->weapon->type == SLOP_BALL )
 					{
 						speed = 2.f + normalisedCharge;
-						if ( this->behavior == &actPlayer )
+						if ( attackerIsPlayer )
 						{
-							entity->vel_x = speed * cos(players[player]->entity->yaw);
-							entity->vel_y = speed * sin(players[player]->entity->yaw);
+							entity->vel_x = speed * throwYawCos;
+							entity->vel_y = speed * throwYawSin;
 							entity->vel_z = -.5;
 						}
-						else if ( this->behavior == &actMonster )
+						else if ( attackerIsMonster )
 						{
-							entity->vel_x = 4.0 * cos(this->yaw);
-							entity->vel_y = 4.0 * sin(this->yaw);
+							entity->vel_x = 4.0 * throwYawCos;
+							entity->vel_y = 4.0 * throwYawSin;
 							entity->vel_z = -.3;
 						}
 					}
 					// thrown items have slightly faster velocities
 					else if ( (myStats->weapon->type == STEEL_CHAKRAM || myStats->weapon->type == CRYSTAL_SHURIKEN) )
 					{
-						if ( this->behavior == &actPlayer )
+						if ( attackerIsPlayer )
 						{
 							// todo: change velocity of chakram/shuriken?
-							entity->vel_x = speed * cos(players[player]->entity->yaw);
-							entity->vel_y = speed * sin(players[player]->entity->yaw);
+							entity->vel_x = speed * throwYawCos;
+							entity->vel_y = speed * throwYawSin;
 							entity->vel_z = -.3;
 						}
-						else if ( this->behavior == &actMonster )
+						else if ( attackerIsMonster )
 						{
 							// todo: change velocity of chakram/shuriken?
-							entity->vel_x = 6 * cos(this->yaw);
-							entity->vel_y = 6 * sin(this->yaw);
+							entity->vel_x = 6 * throwYawCos;
+							entity->vel_y = 6 * throwYawSin;
 							entity->vel_z = -.3;
 						}
 					}
@@ -11408,36 +11525,36 @@ void Entity::attack(int pose, int charge, Entity* target)
 						entity->sprite = 977;
 						entity->pitch = PI;
 						entity->yaw -= PI / 2;
-						if ( this->behavior == &actPlayer )
+						if ( attackerIsPlayer )
 						{
-							entity->vel_x = speed * cos(players[player]->entity->yaw);
-							entity->vel_y = speed * sin(players[player]->entity->yaw);
+							entity->vel_x = speed * throwYawCos;
+							entity->vel_y = speed * throwYawSin;
 							entity->vel_z = -.1;
 						}
-						else if ( this->behavior == &actMonster )
+						else if ( attackerIsMonster )
 						{
-							entity->vel_x = 6 * cos(this->yaw);
-							entity->vel_y = 6 * sin(this->yaw);
+							entity->vel_x = 6 * throwYawCos;
+							entity->vel_y = 6 * throwYawSin;
 							entity->vel_z = -.1;
 						}
 					}
 					else
 					{
-						if ( this->behavior == &actPlayer )
+						if ( attackerIsPlayer )
 						{
-							entity->vel_x = speed * cos(players[player]->entity->yaw);
-							entity->vel_y = speed * sin(players[player]->entity->yaw);
+							entity->vel_x = speed * throwYawCos;
+							entity->vel_y = speed * throwYawSin;
 							entity->vel_z = -.3;
 						}
-						else if ( this->behavior == &actMonster )
+						else if ( attackerIsMonster )
 						{
-							entity->vel_x = 6 * cos(this->yaw);
-							entity->vel_y = 6 * sin(this->yaw);
+							entity->vel_x = 6 * throwYawCos;
+							entity->vel_y = 6 * throwYawSin;
 							entity->vel_z = -.3;
 						}
 					}
 					entity->thrownProjectilePower = this->getThrownAttack();
-					if ( behavior == &actPlayer )
+					if ( attackerIsPlayer )
 					{
 						entity->thrownProjectileCharge = normalisedCharge * 10;
 					}
@@ -11445,7 +11562,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 				else if ( itemIsThrowableTinkerTool(myStats->weapon) )
 				{
 					real_t normalisedCharge = (charge * 0.5);
-					normalisedCharge /= Stat::getMaxAttackCharge(myStats);
+					normalisedCharge /= maxAttackCharge;
 					entity->sizex = 4;
 					entity->sizey = 4;
 					if ( myStats->weapon->type >= TOOL_BOMB && myStats->weapon->type <= TOOL_TELEPORT_BOMB )
@@ -11453,7 +11570,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						entity->sizex = 2;
 						entity->sizey = 2;
 					}
-					if ( behavior == &actPlayer )
+					if ( attackerIsPlayer )
 					{
 						entity->vel_x = (1.f + normalisedCharge) * cos(players[player]->entity->yaw);
 						entity->vel_y = (1.f + normalisedCharge) * sin(players[player]->entity->yaw);
@@ -11464,19 +11581,19 @@ void Entity::attack(int pose, int charge, Entity* target)
 					{
 						entity->vel_x = 0.0;
 						entity->vel_y = 0.0;
-						if ( monsterAllyGetPlayerLeader() )
+						if ( Entity* playerLeader = monsterAllyGetPlayerLeader() )
 						{
-							entity->parent = monsterAllyGetPlayerLeader()->getUID();
+							entity->parent = playerLeader->getUID();
 						}
 					}
 				}
 				else if ( myStats->weapon->type == GEM_JEWEL )
 				{
 					real_t normalisedCharge = (charge * 1.0);
-					normalisedCharge /= Stat::getMaxAttackCharge(myStats);
+					normalisedCharge /= maxAttackCharge;
 					entity->sizex = 2;
 					entity->sizey = 2;
-					if ( behavior == &actPlayer )
+					if ( attackerIsPlayer )
 					{
 						entity->vel_x = (1.f + normalisedCharge) * cos(players[player]->entity->yaw);
 						entity->vel_y = (1.f + normalisedCharge) * sin(players[player]->entity->yaw);
@@ -11491,23 +11608,23 @@ void Entity::attack(int pose, int charge, Entity* target)
 						entity->sizey = 2;
 					}
 					real_t speed = 5.f;
-					if ( itemCategory(myStats->weapon) == GEM )
+					if ( attackWeaponCategory == GEM )
 					{
-						real_t normalisedCharge = (charge * 1.5 / Stat::getMaxAttackCharge(myStats)); // 0-1.5
+						real_t normalisedCharge = (charge * 1.5 / maxAttackCharge); // 0-1.5
 						speed = 3.f + normalisedCharge;
-						if ( behavior == &actPlayer )
+						if ( attackerIsPlayer )
 						{
 							entity->thrownProjectileCharge = normalisedCharge * 10;
 						}
 					}
 					entity->thrownProjectilePower = this->getThrownAttack();
-					if ( this->behavior == &actPlayer )
+					if ( attackerIsPlayer )
 					{
 						entity->vel_x = speed * cos(players[player]->entity->yaw);
 						entity->vel_y = speed * sin(players[player]->entity->yaw);
 						entity->vel_z = -.5;
 					}
-					else if ( this->behavior == &actMonster )
+					else if ( attackerIsMonster )
 					{
 						entity->vel_x = speed * cos(this->yaw);
 						entity->vel_y = speed * sin(this->yaw);
@@ -11515,7 +11632,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					}
 				}
 
-				if ( behavior == &actMonster && entity )
+				if ( attackerIsMonster && entity )
 				{
 					int accuracy = myStats->monsterRangedAccuracy.getAccuracy(monsterTarget);
 					if ( accuracy > 0 )
@@ -11525,7 +11642,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					myStats->monsterRangedAccuracy.incrementAccuracy();
 				}
 
-				if ( behavior == &actPlayer )
+				if ( attackerIsPlayer )
 				{
 					Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_THROWN,
 						stats[skill[2]]->weapon->type, 1);
@@ -11560,7 +11677,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 			{
 				strikeRange = STRIKERANGE * 1.5;
 				dist = lineTrace(this, x, y, yaw, strikeRange, LINETRACE_ATK_CHECK_FRIENDLYFIRE, false);
-				if ( behavior == &actMonster || charge >= Stat::getMaxAttackCharge(myStats) / 2 )
+				if ( attackerIsMonster || charge >= maxAttackCharge / 2 )
 				{
 					playSoundEntity(this, 23 + local_rng.rand() % 5, 128); // whoosh noise
 				}
@@ -11596,19 +11713,27 @@ void Entity::attack(int pose, int charge, Entity* target)
 				}
 			}
 
-			if ( hit.entity && (hit.entity->behavior == &actMonster || hit.entity->behavior == &actPlayer) )
+			const auto hitEntityBehavior = hit.entity ? hit.entity->behavior : nullptr;
+			if ( hit.entity && (hitEntityBehavior == &actMonster || hitEntityBehavior == &actPlayer) )
 			{
+				const bool hitIsPlayer = hitEntityBehavior == &actPlayer;
+				const int hitPlayerIndex = hitIsPlayer ? hit.entity->skill[2] : -1;
 				Stat* hitstats = hit.entity->getStats();
 				bool bat = hitstats && hitstats->type == BAT_SMALL;
+				const Uint8 magiciansArmor = hitstats ? hitstats->getEffectActiveUnchecked(EFF_MAGICIANS_ARMOR) : 0;
+				const Uint8 targetAgility = hitstats ? hitstats->getEffectActiveUnchecked(EFF_AGILITY) : 0;
+				const Uint8 targetMagicGrease = hitstats ? hitstats->getEffectActiveUnchecked(EFF_MAGIC_GREASE) : 0;
+				const Uint8 targetEnsembleLute = hitstats ? hitstats->getEffectActiveUnchecked(EFF_ENSEMBLE_LUTE) : 0;
+				const Uint8 attackerBlind = myStats->getEffectActiveUnchecked(EFF_BLIND);
 				if ( bat && hit.entity->isUntargetableBat() )
 				{
 					miss = true;
 				}
-				else if ( hitstats && hitstats->getEffectActive(EFF_MAGICIANS_ARMOR)
-					&& !(!(svFlags & SV_FLAG_FRIENDLYFIRE) && checkFriend(hit.entity) && this->friendlyFireProtection(hit.entity))  /*dont apply to friendly fire */ )
+				else if ( magiciansArmor
+					&& !(!(svFlags & SV_FLAG_FRIENDLYFIRE) && checkFriend(hit.entity, myStats, hitstats) && this->friendlyFireProtection(hit.entity, hitstats))  /*dont apply to friendly fire */ )
 				{
 					guard = true;
-					Uint8 effectStrength = hitstats->getEffectActive(EFF_MAGICIANS_ARMOR);
+					Uint8 effectStrength = magiciansArmor;
 					if ( effectStrength == 1 )
 					{
 						if ( hitstats->EFFECTS_TIMERS[EFF_MAGICIANS_ARMOR] > 0 )
@@ -11624,7 +11749,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					}
 
 					magicOnSpellCastEvent(hit.entity, hit.entity, this, SPELL_MAGICIANS_ARMOR, spell_t::SPELL_LEVEL_EVENT_DEFAULT, 1);
-					if ( hit.entity->behavior == &actPlayer )
+					if ( hitIsPlayer )
 					{
 						steamStatisticUpdateClient(hit.entity->skill[2], STEAM_STAT_DOESNT_COUNT, STEAM_STAT_INT, 1);
 					}
@@ -11645,12 +11770,12 @@ void Entity::attack(int pose, int charge, Entity* target)
 				{
 					miss = false;
 				}
-				else if ( bat || (hitstats && (hitstats->getEffectActive(EFF_AGILITY) 
+				else if ( bat || (hitstats && (targetAgility
 					|| hit.entity->mistFormDodge(true, this)
-					|| (hitstats->getEffectActive(EFF_MAGIC_GREASE) && hitstats->type == GREMLIN)
+					|| (targetMagicGrease && hitstats->type == GREMLIN)
 					|| (hitstats && hitstats->type == DRYAD
-						&& hit.entity->behavior == &actPlayer && hitstats->sex == FEMALE)
-					|| hitstats->getEffectActive(EFF_ENSEMBLE_LUTE))) || myStats->getEffectActive(EFF_BLIND) )
+										&& hitIsPlayer && hitstats->sex == FEMALE)
+					|| targetEnsembleLute)) || attackerBlind )
 				{
 					Sint32 previousMonsterState = hit.entity->monsterState;
 					bool backstab = false;
@@ -11658,7 +11783,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					real_t hitAngle = hit.entity->yawDifferenceFromEntity(this);
 					if ( (hitAngle >= 0 && hitAngle <= 2 * PI / 3) ) // 120 degree arc
 					{
-						if ( hit.entity->behavior == &actPlayer )
+						if ( hitIsPlayer )
 						{
 							if ( local_rng.rand() % 2 == 0 )
 							{
@@ -11670,7 +11795,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							if ( (previousMonsterState == MONSTER_STATE_WAIT
 								|| previousMonsterState == MONSTER_STATE_PATH
 								|| (previousMonsterState == MONSTER_STATE_HUNT /*&& uidToEntity(hit.entity->monsterTarget) == nullptr*/))
-								&& !hitstats->getEffectActive(EFF_ROOTED) )
+										&& !hitstats->getEffectActiveUnchecked(EFF_ROOTED) )
 							{
 								// unaware monster, get backstab damage.
 								backstab = true;
@@ -11692,10 +11817,10 @@ void Entity::attack(int pose, int charge, Entity* target)
 					{
 						miss = false;
 
-						if ( hitstats->type == DRYAD && hitstats->sex == FEMALE && hit.entity->behavior == &actPlayer )
+						if ( hitstats->type == DRYAD && hitstats->sex == FEMALE && hitIsPlayer )
 						{
 							int baseChance = 5;
-							miss = players[hit.entity->skill[2]]->mechanics.rollRngProc(Player::PlayerMechanics_t::RngRollTypes::RNG_ROLL_EVASION, baseChance);
+							miss = players[hitPlayerIndex]->mechanics.rollRngProc(Player::PlayerMechanics_t::RngRollTypes::RNG_ROLL_EVASION, baseChance);
 						}
 
 						if ( myStats->weapon )
@@ -11713,24 +11838,24 @@ void Entity::attack(int pose, int charge, Entity* target)
 						{
 							baseChance = std::max(baseChance, 60);
 						}
-						if ( hitstats && hitstats->getEffectActive(EFF_AGILITY) )
+						if ( targetAgility )
 						{
 							baseChance = std::max(baseChance, 30);
 						}
-						if ( hitstats && hitstats->getEffectActive(EFF_MAGIC_GREASE) && hitstats->type == GREMLIN )
+						if ( targetMagicGrease && hitstats->type == GREMLIN )
 						{
 							baseChance = std::max(baseChance, 20);
 						}
 						if ( hitstats && hitstats->type == DRYAD 
-							&& hit.entity->behavior == &actPlayer && hitstats->sex == FEMALE )
+								&& hitIsPlayer && hitstats->sex == FEMALE )
 						{
 							baseChance = std::max(baseChance, 5);
 						}
-						if ( hitstats && hitstats->getEnsembleEffectBonus(Stat::ENSEMBLE_LUTE_TIER) > 0.001 )
+						if ( targetEnsembleLute && hitstats->getEnsembleEffectBonus(Stat::ENSEMBLE_LUTE_TIER) > 0.001 )
 						{
 							baseChance = std::max(baseChance, static_cast<int>(hitstats->getEnsembleEffectBonus(Stat::ENSEMBLE_LUTE_TIER)));
 						}
-						if ( myStats->getEffectActive(EFF_BLIND) )
+						if ( attackerBlind )
 						{
 							baseChance = std::max(baseChance, 75);
 						}
@@ -11744,9 +11869,9 @@ void Entity::attack(int pose, int charge, Entity* target)
 							{
 								baseChance = std::max(1, baseChance - 20);
 							}
-							if ( hit.entity->behavior == &actPlayer )
+							if ( hitIsPlayer )
 							{
-								miss = players[hit.entity->skill[2]]->mechanics.rollRngProc(Player::PlayerMechanics_t::RngRollTypes::RNG_ROLL_EVASION, baseChance);
+								miss = players[hitPlayerIndex]->mechanics.rollRngProc(Player::PlayerMechanics_t::RngRollTypes::RNG_ROLL_EVASION, baseChance);
 							}
 							else
 							{
@@ -11768,8 +11893,8 @@ void Entity::attack(int pose, int charge, Entity* target)
 				{
 					if ( !hit.entity->isUntargetableBat() )
 					{
-						if ( player >= 0 || (behavior == &actMonster && monsterAllyGetPlayerLeader())
-							|| hit.entity->behavior == &actPlayer || hit.entity->monsterAllyGetPlayerLeader()
+						if ( player >= 0 || (attackerIsMonster && monsterAllyGetPlayerLeader())
+							|| hitIsPlayer || hit.entity->monsterAllyGetPlayerLeader()
 							|| (hitstats && achievementObserver.checkUidIsFromPlayer(hitstats->leader_uid) >= 0) )
 						{
 							if ( guard )
@@ -11789,17 +11914,17 @@ void Entity::attack(int pose, int charge, Entity* target)
 						if ( guard )
 						{
 							//playSoundEntity(hit.entity, 166, 128);
-							if ( this->behavior == &actPlayer )
+							if ( attackerIsPlayer )
 							{
 								messagePlayerMonsterEvent(this->skill[2], makeColorRGB(255, 255, 255),
 									*hitstats, Language::get(6468), Language::get(6469), MSG_COMBAT); // %s guards the attack
 							}
 						}
-						if ( hit.entity->behavior == &actPlayer )
+						if ( hitIsPlayer )
 						{
 							if ( miss )
 							{
-								messagePlayerColor(hit.entity->skill[2], MESSAGE_COMBAT, makeColorRGB(0, 255, 0), Language::get(6286));
+								messagePlayerColor(hitPlayerIndex, MESSAGE_COMBAT, makeColorRGB(0, 255, 0), Language::get(6286));
 								if ( hitstats->type == DRYAD )
 								{
 									hit.entity->playerShakeGrowthHelmet();
@@ -11807,16 +11932,16 @@ void Entity::attack(int pose, int charge, Entity* target)
 							}
 							else if ( guard )
 							{
-								messagePlayerColor(hit.entity->skill[2], MESSAGE_COMBAT, makeColorRGB(0, 255, 0), Language::get(6465));
+								messagePlayerColor(hitPlayerIndex, MESSAGE_COMBAT, makeColorRGB(0, 255, 0), Language::get(6465));
 							}
 						}
-						else if ( hit.entity->behavior == &actMonster )
+						else if ( hitEntityBehavior == &actMonster )
 						{
 							bool doHitAlert = true;
 							if ( !(svFlags & SV_FLAG_FRIENDLYFIRE) )
 							{
 								// test for friendly fire
-								if ( checkFriend(hit.entity) && this->friendlyFireProtection(hit.entity) )
+								if ( checkFriend(hit.entity, myStats, hitstats) && this->friendlyFireProtection(hit.entity, hitstats) )
 								{
 									doHitAlert = false;
 								}
@@ -11824,7 +11949,6 @@ void Entity::attack(int pose, int charge, Entity* target)
 
 							if ( doHitAlert )
 							{
-								Stat* hitstats = hit.entity->getStats();
 								if ( hitstats )
 								{
 									bool alertTarget = hit.entity->monsterAlertBeforeHit(this);
@@ -11865,7 +11989,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 			if ( !(svFlags & SV_FLAG_FRIENDLYFIRE) )
 			{
 				// test for friendly fire
-				if ( checkFriend(hit.entity) && this->friendlyFireProtection(hit.entity) )
+				if ( checkFriend(hit.entity, myStats) && this->friendlyFireProtection(hit.entity) )
 				{
 					return;
 				}
@@ -11879,8 +12003,10 @@ void Entity::attack(int pose, int charge, Entity* target)
 
 			Sint32 previousMonsterState = -1;
 			Sint32 previousMonsterSpecialState = -1;
+			const Uint32 hitEntityUid = hit.entity->getUID();
+			const auto initialHitEntityBehavior = hit.entity->behavior;
 
-			if ( hit.entity->behavior == &actBoulder )
+			if ( initialHitEntityBehavior == &actBoulder )
 			{
 				if ( (myStats->weapon != nullptr && !shapeshifted) || pose == PLAYER_POSE_GOLEM_SMASH )
 				{
@@ -12010,7 +12136,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 								messagePlayer(player, MESSAGE_COMBAT, Language::get(664));
 								playSoundEntity(this, 76, 64);
 
-								if ( behavior == &actPlayer )
+								if ( attackerIsPlayer )
 								{
 									if ( myStats->weapon && myStats->weapon->type == TOOL_PICKAXE )
 									{
@@ -12021,7 +12147,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							else
 							{
 								messagePlayer(player, MESSAGE_COMBAT, Language::get(665));
-								if ( behavior == &actPlayer && myStats->weapon )
+								if ( attackerIsPlayer && myStats->weapon )
 								{
 									Compendium_t::Events_t::eventUpdate(player, Compendium_t::CPDM_DEGRADED, myStats->weapon->type, 1);
 								}
@@ -12074,7 +12200,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					playSoundPos(hit.x, hit.y, 183, 64);
 				}
 			}
-			else if ( hit.entity->behavior == &actMonster && !mimic )
+			else if ( initialHitEntityBehavior == &actMonster && !mimic )
 			{
 				previousMonsterState = hit.entity->monsterState;
 				previousMonsterSpecialState = hit.entity->monsterSpecialState;
@@ -12100,13 +12226,13 @@ void Entity::attack(int pose, int charge, Entity* target)
 					hit.entity->updateEntityOnHit(this, alertTarget);
 				}
 			}
-			else if ( hit.entity->behavior == &actPlayer )
+			else if ( initialHitEntityBehavior == &actPlayer )
 			{
 				hitstats = stats[hit.entity->skill[2]];
 				playerhit = hit.entity->skill[2];
 
 				bool alertAllies = true;
-				if ( behavior == &actMonster && monsterAllyIndex != -1 )
+				if ( attackerIsMonster && monsterAllyIndex != -1 )
 				{
 					// if I'm a player ally, don't alert other allies.
 					alertAllies = false;
@@ -12158,7 +12284,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					hit.entity = ohitentity;
 				}
 			}
-			else if ( hit.entity->behavior == &actColliderDecoration
+			else if ( initialHitEntityBehavior == &actColliderDecoration
 				&& hit.entity->colliderDiggable != 0
 				&& ((myStats->weapon && myStats->weapon->type == TOOL_PICKAXE && !shapeshifted) || pose == PLAYER_POSE_GOLEM_SMASH) )
 			{
@@ -12177,7 +12303,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						messagePlayer(player, MESSAGE_COMBAT, Language::get(664));
 						playSoundEntity(this, 76, 64);
 
-						if ( behavior == &actPlayer )
+						if ( attackerIsPlayer )
 						{
 							if ( myStats->weapon && myStats->weapon->type == TOOL_PICKAXE )
 							{
@@ -12188,7 +12314,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					else
 					{
 						messagePlayer(player, MESSAGE_COMBAT, Language::get(665));
-						if ( behavior == &actPlayer && myStats->weapon )
+						if ( attackerIsPlayer && myStats->weapon )
 						{
 							Compendium_t::Events_t::eventUpdate(player, Compendium_t::CPDM_DEGRADED, myStats->weapon->type, 1);
 						}
@@ -12206,12 +12332,13 @@ void Entity::attack(int pose, int charge, Entity* target)
 					}
 				}
 			}
-			else if ( hit.entity->behavior == &actDoor 
-				|| hit.entity->behavior == &::actIronDoor
-				|| hit.entity->behavior == &::actFurniture || hit.entity->behavior == &::actChest
+			else if ( initialHitEntityBehavior == &actDoor
+				|| initialHitEntityBehavior == &::actIronDoor
+				|| initialHitEntityBehavior == &::actFurniture || initialHitEntityBehavior == &::actChest
 				|| mimic
-				|| (hit.entity->isDamageableCollider() && hit.entity->isColliderDamageableByMelee()) )
+				|| hit.entity->isColliderDamageableByMelee() )
 			{
+				const auto breakableHitEntityBehavior = hit.entity->behavior;
 				if ( mimic )
 				{
 					hitstats = hit.entity->getStats();
@@ -12224,7 +12351,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 				if ( myStats->weapon && !shapeshifted )
 				{
 					weaponskill = getWeaponSkill(myStats->weapon);
-					if ( hit.entity->behavior == &actColliderDecoration )
+					if ( breakableHitEntityBehavior == &actColliderDecoration )
 					{
 						if ( weaponskill >= 0 && hit.entity->isColliderResistToSkill(weaponskill) )
 						{
@@ -12253,7 +12380,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 				else
 				{
 					weaponskill = PRO_UNARMED;
-					if ( hit.entity->behavior == &actColliderDecoration )
+					if ( breakableHitEntityBehavior == &actColliderDecoration )
 					{
 						if ( hit.entity->isColliderResistToSkill(weaponskill) )
 						{
@@ -12269,7 +12396,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							axe = std::min(axe, 9);
 						}
 					}
-					else if ( hit.entity->behavior != &::actChest && !mimic )
+					else if ( breakableHitEntityBehavior != &::actChest && !mimic )
 					{
 						axe = (myStats->getModifiedProficiency(weaponskill) / 20);
 						if ( myStats->getModifiedProficiency(weaponskill) >= SKILL_LEVEL_LEGENDARY )
@@ -12283,7 +12410,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 				if ( myStats->type == GREMLIN )
 				{
 					axe += 1;
-					if ( this->behavior == &actPlayer )
+					if ( attackerIsPlayer )
 					{
 						axe += 1 * players[this->skill[2]]->mechanics.getBreakableCounterTier();
 					}
@@ -12298,11 +12425,11 @@ void Entity::attack(int pose, int charge, Entity* target)
 
 				if ( pose == PLAYER_POSE_GOLEM_SMASH )
 				{
-					if ( hit.entity->behavior == &actDoor || hit.entity->behavior == &::actFurniture )
+					if ( breakableHitEntityBehavior == &actDoor || breakableHitEntityBehavior == &::actFurniture )
 					{
 						axe += 20;
 					}
-					else if ( hit.entity->behavior == &::actChest || mimic )
+					else if ( breakableHitEntityBehavior == &::actChest || mimic )
 					{
 						axe = std::min(axe + 50, 50);
 					}
@@ -12311,20 +12438,20 @@ void Entity::attack(int pose, int charge, Entity* target)
 				else
 				{
 					damage += axe;
-					if ( charge >= Stat::getMaxAttackCharge(myStats) / 2 )
+					if ( charge >= maxAttackCharge / 2 )
 					{
 						damage *= 2;
 					}
 				}
 
-				if ( hit.entity->behavior == &::actIronDoor )
+				if ( breakableHitEntityBehavior == &::actIronDoor )
 				{
 					damage = 0;
 				}
 
-				int& entityHP = hit.entity->behavior == &actColliderDecoration ? hit.entity->colliderCurrentHP :
-					(hit.entity->behavior == &::actChest ? hit.entity->chestHealth :
-					((hit.entity->behavior == &actDoor || hit.entity->behavior == &::actIronDoor) ? hit.entity->doorHealth :
+				int& entityHP = breakableHitEntityBehavior == &actColliderDecoration ? hit.entity->colliderCurrentHP :
+					(breakableHitEntityBehavior == &::actChest ? hit.entity->chestHealth :
+					((breakableHitEntityBehavior == &actDoor || breakableHitEntityBehavior == &::actIronDoor) ? hit.entity->doorHealth :
 					((mimic && hitstats) ? hitstats->HP :
 						hit.entity->furnitureHealth)));
 				int oldHP = entityHP;
@@ -12337,7 +12464,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 				else
 				{
 					int sound = 28; //damage.ogg
-					if ( hit.entity->behavior == &actColliderDecoration && hit.entity->getColliderSfxOnHit() > 0 )
+					if ( breakableHitEntityBehavior == &actColliderDecoration && hit.entity->getColliderSfxOnHit() > 0 )
 					{
 						sound = hit.entity->getColliderSfxOnHit();
 					}
@@ -12345,15 +12472,15 @@ void Entity::attack(int pose, int charge, Entity* target)
 				}
 				if ( entityHP > 0 )
 				{
-					if ( hit.entity->behavior == &actDoor )
+					if ( breakableHitEntityBehavior == &actDoor )
 					{
 						messagePlayer(player, MESSAGE_COMBAT_BASIC, Language::get(666));
 					}
-					else if ( hit.entity->behavior == &::actIronDoor )
+					else if ( breakableHitEntityBehavior == &::actIronDoor )
 					{
 						messagePlayer(player, MESSAGE_COMBAT_BASIC, Language::get(6412));
 					}
-					else if ( hit.entity->behavior == &::actChest )
+					else if ( breakableHitEntityBehavior == &::actChest )
 					{
 						messagePlayer(player, MESSAGE_COMBAT_BASIC, Language::get(667));
 					}
@@ -12379,7 +12506,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						messagePlayer(player, MESSAGE_COMBAT_BASIC, Language::get(hit.entity->getColliderOnHitLangEntry()),
 							Language::get(hit.entity->getColliderLangName()));
 					}
-					else if ( hit.entity->behavior == &::actFurniture )
+					else if ( breakableHitEntityBehavior == &::actFurniture )
 					{
 						switch ( hit.entity->furnitureType )
 						{
@@ -12409,7 +12536,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 
 					if ( oldHP > 0 )
 					{
-						if ( behavior == &actPlayer )
+						if ( attackerIsPlayer )
 						{
 							if ( weaponskill >= 0 && (weaponskill != PRO_RANGED || whip) )
 							{
@@ -12452,7 +12579,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						}
 					}
 
-					if ( hit.entity->behavior == &actDoor )
+					if ( breakableHitEntityBehavior == &actDoor )
 					{
 						messagePlayer(player, MESSAGE_COMBAT, Language::get(670));
 						if ( !hit.entity->skill[0] )
@@ -12465,7 +12592,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						}
 						Compendium_t::Events_t::eventUpdateWorld(player, Compendium_t::CPDM_DOOR_BROKEN, "door", 1);
 					}
-					else if ( hit.entity->behavior == &::actIronDoor )
+					else if ( breakableHitEntityBehavior == &::actIronDoor )
 					{
 						messagePlayer(player, MESSAGE_COMBAT, Language::get(6413));
 						if ( !hit.entity->skill[0] )
@@ -12478,7 +12605,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						}
 						Compendium_t::Events_t::eventUpdateWorld(player, Compendium_t::CPDM_DOOR_BROKEN, "iron door", 1);
 					}
-					else if ( hit.entity->behavior == &::actChest )
+					else if ( breakableHitEntityBehavior == &::actChest )
 					{
 						messagePlayer(player, MESSAGE_COMBAT, Language::get(671));
 						Compendium_t::Events_t::eventUpdateWorld(player, Compendium_t::CPDM_CHESTS_DESTROYED, "chest", 1);
@@ -12489,7 +12616,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					}
 					else if ( hit.entity->isDamageableCollider() )
 					{
-						hit.entity->colliderKillerUid = getUID();
+						hit.entity->colliderKillerUid = attackerUid;
 						if ( hit.entity->getColliderOnBreakLangEntry() != 0 )
 						{
 							messagePlayer(player, MESSAGE_COMBAT, Language::get(hit.entity->getColliderOnBreakLangEntry()),
@@ -12499,7 +12626,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						{
 							Compendium_t::Events_t::eventUpdateWorld(player, Compendium_t::CPDM_BARRIER_DESTROYED, "breakable barriers", 1);
 						}
-						if ( behavior == &actPlayer )
+						if ( attackerIsPlayer )
 						{
 							if ( hit.entity->isColliderBreakableContainer() )
 							{
@@ -12507,9 +12634,9 @@ void Entity::attack(int pose, int charge, Entity* target)
 							}
 						}
 					}
-					else if ( hit.entity->behavior == &::actFurniture )
+					else if ( breakableHitEntityBehavior == &::actFurniture )
 					{
-						if ( oldHP > 0 && behavior == &actPlayer )
+						if ( oldHP > 0 && attackerIsPlayer )
 						{
 							gameModeManager.currentSession.challengeRun.updateKillEvent(hit.entity);
 						}
@@ -12535,18 +12662,18 @@ void Entity::attack(int pose, int charge, Entity* target)
 						}
 					}
 
-					if ( behavior == &actPlayer )
+					if ( attackerIsPlayer )
 					{
 						players[this->skill[2]]->mechanics.incrementBreakableCounter(Player::PlayerMechanics_t::BreakableEvent::GBREAK_COMMON, hit.entity);
 					}
 				}
-				if ( hit.entity->behavior == &actDoor || hit.entity->behavior == &::actIronDoor )
+				if ( breakableHitEntityBehavior == &actDoor || breakableHitEntityBehavior == &::actIronDoor )
 				{
-					updateEnemyBar(this, hit.entity, hit.entity->behavior == &::actIronDoor ? Language::get(6414) : Language::get(674), 
+					updateEnemyBar(this, hit.entity, breakableHitEntityBehavior == &::actIronDoor ? Language::get(6414) : Language::get(674),
 						entityHP, hit.entity->doorMaxHealth, false,
 						DamageGib::DMG_DEFAULT);
 				}
-				else if ( hit.entity->behavior == &::actChest )
+				else if ( breakableHitEntityBehavior == &::actChest )
 				{
 					updateEnemyBar(this, hit.entity, Language::get(675), entityHP, hit.entity->skill[8], false,
 						DamageGib::DMG_DEFAULT);
@@ -12579,7 +12706,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					{
 						if ( hit.entity->colliderSpellEvent % 1000 == 9 )
 						{
-							if ( !myStats->getEffectActive(EFF_BLEEDING) )
+							if ( !myStats->getEffectActiveUnchecked(EFF_BLEEDING) )
 							{
 								if ( setEffect(EFF_BLEEDING, true, 3 * TICKS_PER_SECOND, false) )
 								{
@@ -12641,7 +12768,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						}
 					}
 				}
-				else if ( hit.entity->behavior == &::actFurniture )
+				else if ( breakableHitEntityBehavior == &::actFurniture )
 				{
 					switch ( hit.entity->furnitureType )
 					{
@@ -12671,7 +12798,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 				}
 				else if ( mimic && hitstats )
 				{
-					updateEnemyBar(this, hit.entity, Language::get(675), entityHP, hit.entity->getStats()->MAXHP, false,
+					updateEnemyBar(this, hit.entity, Language::get(675), entityHP, hitstats->MAXHP, false,
 						DamageGib::DMG_DEFAULT);
 
 					// kill monster
@@ -12683,7 +12810,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					}
 				}
 			}
-			else if ( hit.entity->behavior == &actSink )
+			else if ( initialHitEntityBehavior == &actSink )
 			{
 				if ( whip )
 				{
@@ -12712,7 +12839,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							monster->seedEntityRNG(rng.getU32());
 							slimeSetType(monster, monster->getStats(), true, &rng);
 							messagePlayer(player, MESSAGE_HINT, Language::get(582));
-							if ( behavior == &actPlayer )
+							if ( attackerIsPlayer )
 							{
 								Compendium_t::Events_t::eventUpdateWorld(skill[2], Compendium_t::CPDM_SINKS_SLIMES, "sink", 1);
 							}
@@ -12742,6 +12869,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 
 			if ( hitstats != nullptr && !mimic )
 			{
+				const auto combatHitEntityBehavior = hit.entity->behavior;
 				// hit chance
 				//int hitskill=5; // for unarmed combat
 
@@ -12750,7 +12878,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					return;
 				}
 
-				if ( behavior == &actPlayer )
+				if ( attackerIsPlayer )
 				{
 					if ( !players[skill[2]]->isLocalPlayer() )
 					{
@@ -12829,7 +12957,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						thornsEffect = -2 * (1 + abs(hitstats->mask->beatitude));
 					}
 				}
-				if ( hitstats->getEffectActive(EFF_ENSEMBLE_HORN) )
+				if ( hitstats->getEffectActiveUnchecked(EFF_ENSEMBLE_HORN) )
 				{
 					thornsEffect += static_cast<int>(hitstats->getEnsembleEffectBonus(Stat::ENSEMBLE_HORN_TIER));
 				}
@@ -12841,46 +12969,50 @@ void Entity::attack(int pose, int charge, Entity* target)
 				bool whipPierce = false;
 				if ( whip )
 				{
-					int statChance = std::min(std::max(this->getPER(), 0), 50); // 0 to 50 value.
-					if ( behavior == &actMonster )
+					const Sint32 attackerPER = statGetPER(myStats, this);
+					int statChance = std::min(std::max(attackerPER, 0), 50); // 0 to 50 value.
+					if ( attackerIsMonster )
 					{
-						statChance = std::min(std::max(this->getPER() / 2, 0), 50);
+						statChance = std::min(std::max(attackerPER / 2, 0), 50);
 					}
 					int chance = local_rng.rand() % 100;
 					if ( chance < statChance )
 					{
 						whipPierce = true;
 						armorPierceProc = true;
-						if ( this->behavior == &actMonster )
+						if ( attackerIsMonster )
 						{
-							weaponMultipliers += std::min(25, std::max(0, statGetPER(myStats, this))) / 100.0;
+							weaponMultipliers += std::min(25, std::max(0, attackerPER)) / 100.0;
 						}
 						else
 						{
-							weaponMultipliers += std::max(0, statGetPER(myStats, this)) / 100.0;
+							weaponMultipliers += std::max(0, attackerPER) / 100.0;
 						}
 					}
 				}
 
 				Entity::modifyDamageMultipliersFromEffects(hit.entity, this, weaponMultipliers, dmgType);
 
-				if ( (hitstats->getEffectActive(EFF_DIVINE_FIRE) & 0xF) ||
+				const Uint8 divineFire = hitstats->getEffectActiveUnchecked(EFF_DIVINE_FIRE);
+				const Uint8 divineZeal = myStats->getEffectActiveUnchecked(EFF_DIVINE_ZEAL);
+				const Uint8 fociLightJustice = myStats->getEffectActiveUnchecked(EFF_FOCI_LIGHT_JUSTICE);
+				if ( (divineFire & 0xF) ||
 						(
 							(!shapeshifted && weaponskill == PRO_SWORD && myStats->weapon && myStats->weapon->type == ARTIFACT_SWORD)
-							|| (/*myStats->weapon &&*/ myStats->getEffectActive(EFF_DIVINE_ZEAL))
-							|| (/*myStats->weapon &&*/ myStats->getEffectActive(EFF_FOCI_LIGHT_JUSTICE)))
+							|| (/*myStats->weapon &&*/ divineZeal)
+							|| (/*myStats->weapon &&*/ fociLightJustice))
 					)
 				{
 					bool particle = false;
 
 					bool effect = false;
-					if ( (hitstats->getEffectActive(EFF_DIVINE_FIRE) & 0xF) )
+					if ( (divineFire & 0xF) )
 					{
 						particle = true;
 						effect = true;
 					}
 
-					if ( hit.entity->isSmiteWeakMonster() )
+					if ( hit.entity->isSmiteWeakMonster(hitstats) )
 					{
 						// smite these creatures
 						if ( weaponskill == PRO_SWORD && myStats->weapon && myStats->weapon->type == ARTIFACT_SWORD
@@ -12899,7 +13031,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						}
 						if ( !dyrnwynSmite )
 						{
-							if ( myStats->getEffectActive(EFF_DIVINE_ZEAL) )
+							if ( divineZeal )
 							{
 								zealSmite = true;
 								particle = true;
@@ -12908,18 +13040,18 @@ void Entity::attack(int pose, int charge, Entity* target)
 								bonus = std::min(bonus, getSpellDamageSecondaryFromID(SPELL_DIVINE_ZEAL, nullptr, nullptr, nullptr) / 100.0);
 								weaponMultipliers += bonus;
 
-								if ( behavior == &actPlayer )
+								if ( attackerIsPlayer )
 								{
 									players[skill[2]]->mechanics.updateSustainedSpellEvent(SPELL_DIVINE_ZEAL, bonus * 100.0, 1.0, hit.entity);
 								}
 							}
-							if ( myStats->getEffectActive(EFF_FOCI_LIGHT_JUSTICE) )
+							if ( fociLightJustice )
 							{
 								effect = true;
 								zealSmite = true;
 								particle = true;
 								weaponMultipliers += getSpellEffectDurationSecondaryFromID(SPELL_FOCI_LIGHT_JUSTICE, nullptr, nullptr, nullptr) / 100.0;
-								int tier = std::max(0, (myStats->getEffectActive(EFF_FOCI_LIGHT_JUSTICE) - 1));
+								int tier = std::max(0, (fociLightJustice - 1));
 								weaponMultipliers += tier * getSpellDamageSecondaryFromID(SPELL_FOCI_LIGHT_JUSTICE, nullptr, nullptr, nullptr) / 100.0;
 							}
 						}
@@ -12928,7 +13060,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					if ( effect )
 					{
 						if ( myStats->type == SALAMANDER
-							&& myStats->getEffectActive(EFF_SALAMANDER_HEART) == 2 )
+										&& myStats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART) == 2 )
 						{
 							if ( myStats->EFFECTS_TIMERS[EFF_SALAMANDER_HEART] > 0 )
 							{
@@ -12936,7 +13068,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 								myStats->EFFECTS_TIMERS[EFF_SALAMANDER_HEART] += TICKS_PER_SECOND / 2;
 								if ( prevDuration < 5 * TICKS_PER_SECOND && myStats->EFFECTS_TIMERS[EFF_SALAMANDER_HEART] >= 5 * TICKS_PER_SECOND )
 								{
-									if ( this->behavior == &actPlayer )
+									if ( attackerIsPlayer )
 									{
 										serverUpdateEffects(skill[2]); // update timer
 									}
@@ -12970,7 +13102,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						{
 							myStats->parrying = 35;
 						}
-						else if ( charge < Stat::getMaxAttackCharge(myStats) )
+						else if ( charge < maxAttackCharge )
 						{
 							if ( *cvar_rapier_toggle == 2 )
 							{
@@ -12983,7 +13115,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					int parriedSkill = -1;
 					if ( hitstats->parrying > 0 )
 					{
-						if ( !(hit.entity->behavior == &actPlayer && hit.entity->effectShapeshift != NOTHING) )
+						if ( !(combatHitEntityBehavior == &actPlayer && hit.entity->effectShapeshift != NOTHING) )
 						{
 							if ( !hitstats->weapon || (hitstats->weapon && itemCategory(hitstats->weapon) != WEAPON) )
 							{
@@ -12992,7 +13124,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							else
 							{
 								parriedDamage = hitstats->weapon && hitstats->weapon->type == RAPIER ?
-									Entity::getAttack(hit.entity, hitstats, hit.entity->behavior == &actPlayer, 0) : 0;
+								Entity::getAttack(hit.entity, hitstats, combatHitEntityBehavior == &actPlayer, 0) : 0;
 
 								parriedSkill = getWeaponSkill(hitstats->weapon);
 								if ( hitstats->weapon && hitstats->weapon->type == RAPIER )
@@ -13009,7 +13141,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 
 								parriedDamage = std::max(1, parriedDamage);
 
-								if ( hit.entity->behavior == &actPlayer && hitstats->weapon )
+								if ( combatHitEntityBehavior == &actPlayer && hitstats->weapon )
 								{
 									Compendium_t::Events_t::eventUpdate(hit.entity->skill[2],
 										Compendium_t::CPDM_PARRIES, hitstats->weapon->type, 1);
@@ -13032,7 +13164,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						damagePreMultiplier = 2;
 					}
 
-					int myAttack = std::max(0, (Entity::getAttack(this, myStats, behavior == &actPlayer, charge) * damagePreMultiplier) + getBonusAttackOnTarget(*hitstats));
+					int myAttack = std::max(0, (Entity::getAttack(this, myStats, attackerIsPlayer, charge) * damagePreMultiplier) + getBonusAttackOnTarget(*hitstats));
 					if ( myStats->type == BUGBEAR && pose == MONSTER_POSE_BUGBEAR_SHIELD )
 					{
 						myAttack += 2 + local_rng.rand() % 3;
@@ -13053,10 +13185,10 @@ void Entity::attack(int pose, int charge, Entity* target)
 						enemyAC *= 0.5;
 						armorPierceProc = true;
 					}
-					else if ( myStats->getEffectActive(EFF_ENSEMBLE_DRUM) )
+									else if ( myStats->getEffectActiveUnchecked(EFF_ENSEMBLE_DRUM) )
 					{
 						real_t amount = (100.0 - myStats->getEnsembleEffectBonus(Stat::ENSEMBLE_DRUM_TIER)) / 100.0;
-						if ( (charge >= Stat::getMaxAttackCharge(myStats) - 3) )
+						if ( (charge >= maxAttackCharge - 3) )
 						{
 							if ( /*(local_rng.rand() % 100 < 25)*/true )
 							{
@@ -13067,7 +13199,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					}
 
 					int numBlessings = 0;
-					real_t targetACEffectiveness = Entity::getACEffectiveness(hit.entity, hitstats, hit.entity->behavior == &actPlayer, this, myStats, numBlessings);
+					real_t targetACEffectiveness = Entity::getACEffectiveness(hit.entity, hitstats, combatHitEntityBehavior == &actPlayer, this, myStats, numBlessings);
 					int attackAfterReductions = static_cast<int>(std::max(0.0, ((myAttack * targetACEffectiveness - enemyAC))) + (1.0 - targetACEffectiveness) * myAttack);
 					if ( weaponskill == PRO_UNARMED )
 					{
@@ -13098,7 +13230,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					if ( myStats->type == GREMLIN )
 					{
 						damage++;
-						if ( this->behavior == &actPlayer )
+					if ( attackerIsPlayer )
 						{
 							damage += 1 * players[this->skill[2]]->mechanics.getBreakableCounterTier();
 						}
@@ -13123,31 +13255,31 @@ void Entity::attack(int pose, int charge, Entity* target)
 							damage += (8 - damage) + local_rng.rand() % 9; // 8 - 16 minimum damage.
 						}
 					}
-					if ( behavior == &actMonster && myStats->getEffectActive(EFF_VAMPIRICAURA) )
+					if ( attackerIsMonster && vampiricAura )
 					{
 						damage += 5; // 5 bonus damage after reductions.
 					}
 
 					bool backstab = false;
 					bool flanking = false;
-					if ( player >= 0 && !monsterIsImmobileTurret(hit.entity, hitstats) && !hitstats->getEffectActive(EFF_STASIS)
+					if ( player >= 0 && !monsterIsImmobileTurret(hit.entity, hitstats) && !hitstats->getEffectActiveUnchecked(EFF_STASIS)
 						&& !(hitstats->type == MIMIC || hitstats->type == MINIMIMIC || hitstats->type == MONSTER_ADORCISED_WEAPON) )
 					{
 						real_t hitAngle = hit.entity->yawDifferenceFromEntity(this);
 						if ( (hitAngle >= 0 && hitAngle <= 2 * PI / 3) ) // 120 degree arc
 						{
 							int stealthCapstoneBonus = 1; 
-							if ( skillCapstoneUnlockedEntity(PRO_STEALTH) )
+							if ( skillCapstoneUnlockedEntity(PRO_STEALTH, myStats) )
 							{
 								stealthCapstoneBonus = 2;
 							}
 
 							bool skillChanceIncrease = true;
-							if ( hit.entity->behavior == &actMonster && hit.entity->monsterAllyGetPlayerLeader() && behavior == &actPlayer )
+								if ( combatHitEntityBehavior == &actMonster && hit.entity->monsterAllyGetPlayerLeader() && attackerIsPlayer )
 							{
 								skillChanceIncrease = false; // no level up on allies
 							}
-							if ( behavior == &actPlayer && !players[player]->mechanics.allowedRaiseStealthAgainstEntity(*hit.entity) )
+						if ( attackerIsPlayer && !players[player]->mechanics.allowedRaiseStealthAgainstEntity(*hit.entity) )
 							{
 								skillChanceIncrease = false;
 							}
@@ -13155,7 +13287,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							if ( (previousMonsterState == MONSTER_STATE_WAIT
 								|| previousMonsterState == MONSTER_STATE_PATH
 								|| (previousMonsterState == MONSTER_STATE_HUNT /*&& uidToEntity(hit.entity->monsterTarget) == nullptr*/))
-								&& !hitstats->getEffectActive(EFF_ROOTED) )
+										&& !hitstats->getEffectActiveUnchecked(EFF_ROOTED) )
 							{
 								// unaware monster, get backstab damage.
 								backstab = true;
@@ -13180,7 +13312,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 									}
 								}
 								damage += bonus;
-								if ( hit.entity->behavior != &actPlayer && skillChanceIncrease )
+								if ( combatHitEntityBehavior != &actPlayer && skillChanceIncrease )
 								{
 									if ( hitstats->type == BAT_SMALL && previousMonsterSpecialState == BAT_REST )
 									{
@@ -13189,7 +13321,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 											this->increaseSkill(PRO_STEALTH);
 											if ( player >= 0 )
 											{
-												players[player]->mechanics.enemyRaisedStealthAgainst[hit.entity->getUID()]++;
+												players[player]->mechanics.enemyRaisedStealthAgainst[hitEntityUid]++;
 											}
 										}
 									}
@@ -13200,7 +13332,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 											this->increaseSkill(PRO_STEALTH);
 											if ( player >= 0 )
 											{
-												players[player]->mechanics.enemyRaisedStealthAgainst[hit.entity->getUID()]++;
+												players[player]->mechanics.enemyRaisedStealthAgainst[hitEntityUid]++;
 											}
 										}
 									}
@@ -13212,12 +13344,12 @@ void Entity::attack(int pose, int charge, Entity* target)
 								// 1 in 2 chance to flank defenses.
 								flanking = true;
 								damage += (stats[player]->getModifiedProficiency(PRO_STEALTH) / 20 + 1) * (stealthCapstoneBonus);
-								if ( local_rng.rand() % 20 == 0 && hit.entity->behavior != &actPlayer && skillChanceIncrease )
+							if ( local_rng.rand() % 20 == 0 && combatHitEntityBehavior != &actPlayer && skillChanceIncrease )
 								{
 									this->increaseSkill(PRO_STEALTH);
 									if ( player >= 0 )
 									{
-										players[player]->mechanics.enemyRaisedStealthAgainst[hit.entity->getUID()]++;
+										players[player]->mechanics.enemyRaisedStealthAgainst[hitEntityUid]++;
 									}
 								}
 							}
@@ -13225,7 +13357,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					}
 
 					static ConsoleVariable<bool> cvar_atkonhit("/enemy_debugatkonhit", false);
-					if ( (weaponskill >= PRO_SWORD && weaponskill < PRO_SHIELD) || (weaponskill == PRO_UNARMED && behavior != &actMonster) || weaponskill == PRO_RANGED )
+					if ( (weaponskill >= PRO_SWORD && weaponskill < PRO_SHIELD) || (weaponskill == PRO_UNARMED && !attackerIsMonster) || weaponskill == PRO_RANGED )
 					{
 						if ( *cvar_atkonhit )
 						{
@@ -13268,11 +13400,11 @@ void Entity::attack(int pose, int charge, Entity* target)
 
 					int olddamage = damage;
 					real_t chargeMult = (real_t)std::min(2, 
-						static_cast<int>(std::max(charge, static_cast<int>(Stat::getMaxAttackCharge(myStats) / 2)) 
-														/ ((double)(Stat::getMaxAttackCharge(myStats) / 2))));
+						static_cast<int>(std::max(charge, static_cast<int>(maxAttackCharge / 2))
+															/ ((double)(maxAttackCharge / 2))));
 					if ( myStats->weapon && myStats->weapon->type == RAPIER && !shapeshifted )
 					{
-						if ( charge >= Stat::getMaxAttackCharge(myStats) )
+						if ( charge >= maxAttackCharge )
 						{
 							chargeMult += 0.25;
 						}
@@ -13297,7 +13429,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						}
 					}
 					
-					if ( hitstats->type == DUMMYBOT && hitstats->getAttribute("dummy_target") == "" )
+					if ( hitstats->type == DUMMYBOT && !hitstats->hasAttribute("dummy_target") )
 					{
 						// higher level dummy bots have damage cap limits on hit.
 						if ( myStats->type != MINOTAUR && myStats->type != LICH_FIRE )
@@ -13334,7 +13466,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					}
 
 					bool thornsAllowZeroDmg = false;
-					if ( hitstats->getEffectActive(EFF_THORNS) )
+					if ( hitstats->getEffectActiveUnchecked(EFF_THORNS) )
 					{
 						int thorn = getSpellDamageFromID(SPELL_THORNS, hit.entity, nullptr, hit.entity);
 						int extraThorn = std::min(damage, getSpellDamageSecondaryFromID(SPELL_THORNS, hit.entity, nullptr, hit.entity));
@@ -13348,7 +13480,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						}
 						thornsEffect += thorn;
 					}
-					if ( hitstats->getEffectActive(EFF_BLADEVINES) )
+					if ( hitstats->getEffectActiveUnchecked(EFF_BLADEVINES) )
 					{
 						int thorn = getSpellDamageFromID(SPELL_BLADEVINES, hit.entity, nullptr, hit.entity);
 						int extraThorn = std::min(damage, getSpellDamageSecondaryFromID(SPELL_BLADEVINES, hit.entity, nullptr, hit.entity));
@@ -13392,7 +13524,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						weaponType = (*weaponToBreak)->type;
 					}
 
-					if ( hitstats && hitstats->getEffectActive(EFF_SALAMANDER_HEART) == 4 && hitstats->type == SALAMANDER )
+					if ( hitstats && hitstats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART) == 4 && hitstats->type == SALAMANDER )
 					{
 						damage = 0;
 						spawnBang(hit.entity->x, hit.entity->y, hit.entity->z);
@@ -13404,7 +13536,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					if ( hitstats )
 					{
 						Sint32 damageTaken = oldHP - hitstats->HP;
-						if ( damageTaken > 0 && hitstats->getEffectActive(EFF_DEFY_FLESH) )
+						if ( damageTaken > 0 && hitstats->getEffectActiveUnchecked(EFF_DEFY_FLESH) )
 						{
 							hit.entity->defyFleshProc(this);
 						}
@@ -13425,24 +13557,24 @@ void Entity::attack(int pose, int charge, Entity* target)
 							doSkillIncrease = false; // no skill for killing/hurting other turrets.
 						}
 					}
-					else if ( hit.entity->behavior == &actMonster 
+						else if ( combatHitEntityBehavior == &actMonster
 						&& (hit.entity->monsterAllyGetPlayerLeader() || (hitstats && achievementObserver.checkUidIsFromPlayer(hitstats->leader_uid) >= 0)) 
-							&& behavior == &actPlayer )
+							&& attackerIsPlayer )
 					{
 						doSkillIncrease = false; // no level up on allies
 					}
-					if ( hit.entity->behavior == &actPlayer && behavior == &actPlayer )
+						if ( combatHitEntityBehavior == &actPlayer && attackerIsPlayer )
 					{
 						doSkillIncrease = false; // no skill for killing/hurting players
 					}
-					if ( hitstats->getEffectActive(EFF_STASIS) )
+					if ( hitstats->getEffectActiveUnchecked(EFF_STASIS) )
 					{
 						doSkillIncrease = false;
 					}
 
 					if ( doSkillIncrease && player >= 0 )
 					{
-						if ( isInvisible() )
+						if ( isInvisible(myStats) )
 						{
 							players[player]->mechanics.updateSustainedSpellEvent(SPELL_INVISIBILITY, 10.0, 1.0, hit.entity);
 						}
@@ -13479,7 +13611,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						{
 							if ( player >= 0 && weaponskill == PRO_UNARMED 
 								&& stats[player]->type == GOATMAN
-								&& stats[player]->getEffectActive(EFF_DRUNK) )
+										&& stats[player]->getEffectActiveUnchecked(EFF_DRUNK) )
 							{
 								steamStatisticUpdateClient(player, STEAM_STAT_BARFIGHT_CHAMP, STEAM_STAT_INT, 1);
 							}
@@ -13563,11 +13695,11 @@ void Entity::attack(int pose, int charge, Entity* target)
 						}
 					}
 
-					if ( hitstats && hitstats->getEffectActive(EFF_GUARD_BODY) )
+					if ( hitstats && hitstats->getEffectActiveUnchecked(EFF_GUARD_BODY) )
 					{
 						thaumSpellArmorProc(hit.entity, *hitstats, false, this, EFF_GUARD_BODY);
 					}
-					if ( hitstats && hitstats->getEffectActive(EFF_DIVINE_GUARD) )
+					if ( hitstats && hitstats->getEffectActiveUnchecked(EFF_DIVINE_GUARD) )
 					{
 						thaumSpellArmorProc(hit.entity, *hitstats, false, this, EFF_DIVINE_GUARD);
 					}
@@ -13586,7 +13718,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 
 					if ( pose == PLAYER_POSE_GOLEM_SMASH )
 					{
-						if ( behavior == &actPlayer )
+						if ( attackerIsPlayer )
 						{
 							if ( damage > 0 && oldHP > hitstats->HP )
 							{
@@ -13599,7 +13731,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 
 					if ( weaponToBreak != nullptr && weaponType != WOODEN_SHIELD )
 					{
-						if ( behavior == &actPlayer )
+						if ( attackerIsPlayer )
 						{
 							Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_ATTACKS,
 								weaponType, 1);
@@ -13647,7 +13779,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 								degradeOnNormalDMG = 40;
 							}
 
-							if ( behavior == &actPlayer && ((weaponskill >= PRO_SWORD && weaponskill <= PRO_POLEARM) 
+							if ( attackerIsPlayer && ((weaponskill >= PRO_SWORD && weaponskill <= PRO_POLEARM)
 								|| weaponskill == PRO_UNARMED || weaponskill == PRO_RANGED) )
 							{
 								int skillLVL = myStats->getModifiedProficiency(weaponskill) / 20;
@@ -13658,7 +13790,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							{
 								degradeOnZeroDMG = degradeOnNormalDMG; // don't degrade faster on 0 dmg.
 							}
-							if ( behavior == &actPlayer && (svFlags & SV_FLAG_HARDCORE) )
+							if ( attackerIsPlayer && (svFlags & SV_FLAG_HARDCORE) )
 							{
 								// double durability.
 								degradeOnZeroDMG *= 2;
@@ -13686,7 +13818,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 									degradeWeapon = false;
 								}
 							}
-							if ( behavior == &actPlayer && skillCapstoneUnlocked(skill[2], weaponskill) )
+							if ( attackerIsPlayer && skillCapstoneUnlocked(skill[2], weaponskill) )
 							{
 								// don't degrade on capstone skill.
 								degradeWeapon = false;
@@ -13695,7 +13827,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							{
 								degradeWeapon = false; //certain monster's weapons don't degrade.
 							}
-							else if ( myStats->type == SKELETON && behavior == &actMonster && monsterAllySummonRank != 0 )
+							else if ( myStats->type == SKELETON && attackerIsMonster && monsterAllySummonRank != 0 )
 							{
 								degradeWeapon = false;
 							}
@@ -13741,19 +13873,19 @@ void Entity::attack(int pose, int charge, Entity* target)
 								}
 								(*weaponToBreak)->count = 1;
 								(*weaponToBreak)->status = static_cast<Status>((*weaponToBreak)->status - 1);
-								if ( (*weaponToBreak)->status != BROKEN )
-								{
-									messagePlayer(player, MESSAGE_EQUIPMENT, Language::get(679));
-									if ( behavior == &actPlayer )
+						if ( (*weaponToBreak)->status != BROKEN )
+						{
+							messagePlayer(player, MESSAGE_EQUIPMENT, Language::get(679));
+							if ( attackerIsPlayer )
 									{
 										Compendium_t::Events_t::eventUpdate(player, Compendium_t::CPDM_DEGRADED, (*weaponToBreak)->type, 1);
 									}
 								}
-								else
-								{
-									playSoundEntity(this, 76, 64);
-									messagePlayer(player, MESSAGE_EQUIPMENT, Language::get(680));
-									if ( behavior == &actPlayer )
+						else
+						{
+							playSoundEntity(this, 76, 64);
+							messagePlayer(player, MESSAGE_EQUIPMENT, Language::get(680));
+							if ( attackerIsPlayer )
 									{
 										Compendium_t::Events_t::eventUpdate(player, Compendium_t::CPDM_BROKEN, (*weaponToBreak)->type, 1);
 									}
@@ -13789,9 +13921,10 @@ void Entity::attack(int pose, int charge, Entity* target)
 					int armornum = 0;
 					bool isWeakArmor = false;
 					bool shieldIncreased = false;
+					const Category shieldCategory = itemCategory(hitstats->shield);
 					if ( damage > 0 || (damage == 0 && !(hitstats->shield && hitstats->defending) && parriedDamage == 0) )
 					{
-						if ( behavior == &actMonster )
+						if ( attackerIsMonster )
 						{
 							int accuracy = myStats->monsterRangedAccuracy.getAccuracy(monsterTarget);
 							myStats->monsterRangedAccuracy.incrementAccuracy();
@@ -13844,7 +13977,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							armorDegradeChance += 10;
 						}
 
-						if ( hit.entity->behavior == &actPlayer && armornum == 4 && hitstats->shield )
+						if ( combatHitEntityBehavior == &actPlayer && armornum == 4 && hitstats->shield )
 						{
 							if ( skillCapstoneUnlocked(hit.entity->skill[2], PRO_SHIELD) )
 							{
@@ -13852,7 +13985,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							}
 							else
 							{
-								if ( itemCategory(hitstats->shield) == ARMOR )
+								if ( shieldCategory == ARMOR )
 								{
 									armorDegradeChance += 2 * (hitstats->getModifiedProficiency(PRO_SHIELD) / 10);
 									armorDegradeChance += 10;
@@ -13903,7 +14036,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 
 					// if nothing chosen to degrade, check extra shield chances to degrade
 					if ( hitstats->shield != NULL && hitstats->shield->status > BROKEN && armor == NULL
-						&& !itemTypeIsQuiver(hitstats->shield->type) && itemCategory(hitstats->shield) != SPELLBOOK
+							&& !itemTypeIsQuiver(hitstats->shield->type) && shieldCategory != SPELLBOOK
 						&& !itemTypeIsFoci(hitstats->shield->type)
 						&& !itemTypeIsInstrument(hitstats->shield->type)
 						&& hitstats->shield->type != TOOL_DUCK
@@ -13926,7 +14059,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						else
 						{
 							// if no armor piece was chosen to break, grant chance to improve shield skill.
-							if ( itemCategory(hitstats->shield) == ARMOR
+							if ( shieldCategory == ARMOR
 								|| (hitstats->defending) )
 							{
 								int roll = 20;
@@ -13961,39 +14094,39 @@ void Entity::attack(int pose, int charge, Entity* target)
 									if ( success )
 									{
 										bool increaseSkill = true;
-										if ( hit.entity->behavior == &actPlayer && behavior == &actPlayer )
+						if ( combatHitEntityBehavior == &actPlayer && behavior == &actPlayer )
 										{
 											increaseSkill = false;
 										}
-										else if ( hit.entity->behavior == &actPlayer && this->monsterAllyGetPlayerLeader() )
+						else if ( combatHitEntityBehavior == &actPlayer && this->monsterAllyGetPlayerLeader() )
 										{
 											increaseSkill = false;
 										}
-										else if ( hit.entity->behavior == &actPlayer
+						else if ( combatHitEntityBehavior == &actPlayer
 											&& !players[hit.entity->skill[2]]->mechanics.allowedRaiseBlockingAgainstEntity(*this) )
 										{
 											increaseSkill = false;
 										}
-										else if ( hitstats->getEffectActive(EFF_SHAPESHIFT) )
+										else if ( hitstats->getEffectActiveUnchecked(EFF_SHAPESHIFT) )
 										{
 											increaseSkill = false;
 										}
-										else if ( itemCategory(hitstats->shield) != ARMOR
+										else if ( shieldCategory != ARMOR
 											&& hitstats->getProficiency(PRO_SHIELD) >= SKILL_LEVEL_SKILLED )
 										{
 											increaseSkill = false; // non-shield offhands dont increase skill past 40.
 										}
 										if ( increaseSkill )
 										{
-											if ( hitstats->getEffectActive(EFF_FORCE_SHIELD) )
+										if ( hitstats->getEffectActiveUnchecked(EFF_FORCE_SHIELD) )
 											{
 												magicOnSpellCastEvent(hit.entity, hit.entity, this, SPELL_FORCE_SHIELD, spell_t::SpellOnCastEventTypes::SPELL_LEVEL_EVENT_DEFAULT, 1);
 											}
-											hit.entity->increaseSkill(PRO_SHIELD); // increase shield skill
-											shieldIncreased = true;
-											if ( hit.entity->behavior == &actPlayer )
+							hit.entity->increaseSkill(PRO_SHIELD); // increase shield skill
+								shieldIncreased = true;
+								if ( combatHitEntityBehavior == &actPlayer )
 											{
-												players[hit.entity->skill[2]]->mechanics.enemyRaisedBlockingAgainst[this->getUID()]++;
+												players[hit.entity->skill[2]]->mechanics.enemyRaisedBlockingAgainst[attackerUid]++;
 											}
 										}
 									}
@@ -14016,9 +14149,9 @@ void Entity::attack(int pose, int charge, Entity* target)
 							{
 								shieldDegradeChance *= 0.75;
 							}
-							if ( hit.entity->behavior == &actPlayer )
+							if ( combatHitEntityBehavior == &actPlayer )
 							{
-								if ( itemCategory(hitstats->shield) == ARMOR )
+								if ( shieldCategory == ARMOR )
 								{
 									shieldDegradeChance += 2 * (hitstats->getModifiedProficiency(PRO_SHIELD) / 10); // 2x shield bonus offhand
 									if ( !players[hit.entity->skill[2]]->mechanics.itemDegradeRoll(hitstats->shield) )
@@ -14052,7 +14185,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						hit.entity->degradeArmor(*hitstats, *armor, armornum);
 						if ( armor->status == BROKEN )
 						{
-							if ( player >= 0 && hit.entity->behavior == &actMonster )
+							if ( player >= 0 && combatHitEntityBehavior == &actMonster )
 							{
 								players[player]->mechanics.incrementBreakableCounter(Player::PlayerMechanics_t::BreakableEvent::GBREAK_DEGRADE, hit.entity);
 								steamStatisticUpdateClient(player, STEAM_STAT_UNSTOPPABLE_FORCE, STEAM_STAT_INT, 1);
@@ -14161,11 +14294,14 @@ void Entity::attack(int pose, int charge, Entity* target)
 						}
 					}
 
-					if ( (hitstats->getEffectActive(EFF_WEBBED) || hitstats->getEffectActive(EFF_MAGIC_GREASE) 
+					const Uint8 webbed = hitstats->getEffectActiveUnchecked(EFF_WEBBED);
+					const Uint8 magicGrease = hitstats->getEffectActiveUnchecked(EFF_MAGIC_GREASE);
+					const Uint8 knockback = hitstats->getEffectActiveUnchecked(EFF_KNOCKBACK);
+					if ( (webbed || magicGrease
 						|| pose == PLAYER_POSE_GOLEM_SMASH 
 						|| hit.entity->myconidReboundOnHit(this)
 						|| (myStats->type == GNOME && myStats->weapon && !shapeshifted && myStats->weapon->type == TOOL_PICKAXE))
-						&& !hitstats->getEffectActive(EFF_KNOCKBACK) && hit.entity->setEffect(EFF_KNOCKBACK, true, 30, false) )
+						&& !knockback && hit.entity->setEffect(EFF_KNOCKBACK, true, 30, false) )
 					{
 						real_t baseMultiplier = 0.7;
 						knockbackInflicted = true;
@@ -14173,13 +14309,13 @@ void Entity::attack(int pose, int charge, Entity* target)
 						{
 							baseMultiplier = 0.9;
 						}
-						else if ( (hitstats->getEffectActive(EFF_WEBBED) || hitstats->getEffectActive(EFF_MAGIC_GREASE)) )
+						else if ( webbed || magicGrease )
 						{
 							baseMultiplier = 0.7;
 
-							if ( hitstats->getEffectActive(EFF_MAGIC_GREASE) )
+							if ( magicGrease )
 							{
-								if ( behavior == &actPlayer )
+								if ( attackerIsPlayer )
 								{
 									achievementObserver.playerAchievements[skill[2]].skidRow++;
 								}
@@ -14188,9 +14324,9 @@ void Entity::attack(int pose, int charge, Entity* target)
 						else if ( (myStats->type == GNOME && myStats->weapon && !shapeshifted && myStats->weapon->type == TOOL_PICKAXE) )
 						{
 							baseMultiplier = 0.7;
-							if ( behavior == &actPlayer )
+							if ( attackerIsPlayer )
 							{
-								if ( charge < Stat::getMaxAttackCharge(myStats) / 2 )
+								if ( charge < maxAttackCharge / 2 )
 								{
 									baseMultiplier = 0.5;
 								}
@@ -14198,22 +14334,22 @@ void Entity::attack(int pose, int charge, Entity* target)
 						}
 						else if ( hit.entity->myconidReboundOnHit(this) )
 						{
-							baseMultiplier = 0.2 + (hitstats->getEffectActive(EFF_GROWTH) - 1) * 0.25;
+							baseMultiplier = 0.2 + (hitstats->getEffectActiveUnchecked(EFF_GROWTH) - 1) * 0.25;
 							knockbackInflicted = false; // hide message
 							hit.entity->playerShakeGrowthHelmet();
 						}
 						real_t pushbackMultiplier = baseMultiplier;
-						if ( !hit.entity->isMobile() )
+						if ( !hit.entity->isMobile(hitstats) )
 						{
 							pushbackMultiplier += 0.3;
 						}
 						real_t tangent = atan2(hit.entity->y - this->y, hit.entity->x - this->x);
-						if ( hit.entity->behavior == &actMonster )
+						if ( combatHitEntityBehavior == &actMonster )
 						{
 							hit.entity->vel_x = cos(tangent) * pushbackMultiplier;
 							hit.entity->vel_y = sin(tangent) * pushbackMultiplier;
 							hit.entity->monsterKnockbackVelocity = 0.05;
-							hit.entity->monsterKnockbackUID = this->getUID();
+							hit.entity->monsterKnockbackUID = attackerUid;
 							hit.entity->monsterKnockbackTangentDir = tangent;
 							hit.entity->lookAtEntity(*this);
 							if ( !(backstab || flanking) )
@@ -14224,7 +14360,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 								}
 							}
 						}
-						else if ( hit.entity->behavior == &actPlayer )
+						else if ( combatHitEntityBehavior == &actPlayer )
 						{
 							// normalize tangent
 							while ( tangent < 0 )
@@ -14251,7 +14387,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					}
 
 					// player weapon skills
-					if ( damage > 0 && weaponskill == PRO_UNARMED && behavior == &actPlayer && (charge >= Stat::getMaxAttackCharge(myStats) - 3) )
+					if ( damage > 0 && weaponskill == PRO_UNARMED && attackerIsPlayer && (charge >= maxAttackCharge - 3) )
 					{
 						int chance = 0;
 						bool inflictParalyze = false;
@@ -14273,7 +14409,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							default:
 								break;
 						}
-						if ( chance > 0 && backstab && !hitstats->getEffectActive(EFF_PARALYZED) && hitstats->HP > 0 )
+						if ( chance > 0 && backstab && !hitstats->getEffectActiveUnchecked(EFF_PARALYZED) && hitstats->HP > 0 )
 						{
 							int duration = 50;
 							if ( hitstats->HP > 0 && hit.entity->setEffect(EFF_PARALYZED, true, duration, true) )
@@ -14281,7 +14417,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 								paralyzeStatusInflicted = true;
 								playSoundEntity(hit.entity, 172, 64); //TODO: Paralyze spell sound.
 								spawnMagicEffectParticles(hit.entity->x, hit.entity->y, hit.entity->z, 170);
-								if ( behavior == &actPlayer ) // redundant; but if this code ever changes...
+								if ( attackerIsPlayer ) // redundant; but if this code ever changes...
 								{
 									steamAchievementClient(skill[2], "BARONY_ACH_ONE_PUNCH_MAN");
 									Compendium_t::Events_t::eventUpdateCodex(skill[2], Compendium_t::CPDM_SKILL_LEGENDARY_PROCS, "unarmed skill", 1);
@@ -14315,17 +14451,17 @@ void Entity::attack(int pose, int charge, Entity* target)
 							{
 								pushbackMultiplier /= 2;
 							}*/
-							if ( !hit.entity->isMobile() )
+						if ( !hit.entity->isMobile(hitstats) )
 							{
 								pushbackMultiplier += 0.3;
 							}
 							real_t tangent = atan2(hit.entity->y - this->y, hit.entity->x - this->x);
-							if ( hit.entity->behavior == &actMonster )
+							if ( combatHitEntityBehavior == &actMonster )
 							{
 								hit.entity->vel_x = cos(tangent) * pushbackMultiplier;
 								hit.entity->vel_y = sin(tangent) * pushbackMultiplier;
 								hit.entity->monsterKnockbackVelocity = 0.05;
-								hit.entity->monsterKnockbackUID = this->getUID();
+								hit.entity->monsterKnockbackUID = attackerUid;
 								hit.entity->monsterKnockbackTangentDir = tangent;
 								hit.entity->lookAtEntity(*this);
 								if ( !(backstab || flanking) )
@@ -14336,7 +14472,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 									}
 								}
 							}
-							else if ( hit.entity->behavior == &actPlayer )
+							else if ( combatHitEntityBehavior == &actPlayer )
 							{
 								// normalize tangent
 								while ( tangent < 0 )
@@ -14363,7 +14499,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							knockbackInflicted = true;
 						}
 					}
-					else if ( damage > 0 && behavior == &actPlayer && weaponskill >= PRO_SWORD && weaponskill <= PRO_POLEARM && (charge >= Stat::getMaxAttackCharge(myStats) - 3) )
+					else if ( damage > 0 && attackerIsPlayer && weaponskill >= PRO_SWORD && weaponskill <= PRO_POLEARM && (charge >= maxAttackCharge - 3) )
 					{
 						// special weapon effects.
 						int capstoneDamage = 5;
@@ -14392,10 +14528,10 @@ void Entity::attack(int pose, int charge, Entity* target)
 							// knockback.
 							if ( chance > 0 )
 							{
-								if ( hit.entity->behavior == &actMonster && hit.entity->setEffect(EFF_KNOCKBACK, true, 20, false) )
+								if ( combatHitEntityBehavior == &actMonster && hit.entity->setEffect(EFF_KNOCKBACK, true, 20, false) )
 								{
 									real_t pushbackMultiplier = 0.3 + 0.075 * (myStats->getModifiedProficiency(PRO_POLEARM) / 20);
-									if ( !hit.entity->isMobile() )
+						if ( !hit.entity->isMobile(hitstats) )
 									{
 										pushbackMultiplier += 0.3;
 									}
@@ -14403,7 +14539,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 									hit.entity->vel_x = cos(tangent) * pushbackMultiplier;
 									hit.entity->vel_y = sin(tangent) * pushbackMultiplier;
 									hit.entity->monsterKnockbackVelocity = 0.05;
-									hit.entity->monsterKnockbackUID = this->getUID();
+									hit.entity->monsterKnockbackUID = attackerUid;
 									hit.entity->monsterKnockbackTangentDir = tangent;
 									hit.entity->lookAtEntity(*this);
 									if ( !(backstab || flanking) )
@@ -14414,7 +14550,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 										}
 									}
 									knockbackInflicted = true;
-									if ( behavior == &actPlayer )
+									if ( attackerIsPlayer )
 									{
 										Compendium_t::Events_t::eventUpdateCodex(skill[2], Compendium_t::CPDM_SKILL_LEGENDARY_PROCS, "polearm skill", 1);
 									}
@@ -14427,7 +14563,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							// paralyze.
 							if ( chance > 0 ) // chance based paralyze
 							{
-								if ( local_rng.rand() % chance == 0 && !hitstats->getEffectActive(EFF_PARALYZED) )
+								if ( local_rng.rand() % chance == 0 && !hitstats->getEffectActiveUnchecked(EFF_PARALYZED) )
 								{
 									int duration = 75; // 1.5 seconds
 									if ( hitstats->HP > 0 && hit.entity->setEffect(EFF_PARALYZED, true, duration, true) )
@@ -14435,7 +14571,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 										paralyzeStatusInflicted = true;
 										playSoundEntity(hit.entity, 172, 64); //TODO: Paralyze spell sound.
 										spawnMagicEffectParticles(hit.entity->x, hit.entity->y, hit.entity->z, 170);
-										if ( behavior == &actPlayer )
+										if ( attackerIsPlayer )
 										{
 											Compendium_t::Events_t::eventUpdateCodex(skill[2], Compendium_t::CPDM_SKILL_LEGENDARY_PROCS, "mace skill", 1);
 										}
@@ -14450,7 +14586,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							if ( chance > 0 ) // always
 							{
 								int duration = 150; // 3 seconds
-								bool wasSlowed = hitstats->getEffectActive(EFF_SLOW);
+								bool wasSlowed = hitstats->getEffectActiveUnchecked(EFF_SLOW);
 								if ( hitstats->HP > 0 && hit.entity->setEffect(EFF_SLOW, true, duration, true) && !slowStatusInflicted )
 								{
 									slowStatusInflicted = true;
@@ -14459,7 +14595,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 										playSoundEntity(hit.entity, 396 + local_rng.rand() % 3, 64);
 									}
 									spawnMagicEffectParticles(hit.entity->x, hit.entity->y, hit.entity->z, 171);
-									if ( behavior == &actPlayer )
+									if ( attackerIsPlayer )
 									{
 										Compendium_t::Events_t::eventUpdateCodex(skill[2], Compendium_t::CPDM_SKILL_LEGENDARY_PROCS, "axe skill", 1);
 									}
@@ -14484,7 +14620,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 										serverSpawnGibForClient(gib);
 									}
 									hit.entity->modHP(-capstoneDamage); // do the damage
-									if ( behavior == &actPlayer )
+									if ( attackerIsPlayer )
 									{
 										Compendium_t::Events_t::eventUpdateCodex(skill[2], Compendium_t::CPDM_SKILL_LEGENDARY_PROCS, "sword skill", 1);
 									}
@@ -14502,7 +14638,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					bool playerPoisonedTarget = false;
 					bool envenomWeapon = false;
 
-					if ( damage > 0 && myStats->getEffectActive(EFF_ENVENOM_WEAPON) )
+					if ( damage > 0 && myStats->getEffectActiveUnchecked(EFF_ENVENOM_WEAPON) )
 					{
 						if ( local_rng.rand() % 2 == 0 )
 						{
@@ -14516,14 +14652,14 @@ void Entity::attack(int pose, int charge, Entity* target)
 								Entity* gib = spawnGib(hit.entity, 211);
 								serverSpawnGibForClient(gib);
 							}
-							if ( !hitstats->getEffectActive(EFF_POISONED) )
+							if ( !hitstats->getEffectActiveUnchecked(EFF_POISONED) )
 							{
 								envenomWeapon = true;
 								hitstats->setEffectActive(EFF_POISONED, 1);
 
 								int duration = TICKS_PER_SECOND * envenomDamage + 10;
-								hitstats->EFFECTS_TIMERS[EFF_POISONED] = std::max(160, duration - hit.entity->getCON() * 20);
-								hitstats->poisonKiller = getUID();
+								hitstats->EFFECTS_TIMERS[EFF_POISONED] = std::max(160, duration - statGetCON(hitstats, hit.entity) * 20);
+								hitstats->poisonKiller = attackerUid;
 								if ( playerhit >= 0 )
 								{
 									messagePlayerMonsterEvent(playerhit, makeColorRGB(255, 0, 0), *myStats, Language::get(6531), Language::get(6532), MSG_COMBAT);
@@ -14541,7 +14677,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					// special monster effects
 					if ( myStats->type == CRYSTALGOLEM && pose == MONSTER_POSE_GOLEM_SMASH )
 					{
-						if ( damage >= 150 && hit.entity->behavior == &actPlayer && playerhit >= 0 )
+						if ( damage >= 150 && combatHitEntityBehavior == &actPlayer && playerhit >= 0 )
 						{
 							if ( hitstats && hitstats->HP > 0 )
 							{
@@ -14570,16 +14706,16 @@ void Entity::attack(int pose, int charge, Entity* target)
 							knockbackInflicted = true;
 
 							real_t tangent = atan2(hit.entity->y - this->y, hit.entity->x - this->x);
-							if ( hit.entity->behavior == &actMonster )
+							if ( combatHitEntityBehavior == &actMonster )
 							{
 								hit.entity->vel_x = cos(tangent) * pushbackMultiplier;
 								hit.entity->vel_y = sin(tangent) * pushbackMultiplier;
 								hit.entity->monsterKnockbackVelocity = 0.01;
-								hit.entity->monsterKnockbackUID = this->getUID();
+								hit.entity->monsterKnockbackUID = attackerUid;
 								hit.entity->monsterKnockbackTangentDir = tangent;
 								//hit.entity->lookAtEntity(*parent);
 							}
-							else if ( hit.entity->behavior == &actPlayer )
+							else if ( combatHitEntityBehavior == &actPlayer )
 							{
 								if ( !players[hit.entity->skill[2]]->isLocalPlayer() )
 								{
@@ -14598,7 +14734,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					}
 					else if ( myStats->type == BAT_SMALL )
 					{
-						if ( !hitstats->getEffectActive(EFF_BLEEDING) )
+						if ( !hitstats->getEffectActiveUnchecked(EFF_BLEEDING) )
 						{
 							if ( !hitstats->defending && parriedDamage == 0 )
 							{
@@ -14614,8 +14750,8 @@ void Entity::attack(int pose, int charge, Entity* target)
 					{
 						Item* armor = nullptr;
 						int armornum = 0;
-						if ( behavior == &actPlayer 
-							|| (hit.entity->behavior == &actMonster
+						if ( attackerIsPlayer
+							|| (combatHitEntityBehavior == &actMonster
 								&& ((hit.entity->monsterAllySummonRank != 0 && hitstats->type == SKELETON)
 									|| hit.entity->monsterIsTinkeringCreation()
 									|| hitstats->type == MONSTER_ADORCISED_WEAPON
@@ -14642,7 +14778,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						if ( armor != nullptr )
 						{
 							bool mimicSentToVoid = false;
-							if ( myStats->getEffectActive(EFF_MIMIC_VOID) )
+							if ( myStats->getEffectActiveUnchecked(EFF_MIMIC_VOID) )
 							{
 								int qty = 1;
 								if ( itemTypeIsQuiver(armor->type) )
@@ -14678,7 +14814,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 								{
 									armor->count--;
 								}
-								if ( hit.entity->behavior == &actPlayer && playerhit >= 0 )
+								if ( combatHitEntityBehavior == &actPlayer && playerhit >= 0 )
 								{
 									steamStatisticUpdateClient(playerhit, STEAM_STAT_I_NEEDED_THAT, STEAM_STAT_INT, 1);
 								}
@@ -14686,9 +14822,9 @@ void Entity::attack(int pose, int charge, Entity* target)
 								{
 									messagePlayer(playerhit, MESSAGE_COMBAT, Language::get(6085), armor->getName());
 									Item* stolenArmor = newItem(armor->type, armor->status, armor->beatitude, qty, armor->appearance, armor->identified, &myStats->inventory);
-									stolenArmor->ownerUid = hit.entity->getUID();
+									stolenArmor->ownerUid = hitEntityUid;
 									stolenArmor->isDroppable = armor->isDroppable;
-									if ( myStats->getEffectActive(EFF_MIMIC_VOID) )
+									if ( myStats->getEffectActiveUnchecked(EFF_MIMIC_VOID) )
 									{
 										dropItemMonster(stolenArmor, this, myStats, stolenArmor->count);
 									}
@@ -14760,21 +14896,21 @@ void Entity::attack(int pose, int charge, Entity* target)
 							}
 						}
 					}
-					else if ( (damage > 0 || hitstats->getEffectActive(EFF_PACIFY) 
-						|| hitstats->getEffectActive(EFF_FEAR) 
-						|| hitstats->getEffectActive(EFF_COWARDICE) ) && local_rng.rand() % 4 == 0 )
+					else if ( (damage > 0 || hitstats->getEffectActiveUnchecked(EFF_PACIFY)
+						|| hitstats->getEffectActiveUnchecked(EFF_FEAR)
+						|| hitstats->getEffectActiveUnchecked(EFF_COWARDICE) ) && local_rng.rand() % 4 == 0 )
 					{
 						switch ( myStats->type )
 						{
 						case SCORPION:
 							hitstats->setEffectActive(EFF_PARALYZED, 1);
-							hitstats->EFFECTS_TIMERS[EFF_PARALYZED] = std::max(50, 150 - hit.entity->getCON() * 5);
+							hitstats->EFFECTS_TIMERS[EFF_PARALYZED] = std::max(50, 150 - statGetCON(hitstats, hit.entity) * 5);
 							messagePlayer(playerhit, MESSAGE_COMBAT, Language::get(684));
 							messagePlayer(playerhit, MESSAGE_COMBAT, Language::get(685));
 							serverUpdateEffects(playerhit);
 							break;
 						case SCARAB:
-							if ( myStats->getAttribute("SCARAB_GREATER_CURSE") != "" )
+							if ( myStats->hasAttribute("SCARAB_GREATER_CURSE") )
 							{
 								if ( hit.entity->setEffect(EFF_WEAKNESS, (Uint8)5, hitstats->EFFECTS_TIMERS[EFF_WEAKNESS] + 30 * TICKS_PER_SECOND,
 									false, true, false) )
@@ -14796,9 +14932,9 @@ void Entity::attack(int pose, int charge, Entity* target)
 						case SPIDER:
 						{
 							bool applyPoison = true;
-							if ( behavior == &actPlayer )
+							if ( attackerIsPlayer )
 							{
-								if ( charge >= Stat::getMaxAttackCharge(myStats) - 3 ) // fully charged strike injects venom.
+								if ( charge >= maxAttackCharge - 3 ) // fully charged strike injects venom.
 								{
 									applyPoison = true;
 								}
@@ -14811,8 +14947,8 @@ void Entity::attack(int pose, int charge, Entity* target)
 							{
 								playerPoisonedTarget = true;
 								hitstats->setEffectActive(EFF_POISONED, 1);
-								hitstats->EFFECTS_TIMERS[EFF_POISONED] = std::max(200, 600 - hit.entity->getCON() * 20);
-								hitstats->poisonKiller = getUID();
+								hitstats->EFFECTS_TIMERS[EFF_POISONED] = std::max(200, 600 - statGetCON(hitstats, hit.entity) * 20);
+								hitstats->poisonKiller = attackerUid;
 								if ( arachnophobia_filter ) {
 									messagePlayer(playerhit, MESSAGE_COMBAT, Language::get(4089));
 								}
@@ -14833,8 +14969,8 @@ void Entity::attack(int pose, int charge, Entity* target)
 						{
 							Item* armor = nullptr;
 							int armornum = 0;
-							if ( behavior == &actPlayer 
-								|| (hit.entity->behavior == &actMonster
+							if ( attackerIsPlayer
+								|| (combatHitEntityBehavior == &actMonster
 									&& ( (hit.entity->monsterAllySummonRank != 0 && hitstats->type == SKELETON)
 									|| hit.entity->monsterIsTinkeringCreation())) )
 							{
@@ -14879,7 +15015,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 								}
 								messagePlayer(playerhit, MESSAGE_COMBAT, Language::get(688), armor->getName());
 								Item* stolenArmor = newItem(armor->type, armor->status, armor->beatitude, qty, armor->appearance, armor->identified, &myStats->inventory);
-								stolenArmor->ownerUid = hit.entity->getUID();
+								stolenArmor->ownerUid = hitEntityUid;
 								if ( playerhit > 0 && multiplayer == SERVER && !players[playerhit]->isLocalPlayer() )
 								{
 									strcpy((char*)net_packet->data, "STLA");
@@ -14955,12 +15091,12 @@ void Entity::attack(int pose, int charge, Entity* target)
 
 						if ( myStats->weapon && myStats->weapon->type == BRANCH_STAFF && !shapeshifted )
 						{
-							if ( !hitstats->getEffectActive(EFF_POISONED) )
+								if ( !hitstats->getEffectActiveUnchecked(EFF_POISONED) )
 							{
 								envenomWeapon = true;
 								hitstats->setEffectActive(EFF_POISONED, 1);
-								hitstats->EFFECTS_TIMERS[EFF_POISONED] = std::max(200, 600 - hit.entity->getCON() * 20);
-								hitstats->poisonKiller = getUID();
+								hitstats->EFFECTS_TIMERS[EFF_POISONED] = std::max(200, 600 - statGetCON(hitstats, hit.entity) * 20);
+								hitstats->poisonKiller = attackerUid;
 								if ( playerhit >= 0 )
 								{
 									messagePlayerMonsterEvent(playerhit, makeColorRGB(255, 0, 0), *myStats, Language::get(6531), Language::get(6532), MSG_COMBAT);
@@ -14983,14 +15119,14 @@ void Entity::attack(int pose, int charge, Entity* target)
 							{
 								case SCORPION:
 									hitstats->setEffectActive(EFF_PARALYZED, 1);
-									hitstats->EFFECTS_TIMERS[EFF_PARALYZED] = std::max(50, 150 - hit.entity->getCON() * 5);
+									hitstats->EFFECTS_TIMERS[EFF_PARALYZED] = std::max(50, 150 - statGetCON(hitstats, hit.entity) * 5);
 									messagePlayer(playerhit, MESSAGE_COMBAT, Language::get(684));
 									messagePlayer(playerhit, MESSAGE_COMBAT, Language::get(685));
 									serverUpdateEffects(playerhit);
 									statusInflicted = true;
 									break;
 								case SCARAB:
-									if ( myStats->getAttribute("SCARAB_GREATER_CURSE") != "" )
+									if ( myStats->hasAttribute("SCARAB_GREATER_CURSE") )
 									{
 										if ( hit.entity->setEffect(EFF_WEAKNESS, (Uint8)5, hitstats->EFFECTS_TIMERS[EFF_WEAKNESS] + 30 * TICKS_PER_SECOND,
 											false, true, false) )
@@ -15010,10 +15146,10 @@ void Entity::attack(int pose, int charge, Entity* target)
 									}
 									break;
 								case SPIDER:
-									if ( behavior != &actPlayer )
+								if ( !attackerIsPlayer )
 									{
 										hitstats->setEffectActive(EFF_POISONED, 1);
-										hitstats->EFFECTS_TIMERS[EFF_POISONED] = std::max(200, 300 - hit.entity->getCON() * 20);
+										hitstats->EFFECTS_TIMERS[EFF_POISONED] = std::max(200, 300 - statGetCON(hitstats, hit.entity) * 20);
 										if (arachnophobia_filter) {
 										    messagePlayer(playerhit, MESSAGE_COMBAT, Language::get(4089));
 										} else {
@@ -15030,7 +15166,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						}
 					}
 
-					if ( player >= 0 && hit.entity->behavior == &actMonster )
+					if ( player >= 0 && combatHitEntityBehavior == &actMonster )
 					{
 						bool oldRhythmStatus = achievementStatusRhythmOfTheKnight[player];
 						updateAchievementRhythmOfTheKnight(player, hit.entity, false);
@@ -15040,7 +15176,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							if ( local_rng.rand() % 10 < 8 )
 							{
 								bool increaseSkill = true;
-								if ( this->behavior == &actPlayer )
+								if ( attackerIsPlayer )
 								{
 									if ( !players[this->skill[2]]->mechanics.allowedRaiseBlockingAgainstEntity(*hit.entity) )
 									{
@@ -15055,12 +15191,12 @@ void Entity::attack(int pose, int charge, Entity* target)
 									}
 									if ( increaseSkill )
 									{
-										players[this->skill[2]]->mechanics.enemyRaisedBlockingAgainst[hit.entity->getUID()]++;
+										players[this->skill[2]]->mechanics.enemyRaisedBlockingAgainst[hitEntityUid]++;
 									}
 								}
 								if ( increaseSkill )
 								{
-									if ( myStats->getEffectActive(EFF_FORCE_SHIELD) )
+									if ( myStats->getEffectActiveUnchecked(EFF_FORCE_SHIELD) )
 									{
 										magicOnSpellCastEvent(this, this, hit.entity, SPELL_FORCE_SHIELD, spell_t::SpellOnCastEventTypes::SPELL_LEVEL_EVENT_DEFAULT, 1);
 									}
@@ -15136,7 +15272,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 								{
 									// backstab on unaware enemy
 									messagePlayerMonsterEvent(player, color, *hitstats, Language::get(2543), Language::get(2543), MSG_COMBAT);
-									if ( player >= 0 && hitstats->getEffectActive(EFF_SHADOW_TAGGED) && this->creatureShadowTaggedThisUid == hit.entity->getUID() )
+									if ( player >= 0 && hitstats->getEffectActiveUnchecked(EFF_SHADOW_TAGGED) && this->creatureShadowTaggedThisUid == hitEntityUid )
 									{
 										achievementObserver.awardAchievementIfActive(player, this, AchievementObserver::BARONY_ACH_OHAI_MARK);
 									}
@@ -15179,11 +15315,11 @@ void Entity::attack(int pose, int charge, Entity* target)
 								{
 									steamAchievementClient(player, "BARONY_ACH_SCALES_IN_FAVOR");
 								}
-								if ( player >= 0 && stats[player]->type == VAMPIRE && isInvisible() )
+								if ( player >= 0 && stats[player]->type == VAMPIRE && isInvisible(myStats) )
 								{
 									steamStatisticUpdateClient(player, STEAM_STAT_BLOOD_SPORT, STEAM_STAT_INT, 1);
 								}
-								if ( player >= 0 && hitstats->getEffectActive(EFF_SHADOW_TAGGED) && this->creatureShadowTaggedThisUid == hit.entity->getUID() )
+								if ( player >= 0 && hitstats->getEffectActiveUnchecked(EFF_SHADOW_TAGGED) && this->creatureShadowTaggedThisUid == hitEntityUid )
 								{
 									achievementObserver.awardAchievementIfActive(player, this, AchievementObserver::BARONY_ACH_OHAI_MARK);
 								}
@@ -15192,33 +15328,35 @@ void Entity::attack(int pose, int charge, Entity* target)
 							{
 								// kill monster
 								messagePlayerMonsterEvent(player, color, *hitstats, Language::get(692), Language::get(692), MSG_COMBAT);
-								if ( player >= 0 && hit.entity && hit.entity->behavior == &actMonster )
+								if ( player >= 0 && hit.entity && combatHitEntityBehavior == &actMonster )
 								{
 									real_t hitAngle = hit.entity->yawDifferenceFromEntity(this);
 									if ( (hitAngle >= 0 && hitAngle <= 2 * PI / 3) ) // 120 degree arc
 									{
-										if ( hit.entity->monsterState == MONSTER_STATE_ATTACK && hit.entity->monsterTarget != 0
-											&& hit.entity->monsterTarget != getUID() )
+										const Uint32 monsterTargetUid = hit.entity->monsterTarget;
+										if ( hit.entity->monsterState == MONSTER_STATE_ATTACK && monsterTargetUid != 0
+											&& monsterTargetUid != attackerUid )
 										{
 											bool angelOfDeath = false;
+											Entity* monsterTargetEntity = uidToEntity(monsterTargetUid);
 											// monster is attacking another entity.
 											for ( int i = 0; i < MAXPLAYERS; ++i )
 											{
 												if ( players[i] && players[i]->entity )
 												{
-													if ( players[i]->entity->getUID() == hit.entity->monsterTarget )
+													const Uint32 playerEntityUid = players[i]->entity->getUID();
+													if ( playerEntityUid == monsterTargetUid )
 													{
 														// monster is attacking another player.
 														angelOfDeath = true;
 														break;
 													}
-													Entity* tmpEnt = uidToEntity(hit.entity->monsterTarget);
-													if ( tmpEnt )
+													if ( monsterTargetEntity )
 													{
-														Stat* tmpStats = tmpEnt->getStats();
+														Stat* tmpStats = monsterTargetEntity->getStats();
 														if ( tmpStats )
 														{
-															if ( tmpStats->leader_uid == players[i]->entity->getUID() )
+															if ( tmpStats->leader_uid == playerEntityUid )
 															{
 																// monster is attacking an allied NPC of a player.
 																angelOfDeath = true;
@@ -15265,11 +15403,11 @@ void Entity::attack(int pose, int charge, Entity* target)
 										achievementObserver.playerAchievements[player].bonk++;
 									}
 								}
-								if ( zealSmite && myStats->getEffectActive(EFF_DIVINE_ZEAL) )
+						if ( zealSmite && myStats->getEffectActiveUnchecked(EFF_DIVINE_ZEAL) )
 								{
 									achievementObserver.playerAchievements[player].righteousFury++;
 								}
-								if ( myStats->weapon->ownerUid == hit.entity->getUID() )
+								if ( myStats->weapon->ownerUid == hitEntityUid )
 								{
 									achievementObserver.awardAchievementIfActive(player, hit.entity, AchievementObserver::BARONY_ACH_IRONIC_PUNISHMENT);
 								}
@@ -15279,8 +15417,8 @@ void Entity::attack(int pose, int charge, Entity* target)
 								}
 								if ( weaponskill == PRO_AXE && client_classes[player] == CLASS_PUNISHER )
 								{
-									if ( hitstats->getEffectActive(EFF_DISORIENTED) || hitstats->getEffectActive(EFF_PARALYZED)
-										|| hitstats->getEffectActive(EFF_SLOW) || hitstats->getEffectActive(EFF_ASLEEP) )
+							if ( hitstats->getEffectActiveUnchecked(EFF_DISORIENTED) || hitstats->getEffectActiveUnchecked(EFF_PARALYZED)
+								|| hitstats->getEffectActiveUnchecked(EFF_SLOW) || hitstats->getEffectActiveUnchecked(EFF_ASLEEP) )
 									{
 										steamStatisticUpdateClient(player, STEAM_STAT_CHOPPING_BLOCK, STEAM_STAT_INT, 1);
 									}
@@ -15356,7 +15494,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 								{
 									// backstab on unaware enemy
 									messagePlayerMonsterEvent(player, color, *hitstats, Language::get(2543), Language::get(2544), MSG_COMBAT);
-									if ( player >= 0 && hitstats->getEffectActive(EFF_SHADOW_TAGGED) && this->creatureShadowTaggedThisUid == hit.entity->getUID() )
+									if ( player >= 0 && hitstats->getEffectActiveUnchecked(EFF_SHADOW_TAGGED) && this->creatureShadowTaggedThisUid == hitEntityUid )
 									{
 										achievementObserver.awardAchievementIfActive(player, this, AchievementObserver::BARONY_ACH_OHAI_MARK);
 									}
@@ -15399,11 +15537,11 @@ void Entity::attack(int pose, int charge, Entity* target)
 								{
 									steamAchievementClient(player, "BARONY_ACH_SCALES_IN_FAVOR");
 								}
-								if ( player >= 0 && stats[player]->type == VAMPIRE && isInvisible() )
+								if ( player >= 0 && stats[player]->type == VAMPIRE && isInvisible(myStats) )
 								{
 									steamStatisticUpdateClient(player, STEAM_STAT_BLOOD_SPORT, STEAM_STAT_INT, 1);
 								}
-								if ( player >= 0 && hitstats->getEffectActive(EFF_SHADOW_TAGGED) && this->creatureShadowTaggedThisUid == hit.entity->getUID() )
+								if ( player >= 0 && hitstats->getEffectActiveUnchecked(EFF_SHADOW_TAGGED) && this->creatureShadowTaggedThisUid == hitEntityUid )
 								{
 									achievementObserver.awardAchievementIfActive(player, this, AchievementObserver::BARONY_ACH_OHAI_MARK);
 								}
@@ -15412,33 +15550,35 @@ void Entity::attack(int pose, int charge, Entity* target)
 							{
 								// kill monster
 								messagePlayerMonsterEvent(player, color, *hitstats, Language::get(692), Language::get(697), MSG_COMBAT);
-								if ( player >= 0 && hit.entity && hit.entity->behavior == &actMonster )
+								if ( player >= 0 && hit.entity && combatHitEntityBehavior == &actMonster )
 								{
 									real_t hitAngle = hit.entity->yawDifferenceFromEntity(this);
 									if ( (hitAngle >= 0 && hitAngle <= 2 * PI / 3) ) // 120 degree arc
 									{
-										if ( hit.entity->monsterState == MONSTER_STATE_ATTACK && hit.entity->monsterTarget != 0
-											&& hit.entity->monsterTarget != getUID() )
+										const Uint32 monsterTargetUid = hit.entity->monsterTarget;
+										if ( hit.entity->monsterState == MONSTER_STATE_ATTACK && monsterTargetUid != 0
+											&& monsterTargetUid != attackerUid )
 										{
 											bool angelOfDeath = false;
+											Entity* monsterTargetEntity = uidToEntity(monsterTargetUid);
 											// monster is attacking another entity.
 											for ( int i = 0; i < MAXPLAYERS; ++i )
 											{
 												if ( players[i] && players[i]->entity )
 												{
-													if ( players[i]->entity->getUID() == hit.entity->monsterTarget )
+													const Uint32 playerEntityUid = players[i]->entity->getUID();
+													if ( playerEntityUid == monsterTargetUid )
 													{
 														// monster is attacking another player.
 														angelOfDeath = true;
 														break;
 													}
-													Entity* tmpEnt = uidToEntity(hit.entity->monsterTarget);
-													if ( tmpEnt )
+													if ( monsterTargetEntity )
 													{
-														Stat* tmpStats = tmpEnt->getStats();
+														Stat* tmpStats = monsterTargetEntity->getStats();
 														if ( tmpStats )
 														{
-															if ( tmpStats->leader_uid == players[i]->entity->getUID() )
+															if ( tmpStats->leader_uid == playerEntityUid )
 															{
 																// monster is attacking an allied NPC of a player.
 																angelOfDeath = true;
@@ -15469,7 +15609,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 
 							if ( player >= 0 && myStats->weapon && this->checkEnemy(hit.entity) )
 							{
-								if ( myStats->weapon->ownerUid == hit.entity->getUID() )
+							if ( myStats->weapon->ownerUid == hitEntityUid )
 								{
 									achievementObserver.awardAchievementIfActive(player, hit.entity, AchievementObserver::BARONY_ACH_IRONIC_PUNISHMENT);
 								}
@@ -15479,8 +15619,8 @@ void Entity::attack(int pose, int charge, Entity* target)
 								}
 								if ( weaponskill == PRO_AXE && client_classes[player] == CLASS_PUNISHER )
 								{
-									if ( hitstats->getEffectActive(EFF_DISORIENTED) || hitstats->getEffectActive(EFF_PARALYZED)
-										|| hitstats->getEffectActive(EFF_SLOW) || hitstats->getEffectActive(EFF_ASLEEP) )
+							if ( hitstats->getEffectActiveUnchecked(EFF_DISORIENTED) || hitstats->getEffectActiveUnchecked(EFF_PARALYZED)
+								|| hitstats->getEffectActiveUnchecked(EFF_SLOW) || hitstats->getEffectActiveUnchecked(EFF_ASLEEP) )
 									{
 										steamStatisticUpdateClient(player, STEAM_STAT_CHOPPING_BLOCK, STEAM_STAT_INT, 1);
 									}
@@ -15492,9 +15632,12 @@ void Entity::attack(int pose, int charge, Entity* target)
 					bool disarmed = false;
 					if ( hitstats->HP > 0 )
 					{
-						if ( !whip && hitstats->getEffectActive(EFF_DISORIENTED) )
+					const Uint8 disoriented = hitstats->getEffectActiveUnchecked(EFF_DISORIENTED);
+					const Uint8 drunk = hitstats->getEffectActiveUnchecked(EFF_DRUNK);
+					const Uint8 confused = hitstats->getEffectActiveUnchecked(EFF_CONFUSED);
+						if ( !whip && disoriented )
 						{
-							if ( hitstats->getEffectActive(EFF_DISORIENTED) == 2 )
+							if ( disoriented == 2 )
 							{
 								// reduce counter to 2 to turn around next tick in actMonster
 								hitstats->EFFECTS_TIMERS[EFF_DISORIENTED] = 2;
@@ -15505,7 +15648,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							}
 
 							// secondary alert to nerf the disorient time, second hit will aggro
-							if ( myStats->mask && myStats->mask->type == MASK_PHANTOM && hit.entity->behavior == &actMonster )
+							if ( myStats->mask && myStats->mask->type == MASK_PHANTOM && combatHitEntityBehavior == &actMonster )
 							{
 								bool alertTarget = hit.entity->monsterAlertBeforeHit(this);
 
@@ -15519,13 +15662,13 @@ void Entity::attack(int pose, int charge, Entity* target)
 								}
 							}
 						}
-						else if ( whip && (hitstats->getEffectActive(EFF_DISORIENTED) 
-							|| !hit.entity->isMobile()
-							|| (hitstats->getEffectActive(EFF_DRUNK) && local_rng.rand() % 3 == 0)
-							|| (hitstats->getEffectActive(EFF_CONFUSED) && local_rng.rand() % 3 == 0))
+						else if ( whip && (disoriented
+							|| !hit.entity->isMobile(hitstats)
+							|| (drunk && local_rng.rand() % 3 == 0)
+							|| (confused && local_rng.rand() % 3 == 0))
 							)
 						{
-							if ( hit.entity->behavior == &actMonster && !hit.entity->isBossMonster() )
+							if ( combatHitEntityBehavior == &actMonster && !hit.entity->isBossMonster() )
 							{
 								Uint32 color = makeColorRGB(0, 255, 0);
 								if ( hitstats->weapon
@@ -15534,9 +15677,9 @@ void Entity::attack(int pose, int charge, Entity* target)
 									Entity* dropped = dropItemMonster(hitstats->weapon, hit.entity, hitstats);
 									if ( dropped )
 									{
-										if ( hitstats->getEffectActive(EFF_DISORIENTED) && !hitstats->shield )
+										if ( disoriented && !hitstats->shield )
 										{
-											if ( hitstats->getEffectActive(EFF_DISORIENTED) == 2 )
+											if ( disoriented == 2 )
 											{
 												// reduce counter to 2 to turn around next tick in actMonster
 												hitstats->EFFECTS_TIMERS[EFF_DISORIENTED] = 2;
@@ -15554,13 +15697,13 @@ void Entity::attack(int pose, int charge, Entity* target)
 										dropped->vel_y = (1.5 + .025 * (local_rng.rand() % 11)) * sin(tangent);
 										dropped->vel_z = (-10 - local_rng.rand() % 20) * .01;
 										dropped->flags[USERFLAG1] = false;
-										dropped->itemOriginalOwner = hit.entity->getUID();
+										dropped->itemOriginalOwner = hitEntityUid;
 										messagePlayerMonsterEvent(player, color, *hitstats, Language::get(3454), Language::get(3455), MSG_COMBAT);
 										disarmed = true;
 										if ( player >= 0 )
 										{
 											achievementObserver.addEntityAchievementTimer(hit.entity, AchievementObserver::BARONY_ACH_IRONIC_PUNISHMENT, -1, true, 0);
-											achievementObserver.playerAchievements[player].ironicPunishmentTargets.insert(hit.entity->getUID());
+										achievementObserver.playerAchievements[player].ironicPunishmentTargets.insert(hitEntityUid);
 										}
 									}
 								}
@@ -15569,9 +15712,9 @@ void Entity::attack(int pose, int charge, Entity* target)
 									Entity* dropped = dropItemMonster(hitstats->shield, hit.entity, hitstats);
 									if ( dropped )
 									{
-										if ( hitstats->getEffectActive(EFF_DISORIENTED) )
+										if ( hitstats->getEffectActiveUnchecked(EFF_DISORIENTED) )
 										{
-											if ( hitstats->getEffectActive(EFF_DISORIENTED) == 2 )
+											if ( hitstats->getEffectActiveUnchecked(EFF_DISORIENTED) == 2 )
 											{
 												// reduce counter to 2 to turn around next tick in actMonster
 												hitstats->EFFECTS_TIMERS[EFF_DISORIENTED] = 2;
@@ -15591,14 +15734,14 @@ void Entity::attack(int pose, int charge, Entity* target)
 										dropped->flags[USERFLAG1] = false;
 										messagePlayerMonsterEvent(player, color, *hitstats, Language::get(3456), Language::get(3457), MSG_COMBAT);
 										disarmed = true;
-										dropped->itemOriginalOwner = hit.entity->getUID();
+										dropped->itemOriginalOwner = hitEntityUid;
 									}
 								}
 								else
 								{
-									if ( hitstats->getEffectActive(EFF_DISORIENTED) )
+									if ( disoriented )
 									{
-										if ( hitstats->getEffectActive(EFF_DISORIENTED) == 2 )
+										if ( disoriented == 2 )
 										{
 											// reduce counter to 2 to turn around next tick in actMonster
 											hitstats->EFFECTS_TIMERS[EFF_DISORIENTED] = 2;
@@ -15612,9 +15755,9 @@ void Entity::attack(int pose, int charge, Entity* target)
 							}
 							else
 							{
-								if ( hitstats->getEffectActive(EFF_DISORIENTED) )
+								if ( disoriented )
 								{
-									if ( hitstats->getEffectActive(EFF_DISORIENTED) == 2 )
+									if ( disoriented == 2 )
 									{
 										// reduce counter to 2 to turn around next tick in actMonster
 										hitstats->EFFECTS_TIMERS[EFF_DISORIENTED] = 2;
@@ -15626,23 +15769,23 @@ void Entity::attack(int pose, int charge, Entity* target)
 								}
 							}
 						}
-						else if ( myStats->mask && myStats->mask->type == MASK_PHANTOM && backstab && hit.entity->behavior == &actMonster )
+						else if ( myStats->mask && myStats->mask->type == MASK_PHANTOM && backstab && combatHitEntityBehavior == &actMonster )
 						{
 							bool doPhantomStrike = false;
-							if ( behavior == &actPlayer )
+							if ( attackerIsPlayer )
 							{
 								auto& tracker = achievementObserver.playerAchievements[skill[2]].phantomMaskFirstStrikes;
-								if ( tracker.find(hit.entity->getUID()) == tracker.end() )
+								if ( tracker.find(hitEntityUid) == tracker.end() )
 								{
 									doPhantomStrike = true;
 								}
 							}
 
-							if ( !hitstats->getEffectActive(EFF_DISORIENTED) && doPhantomStrike )
+							if ( !disoriented && doPhantomStrike )
 							{
 								if ( hit.entity->setEffect(EFF_DISORIENTED, true, TICKS_PER_SECOND, false) )
 								{
-									achievementObserver.playerAchievements[skill[2]].phantomMaskFirstStrikes.insert(hit.entity->getUID());
+									achievementObserver.playerAchievements[skill[2]].phantomMaskFirstStrikes.insert(hitEntityUid);
 									hit.entity->monsterReleaseAttackTarget();
 									hit.entity->lookAtEntity(*this);
 									hit.entity->monsterLookDir += (PI - PI / 4 + (local_rng.rand() % 10) * PI / 40);
@@ -15752,7 +15895,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						messagePlayerMonsterEvent(playerhit, color, *myStats, Language::get(698), Language::get(699), MSG_ATTACKS);
 						if ( playerhit >= 0 )
 						{
-							if ( behavior == &actMonster )
+						if ( attackerIsMonster )
 							{
 								updateAchievementBaitAndSwitch(playerhit, false);
 							}
@@ -15807,7 +15950,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 									if ( local_rng.rand() % 10 < 8 )
 									{
 										bool skillIncrease = true;
-										if ( hit.entity->behavior == &actPlayer )
+										if ( combatHitEntityBehavior == &actPlayer )
 										{
 											if ( !players[hit.entity->skill[2]]->mechanics.allowedRaiseBlockingAgainstEntity(*this) )
 											{
@@ -15822,12 +15965,12 @@ void Entity::attack(int pose, int charge, Entity* target)
 											}
 											if ( skillIncrease )
 											{
-												players[hit.entity->skill[2]]->mechanics.enemyRaisedBlockingAgainst[this->getUID()]++;
+												players[hit.entity->skill[2]]->mechanics.enemyRaisedBlockingAgainst[attackerUid]++;
 											}
 										}
 										if ( skillIncrease )
 										{
-											if ( hitstats->getEffectActive(EFF_FORCE_SHIELD) )
+							if ( hitstats->getEffectActiveUnchecked(EFF_FORCE_SHIELD) )
 											{
 												magicOnSpellCastEvent(hit.entity, hit.entity, this, SPELL_FORCE_SHIELD, spell_t::SpellOnCastEventTypes::SPELL_LEVEL_EVENT_DEFAULT, 1);
 											}
@@ -15845,7 +15988,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						{
 							achievementStatusRhythmOfTheKnight[playerhit] = false;
 							achievementRhythmOfTheKnightVec[playerhit].clear();
-							achievementThankTheTankPair[playerhit].erase(this->getUID());
+							achievementThankTheTankPair[playerhit].erase(attackerUid);
 							//messagePlayer(0, "used AC!");
 						}
 					}
@@ -15898,7 +16041,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					}
 
 					DamageGib dmgGib = DMG_DEFAULT;
-					bool charged = static_cast<int>(std::max(charge, Stat::getMaxAttackCharge(myStats) / 2) / ((double)(Stat::getMaxAttackCharge(myStats) / 2))) > 1;
+					bool charged = static_cast<int>(std::max(charge, maxAttackCharge / 2) / ((double)(maxAttackCharge / 2))) > 1;
 					if ( weaponMultipliers >= 1.15 || (weaponskill == PRO_AXE && hitstats->type == MIMIC) || shillelaghDamage > 0 )
 					{
 						dmgGib = DMG_STRONGER;
@@ -15954,7 +16097,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 
 						int numBlessings = 0;
 						int myAC = AC(myStats);
-						real_t targetACEffectiveness = Entity::getACEffectiveness(this, myStats, this->behavior == &actPlayer, hit.entity, hitstats, numBlessings);
+						real_t targetACEffectiveness = Entity::getACEffectiveness(this, myStats, attackerIsPlayer, hit.entity, hitstats, numBlessings);
 						int attackAfterReductions = static_cast<int>(std::max(0.0, ((parriedDamage * targetACEffectiveness - myAC))) + (1.0 - targetACEffectiveness) * parriedDamage);
 						if ( parriedSkill == PRO_UNARMED )
 						{
@@ -15990,7 +16133,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							this->modHP(-parriedDamage);
 							if ( oldHP > myStats->HP )
 							{
-								if ( hit.entity->behavior == &actPlayer )
+								if ( combatHitEntityBehavior == &actPlayer )
 								{
 									Compendium_t::Events_t::eventUpdate(hit.entity->skill[2], 
 										Compendium_t::CPDM_PARRIES_DMG, RAPIER, oldHP - myStats->HP);
@@ -16123,25 +16266,25 @@ void Entity::attack(int pose, int charge, Entity* target)
 						}
 					}
 
-					if ( flail && !hitstats->getEffectActive(EFF_KNOCKBACK) && pose == MONSTER_POSE_FLAIL_SWING )
+					if ( flail && !hitstats->getEffectActiveUnchecked(EFF_KNOCKBACK) && pose == MONSTER_POSE_FLAIL_SWING )
 					{
-						real_t dist = entityDist(hit.entity, this);
 						real_t ratio = 0.0;
-						if ( behavior == &actMonster )
+						if ( attackerIsMonster )
 						{
-							if ( dist <= 24.0 )
+							if ( entityDistSquared(hit.entity, this) <= 24.0 * 24.0 )
 							{
 								ratio = 0.5;
 							}
 						}
 						else
 						{
+							const real_t dist = entityDist(hit.entity, this);
 							ratio = std::max(0.0, std::min(1.0, (40.0 - dist) / (40.0)));
 						}
 						if ( ratio >= 0.5 && hit.entity->setEffect(EFF_KNOCKBACK, true, 30, false) )
 						{
 							real_t pushbackMultiplier = ratio;
-							if ( hit.entity->behavior == &actPlayer )
+							if ( combatHitEntityBehavior == &actPlayer )
 							{
 								pushbackMultiplier = 0.5;
 							}
@@ -16149,16 +16292,16 @@ void Entity::attack(int pose, int charge, Entity* target)
 							knockbackInflicted = true;
 
 							real_t tangent = atan2(hit.entity->y - this->y, hit.entity->x - this->x);
-							if ( hit.entity->behavior == &actMonster )
+							if ( combatHitEntityBehavior == &actMonster )
 							{
 								hit.entity->vel_x = cos(tangent) * pushbackMultiplier;
 								hit.entity->vel_y = sin(tangent) * pushbackMultiplier;
 								hit.entity->monsterKnockbackVelocity = 0.01;
-								hit.entity->monsterKnockbackUID = this->getUID();
+								hit.entity->monsterKnockbackUID = attackerUid;
 								hit.entity->monsterKnockbackTangentDir = tangent;
 								//enemyHit->lookAtEntity(*parent);
 							}
-							else if ( hit.entity->behavior == &actPlayer )
+							else if ( combatHitEntityBehavior == &actPlayer )
 							{
 								if ( !players[hit.entity->skill[2]]->isLocalPlayer() )
 								{
@@ -16178,13 +16321,13 @@ void Entity::attack(int pose, int charge, Entity* target)
 
 					if ( thornsEffect != 0 && (damage > 0 || thornsAllowZeroDmg) )
 					{
-						if ( hitstats->getEffectActive(EFF_BLADEVINES) )
+						if ( hitstats->getEffectActiveUnchecked(EFF_BLADEVINES) )
 						{
-							if ( !myStats->getEffectActive(EFF_BLEEDING) )
+							if ( !myStats->getEffectActiveUnchecked(EFF_BLEEDING) )
 							{
 								if ( setEffect(EFF_BLEEDING, true, 3 * TICKS_PER_SECOND, false) )
 								{
-									myStats->bleedInflictedBy = hit.entity->getUID();
+									myStats->bleedInflictedBy = hitEntityUid;
 									for ( int gibs = 0; gibs < 3; ++gibs )
 									{
 										Entity* gib = spawnGib(this);
@@ -16200,7 +16343,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							hit.entity->killedByMonsterObituary(this);
 							hit.entity->awardXP(this, true, true);
 
-							if ( hit.entity->behavior == &actPlayer && hitstats->playerRace == RACE_DRYAD && hitstats->stat_appearance == 0 )
+							if ( combatHitEntityBehavior == &actPlayer && hitstats->playerRace == RACE_DRYAD && hitstats->stat_appearance == 0 )
 							{
 								steamStatisticUpdateClient(hit.entity->skill[2], STEAM_STAT_PRICKLY_PERSONALITY, STEAM_STAT_INT, 1);
 							}
@@ -16253,20 +16396,21 @@ void Entity::attack(int pose, int charge, Entity* target)
 						}
 					}
 
-					if ( hitstats->getEffectActive(EFF_FLAME_CLOAK) )
+					const Uint8 flameCloak = hitstats->getEffectActiveUnchecked(EFF_FLAME_CLOAK);
+					if ( flameCloak )
 					{
 						if ( this->flags[BURNABLE] )
 						{
 							bool wasBurning = this->flags[BURNING];
 							int chance = local_rng.rand() % 100;
-							if ( chance < hitstats->getEffectActive(EFF_FLAME_CLOAK) )
+							if ( chance < flameCloak )
 							{
 								if ( this->SetEntityOnFire(hit.entity) )
 								{
 									if ( !wasBurning && this->flags[BURNING] )
 									{
 										this->char_fire = std::min(this->char_fire, getSpellEffectDurationSecondaryFromID(SPELL_FLAME_CLOAK, hit.entity, nullptr, hit.entity));
-										myStats->burningInflictedBy = static_cast<Sint32>(hit.entity->getUID());
+										myStats->burningInflictedBy = static_cast<Sint32>(hitEntityUid);
 										// If a Player was hit, and they are now on fire, tell them what set them on fire
 										if ( player >= 0 && this->flags[BURNING] )
 										{
@@ -16341,7 +16485,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						}
 					}
 
-					if ( hitstats->getEffectActive(EFF_SPORES) )
+					if ( hitstats->getEffectActiveUnchecked(EFF_SPORES) )
 					{
 						floorMagicCreateSpores(hit.entity, hit.entity->x, hit.entity->y, hit.entity, 0, SPELL_SPORES);
 					}
@@ -16355,7 +16499,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						else
 						{
 							if ( blowBouncesOff && hitstats && hitstats->shield && hitstats->shield->type == TOOL_FRYING_PAN
-								&& hitstats->defending && !(hit.entity->behavior == &actPlayer && hit.entity->effectShapeshift != NOTHING) )
+								&& hitstats->defending && !(combatHitEntityBehavior == &actPlayer && hit.entity->effectShapeshift != NOTHING) )
 							{
 								playSoundEntity(hit.entity, 776, 64);
 							}
@@ -16367,7 +16511,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					}
 
 					// chance of bleeding
-					bool wasBleeding = hitstats->getEffectActive(EFF_BLEEDING) > 0; // check if currently bleeding when this roll occurred.
+					bool wasBleeding = hitstats->getEffectActiveUnchecked(EFF_BLEEDING) > 0; // check if currently bleeding when this roll occurred.
 					if ( gibtype[(int)hitstats->type] > 0 && gibtype[(int)hitstats->type] != 5 )
 					{
 						if ( bleedStatusInflicted || (hitstats->HP > 5 && damage > 0) )
@@ -16377,9 +16521,9 @@ void Entity::attack(int pose, int charge, Entity* target)
 								|| (whip && ( (flanking && local_rng.rand() % 5 == 0) || (backstab && local_rng.rand() % 2 == 0) || disarmed) )
 								|| (local_rng.rand() % 4 == 0 && pose == MONSTER_POSE_GOLEM_SMASH)
 								|| (local_rng.rand() % 4 == 0 && pose == PLAYER_POSE_GOLEM_SMASH)
-								|| (thornsEffect < 0 && behavior == &actPlayer)
+								|| (thornsEffect < 0 && attackerIsPlayer)
 								|| (local_rng.rand() % 10 == 0 && myStats->type == VAMPIRE && myStats->weapon == nullptr)
-								|| (local_rng.rand() % 8 == 0 && myStats->getEffectActive(EFF_VAMPIRICAURA) && (myStats->weapon == nullptr || myStats->type == LICH_FIRE))
+								|| (local_rng.rand() % 8 == 0 && vampiricAura && (myStats->weapon == nullptr || myStats->type == LICH_FIRE))
 							)
 							{
 								bool heavyBleedEffect = false; // heavy bleed will have a greater starting duration, and add to existing duration.
@@ -16391,7 +16535,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 								{
 									heavyBleedEffect = false;
 								}
-								else if ( (myStats->type == VAMPIRE && this->behavior == &actMonster) || myStats->getEffectActive(EFF_VAMPIRICAURA) )
+								else if ( (myStats->type == VAMPIRE && attackerIsMonster) || vampiricAura )
 								{
 									if ( local_rng.rand() % 2 == 0 ) // 50% for heavy bleed effect.
 									{
@@ -16423,7 +16567,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 									}
 									else
 									{
-										hitstats->EFFECTS_TIMERS[EFF_BLEEDING] = std::max(480 + (int)local_rng.rand() % 360 - hit.entity->getCON() * 100, 120); // 2.4-16.8 seconds
+										hitstats->EFFECTS_TIMERS[EFF_BLEEDING] = std::max(480 + (int)local_rng.rand() % 360 - statGetCON(hitstats, hit.entity) * 100, 120); // 2.4-16.8 seconds
 									}
 									hitstats->setEffectActive(EFF_BLEEDING, 1);
 									strcpy(playerHitMessage, Language::get(701));
@@ -16440,7 +16584,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 								{
 									if ( !wasBleeding )
 									{
-										hitstats->EFFECTS_TIMERS[EFF_BLEEDING] = std::max(500 + (int)local_rng.rand() % 500 - hit.entity->getCON() * 10, 250); // 5-20 seconds
+										hitstats->EFFECTS_TIMERS[EFF_BLEEDING] = std::max(500 + (int)local_rng.rand() % 500 - statGetCON(hitstats, hit.entity) * 10, 250); // 5-20 seconds
 										hitstats->setEffectActive(EFF_BLEEDING, 1);
 										strcpy(playerHitMessage, Language::get(2451));
 										if ( !strcmp(hitstats->name, "") || monsterNameIsGeneric(*hitstats) )
@@ -16454,7 +16598,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 									}
 									else
 									{
-										hitstats->EFFECTS_TIMERS[EFF_BLEEDING] += std::max((int)local_rng.rand() % 350 - hit.entity->getCON() * 5, 100); // 2-7 seconds in addition
+										hitstats->EFFECTS_TIMERS[EFF_BLEEDING] += std::max((int)local_rng.rand() % 350 - statGetCON(hitstats, hit.entity) * 5, 100); // 2-7 seconds in addition
 										hitstats->setEffectActive(EFF_BLEEDING, 1);
 										strcpy(playerHitMessage, Language::get(2454));
 										if ( !strcmp(hitstats->name, "") || monsterNameIsGeneric(*hitstats) )
@@ -16469,15 +16613,15 @@ void Entity::attack(int pose, int charge, Entity* target)
 								}
 
 								// message player of effect, skip if hit entity was already bleeding.
-								if ( hitstats->getEffectActive(EFF_BLEEDING) && (!wasBleeding || heavyBleedEffect) )
+								if ( hitstats->getEffectActiveUnchecked(EFF_BLEEDING) && (!wasBleeding || heavyBleedEffect) )
 								{
-									hitstats->bleedInflictedBy = static_cast<Sint32>(this->getUID());
+									hitstats->bleedInflictedBy = static_cast<Sint32>(attackerUid);
 									if ( heavyBleedEffect )
 									{
 										hitstats->setEffectActive(EFF_SLOW, 1);
 										hitstats->EFFECTS_TIMERS[EFF_SLOW] = 60;
 									}
-									if ( hit.entity->behavior == &actPlayer && multiplayer == SERVER )
+									if ( combatHitEntityBehavior == &actPlayer && multiplayer == SERVER )
 									{
 										serverUpdateEffects(hit.entity->skill[2]);
 									}
@@ -16507,7 +16651,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 										this->playerInsectoidIncrementHungerToMP(mpAmount);
 										Uint32 color = makeColorRGB(0, 255, 0);
 										this->setEffect(EFF_MP_REGEN, true, std::max(myStats->EFFECTS_TIMERS[EFF_MP_REGEN], 10 * TICKS_PER_SECOND), false);
-										if ( behavior == &actPlayer )
+										if ( attackerIsPlayer )
 										{
 											messagePlayerColor(player, MESSAGE_HINT, color, Language::get(3753));
 											steamStatisticUpdateClient(player, STEAM_STAT_ITS_A_LIVING, STEAM_STAT_INT, 1);
@@ -16621,7 +16765,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					int lifeStealAmount = damage;
 					if ( damage > 0 )
 					{
-						if ( behavior == &actPlayer )
+						if ( attackerIsPlayer )
 						{
 							if ( myStats->weapon == nullptr || shapeshifted )
 							{
@@ -16635,7 +16779,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 										}
 									}
 								}
-								else if ( myStats->getEffectActive(EFF_VAMPIRICAURA) && myStats->EFFECTS_TIMERS[EFF_VAMPIRICAURA] > 0 )
+								else if ( vampiricAura && myStats->EFFECTS_TIMERS[EFF_VAMPIRICAURA] > 0 )
 								{
 									tryLifesteal = true;
 									if ( backstab || flanking )
@@ -16651,11 +16795,11 @@ void Entity::attack(int pose, int charge, Entity* target)
 								lifeStealAmount = std::max(3, lifeStealAmount);
 							}
 						}
-						else if ( (myStats->getEffectActive(EFF_VAMPIRICAURA) && (myStats->weapon == nullptr || myStats->type == LICH_FIRE)) )
+						else if ( (vampiricAura && (myStats->weapon == nullptr || myStats->type == LICH_FIRE)) )
 						{
 							tryLifesteal = true;
 						}
-						else if ( myStats->type == VAMPIRE && behavior == &actMonster )
+						else if ( myStats->type == VAMPIRE && attackerIsMonster )
 						{
 							tryLifesteal = true;
 						}
@@ -16683,7 +16827,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							playSoundEntity(this, 168, 128);
 							lifestealSuccess = true;
 						}
-						else if ( !wasBleeding && hitstats->getEffectActive(EFF_BLEEDING) )
+						else if ( !wasBleeding && hitstats->getEffectActiveUnchecked(EFF_BLEEDING) )
 						{
 							// attack caused the target to bleed, trigger lifesteal tick
 							this->modHP(lifeStealAmount);
@@ -16691,7 +16835,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							playSoundEntity(this, 168, 128);
 							lifestealSuccess = true;
 						}
-						else if ( (local_rng.rand() % 4 == 0) && (myStats->type == VAMPIRE && behavior == &actMonster && myStats->getEffectActive(EFF_VAMPIRICAURA)) )
+						else if ( (local_rng.rand() % 4 == 0) && (myStats->type == VAMPIRE && attackerIsMonster && vampiricAura) )
 						{
 							// vampires under aura have higher chance.
 							this->modHP(lifeStealAmount);
@@ -16712,9 +16856,9 @@ void Entity::attack(int pose, int charge, Entity* target)
 						{
 							if ( player >= 0 )
 							{
-								if ( myStats->getEffectActive(EFF_VAMPIRICAURA) && myStats->EFFECTS_TIMERS[EFF_VAMPIRICAURA] > 0 )
+								if ( vampiricAura && myStats->EFFECTS_TIMERS[EFF_VAMPIRICAURA] > 0 )
 								{
-									if ( behavior == &actPlayer )
+									if ( attackerIsPlayer )
 									{
 										players[player]->mechanics.updateSustainedSpellEvent(SPELL_VAMPIRIC_AURA, 50.0, 1.0, hit.entity);
 									}
@@ -16742,7 +16886,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 
 					if ( myStats->helmet && myStats->helmet->type == HAT_CHEF )
 					{
-						if ( hitstats->HP <= 0 && hit.entity->behavior == &actMonster
+						if ( hitstats->HP <= 0 && combatHitEntityBehavior == &actMonster
 							&& gibtype[hitstats->type] == 1 )
 						{
 							int chance = 20;
@@ -16773,7 +16917,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 
 					// vampire blood drops.
 					bool tryBloodVial = false;
-					if ( hitstats->HP <= 0 && hit.entity->behavior == &actMonster 
+					if ( hitstats->HP <= 0 && combatHitEntityBehavior == &actMonster
 						&& (gibtype[hitstats->type] == 1 || gibtype[hitstats->type] == 2) )
 					{
 						for ( c = 0; c < MAXPLAYERS; ++c )
@@ -16793,7 +16937,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						{
 							spawnBloodVial = true;
 						}
-						else if ( hitstats->getEffectActive(EFF_BLEEDING) || myStats->getEffectActive(EFF_VAMPIRICAURA) )
+					else if ( hitstats->getEffectActiveUnchecked(EFF_BLEEDING) || vampiricAura )
 						{
 							if ( hitstats->EFFECTS_TIMERS[EFF_BLEEDING] >= 250 )
 							{
@@ -16831,7 +16975,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 					if ( hitstats->HP > 0 && hitstats->OLDHP > hitstats->HP )
 					{
 						// assist damage from summons
-						if ( this->behavior == &actMonster )
+						if ( attackerIsMonster )
 						{
 							int summonSpellID = getSpellFromSummonedEntityForSpellEvent(this);
 							if ( summonSpellID != SPELL_NONE )
@@ -16846,15 +16990,16 @@ void Entity::attack(int pose, int charge, Entity* target)
 									Sint32 damageTaken = oldHP - hitstats->HP;
 									if ( damageTaken > 0 && leader->behavior == &actPlayer && summonSpellID == SPELL_SPIRIT_WEAPON )
 									{
-										if ( myStats->getAttribute("SUMMON_BY_SPELLBOOK") != ""
-											&& std::stoi(myStats->getAttribute("SUMMON_BY_SPELLBOOK")) == summonSpellID )
+										const std::string summonBySpellbook = myStats->getAttribute("SUMMON_BY_SPELLBOOK");
+										if ( !summonBySpellbook.empty()
+											&& std::stoi(summonBySpellbook) == summonSpellID )
 										{
 											Compendium_t::Events_t::eventUpdate(leader->skill[2], Compendium_t::CPDM_SPELL_DMG,
 												SPELLBOOK_SPIRIT_WEAPON, damageTaken);
 										}
 										else
 										{
-											Compendium_t::Events_t::eventUpdate(leader->skill[2], 
+											Compendium_t::Events_t::eventUpdate(leader->skill[2],
 												Compendium_t::CPDM_SPELL_DMG, SPELL_ITEM, damageTaken, false, summonSpellID);
 										}
 									}
@@ -16866,9 +17011,9 @@ void Entity::attack(int pose, int charge, Entity* target)
 					
 					if ( damage > 0 && hitstats->OLDHP > hitstats->HP )
 					{
-						if ( myStats->getEffectActive(EFF_VAMPIRICAURA) && myStats->EFFECTS_TIMERS[EFF_VAMPIRICAURA] > 0 )
+						if ( vampiricAura && myStats->EFFECTS_TIMERS[EFF_VAMPIRICAURA] > 0 )
 						{
-							if ( behavior == &actPlayer )
+							if ( attackerIsPlayer )
 							{
 								players[player]->mechanics.updateSustainedSpellEvent(SPELL_VAMPIRIC_AURA, 10.0, 1.0, hit.entity);
 							}
@@ -16958,11 +17103,12 @@ void Entity::attack(int pose, int charge, Entity* target)
 					{
 						if ( hit.mapx >= 1 && hit.mapx < map.width - 1 && hit.mapy >= 1 && hit.mapy < map.height - 1 )
 						{
+							const Sint32 obstacleTile = map.tileAt(hit.mapx, hit.mapy, OBSTACLELAYER, playableFloor);
 							bool degradePickaxe = true;
 							if ( MFLAG_DISABLEDIGGING )
 							{
 								Uint32 color = makeColorRGB(255, 0, 255);
-								if ( this->behavior == &actPlayer )
+								if ( attackerIsPlayer )
 								{
 									messagePlayerColor(this->skill[2], MESSAGE_HINT, color, Language::get(2380)); // disabled digging.
 								}
@@ -16971,13 +17117,12 @@ void Entity::attack(int pose, int charge, Entity* target)
 								spawnBang(hit.x - cos(yaw) * 2, hit.y - sin(yaw) * 2, 0);
 								degradePickaxe = false;
 							}
-							else if ( swimmingtiles[map.tileAt(hit.mapx, hit.mapy, OBSTACLELAYER, playableFloor)]
-								|| lavatiles[map.tileAt(hit.mapx, hit.mapy, OBSTACLELAYER, playableFloor)] )
+							else if ( swimmingtiles[obstacleTile] || lavatiles[obstacleTile] )
 							{
 								// no effect for lava/water tiles.
 								degradePickaxe = false;
 							}
-							else if ( !mapTileDiggable(hit.mapx, hit.mapy, playableFloor) )
+								else if ( !mapTileDiggable(hit.mapx, hit.mapy, playableFloor) )
 							{
 								degradePickaxe = false;
 								spawnBang(hit.x - cos(yaw) * 2, hit.y - sin(yaw) * 2, 0);
@@ -17013,13 +17158,13 @@ void Entity::attack(int pose, int charge, Entity* target)
 									entity->skill[15] = 1;			 // identified
 								}
 
-								const Sint32 dugWallTile = map.tileAt(hit.mapx, hit.mapy, OBSTACLELAYER, playableFloor);
+								const Sint32 dugWallTile = obstacleTile;
 								if ( dugWallTile >= 41 && dugWallTile <= 49 )
 								{
 									steamAchievementClient(player, "BARONY_ACH_BAD_REVIEW");
 								}
 
-								if ( behavior == &actPlayer )
+								if ( attackerIsPlayer )
 								{
 									if ( myStats->weapon && myStats->weapon->type == TOOL_PICKAXE )
 									{
@@ -17072,12 +17217,12 @@ void Entity::attack(int pose, int charge, Entity* target)
 								{
 									myStats->weapon->status = static_cast<Status>(myStats->weapon->status - 1);
 								}
-								if ( myStats->weapon->status == BROKEN )
-								{
-									messagePlayer(player, MESSAGE_EQUIPMENT, Language::get(704));
-									playSoundEntity(this, 76, 64);
+					if ( myStats->weapon->status == BROKEN )
+					{
+						messagePlayer(player, MESSAGE_EQUIPMENT, Language::get(704));
+						playSoundEntity(this, 76, 64);
 
-									if ( behavior == &actPlayer )
+						if ( attackerIsPlayer )
 									{
 										if ( myStats->weapon && myStats->weapon->type == TOOL_PICKAXE )
 										{
@@ -17085,10 +17230,10 @@ void Entity::attack(int pose, int charge, Entity* target)
 										}
 									}
 								}
-								else
-								{
-									messagePlayer(player, MESSAGE_EQUIPMENT, Language::get(705));
-									if ( behavior == &actPlayer && myStats->weapon )
+					else
+					{
+						messagePlayer(player, MESSAGE_EQUIPMENT, Language::get(705));
+						if ( attackerIsPlayer && myStats->weapon )
 									{
 										Compendium_t::Events_t::eventUpdate(player, Compendium_t::CPDM_DEGRADED, myStats->weapon->type, 1);
 									}
@@ -17117,7 +17262,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						// bang
 						spawnBang(hit.x - cos(yaw) * 2, hit.y - sin(yaw) * 2, 0);
 
-						if ( behavior == &actPlayer )
+						if ( attackerIsPlayer )
 						{
 							Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_ATTACKS_MISSES,
 								myStats->weapon->type, 1);
@@ -17139,7 +17284,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 							case BRASS_KNUCKLES:
 							case IRON_KNUCKLES:
 							case SPIKED_GAUNTLETS:
-								if ( behavior == &actPlayer )
+								if ( attackerIsPlayer )
 								{
 									Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_ATTACKS_MISSES,
 										myStats->gloves->type, 1);
@@ -17157,7 +17302,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 				// hit nothing
 				if ( myStats->weapon != NULL && !shapeshifted )
 				{
-					if ( behavior == &actPlayer )
+					if ( attackerIsPlayer )
 					{
 						Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_ATTACKS_MISSES,
 							myStats->weapon->type, 1);
@@ -17172,7 +17317,7 @@ void Entity::attack(int pose, int charge, Entity* target)
 						case BRASS_KNUCKLES:
 						case IRON_KNUCKLES:
 						case SPIKED_GAUNTLETS:
-							if ( behavior == &actPlayer )
+							if ( attackerIsPlayer )
 							{
 								Compendium_t::Events_t::eventUpdate(skill[2], Compendium_t::CPDM_ATTACKS_MISSES,
 									myStats->gloves->type, 1);
@@ -17269,24 +17414,28 @@ int AC(Stat* stat)
 			}
 		}
 	}
+	const Uint8 fociLightSanctuary = stat->getEffectActiveUnchecked(EFF_FOCI_LIGHT_SANCTUARY);
+	const Uint8 disrupted = stat->getEffectActiveUnchecked(EFF_DISRUPTED);
+	const Uint8 forceShield = stat->getEffectActiveUnchecked(EFF_FORCE_SHIELD);
+	const Uint8 mimicLocked = stat->getEffectActiveUnchecked(EFF_MIMIC_LOCKED);
 	int armor = statGetCON(stat, playerEntity);
-	if ( stat->getEffectActive(EFF_FOCI_LIGHT_SANCTUARY) )
+	if ( fociLightSanctuary )
 	{
 		armor += getSpellDamageFromID(SPELL_FOCI_LIGHT_SANCTUARY, nullptr, nullptr, nullptr);
-		int tier = std::max(0, (stat->getEffectActive(EFF_FOCI_LIGHT_SANCTUARY) - 1));
+		int tier = std::max(0, (fociLightSanctuary - 1));
 		armor += tier * getSpellDamageSecondaryFromID(SPELL_FOCI_LIGHT_SANCTUARY, nullptr, nullptr, nullptr);
 	}
-	if ( stat->getEffectActive(EFF_GUARD_BODY) )
+	if ( stat->getEffectActiveUnchecked(EFF_GUARD_BODY) )
 	{
 		armor += thaumSpellArmorProc(playerEntity, *stat, true, nullptr, EFF_GUARD_BODY);
 	}
-	if ( stat->getEffectActive(EFF_DIVINE_GUARD) )
+	if ( stat->getEffectActiveUnchecked(EFF_DIVINE_GUARD) )
 	{
 		armor += thaumSpellArmorProc(playerEntity, *stat, true, nullptr, EFF_DIVINE_GUARD);
 	}
-	if ( stat->getEffectActive(EFF_DISRUPTED) )
+	if ( disrupted )
 	{
-		armor -= std::min((Uint8)3, stat->getEffectActive(EFF_DISRUPTED)) * 5;
+		armor -= std::min((Uint8)3, disrupted) * 5;
 	}
 
 	if ( stat->helmet )
@@ -17338,10 +17487,13 @@ int AC(Stat* stat)
 
 	if ( stat->type == MYCONID && player >= 0 )
 	{
-		if ( !stat->helmet && stat->getEffectActive(EFF_GROWTH) > 1 )
+		if ( !stat->helmet )
 		{
-			int bonus = std::min(3, stat->getEffectActive(EFF_GROWTH) - 1);
-			armor += bonus;
+			if ( const Uint8 growth = stat->getEffectActiveUnchecked(EFF_GROWTH); growth > 1 )
+			{
+				int bonus = std::min(3, growth - 1);
+				armor += bonus;
+			}
 		}
 	}
 
@@ -17353,9 +17505,9 @@ int AC(Stat* stat)
 	{
 		int shieldskill = stat->getPassiveShieldBonus(true, false);
 		armor += shieldskill;
-		if ( stat->getEffectActive(EFF_FORCE_SHIELD) > 0 )
+		if ( forceShield > 0 )
 		{
-			armor += stat->getEffectActive(EFF_FORCE_SHIELD);
+			armor += forceShield;
 		}
 		if ( stat->defending )
 		{
@@ -17371,7 +17523,7 @@ int AC(Stat* stat)
 	{
 		armor *= 2;
 	}
-	if ( stat->type == MIMIC && stat->getEffectActive(EFF_MIMIC_LOCKED) )
+	if ( stat->type == MIMIC && mimicLocked )
 	{
 		armor *= 2;
 	}
@@ -17391,8 +17543,9 @@ in map coordinates. Will not teleport if the destination is an obstacle.
 bool Entity::teleport(int tele_x, int tele_y)
 {
 	int player = -1;
+	const Monster entityRace = getRace();
 
-	if ( behavior == &actPlayer )
+									if ( behavior == &actPlayer )
 	{
 		player = skill[2];
 		if ( MFLAG_DISABLETELEPORT )
@@ -17421,7 +17574,7 @@ bool Entity::teleport(int tele_x, int tele_y)
 	double oldy = y;
 	x = (tele_x << 4) + 8;
 	y = (tele_y << 4) + 8;
-	if ( entityInsideSomething(this) && getRace() != LICH_FIRE && getRace() != LICH_ICE )
+	if ( entityInsideSomething(this) && entityRace != LICH_FIRE && entityRace != LICH_ICE )
 	{
 		if ( behavior == &actPlayer && barony_clear(x, y, this) )
 		{
@@ -17483,7 +17636,7 @@ bool Entity::teleport(int tele_x, int tele_y)
 
 	if ( behavior == actMonster )
 	{
-		if ( getRace() != LICH && getRace() != DEVIL && getRace() != LICH_FIRE && getRace() != LICH_ICE )
+		if ( entityRace != LICH && entityRace != DEVIL && entityRace != LICH_FIRE && entityRace != LICH_ICE )
 		{
 			//messagePlayer(0, "Resetting monster's path after teleport.");
 			monsterState = MONSTER_STATE_PATH;
@@ -17544,7 +17697,7 @@ bool Entity::teleportRandom(int x1, int x2, int y1, int y2)
 	int numlocations = 0;
 	int pickedlocation;
 	int player = -1;
-	if ( behavior == &actPlayer )
+									if ( behavior == &actPlayer )
 	{
 		player = skill[2];
 		if ( MFLAG_DISABLETELEPORT )
@@ -17619,7 +17772,8 @@ Teleports the given entity within a radius of a target entity.
 
 bool teleportCoordHasTrap(const int x, const int y, const PlayableFloorId playableFloor)
 {
-	std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadius(x, y, 0, playableFloor);
+	static thread_local std::vector<list_t*> entLists;
+	TileEntityList.getEntitiesWithinRadius(x, y, 0, playableFloor, entLists);
 	for ( auto it = entLists.begin(); it != entLists.end(); ++it )
 	{
 		list_t* currentList = *it;
@@ -17651,9 +17805,13 @@ bool Entity::teleportAroundEntity(Entity* target, int dist, int effectType)
 	{
 		return false;
 	}
+	const auto targetBehavior = target->behavior;
+	const auto sourceBehavior = behavior;
 	int ty = static_cast<int>(std::floor(target->y)) >> 4;
 	int tx = static_cast<int>(std::floor(target->x)) >> 4;
-	if ( target->behavior == &::actTeleportShrine )
+	const int targetTileX = tx;
+	const int targetTileY = ty;
+	if ( targetBehavior == &::actTeleportShrine )
 	{
 		tx = static_cast<int>(std::floor(target->x + 32.0 * cos(target->yaw))) >> 4;
 		ty = static_cast<int>(std::floor(target->y + 32.0 * sin(target->yaw))) >> 4;
@@ -17661,20 +17819,20 @@ bool Entity::teleportAroundEntity(Entity* target, int dist, int effectType)
 		if ( target->shrineDestXOffset != 0 || target->shrineDestYOffset != 0 )
 		{
 			// default both to ontop of the shrine
-			tx = static_cast<int>(std::floor(target->x)) >> 4;
-			ty = static_cast<int>(std::floor(target->y)) >> 4;
+			tx = targetTileX;
+			ty = targetTileY;
 		}
 		if ( target->shrineDestXOffset != 0 )
 		{
-			tx = (static_cast<int>(std::floor(target->x)) >> 4) + target->shrineDestXOffset;
+			tx = targetTileX + target->shrineDestXOffset;
 		}
 		if ( target->shrineDestYOffset != 0 )
 		{
-			ty = (static_cast<int>(std::floor(target->y)) >> 4) + target->shrineDestYOffset;
+			ty = targetTileY + target->shrineDestYOffset;
 		}
 	}
 
-	if ( behavior == &actPlayer )
+									if ( sourceBehavior == &actPlayer )
 	{
 		player = skill[2];
 		if ( MFLAG_DISABLETELEPORT )
@@ -17686,7 +17844,7 @@ bool Entity::teleportAroundEntity(Entity* target, int dist, int effectType)
 			return false;
 		}
 	}
-	else if ( behavior == &actDeathGhost )
+	else if ( sourceBehavior == &actDeathGhost )
 	{
 		player = skill[2];
 	}
@@ -17703,8 +17861,12 @@ bool Entity::teleportAroundEntity(Entity* target, int dist, int effectType)
 			onHazard = _onHazard;
 		};
 	};
-	std::vector<Coord_t> goodspots;
-	std::vector<Coord_t> spotsBehindMonster;
+	static thread_local std::vector<Coord_t> goodspots;
+	static thread_local std::vector<Coord_t> spotsBehindMonster;
+	goodspots.clear();
+	spotsBehindMonster.clear();
+	static thread_local std::vector<unsigned int> goodchances;
+	static thread_local std::vector<unsigned int> badchances;
 	bool forceSpot = false;
 	for ( int iy = std::max(1, ty - dist); !forceSpot && iy <= std::min(ty + dist, static_cast<int>(map.height) - 1); ++iy )
 	{
@@ -17712,7 +17874,7 @@ bool Entity::teleportAroundEntity(Entity* target, int dist, int effectType)
 		{
 			if ( !checkObstacle((ix << 4) + 8, (iy << 4) + 8, this, NULL) )
 			{
-				if ( behavior == &actPlayer && target->behavior == &actMonster )
+					if ( sourceBehavior == &actPlayer && targetBehavior == &actMonster )
 				{
 					// check LOS
 					Entity* ohit = hit.entity;
@@ -17756,7 +17918,7 @@ bool Entity::teleportAroundEntity(Entity* target, int dist, int effectType)
 				}
 				else
 				{
-					if ( target->behavior == &actBomb && target->skill[22] == 1 && ix == tx && iy == ty ) // teleport receiver
+					if ( targetBehavior == &actBomb && target->skill[22] == 1 && ix == tx && iy == ty ) // teleport receiver
 					{
 						// directly on top, let's go there.
 						real_t tmpx = x;
@@ -17787,7 +17949,7 @@ bool Entity::teleportAroundEntity(Entity* target, int dist, int effectType)
 						x = tmpx;
 						y = tmpy;
 					}
-					else if ( (target->behavior == &::actTeleportShrine || effectType == SPELL_JUMP) && ix == tx && iy == ty )
+					else if ( (targetBehavior == &::actTeleportShrine || effectType == SPELL_JUMP) && ix == tx && iy == ty )
 					{
 						// directly on top, let's go there.
 						real_t tmpx = x;
@@ -17797,7 +17959,7 @@ bool Entity::teleportAroundEntity(Entity* target, int dist, int effectType)
 						if ( !entityInsideSomething(this) )
 						{
 							bool onTrap = true;
-							if ( behavior == &actDeathGhost )
+							if ( sourceBehavior == &actDeathGhost )
 							{
 								onTrap = false;
 							}
@@ -17887,7 +18049,7 @@ bool Entity::teleportAroundEntity(Entity* target, int dist, int effectType)
 							}
 							else
 							{
-								if ( behavior == &actDeathGhost )
+						if ( sourceBehavior == &actDeathGhost )
 								{
 									goodspots.push_back(Coord_t(ix, iy, false));
 								}
@@ -17912,10 +18074,10 @@ bool Entity::teleportAroundEntity(Entity* target, int dist, int effectType)
 		messagePlayer(player, MESSAGE_HINT, Language::get(708));
 		return false;
 	}
-	if ( behavior == &actMonster || spotsBehindMonster.empty() )
+	if ( sourceBehavior == &actMonster || spotsBehindMonster.empty() )
 	{
-		std::vector<unsigned int> goodchances;
-		std::vector<unsigned int> badchances;
+		goodchances.clear();
+		badchances.clear();
 		bool foundGoodSpot = false;
 		bool foundBadSpot = false;
 		for ( auto& coord : goodspots )
@@ -17949,8 +18111,8 @@ bool Entity::teleportAroundEntity(Entity* target, int dist, int effectType)
 	}
 	else
 	{
-		std::vector<unsigned int> goodchances;
-		std::vector<unsigned int> badchances;
+		goodchances.clear();
+		badchances.clear();
 		bool foundGoodSpot = false;
 		bool foundBadSpot = false;
 		for ( auto& coord : spotsBehindMonster )
@@ -17982,7 +18144,7 @@ bool Entity::teleportAroundEntity(Entity* target, int dist, int effectType)
 			ty = coord.y;
 		}
 	}
-	if ( behavior == &actPlayer || behavior == &actDeathGhost )
+	if ( sourceBehavior == &actPlayer || sourceBehavior == &actDeathGhost )
 	{
 		// pretend player has teleported, get the angle needed.
 		real_t tmpx = x;
@@ -17997,7 +18159,7 @@ bool Entity::teleportAroundEntity(Entity* target, int dist, int effectType)
 		{
 			this->yaw = tangent;
 		}
-		if ( target->behavior == &actMonster && target->monsterTarget == getUID() )
+		if ( targetBehavior == &actMonster && target->monsterTarget == getUID() )
 		{
 			target->monsterReleaseAttackTarget();
 		}
@@ -18024,7 +18186,7 @@ bool Entity::teleporterMove(int tele_x, int tele_y, int type)
 {
 	int player = -1;
 
-	if ( behavior == &actPlayer )
+									if ( behavior == &actPlayer )
 	{
 		player = skill[2];
 	}
@@ -18125,8 +18287,8 @@ void Entity::awardXP(Entity* src, bool share, bool root)
 		&& (src->monsterAllySummonRank != 0
 			|| srcStats->type == REVENANT_SKULL
 			|| srcStats->type == MONSTER_ADORCISED_WEAPON
-			|| (srcStats->type == MOTH_SMALL && srcStats->getAttribute("fire_sprite") != "")
-			|| (srcStats->type == SKELETON && srcStats->getAttribute("revenant_skeleton") != "")
+			|| (srcStats->type == MOTH_SMALL && srcStats->hasAttribute("fire_sprite"))
+			|| (srcStats->type == SKELETON && srcStats->hasAttribute("revenant_skeleton"))
 			|| srcStats->type == FLAME_ELEMENTAL
 			|| srcStats->type == DUCK_SMALL
 			|| (srcStats->type == EARTH_ELEMENTAL && src->monsterAllyGetPlayerLeader())
@@ -18249,14 +18411,16 @@ void Entity::awardXP(Entity* src, bool share, bool root)
 		double percent = value / 100.f;
 		xpGain = percent * xpGain;
 	}
-	if ( srcStats->getEffectActive(EFF_MINIMISE) )
+	const Uint8 minimise = srcStats->getEffectActiveUnchecked(EFF_MINIMISE);
+	const Uint8 maximise = srcStats->getEffectActiveUnchecked(EFF_MAXIMISE);
+	if ( minimise )
 	{
-		int effectStrength = srcStats->getEffectActive(EFF_MINIMISE) & 0xF;
+		int effectStrength = minimise & 0xF;
 		xpGain = std::max(1, std::min((int)(xpGain * (1.0 - 0.1 * effectStrength)), xpGain - 2 * effectStrength));
 	}
-	else if ( srcStats->getEffectActive(EFF_MAXIMISE) )
+	else if ( maximise )
 	{
-		int effectStrength = srcStats->getEffectActive(EFF_MAXIMISE) & 0xF;
+		int effectStrength = maximise & 0xF;
 		xpGain = std::max(1, std::min((int)(xpGain * (1.0 + 0.1 * effectStrength)), xpGain + 2 * effectStrength));
 	}
 	if ( gameplayCustomManager.inUse() )
@@ -18374,23 +18538,29 @@ void Entity::awardXP(Entity* src, bool share, bool root)
 						{
 							follower = uidToEntity(*((Uint32*)node->element));
 						}
-						if ( follower && entityDist(this, follower) < shareRange && follower != src )
+						if ( follower && shareRange > 0.0 && entityDistSquared(this, follower) < shareRange * shareRange && follower != src )
 						{
-							if ( follower->monsterIsTinkeringCreation()
-								|| (follower->getStats() && follower->getStats()->type == REVENANT_SKULL)
-								|| (follower->getStats() && follower->getStats()->type == MONSTER_ADORCISED_WEAPON)
-								|| (follower->getStats() && follower->getStats()->type == SKELETON && follower->getStats()->getAttribute("revenant_skeleton") != "")
-								|| (follower->getStats() && follower->getStats()->type == MOTH_SMALL && follower->getStats()->getAttribute("fire_sprite") != "")
-								|| (follower->getStats() && follower->getStats()->type == EARTH_ELEMENTAL && follower->monsterAllyGetPlayerLeader())
-								|| (follower->getStats() && follower->getStats()->type == FLAME_ELEMENTAL)
-								|| (follower->getStats() && follower->getStats()->type == DUCK_SMALL) )
+							bool noExperience = follower->monsterIsTinkeringCreation();
+							Stat* followerStats = nullptr;
+							if ( !noExperience )
+							{
+								followerStats = follower->getStats();
+								noExperience = followerStats
+									&& (followerStats->type == REVENANT_SKULL
+										|| followerStats->type == MONSTER_ADORCISED_WEAPON
+										|| (followerStats->type == SKELETON && followerStats->hasAttribute("revenant_skeleton"))
+										|| (followerStats->type == MOTH_SMALL && followerStats->hasAttribute("fire_sprite"))
+										|| (followerStats->type == EARTH_ELEMENTAL && follower->monsterAllyGetPlayerLeader())
+										|| followerStats->type == FLAME_ELEMENTAL
+										|| followerStats->type == DUCK_SMALL);
+							}
+							if ( noExperience )
 							{
 								continue; // no award xp
 							}
-							Stat* followerStats = follower->getStats();
 							if ( followerStats )
 							{
-								int inspiration = follower->getEntityInspirationFromAllies();
+								int inspiration = follower->getEntityInspirationFromAllies(followerStats);
 								real_t inspirationMult = (1.0 + (inspiration / 100.0));
 
 								//int xpDivide = std::min(std::max(1, numFollowers), 4); // 1 - 4 depending on followers.
@@ -18448,8 +18618,8 @@ void Entity::awardXP(Entity* src, bool share, bool root)
 	if ( !(this->monsterIsTinkeringCreation()
 		|| destStats->type == REVENANT_SKULL
 		|| destStats->type == MONSTER_ADORCISED_WEAPON
-		|| (destStats->type == MOTH_SMALL && destStats->getAttribute("fire_sprite") != "" )
-		|| (destStats->type == SKELETON && destStats->getAttribute("revenant_skeleton") != "")
+		|| (destStats->type == MOTH_SMALL && destStats->hasAttribute("fire_sprite") )
+		|| (destStats->type == SKELETON && destStats->hasAttribute("revenant_skeleton"))
 		|| destStats->type == FLAME_ELEMENTAL
 		|| destStats->type == DUCK_SMALL
 		|| (destStats->type == EARTH_ELEMENTAL && monsterAllyGetPlayerLeader())
@@ -18457,7 +18627,7 @@ void Entity::awardXP(Entity* src, bool share, bool root)
 		)
 		)
 	{
-		int inspiration = getEntityInspirationFromAllies();
+		int inspiration = getEntityInspirationFromAllies(destStats);
 		real_t inspirationMult = (1.0 + (inspiration / 100.0));
 		int gain = xpGain;
 		if ( inspiration )
@@ -18501,14 +18671,15 @@ void Entity::awardXP(Entity* src, bool share, bool root)
 				Sint32 oldMP = destStats->MP;
 				int minRoll = std::max(1, destStats->MAXMP / 50 + statGetCHR(destStats, this) / 10);
 				bool bonus = false;
-				if ( srcStats->getEffectActive(EFF_DIVINE_FIRE) )
+				const Uint8 divineFire = srcStats->getEffectActiveUnchecked(EFF_DIVINE_FIRE);
+				if ( divineFire )
 				{
-					int effectInflictedBy = StatusEffectOwnerEncoding::decodeOwnerNibbleToPlayer(srcStats->getEffectActive(EFF_DIVINE_FIRE));
+					int effectInflictedBy = StatusEffectOwnerEncoding::decodeOwnerNibbleToPlayer(divineFire);
 					if ( behavior == &actPlayer && !checkFriend(src) )
 					{
 						if ( effectInflictedBy == skill[2] )
 						{
-							minRoll += srcStats->getEffectActive(EFF_DIVINE_FIRE) & 0xF;
+							minRoll += divineFire & 0xF;
 							bonus = true;
 						}
 					}
@@ -18554,7 +18725,7 @@ void Entity::awardXP(Entity* src, bool share, bool root)
 	{
 		if ( srcStats )
 		{
-			if ( srcStats->getEffectActive(EFF_SHADOW_TAGGED) )
+			if ( srcStats->getEffectActiveUnchecked(EFF_SHADOW_TAGGED) )
 			{
 				for ( int i = 0; i < MAXPLAYERS; ++i )
 				{
@@ -18568,9 +18739,10 @@ void Entity::awardXP(Entity* src, bool share, bool root)
 					}
 				}
 			}
-			if ( srcStats->getEffectActive(EFF_DETECT_ENEMY) )
+			const Uint8 detectEnemy = srcStats->getEffectActiveUnchecked(EFF_DETECT_ENEMY);
+			if ( detectEnemy )
 			{
-				int caster = srcStats->getEffectActive(EFF_DETECT_ENEMY) - 1;
+				int caster = detectEnemy - 1;
 				if ( caster >= 0 && caster < MAXPLAYERS )
 				{
 					if ( players[caster] && players[caster]->entity )
@@ -18671,17 +18843,17 @@ void Entity::awardXP(Entity* src, bool share, bool root)
 		{
 			steamAchievementClient(player, "BARONY_ACH_BUT_A_SCRATCH");
 		}
-		if ( srcStats->getEffectActive(EFF_PARALYZED) )
+		if ( srcStats->getEffectActiveUnchecked(EFF_PARALYZED) )
 		{
 			serverUpdatePlayerGameplayStats(player, STATISTICS_SITTING_DUCK, 1);
 		}
 		if ( root )
 		{
-			if ( stats[player]->getEffectActive(EFF_FOCI_LIGHT_JUSTICE)
-				|| stats[player]->getEffectActive(EFF_FOCI_LIGHT_PEACE)
-				|| stats[player]->getEffectActive(EFF_FOCI_LIGHT_PROVIDENCE)
-				|| stats[player]->getEffectActive(EFF_FOCI_LIGHT_PURITY)
-				|| stats[player]->getEffectActive(EFF_FOCI_LIGHT_SANCTUARY) )
+			if ( stats[player]->getEffectActiveUnchecked(EFF_FOCI_LIGHT_JUSTICE)
+				|| stats[player]->getEffectActiveUnchecked(EFF_FOCI_LIGHT_PEACE)
+				|| stats[player]->getEffectActiveUnchecked(EFF_FOCI_LIGHT_PROVIDENCE)
+				|| stats[player]->getEffectActiveUnchecked(EFF_FOCI_LIGHT_PURITY)
+				|| stats[player]->getEffectActiveUnchecked(EFF_FOCI_LIGHT_SANCTUARY) )
 			{
 				steamStatisticUpdateClient(player, STEAM_STAT_BLESSED_ADDITION, STEAM_STAT_INT, 1);
 			}
@@ -18691,15 +18863,16 @@ void Entity::awardXP(Entity* src, bool share, bool root)
 			{
 				achievementObserver.playerAchievements[player].checkTraditionKill(this, src);
 			}
-			if ( stats[player]->type == SPIDER && srcStats->getEffectActive(EFF_WEBBED) )
+			if ( stats[player]->type == SPIDER && srcStats->getEffectActiveUnchecked(EFF_WEBBED) )
 			{
 				steamStatisticUpdateClient(player, STEAM_STAT_MANY_PEDI_PALP, STEAM_STAT_INT, 1);
 			}
 
 			bool guerillaRadio = false;
+			Entity* wasTargeting = nullptr;
 			if ( src->monsterTarget != 0 )
 			{
-				Entity* wasTargeting = uidToEntity(src->monsterTarget);
+				wasTargeting = uidToEntity(src->monsterTarget);
 				if ( wasTargeting )
 				{
 					if ( src->monsterState == MONSTER_STATE_ATTACK && wasTargeting->getMonsterTypeFromSprite() == DUMMYBOT )
@@ -18716,7 +18889,7 @@ void Entity::awardXP(Entity* src, bool share, bool root)
 			{
 				Entity* noisemaker = uidToEntity(src->monsterLastDistractedByNoisemaker);
 				if ( noisemaker && noisemaker->behavior == &actDecoyBox
-					&& entityDist(noisemaker, src) < TOUCHRANGE )
+					&& entityDistSquared(noisemaker, src) < TOUCHRANGE * TOUCHRANGE )
 				{
 					guerillaRadio = true;
 				}
@@ -18725,7 +18898,7 @@ void Entity::awardXP(Entity* src, bool share, bool root)
 			if ( guerillaRadio )
 			{
 				steamStatisticUpdateClient(player, STEAM_STAT_GUERILLA_RADIO, STEAM_STAT_INT, 1);
-				if ( local_rng.rand() % 5 == 0 || (uidToEntity(src->monsterTarget) != this && local_rng.rand() % 3 == 0) )
+				if ( local_rng.rand() % 5 == 0 || (wasTargeting != this && local_rng.rand() % 3 == 0) )
 				{
 					this->increaseSkill(PRO_LOCKPICKING);
 				}
@@ -18874,18 +19047,21 @@ void Entity::awardXP(Entity* src, bool share, bool root)
 		if ( !leader || (leader && !leader->monsterAllyGetPlayerLeader()) )
 		{
 			// target is taboo'd, then award xp to the inflicter
-			if ( srcStats->getEffectActive(EFF_TABOO) >= 1 && srcStats->getEffectActive(EFF_TABOO) < MAXPLAYERS + 1 )
+			const Uint8 tabooEffect = srcStats->getEffectActiveUnchecked(EFF_TABOO);
+			if ( tabooEffect >= 1 && tabooEffect < MAXPLAYERS + 1 )
 			{
-				if ( players[srcStats->getEffectActive(EFF_TABOO) - 1]->entity )
+				if ( players[tabooEffect - 1]->entity )
 				{
 					spellEffectLeader = true;
-					leader = players[srcStats->getEffectActive(EFF_TABOO) - 1]->entity;
+					leader = players[tabooEffect - 1]->entity;
 				}
 			}
 		}
-		if ( destStats->getEffectActive(EFF_CONFUSED) >= 1 && destStats->getEffectActive(EFF_CONFUSED) < MAXPLAYERS + 1 )
+		const Uint8 confusedEffect = destStats->getEffectActiveUnchecked(EFF_CONFUSED);
+		const Uint8 commandEffect = destStats->getEffectActiveUnchecked(EFF_COMMAND);
+		if ( confusedEffect >= 1 && confusedEffect < MAXPLAYERS + 1 )
 		{
-			if ( players[destStats->getEffectActive(EFF_CONFUSED) - 1]->entity )
+			if ( players[confusedEffect - 1]->entity )
 			{
 				if ( destStats->type == AUTOMATON
 					&& !strncmp(destStats->name, "corrupted automaton", strlen("corrupted automaton")) )
@@ -18895,16 +19071,16 @@ void Entity::awardXP(Entity* src, bool share, bool root)
 				else
 				{
 					spellEffectLeader = true;
-					leader = players[destStats->getEffectActive(EFF_CONFUSED) - 1]->entity;
+					leader = players[confusedEffect - 1]->entity;
 				}
 			}
 		}
-		else if ( destStats->getEffectActive(EFF_COMMAND) >= 1 && destStats->getEffectActive(EFF_COMMAND) < MAXPLAYERS + 1 )
+		else if ( commandEffect >= 1 && commandEffect < MAXPLAYERS + 1 )
 		{
-			if ( players[destStats->getEffectActive(EFF_COMMAND) - 1]->entity )
+			if ( players[commandEffect - 1]->entity )
 			{
 				spellEffectLeader = true;
-				leader = players[destStats->getEffectActive(EFF_COMMAND) - 1]->entity;
+				leader = players[commandEffect - 1]->entity;
 				spellEffectLeaderID = SPELL_COMMAND;
 			}
 		}
@@ -19025,7 +19201,8 @@ void Entity::awardXP(Entity* src, bool share, bool root)
 				}
 				if ( destStats->type == INSECTOID )
 				{
-					if ( leader->getStats()->playerRace == RACE_INSECTOID && leader->getStats()->stat_appearance == 0 )
+					if ( Stat* leaderStats = leader->getStats(); leaderStats
+						&& leaderStats->playerRace == RACE_INSECTOID && leaderStats->stat_appearance == 0 )
 					{
 						steamStatisticUpdateClient(leader->skill[2], STEAM_STAT_MONARCH, STEAM_STAT_INT, 1);
 					}
@@ -19133,7 +19310,7 @@ Returns true if my and your are enemies, otherwise returns false
 
 -------------------------------------------------------------------------------*/
 
-bool Entity::checkEnemy(Entity* your)
+bool Entity::checkEnemy(Entity* your, Stat* suppliedMyStats, Stat* suppliedYourStats)
 {
 	if ( !your )
 	{
@@ -19142,8 +19319,8 @@ bool Entity::checkEnemy(Entity* your)
 
 	bool result;
 
-	Stat* myStats = getStats();
-	Stat* yourStats = your->getStats();
+	Stat* myStats = suppliedMyStats ? suppliedMyStats : getStats();
+	Stat* yourStats = suppliedYourStats ? suppliedYourStats : your->getStats();
 
 	if ( !myStats || !yourStats )
 	{
@@ -19154,7 +19331,14 @@ bool Entity::checkEnemy(Entity* your)
 		return false;
 	}
 
-	if ( (your->behavior == &actPlayer || your->behavior == &actPlayerLimb) && (behavior == &actPlayer || behavior == &actPlayerLimb) )
+	const bool myIsPlayer = behavior == &actPlayer;
+	const bool myIsPlayerLimb = behavior == &actPlayerLimb;
+	const bool myIsMonster = behavior == &actMonster;
+	const bool yourIsPlayer = your->behavior == &actPlayer;
+	const bool yourIsPlayerLimb = your->behavior == &actPlayerLimb;
+	const bool yourIsMonster = your->behavior == &actMonster;
+
+	if ( (yourIsPlayer || yourIsPlayerLimb) && (myIsPlayer || myIsPlayerLimb) )
 	{
 		return false;
 	}
@@ -19162,40 +19346,50 @@ bool Entity::checkEnemy(Entity* your)
 	{
 		return false;
 	}
+	const bool myHasPlayerLeader = myIsMonster
+		&& monsterAllyGetPlayerLeader() != nullptr;
+	const bool yourHasPlayerLeader = yourIsMonster
+		&& your->monsterAllyGetPlayerLeader() != nullptr;
+	const Uint8 yourPenance = yourStats->getEffectActiveUnchecked(EFF_PENANCE);
+	const Uint8 myPenance = myStats->getEffectActiveUnchecked(EFF_PENANCE);
+	const Uint8 yourCommand = yourStats->getEffectActiveUnchecked(EFF_COMMAND);
+	const Uint8 myCommand = myStats->getEffectActiveUnchecked(EFF_COMMAND);
+	const Uint8 yourTaboo = yourStats->getEffectActiveUnchecked(EFF_TABOO);
+	const Uint8 myTaboo = myStats->getEffectActiveUnchecked(EFF_TABOO);
 
-	if ( yourStats->getEffectActive(EFF_PENANCE) >= 1 && yourStats->getEffectActive(EFF_PENANCE) < 1 + MAXPLAYERS
-		&& behavior == &actPlayer && your->behavior == &actMonster )
+	if ( yourPenance >= 1 && yourPenance < 1 + MAXPLAYERS
+		&& myIsPlayer && yourIsMonster )
 	{
 		return false;
 	}
-	else if ( myStats->getEffectActive(EFF_PENANCE) >= 1 && myStats->getEffectActive(EFF_PENANCE) < 1 + MAXPLAYERS
-		&& your->behavior == &actPlayer && behavior == &actMonster )
+	else if ( myPenance >= 1 && myPenance < 1 + MAXPLAYERS
+		&& yourIsPlayer && myIsMonster )
 	{
 		return false;
 	}
-	else if ( yourStats->getEffectActive(EFF_COMMAND) >= 1 && yourStats->getEffectActive(EFF_COMMAND) < 1 + MAXPLAYERS
-		&& behavior == &actPlayer && your->behavior == &actMonster )
+	else if ( yourCommand >= 1 && yourCommand < 1 + MAXPLAYERS
+		&& myIsPlayer && yourIsMonster )
 	{
 		return false;
 	}
-	else if ( myStats->getEffectActive(EFF_COMMAND) >= 1 && myStats->getEffectActive(EFF_COMMAND) < 1 + MAXPLAYERS
-		&& your->behavior == &actPlayer && behavior == &actMonster )
+	else if ( myCommand >= 1 && myCommand < 1 + MAXPLAYERS
+		&& yourIsPlayer && myIsMonster )
 	{
 		return false;
 	}
-	else if ( (yourStats->getEffectActive(EFF_TABOO) >= 1 && yourStats->getEffectActive(EFF_TABOO) < 1 + MAXPLAYERS
-		&& behavior != &actPlayer && !monsterAllyGetPlayerLeader())
-		|| yourStats->getEffectActive(EFF_TABOO) >= 1 + MAXPLAYERS )
+	else if ( (yourTaboo >= 1 && yourTaboo < 1 + MAXPLAYERS
+		&& !myIsPlayer && !myHasPlayerLeader)
+		|| yourTaboo >= 1 + MAXPLAYERS )
 	{
 		return true;
 	}
-	else if ( (myStats->getEffectActive(EFF_TABOO) >= 1 && myStats->getEffectActive(EFF_TABOO) < 1 + MAXPLAYERS
-		&& your->behavior != &actPlayer && !your->monsterAllyGetPlayerLeader())
-		|| myStats->getEffectActive(EFF_TABOO) >= 1 + MAXPLAYERS )
+	else if ( (myTaboo >= 1 && myTaboo < 1 + MAXPLAYERS
+		&& !yourIsPlayer && !yourHasPlayerLeader)
+		|| myTaboo >= 1 + MAXPLAYERS )
 	{
 		return true;
 	}
-	else if ( behavior == &actPlayer && your->behavior == &actMonster && yourStats->monsterForceAllegiance != Stat::MONSTER_FORCE_ALLEGIANCE_NONE )
+	else if ( myIsPlayer && yourIsMonster && yourStats->monsterForceAllegiance != Stat::MONSTER_FORCE_ALLEGIANCE_NONE )
 	{
 		if ( yourStats->monsterForceAllegiance == Stat::MONSTER_FORCE_PLAYER_ALLY || yourStats->monsterForceAllegiance == Stat::MONSTER_FORCE_PLAYER_RECRUITABLE )
 		{
@@ -19210,7 +19404,7 @@ bool Entity::checkEnemy(Entity* your)
 			return false;
 		}
 	}
-	else if ( your->behavior == &actPlayer && behavior == &actMonster && myStats->monsterForceAllegiance != Stat::MONSTER_FORCE_ALLEGIANCE_NONE )
+	else if ( yourIsPlayer && myIsMonster && myStats->monsterForceAllegiance != Stat::MONSTER_FORCE_ALLEGIANCE_NONE )
 	{
 		if ( myStats->monsterForceAllegiance == Stat::MONSTER_FORCE_PLAYER_ALLY || myStats->monsterForceAllegiance == Stat::MONSTER_FORCE_PLAYER_RECRUITABLE )
 		{
@@ -19237,51 +19431,54 @@ bool Entity::checkEnemy(Entity* your)
 		return false;
 	}
 
-	if ( (your->behavior == &actPlayer && monsterCanTradeWith(your->isEntityPlayer()))
-		|| (behavior == &actPlayer && your->monsterCanTradeWith(isEntityPlayer())) )
-	{
-		return false;
-	}
+	const bool myIsBramKindly = yourIsPlayer && myStats->type == VAMPIRE
+		&& myStats->getAttribute("special_npc") == "bram kindly";
+	const bool yourIsBramKindly = myIsPlayer && yourStats->type == VAMPIRE
+		&& yourStats->getAttribute("special_npc") == "bram kindly";
+	const bool myIsJohann = yourIsPlayer && myStats->type == INCUBUS
+		&& myStats->getAttribute("special_npc") == "johann";
+	const bool yourIsJohann = myIsPlayer && yourStats->type == INCUBUS
+		&& yourStats->getAttribute("special_npc") == "johann";
 
 	if ( myStats->type == HUMAN && (yourStats->type == AUTOMATON && !strncmp(yourStats->name, "corrupted automaton", 19)) )
 	{
 		return true;
 	}
-	else if ( (yourStats->type == HUMAN || your->behavior == &actPlayer) && (myStats->type == AUTOMATON && !strncmp(myStats->name, "corrupted automaton", 19)) )
+	else if ( (yourStats->type == HUMAN || yourIsPlayer) && (myStats->type == AUTOMATON && !strncmp(myStats->name, "corrupted automaton", 19)) )
 	{
 		return true;
 	}
-	else if ( your->behavior == &actPlayer && myStats->type == CREATURE_IMP 
+	else if ( yourIsPlayer && myStats->type == CREATURE_IMP
 		&& (!strncmp(map.name, "Boss", 4) || !strncmp(map.name, "Hell Boss", 9)) )
 	{
-		if ( this->monsterAllyGetPlayerLeader() )
+		if ( myHasPlayerLeader )
 		{
 			return false;
 		}
 		return true;
 	}
-	else if ( behavior == &actPlayer && yourStats->type == CREATURE_IMP 
+	else if ( myIsPlayer && yourStats->type == CREATURE_IMP
 		&& (!strncmp(map.name, "Boss", 4) || !strncmp(map.name, "Hell Boss", 9)) )
 	{
-		if ( your->monsterAllyGetPlayerLeader() )
+		if ( yourHasPlayerLeader )
 		{
 			return false;
 		}
 		return true;
 	}
-	else if ( your->behavior == &actPlayer && myStats->type == VAMPIRE && (myStats->getAttribute("special_npc") == "bram kindly") )
+	else if ( myIsBramKindly )
 	{
 		return true;
 	}
-	else if ( behavior == &actPlayer && yourStats->type == VAMPIRE && (yourStats->getAttribute("special_npc") == "bram kindly") )
+	else if ( yourIsBramKindly )
 	{
 		return true;
 	}
-	else if ( your->behavior == &actPlayer && myStats->type == INCUBUS && (myStats->getAttribute("special_npc") == "johann") )
+	else if ( myIsJohann )
 	{
 		return true;
 	}
-	else if ( behavior == &actPlayer && yourStats->type == INCUBUS && (yourStats->getAttribute("special_npc") == "johann") )
+	else if ( yourIsJohann )
 	{
 		return true;
 	}
@@ -19301,7 +19498,7 @@ bool Entity::checkEnemy(Entity* your)
 		}
 		return true;
 	}*/
-	else if ( behavior == &actMonster && myStats->type == INCUBUS && !strncmp(myStats->name, "inner demon", strlen("inner demon")) )
+	else if ( myIsMonster && myStats->type == INCUBUS && !strncmp(myStats->name, "inner demon", strlen("inner demon")) )
 	{
 		Entity* parentEntity = uidToEntity(this->parent);
 		if ( parentEntity != your )
@@ -19313,7 +19510,7 @@ bool Entity::checkEnemy(Entity* your)
 			return false;
 		}
 	}
-	else if ( behavior == &actPlayer && yourStats->type == INCUBUS && !strncmp(yourStats->name, "inner demon", strlen("inner demon")) )
+	else if ( myIsPlayer && yourStats->type == INCUBUS && !strncmp(yourStats->name, "inner demon", strlen("inner demon")) )
 	{
 		Entity* parentEntity = uidToEntity(your->parent);
 		if ( parentEntity != this )
@@ -19325,7 +19522,7 @@ bool Entity::checkEnemy(Entity* your)
 			return false;
 		}
 	}
-	else if ( behavior == &actMonster && your->behavior == &actMonster && yourStats->type == INCUBUS && !strncmp(yourStats->name, "inner demon", strlen("inner demon")) )
+	else if ( myIsMonster && yourIsMonster && yourStats->type == INCUBUS && !strncmp(yourStats->name, "inner demon", strlen("inner demon")) )
 	{
 		Entity* illusionTauntingThisEntity = uidToEntity(static_cast<Uint32>(your->monsterIllusionTauntingThisUid));
 		if ( illusionTauntingThisEntity == this )
@@ -19351,7 +19548,7 @@ bool Entity::checkEnemy(Entity* your)
 			}
 			else
 			{
-				return checkEnemy(yourLeader);
+				return checkEnemy(yourLeader, myStats, yourLeaderStats);
 			}
 		}
 	}
@@ -19373,7 +19570,7 @@ bool Entity::checkEnemy(Entity* your)
 			}
 			else
 			{
-				return myLeader->checkEnemy(your);
+				return myLeader->checkEnemy(your, myLeaderStats, yourStats);
 			}
 		}
 		else
@@ -19402,23 +19599,23 @@ bool Entity::checkEnemy(Entity* your)
 			result = swornenemies[myStats->type][yourStats->type];
 
 			// player exceptions to table go here.
-			if ( myStats->type == SHOPKEEPER && your->behavior == &actPlayer )
+			if ( myStats->type == SHOPKEEPER && yourIsPlayer )
 			{
 				result = ShopkeeperPlayerHostility.isPlayerEnemy(your->skill[2]);
 			}
-			else if ( yourStats->type == SHOPKEEPER && behavior == &actPlayer )
+			else if ( yourStats->type == SHOPKEEPER && myIsPlayer )
 			{
 				result = ShopkeeperPlayerHostility.isPlayerEnemy(this->skill[2]);
 			}
-			else if ( myStats->type == BAT_SMALL && your->behavior == &actPlayer )
+			else if ( myStats->type == BAT_SMALL && yourIsPlayer )
 			{
 				result = true;
 			}
-			else if ( yourStats->type == BAT_SMALL && behavior == &actPlayer )
+			else if ( yourStats->type == BAT_SMALL && myIsPlayer )
 			{
 				result = true;
 			}
-			else if ( behavior == &actPlayer && myStats->type != HUMAN )
+			else if ( myIsPlayer && myStats->type != HUMAN )
 			{
 				result = swornenemies[HUMAN][yourStats->type];
 				if ( (yourStats->type == HUMAN || yourStats->type == SHOPKEEPER) 
@@ -19559,7 +19756,7 @@ bool Entity::checkEnemy(Entity* your)
 					}
 				}
 			}
-			else if ( behavior == &actMonster && your->behavior == &actPlayer && yourStats->type != HUMAN )
+			else if ( myIsMonster && yourIsPlayer && yourStats->type != HUMAN )
 			{
 				result = swornenemies[myStats->type][HUMAN];
 				if ( (myStats->type == HUMAN || myStats->type == SHOPKEEPER) && 
@@ -19704,27 +19901,27 @@ bool Entity::checkEnemy(Entity* your)
 
 			if ( result )
 			{
-				if ( !(behavior == &actPlayer && effectShapeshift != NOTHING)
+				if ( !(myIsPlayer && effectShapeshift != NOTHING)
 					&& myStats->mask && (myStats->mask->type == MASK_MASQUERADE || myStats->mask->type == MASK_MOUTH_ROSE)
-					&& (yourStats->type == INCUBUS || yourStats->type == SUCCUBUS) && your->behavior == &actMonster )
+					&& (yourStats->type == INCUBUS || yourStats->type == SUCCUBUS) && yourIsMonster )
 				{
 					result = false;
 				}
-				else if ( !(your->behavior == &actPlayer && your->effectShapeshift != NOTHING)
+				else if ( !(yourIsPlayer && your->effectShapeshift != NOTHING)
 					&& yourStats->mask && (yourStats->mask->type == MASK_MASQUERADE || yourStats->mask->type == MASK_MOUTH_ROSE)
-					&& (myStats->type == INCUBUS || myStats->type == SUCCUBUS) && behavior == &actMonster )
+					&& (myStats->type == INCUBUS || myStats->type == SUCCUBUS) && myIsMonster )
 				{
 					result = false;
 				}
-				else if ( !(behavior == &actPlayer && effectShapeshift != NOTHING)
+				else if ( !(myIsPlayer && effectShapeshift != NOTHING)
 					&& myStats->mask && myStats->mask->type == MASK_SPOOKY
-					&& (yourStats->type == GHOUL || yourStats->type == SHADOW) && your->behavior == &actMonster )
+					&& (yourStats->type == GHOUL || yourStats->type == SHADOW) && yourIsMonster )
 				{
 					result = false;
 				}
-				else if ( !(your->behavior == &actPlayer && your->effectShapeshift != NOTHING)
+				else if ( !(yourIsPlayer && your->effectShapeshift != NOTHING)
 					&& yourStats->mask && yourStats->mask->type == MASK_SPOOKY
-					&& (myStats->type == GHOUL || myStats->type == SHADOW) && behavior == &actMonster )
+					&& (myStats->type == GHOUL || myStats->type == SHADOW) && myIsMonster )
 				{
 					result = false;
 				}
@@ -19733,7 +19930,7 @@ bool Entity::checkEnemy(Entity* your)
 	}
 
 	// confused monsters mistake their allegiances
-	if ( myStats->getEffectActive(EFF_CONFUSED) )
+	if ( myStats->getEffectActiveUnchecked(EFF_CONFUSED) )
 	{
 		if ( myStats->type == AUTOMATON && yourStats->type == AUTOMATON 
 			&& !strncmp(myStats->name, "corrupted automaton", strlen("corrupted automaton")) )
@@ -19749,16 +19946,24 @@ bool Entity::checkEnemy(Entity* your)
 	return result;
 }
 
-bool Entity::friendlyFireProtection(Entity* your)
+bool Entity::friendlyFireProtection(Entity* your, Stat* suppliedYourStats)
 {
 	if ( !your ) { return false; }
-	if ( behavior == &actPlayer && (your->behavior == &actPlayer 
-		|| your->monsterAllyGetPlayerLeader()
-		|| (your->behavior == &actMonster 
-			&& your->getStats() 
-			&& achievementObserver.checkUidIsFromPlayer(your->getStats()->leader_uid) >= 0)) )
+	const auto entityBehavior = behavior;
+	const auto targetBehavior = your->behavior;
+	if ( entityBehavior == &actPlayer )
 	{
-		return true;
+		if ( targetBehavior == &actPlayer || your->monsterAllyGetPlayerLeader() )
+		{
+			return true;
+		}
+		if ( targetBehavior == &actMonster )
+		{
+			if ( Stat* yourStats = suppliedYourStats ? suppliedYourStats : your->getStats() )
+			{
+				return achievementObserver.checkUidIsFromPlayer(yourStats->leader_uid) >= 0;
+			}
+		}
 	}
 
 	return false;
@@ -19772,7 +19977,7 @@ Returns true if my and your are friends, otherwise returns false
 
 -------------------------------------------------------------------------------*/
 
-bool Entity::checkFriend(Entity* your)
+bool Entity::checkFriend(Entity* your, Stat* suppliedMyStats, Stat* suppliedYourStats)
 {
 	bool result = false;
 
@@ -19781,8 +19986,8 @@ bool Entity::checkFriend(Entity* your)
 		return false;    //Equivalent to if (!myStats || !yourStats)
 	}
 
-	Stat* myStats = getStats();
-	Stat* yourStats = your->getStats();
+	Stat* myStats = suppliedMyStats ? suppliedMyStats : getStats();
+	Stat* yourStats = suppliedYourStats ? suppliedYourStats : your->getStats();
 
 	if ( !myStats || !yourStats )
 	{
@@ -19794,12 +19999,27 @@ bool Entity::checkFriend(Entity* your)
 		return true;
 	}
 
-	if ( (your->behavior == &actPlayer || your->behavior == &actPlayerLimb) && (behavior == &actPlayer || behavior == &actPlayerLimb) )
+	const bool myIsPlayer = behavior == &actPlayer;
+	const bool myIsPlayerLimb = behavior == &actPlayerLimb;
+	const bool myIsMonster = behavior == &actMonster;
+	const bool yourIsPlayer = your->behavior == &actPlayer;
+	const bool yourIsPlayerLimb = your->behavior == &actPlayerLimb;
+	const bool yourIsMonster = your->behavior == &actMonster;
+	const bool myHasPlayerLeader = myIsMonster
+		&& monsterAllyGetPlayerLeader() != nullptr;
+	const bool yourHasPlayerLeader = yourIsMonster
+		&& your->monsterAllyGetPlayerLeader() != nullptr;
+
+	if ( (yourIsPlayer || yourIsPlayerLimb) && (myIsPlayer || myIsPlayerLimb) )
 	{
 		return true;
 	}
+	const Uint8 yourPenance = yourStats->getEffectActiveUnchecked(EFF_PENANCE);
+	const Uint8 myPenance = myStats->getEffectActiveUnchecked(EFF_PENANCE);
+	const Uint8 yourTaboo = yourStats->getEffectActiveUnchecked(EFF_TABOO);
+	const Uint8 myTaboo = myStats->getEffectActiveUnchecked(EFF_TABOO);
 
-	if ( behavior == &actPlayer && your->behavior == &actMonster && yourStats->monsterForceAllegiance != Stat::MONSTER_FORCE_ALLEGIANCE_NONE )
+	if ( myIsPlayer && yourIsMonster && yourStats->monsterForceAllegiance != Stat::MONSTER_FORCE_ALLEGIANCE_NONE )
 	{
 		if ( yourStats->monsterForceAllegiance == Stat::MONSTER_FORCE_PLAYER_ALLY || yourStats->monsterForceAllegiance == Stat::MONSTER_FORCE_PLAYER_RECRUITABLE )
 		{
@@ -19814,7 +20034,7 @@ bool Entity::checkFriend(Entity* your)
 			return false;
 		}
 	}
-	else if ( your->behavior == &actPlayer && behavior == &actMonster && myStats->monsterForceAllegiance != Stat::MONSTER_FORCE_ALLEGIANCE_NONE )
+	else if ( yourIsPlayer && myIsMonster && myStats->monsterForceAllegiance != Stat::MONSTER_FORCE_ALLEGIANCE_NONE )
 	{
 		if ( myStats->monsterForceAllegiance == Stat::MONSTER_FORCE_PLAYER_ALLY || myStats->monsterForceAllegiance == Stat::MONSTER_FORCE_PLAYER_RECRUITABLE )
 		{
@@ -19829,25 +20049,25 @@ bool Entity::checkFriend(Entity* your)
 			return false;
 		}
 	}
-	else if ( yourStats->getEffectActive(EFF_PENANCE) >= 1 && yourStats->getEffectActive(EFF_PENANCE) < 1 + MAXPLAYERS
-		&& behavior == &actPlayer && your->behavior == &actMonster )
+	else if ( yourPenance >= 1 && yourPenance < 1 + MAXPLAYERS
+		&& myIsPlayer && yourIsMonster )
 	{
 		return true;
 	}
-	else if ( myStats->getEffectActive(EFF_PENANCE) >= 1 && myStats->getEffectActive(EFF_PENANCE) < 1 + MAXPLAYERS
-		&& your->behavior == &actPlayer && behavior == &actMonster )
+	else if ( myPenance >= 1 && myPenance < 1 + MAXPLAYERS
+		&& yourIsPlayer && myIsMonster )
 	{
 		return true;
 	}
-	else if ( (yourStats->getEffectActive(EFF_TABOO) >= 1 && yourStats->getEffectActive(EFF_TABOO) < 1 + MAXPLAYERS
-		&& behavior != &actPlayer && !monsterAllyGetPlayerLeader())
-		|| yourStats->getEffectActive(EFF_TABOO) >= 1 + MAXPLAYERS )
+	else if ( (yourTaboo >= 1 && yourTaboo < 1 + MAXPLAYERS
+		&& !myIsPlayer && !myHasPlayerLeader)
+		|| yourTaboo >= 1 + MAXPLAYERS )
 	{
 		return false;
 	}
-	else if ( (myStats->getEffectActive(EFF_TABOO) >= 1 && myStats->getEffectActive(EFF_TABOO) < 1 + MAXPLAYERS
-		&& your->behavior != &actPlayer && !your->monsterAllyGetPlayerLeader())
-		|| myStats->getEffectActive(EFF_TABOO) >= 1 + MAXPLAYERS )
+	else if ( (myTaboo >= 1 && myTaboo < 1 + MAXPLAYERS
+		&& !yourIsPlayer && !yourHasPlayerLeader)
+		|| myTaboo >= 1 + MAXPLAYERS )
 	{
 		return false;
 	}
@@ -19858,60 +20078,63 @@ bool Entity::checkFriend(Entity* your)
 		return false;
 	}
 
-	if ( (your->behavior == &actPlayer && monsterCanTradeWith(your->isEntityPlayer()))
-		|| (behavior == &actPlayer && your->monsterCanTradeWith(isEntityPlayer())) )
-	{
-		return true;
-	}
-
 	if ( myStats->type == GYROBOT )
 	{
 		return true;
 	}
 
-	if ( (myStats->type == HUMAN || behavior == &actPlayer) && (yourStats->type == AUTOMATON && !strncmp(yourStats->name, "corrupted automaton", 19)) )
+	const bool myIsBramKindly = yourIsPlayer && myStats->type == VAMPIRE
+		&& myStats->getAttribute("special_npc") == "bram kindly";
+	const bool yourIsBramKindly = myIsPlayer && yourStats->type == VAMPIRE
+		&& yourStats->getAttribute("special_npc") == "bram kindly";
+	const bool myIsJohann = yourIsPlayer && myStats->type == INCUBUS
+		&& myStats->getAttribute("special_npc") == "johann";
+	const bool yourIsJohann = myIsPlayer && yourStats->type == INCUBUS
+		&& yourStats->getAttribute("special_npc") == "johann";
+
+	if ( (myStats->type == HUMAN || myIsPlayer) && (yourStats->type == AUTOMATON && !strncmp(yourStats->name, "corrupted automaton", 19)) )
 	{
 		return false;
 	}
-	else if ( (yourStats->type == HUMAN || your->behavior == &actPlayer) && (myStats->type == AUTOMATON && !strncmp(myStats->name, "corrupted automaton", 19)) )
+	else if ( (yourStats->type == HUMAN || yourIsPlayer) && (myStats->type == AUTOMATON && !strncmp(myStats->name, "corrupted automaton", 19)) )
 	{
 		return false;
 	}
-	else if ( your->behavior == &actPlayer && myStats->type == CREATURE_IMP
+	else if ( yourIsPlayer && myStats->type == CREATURE_IMP
 		&& (!strncmp(map.name, "Boss", 4) || !strncmp(map.name, "Hell Boss", 9)) )
 	{
-		if ( this->monsterAllyGetPlayerLeader() )
+		if ( myHasPlayerLeader )
 		{
 			return true;
 		}
 		return false;
 	}
-	else if ( behavior == &actPlayer && yourStats->type == CREATURE_IMP
+	else if ( myIsPlayer && yourStats->type == CREATURE_IMP
 		&& (!strncmp(map.name, "Boss", 4) || !strncmp(map.name, "Hell Boss", 9)) )
 	{
-		if ( your->monsterAllyGetPlayerLeader() )
+		if ( yourHasPlayerLeader )
 		{
 			return true;
 		}
 		return false;
 	}
-	else if ( your->behavior == &actPlayer && myStats->type == VAMPIRE && (myStats->getAttribute("special_npc") == "bram kindly") )
+	else if ( myIsBramKindly )
 	{
 		return false;
 	}
-	else if ( behavior == &actPlayer && yourStats->type == VAMPIRE && (yourStats->getAttribute("special_npc") == "bram kindly") )
+	else if ( yourIsBramKindly )
 	{
 		return false;
 	}
-	else if ( your->behavior == &actPlayer && myStats->type == INCUBUS && (myStats->getAttribute("special_npc") == "johann") )
+	else if ( myIsJohann )
 	{
 		return false;
 	}
-	else if ( behavior == &actPlayer && yourStats->type == INCUBUS && (yourStats->getAttribute("special_npc") == "johann") )
+	else if ( yourIsJohann )
 	{
 		return false;
 	}
-	else if ( behavior == &actMonster && myStats->type == INCUBUS && !strncmp(myStats->name, "inner demon", strlen("inner demon")) )
+	else if ( myIsMonster && myStats->type == INCUBUS && !strncmp(myStats->name, "inner demon", strlen("inner demon")) )
 	{
 		Entity* parentEntity = uidToEntity(this->parent);
 		if ( parentEntity == your )
@@ -19923,7 +20146,7 @@ bool Entity::checkFriend(Entity* your)
 			return false;
 		}
 	}
-	else if ( behavior == &actPlayer && your->behavior == &actMonster && yourStats->type == INCUBUS && !strncmp(yourStats->name, "inner demon", strlen("inner demon")) )
+	else if ( myIsPlayer && yourIsMonster && yourStats->type == INCUBUS && !strncmp(yourStats->name, "inner demon", strlen("inner demon")) )
 	{
 		Entity* parentEntity = uidToEntity(your->parent);
 		if ( parentEntity == this )
@@ -19935,7 +20158,7 @@ bool Entity::checkFriend(Entity* your)
 			return false;
 		}
 	}
-	else if ( behavior == &actMonster && your->behavior == &actMonster && yourStats->type == INCUBUS && !strncmp(yourStats->name, "inner demon", strlen("inner demon")) )
+	else if ( myIsMonster && yourIsMonster && yourStats->type == INCUBUS && !strncmp(yourStats->name, "inner demon", strlen("inner demon")) )
 	{
 		Entity* illusionTauntingThisEntity = uidToEntity(static_cast<Uint32>(your->monsterIllusionTauntingThisUid));
 		if ( illusionTauntingThisEntity == this )
@@ -19944,7 +20167,7 @@ bool Entity::checkFriend(Entity* your)
 		}
 	}
 
-	if ( behavior == &actPlayer && your->behavior == &actMonster 
+	if ( myIsPlayer && yourIsMonster
 		&& myStats->helmet && myStats->helmet->type == HAT_BOUNTYHUNTER )
 	{
 		if ( achievementObserver.playerAchievements[skill[2]].bountyTargets.find(your->getUID())
@@ -19953,7 +20176,7 @@ bool Entity::checkFriend(Entity* your)
 			return false;
 		}
 	}
-	else if ( your->behavior == &actPlayer && behavior == &actMonster
+	else if ( yourIsPlayer && myIsMonster
 		&& yourStats->helmet && yourStats->helmet->type == HAT_BOUNTYHUNTER )
 	{
 		if ( achievementObserver.playerAchievements[your->skill[2]].bountyTargets.find(getUID())
@@ -19980,7 +20203,7 @@ bool Entity::checkFriend(Entity* your)
 			}
 			else
 			{
-				return checkFriend(yourLeader);
+				return checkFriend(yourLeader, myStats, yourLeaderStats);
 			}
 		}
 	}
@@ -20002,7 +20225,7 @@ bool Entity::checkFriend(Entity* your)
 			}
 			else
 			{
-				return myLeader->checkFriend(your);
+				return myLeader->checkFriend(your, myLeaderStats, yourStats);
 			}
 		}
 		else
@@ -20031,15 +20254,15 @@ bool Entity::checkFriend(Entity* your)
 			result = monsterally[myStats->type][yourStats->type];
 
 			// player exceptions to table go here.
-			if ( myStats->type == SHOPKEEPER && your->behavior == &actPlayer )
+			if ( myStats->type == SHOPKEEPER && yourIsPlayer )
 			{
 				result = !ShopkeeperPlayerHostility.isPlayerEnemy(your->skill[2]);
 			}
-			else if ( yourStats->type == SHOPKEEPER && behavior == &actPlayer )
+			else if ( yourStats->type == SHOPKEEPER && myIsPlayer )
 			{
 				result = !ShopkeeperPlayerHostility.isPlayerEnemy(this->skill[2]);
 			}
-			else if ( behavior == &actPlayer && myStats->type != HUMAN )
+			else if ( myIsPlayer && myStats->type != HUMAN )
 			{
 				result = monsterally[HUMAN][yourStats->type];
 				if ( (yourStats->type == HUMAN || yourStats->type == SHOPKEEPER) 
@@ -20166,7 +20389,7 @@ bool Entity::checkFriend(Entity* your)
 					}
 				}
 			}
-			else if ( behavior == &actMonster && your->behavior == &actPlayer && yourStats->type != HUMAN )
+			else if ( myIsMonster && yourIsPlayer && yourStats->type != HUMAN )
 			{
 				result = monsterally[myStats->type][HUMAN];
 				if ( (myStats->type == HUMAN || myStats->type == SHOPKEEPER)
@@ -20906,7 +21129,7 @@ bool Entity::setBootSprite(Entity* leg, int spriteOffset, bool forceShort)
 		{
 			monsterType = static_cast<Monster>(effectShapeshift);
 		}
-		else if ( myStats->playerRace > 0 || myStats->getEffectActive(EFF_POLYMORPH) || effectPolymorph != NOTHING )
+		else if ( myStats->playerRace > 0 || myStats->getEffectActiveUnchecked(EFF_POLYMORPH) || effectPolymorph != NOTHING )
 		{
 			monsterType = getMonsterFromPlayerRace(myStats->playerRace);
 			if ( effectPolymorph != NOTHING )
@@ -21151,17 +21374,41 @@ returns true if the given entity is levitating, or false if it cannot
 
 -------------------------------------------------------------------------------*/
 
-bool isLevitating(Stat* mystats)
+bool isLevitating(Stat* mystats, const Entity* owner)
 {
 	if ( mystats == nullptr )
 	{
 		return false;
 	}
 
+	const bool ownerIsPlayer = owner && owner->behavior == &actPlayer;
+	const bool ownerIsNonPlayer = owner && !ownerIsPlayer;
+	const int ownerPlayerIndex = ownerIsPlayer ? owner->skill[2] : -1;
+	const Player* const ownerPlayer = ownerIsPlayer
+		&& ownerPlayerIndex >= 0
+		&& ownerPlayerIndex < MAXPLAYERS
+		? players[ownerPlayerIndex]
+		: nullptr;
+	const bool ownerIsKnownPlayer = ownerIsPlayer
+		&& ownerPlayer
+		&& ownerPlayer->entity == owner
+		&& stats[ownerPlayerIndex] == mystats;
+	const Monster entityType = mystats->type;
+
+	// Callers that already hold the owning player entity can avoid scanning
+	// every player. Keep the scan as a fallback for stats-only callers and
+	// entities whose player identity is not established.
+	const bool ownerIsConnectedPlayer = ownerIsKnownPlayer
+		&& !client_disconnected[ownerPlayerIndex];
+
 	// check levitating value
 	bool levitating = false;
-	if ( MFLAG_DISABLELEVITATION )
+	if ( MFLAG_DISABLELEVITATION && !ownerIsNonPlayer )
 	{
+		if ( ownerIsConnectedPlayer )
+		{
+			return mystats->type == CREATURE_IMP;
+		}
 		for ( int i = 0; i < MAXPLAYERS; ++i )
 		{
 			if ( client_disconnected[i] )
@@ -21169,11 +21416,13 @@ bool isLevitating(Stat* mystats)
 				continue;
 			}
 			// check if mystats is a player, and levitation flag is disabled.
-			if ( players[i] && players[i]->entity )
+			Player* const player = players[i];
+			Entity* const playerEntity = player ? player->entity : nullptr;
+			if ( playerEntity )
 			{
-				if ( players[i]->entity->getStats() == mystats )
+				if ( playerEntity->getStats() == mystats )
 				{
-					if ( mystats->type == CREATURE_IMP )
+					if ( entityType == CREATURE_IMP )
 					{
 						return true;
 					}
@@ -21182,32 +21431,45 @@ bool isLevitating(Stat* mystats)
 			}
 		}
 	}
-	for ( int i = 0; i < MAXPLAYERS; ++i )
+	if ( !ownerIsNonPlayer && !ownerIsKnownPlayer )
 	{
-		if ( players[i] && players[i]->entity )
+		for ( int i = 0; i < MAXPLAYERS; ++i )
 		{
-			if ( players[i]->entity->getStats() == mystats )
+			Player* const player = players[i];
+			Entity* const playerEntity = player ? player->entity : nullptr;
+			if ( playerEntity )
 			{
-				if ( players[i]->entity->effectShapeshift == CREATURE_IMP )
+				if ( playerEntity->getStats() == mystats )
 				{
-					return true;
+					if ( playerEntity->effectShapeshift == CREATURE_IMP )
+					{
+						return true;
+					}
+					break;
 				}
-				break;
 			}
 		}
 	}
+	else if ( ownerIsKnownPlayer && owner->effectShapeshift == CREATURE_IMP )
+	{
+		return true;
+	}
 
-	if ( mystats->getEffectActive(EFF_LEVITATING) )
+	if ( mystats->getEffectActiveUnchecked(EFF_LEVITATING) )
 	{
 		return true;
 	}
-	else if ( mystats->getEffectActive(EFF_FLUTTER) )
+	else if ( mystats->getEffectActiveUnchecked(EFF_FLUTTER) )
 	{
 		return true;
 	}
-	else if ( mystats->type == SALAMANDER && mystats->getEffectActive(EFF_SALAMANDER_HEART) >= 1 && mystats->getEffectActive(EFF_SALAMANDER_HEART) <= 2 )
+	else if ( entityType == SALAMANDER )
 	{
-		return true;
+		const Uint8 salamanderHeart = mystats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART);
+		if ( salamanderHeart >= 1 && salamanderHeart <= 2 )
+		{
+			return true;
+		}
 	}
 	if ( mystats->ring != NULL )
 	{
@@ -21248,52 +21510,54 @@ int getWeaponSkill(const Item* weapon)
 	{
 		return PRO_UNARMED;
 	}
+	const ItemType weaponType = weapon->type;
+	const Category weaponCategory = itemCategory(weapon);
 #ifdef SAM_FRAMEWORK_ENABLED
-	if ( const int samSkill = SAMItems::weaponSkillFor(weapon->type);
+	if ( const int samSkill = SAMItems::weaponSkillFor(weaponType);
 		samSkill >= 0 )
 	{
 		return samSkill;
 	}
 #endif
 
-	if ( weapon->type == QUARTERSTAFF || weapon->type == IRON_SPEAR 
-		|| weapon->type == STEEL_HALBERD || weapon->type == ARTIFACT_SPEAR 
-		|| weapon->type == CRYSTAL_SPEAR
-		|| weapon->type == LANCE_SPEAR
-		|| weapon->type == BONE_SPEAR 
-		|| weapon->type == BLACKIRON_TRIDENT 
-		|| weapon->type == SILVER_GLAIVE )
+	if ( weaponType == QUARTERSTAFF || weaponType == IRON_SPEAR 
+		|| weaponType == STEEL_HALBERD || weaponType == ARTIFACT_SPEAR 
+		|| weaponType == CRYSTAL_SPEAR
+		|| weaponType == LANCE_SPEAR
+		|| weaponType == BONE_SPEAR 
+		|| weaponType == BLACKIRON_TRIDENT 
+		|| weaponType == SILVER_GLAIVE )
 	{
 		return PRO_POLEARM;
 	}
-	if ( weapon->type == BRONZE_SWORD || weapon->type == IRON_SWORD || weapon->type == STEEL_SWORD 
-		|| weapon->type == ARTIFACT_SWORD || weapon->type == CRYSTAL_SWORD
-		|| weapon->type == RAPIER
-		|| weapon->type == STEEL_FALSHION
-		|| weapon->type == BLACKIRON_SWORD
-		|| weapon->type == SILVER_SWORD
-		|| weapon->type == BONE_SWORD
-		|| weapon->type == CLAYMORE_SWORD
-		|| weapon->type == ANELACE_SWORD )
+	if ( weaponType == BRONZE_SWORD || weaponType == IRON_SWORD || weaponType == STEEL_SWORD 
+		|| weaponType == ARTIFACT_SWORD || weaponType == CRYSTAL_SWORD
+		|| weaponType == RAPIER
+		|| weaponType == STEEL_FALSHION
+		|| weaponType == BLACKIRON_SWORD
+		|| weaponType == SILVER_SWORD
+		|| weaponType == BONE_SWORD
+		|| weaponType == CLAYMORE_SWORD
+		|| weaponType == ANELACE_SWORD )
 	{
 		return PRO_SWORD;
 	}
-	if ( weapon->type == BRONZE_MACE || weapon->type == IRON_MACE || weapon->type == STEEL_MACE 
-		|| weapon->type == STEEL_FLAIL
-		|| weapon->type == ARTIFACT_MACE || weapon->type == CRYSTAL_MACE
-		|| weapon->type == SHILLELAGH_MACE
-		|| weapon->type == BLACKIRON_MACE
-		|| weapon->type == BONE_MACE
-		|| weapon->type == SILVER_MACE )
+	if ( weaponType == BRONZE_MACE || weaponType == IRON_MACE || weaponType == STEEL_MACE 
+		|| weaponType == STEEL_FLAIL
+		|| weaponType == ARTIFACT_MACE || weaponType == CRYSTAL_MACE
+		|| weaponType == SHILLELAGH_MACE
+		|| weaponType == BLACKIRON_MACE
+		|| weaponType == BONE_MACE
+		|| weaponType == SILVER_MACE )
 	{
 		return PRO_MACE;
 	}
-	if ( weapon->type == BRONZE_AXE || weapon->type == IRON_AXE || weapon->type == STEEL_AXE 
-		|| weapon->type == ARTIFACT_AXE || weapon->type == CRYSTAL_BATTLEAXE
-		|| weapon->type == STEEL_GREATAXE
-		|| weapon->type == BLACKIRON_AXE 
-		|| weapon->type == SILVER_AXE
-		|| weapon->type == BONE_AXE )
+	if ( weaponType == BRONZE_AXE || weaponType == IRON_AXE || weaponType == STEEL_AXE 
+		|| weaponType == ARTIFACT_AXE || weaponType == CRYSTAL_BATTLEAXE
+		|| weaponType == STEEL_GREATAXE
+		|| weaponType == BLACKIRON_AXE 
+		|| weaponType == SILVER_AXE
+		|| weaponType == BONE_AXE )
 	{
 		return PRO_AXE;
 	}
@@ -21301,11 +21565,11 @@ int getWeaponSkill(const Item* weapon)
 	{
 		return PRO_RANGED;
 	}
-	if ( itemCategory(weapon) == THROWN || itemCategory(weapon) == POTION || itemCategory(weapon) == GEM )
+	if ( weaponCategory == THROWN || weaponCategory == POTION || weaponCategory == GEM )
 	{
 		return PRO_RANGED;
 	}
-	if ( weapon->type == TOOL_WHIP )
+	if ( weaponType == TOOL_WHIP )
 	{
 		return PRO_RANGED;
 	}
@@ -21406,9 +21670,23 @@ void Entity::setMeleeDamageSkillModifiers(Entity* my, Stat* myStats, int skill, 
 
 int Entity::isEntityPlayer() const
 {
+	if ( behavior == &actPlayer || behavior == &actPlayerLimb )
+	{
+		const int playerIndex = skill[2];
+		if ( playerIndex >= 0 && playerIndex < MAXPLAYERS )
+		{
+			Player* const player = players[playerIndex];
+			if ( player && player->entity == this )
+			{
+				return playerIndex;
+			}
+		}
+	}
+
 	for ( int i = 0; i < MAXPLAYERS; ++i )
 	{
-		if ( players[i] && this == players[i]->entity )
+		Player* const player = players[i];
+		if ( player && this == player->entity )
 		{
 			return i;
 		}
@@ -21425,7 +21703,7 @@ int Entity::getReflection() const
 		return 0;
 	}
 
-	if ( stats->getEffectActive(EFF_MAGICREFLECT) )
+	if ( stats->getEffectActiveUnchecked(EFF_MAGICREFLECT) )
 	{
 		return 3;
 	}
@@ -21433,7 +21711,7 @@ int Entity::getReflection() const
 	if ( stats->shield )
 	{
 		if ( (stats->shield->type == MIRROR_SHIELD 
-			|| stats->getEffectActive(EFF_REFLECTOR_SHIELD) > 0) && stats->defending )
+			|| stats->getEffectActiveUnchecked(EFF_REFLECTOR_SHIELD) > 0) && stats->defending )
 		{
 			return 3;
 		}
@@ -21455,19 +21733,22 @@ int Entity::getReflection() const
 	return 0;
 }
 
-int Entity::getAttackPose() const
+int Entity::getAttackPose(const Stat* suppliedStats) const
 {
-	Stat *myStats = getStats();
+	const Stat* myStats = suppliedStats ? suppliedStats : getStats();
 	if ( !myStats )
 	{
 		return -1;
 	}
+	const auto type = myStats->type;
+	const Item* const weapon = myStats->weapon;
 
 	int pose = 0;
 
-	if ( myStats->weapon != nullptr )
+	if ( weapon != nullptr )
 	{
-		if ( myStats->type == LICH_FIRE )
+		const Category weaponCategory = itemCategory(weapon);
+		if ( type == LICH_FIRE )
 		{
 			switch ( monsterLichFireMeleeSeq )
 			{
@@ -21502,7 +21783,7 @@ int Entity::getAttackPose() const
 					break;
 			}
 		}
-		else if ( myStats->type == LICH_ICE )
+		else if ( type == LICH_ICE )
 		{
 			switch ( monsterLichIceCastSeq )
 			{
@@ -21543,23 +21824,23 @@ int Entity::getAttackPose() const
 					break;
 			}
 		}
-		else if ( myStats->type == SENTRYBOT )
+		else if ( type == SENTRYBOT )
 		{
 			pose = MONSTER_POSE_RANGED_WINDUP1;
 		}
-		else if ( myStats->type == SPELLBOT )
+		else if ( type == SPELLBOT )
 		{
 			pose = MONSTER_POSE_MAGIC_WINDUP1;
 		}
-		else if ( myStats->type == REVENANT_SKULL 
-			|| myStats->type == MONSTER_ADORCISED_WEAPON 
-			|| myStats->type == FLAME_ELEMENTAL
-			|| myStats->type == EARTH_ELEMENTAL
-			|| myStats->type == MOTH_SMALL )
+		else if ( type == REVENANT_SKULL 
+			|| type == MONSTER_ADORCISED_WEAPON 
+			|| type == FLAME_ELEMENTAL
+			|| type == EARTH_ELEMENTAL
+			|| type == MOTH_SMALL )
 		{
 			pose = MONSTER_POSE_MELEE_WINDUP1;
 		}
-		else if ( myStats->type == MIMIC || myStats->type == MINIMIMIC )
+		else if ( type == MIMIC || type == MINIMIMIC )
 		{
 			pose = MONSTER_POSE_MELEE_WINDUP1;
 			if ( monsterSpecialState == MIMIC_MAGIC )
@@ -21567,7 +21848,7 @@ int Entity::getAttackPose() const
 				pose = MONSTER_POSE_MIMIC_MAGIC1;
 			}
 		}
-		else if ( myStats->type == DRYAD 
+		else if ( type == DRYAD 
 			&& (this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_MONSTER_D
 			|| this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_MONSTER_D_PUSH) )
 		{
@@ -21580,7 +21861,7 @@ int Entity::getAttackPose() const
 				pose = MONSTER_POSE_MAGIC_WINDUP1;
 			}
 		}
-		else if ( myStats->type == MYCONID
+		else if ( type == MYCONID
 			&& (this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_MONSTER_M_CAST_SHORT
 			|| this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_MONSTER_M_CAST_LONG) )
 		{
@@ -21593,22 +21874,22 @@ int Entity::getAttackPose() const
 				pose = MONSTER_POSE_SPECIAL_WINDUP1;
 			}
 		}
-		else if ( myStats->type == GREMLIN
+		else if ( type == GREMLIN
 			&& this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_MONSTER_G_CAST )
 		{
 			pose = MONSTER_POSE_MAGIC_WINDUP1;
 		}
-		else if ( itemCategory(myStats->weapon) == MAGICSTAFF )
+		else if ( weaponCategory == MAGICSTAFF )
 		{
-			if ( myStats->type == KOBOLD || myStats->type == AUTOMATON 
-				|| myStats->type == GOATMAN || myStats->type == INSECTOID 
-				|| myStats->type == INCUBUS || myStats->type == VAMPIRE
-				|| myStats->type == HUMAN || myStats->type == GOBLIN
-				|| myStats->type == SKELETON || myStats->type == GNOME
-				|| myStats->type == SUCCUBUS || myStats->type == SHOPKEEPER
-				|| myStats->type == DRYAD || myStats->type == MYCONID
-				|| myStats->type == SALAMANDER || myStats->type == GREMLIN
-				|| myStats->type == SHADOW )
+			if ( type == KOBOLD || type == AUTOMATON 
+				|| type == GOATMAN || type == INSECTOID 
+				|| type == INCUBUS || type == VAMPIRE
+				|| type == HUMAN || type == GOBLIN
+				|| type == SKELETON || type == GNOME
+				|| type == SUCCUBUS || type == SHOPKEEPER
+				|| type == DRYAD || type == MYCONID
+				|| type == SALAMANDER || type == GREMLIN
+				|| type == SHADOW )
 			{
 				pose = MONSTER_POSE_MELEE_WINDUP1;
 			}
@@ -21617,21 +21898,21 @@ int Entity::getAttackPose() const
 				pose = 3;  // jab
 			}
 		}
-		else if ( itemCategory(myStats->weapon) == SPELLBOOK )
+		else if ( weaponCategory == SPELLBOOK )
 		{
-			if ( myStats->type == INSECTOID && this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_INSECTOID_ACID )
+			if ( type == INSECTOID && this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_INSECTOID_ACID )
 			{
 				pose = MONSTER_POSE_MAGIC_WINDUP3;
 			}
-			else if ( myStats->type == INCUBUS && this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_INCUBUS_STEAL )
+			else if ( type == INCUBUS && this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_INCUBUS_STEAL )
 			{
 				pose = MONSTER_POSE_MAGIC_WINDUP3;
 			}
-			else if ( myStats->type == COCKATRICE && this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_COCKATRICE_STONE )
+			else if ( type == COCKATRICE && this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_COCKATRICE_STONE )
 			{
 				pose = MONSTER_POSE_MAGIC_WINDUP2;
 			}
-			else if ( myStats->type == VAMPIRE )
+			else if ( type == VAMPIRE )
 			{
 				if ( this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_VAMPIRE_DRAIN )
 				{
@@ -21646,19 +21927,19 @@ int Entity::getAttackPose() const
 					pose = MONSTER_POSE_MAGIC_WINDUP1;
 				}
 			}
-			else if ( myStats->type == KOBOLD || myStats->type == AUTOMATON 
-				|| myStats->type == GOATMAN || myStats->type == INSECTOID 
-				|| myStats->type == COCKATRICE || myStats->type == INCUBUS 
-				|| myStats->type == VAMPIRE || myStats->type == HUMAN
-				|| myStats->type == GOBLIN || myStats->type == SKELETON 
-				|| myStats->type == GNOME || myStats->type == SUCCUBUS
-				|| myStats->type == SPIDER
-				|| myStats->type == CRAB
-				|| myStats->type == SHOPKEEPER || myStats->type == SHADOW )
+			else if ( type == KOBOLD || type == AUTOMATON 
+				|| type == GOATMAN || type == INSECTOID 
+				|| type == COCKATRICE || type == INCUBUS 
+				|| type == VAMPIRE || type == HUMAN
+				|| type == GOBLIN || type == SKELETON 
+				|| type == GNOME || type == SUCCUBUS
+				|| type == SPIDER
+				|| type == CRAB
+				|| type == SHOPKEEPER || type == SHADOW )
 			{
 				pose = MONSTER_POSE_MAGIC_WINDUP1;
 			}
-			else if ( myStats->type == DEMON || myStats->type == CREATURE_IMP || myStats->type == GHOUL )
+			else if ( type == DEMON || type == CREATURE_IMP || type == GHOUL )
 			{
 				pose = MONSTER_POSE_MELEE_WINDUP1;
 			}
@@ -21667,9 +21948,9 @@ int Entity::getAttackPose() const
 				pose = 1;  // vertical swing
 			}
 		}
-		else if ( itemCategory(myStats->weapon) == POTION )
+		else if ( weaponCategory == POTION )
 		{
-			if ( myStats->type == GOATMAN )
+			if ( type == GOATMAN )
 			{
 				/*if ( this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_GOATMAN_DRINK )
 				{
@@ -21685,14 +21966,14 @@ int Entity::getAttackPose() const
 				}
 
 			}
-			else if ( myStats->type == GREMLIN )
+			else if ( type == GREMLIN )
 			{
 				if ( this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_MONSTER_G_THROW )
 				{
 					pose = MONSTER_POSE_RANGED_WINDUP3;
 				}
 			}
-			else if ( myStats->type == INCUBUS )
+			else if ( type == INCUBUS )
 			{
 				if ( this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_INCUBUS_CONFUSION )
 				{
@@ -21704,28 +21985,28 @@ int Entity::getAttackPose() const
 				pose = MONSTER_POSE_MELEE_WINDUP1;
 			}
 		}
-		else if ( this->hasRangedWeapon(true) && myStats->weapon )
+		else if ( this->hasRangedWeapon(true, myStats) && weapon )
 		{
-			if ( myStats->type == KOBOLD || myStats->type == AUTOMATON 
-				|| myStats->type == GOATMAN || myStats->type == INSECTOID 
-				|| myStats->type == INCUBUS || myStats->type == VAMPIRE
-				|| myStats->type == HUMAN || myStats->type == GOBLIN 
-				|| myStats->type == SKELETON || myStats->type == GNOME
-				|| myStats->type == SUCCUBUS || myStats->type == SHOPKEEPER
-				|| myStats->type == BUGBEAR 
-				|| myStats->type == DRYAD || myStats->type == MYCONID
-				|| myStats->type == SALAMANDER || myStats->type == GREMLIN
+			if ( type == KOBOLD || type == AUTOMATON 
+				|| type == GOATMAN || type == INSECTOID 
+				|| type == INCUBUS || type == VAMPIRE
+				|| type == HUMAN || type == GOBLIN 
+				|| type == SKELETON || type == GNOME
+				|| type == SUCCUBUS || type == SHOPKEEPER
+				|| type == BUGBEAR 
+				|| type == DRYAD || type == MYCONID
+				|| type == SALAMANDER || type == GREMLIN
 
-				|| myStats->type == SHADOW )
+				|| type == SHADOW )
 			{
-				if ( myStats->weapon->type == CROSSBOW || myStats->weapon->type == HEAVY_CROSSBOW 
-					|| myStats->weapon->type == BLACKIRON_CROSSBOW )
+				if ( weapon->type == CROSSBOW || weapon->type == HEAVY_CROSSBOW 
+					|| weapon->type == BLACKIRON_CROSSBOW )
 				{
 					pose = MONSTER_POSE_RANGED_WINDUP1;
 				}
-				else if ( itemCategory(myStats->weapon) == THROWN )
+				else if ( weaponCategory == THROWN )
 				{
-					if ( myStats->type == INSECTOID )
+					if ( type == INSECTOID )
 					{
 						if ( this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_INSECTOID_THROW )
 						{
@@ -21736,14 +22017,14 @@ int Entity::getAttackPose() const
 							pose = MONSTER_POSE_MELEE_WINDUP1;
 						}
 					}
-					else if ( myStats->type == MYCONID )
+					else if ( type == MYCONID )
 					{
 						if ( this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_MONSTER_M_THROW )
 						{
 							pose = MONSTER_POSE_RANGED_WINDUP3;
 						}
 					}
-					else if ( myStats->type == GREMLIN )
+					else if ( type == GREMLIN )
 					{
 						if ( this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_MONSTER_G_THROW )
 						{
@@ -21767,21 +22048,22 @@ int Entity::getAttackPose() const
 		}
 		else
 		{
-			if ( myStats->type == KOBOLD || myStats->type == AUTOMATON 
-				|| myStats->type == GOATMAN || myStats->type == INSECTOID 
-				|| myStats->type == INCUBUS || myStats->type == VAMPIRE
-				|| myStats->type == HUMAN || myStats->type == GOBLIN
-				|| myStats->type == SKELETON || myStats->type == GNOME
-				|| myStats->type == SUCCUBUS || myStats->type == SHOPKEEPER
-				|| myStats->type == BUGBEAR
-				|| myStats->type == DRYAD || myStats->type == MYCONID
-				|| myStats->type == SALAMANDER || myStats->type == GREMLIN
-				|| myStats->type == SHADOW )
+			if ( type == KOBOLD || type == AUTOMATON 
+				|| type == GOATMAN || type == INSECTOID 
+				|| type == INCUBUS || type == VAMPIRE
+				|| type == HUMAN || type == GOBLIN
+				|| type == SKELETON || type == GNOME
+				|| type == SUCCUBUS || type == SHOPKEEPER
+				|| type == BUGBEAR
+				|| type == DRYAD || type == MYCONID
+				|| type == SALAMANDER || type == GREMLIN
+				|| type == SHADOW )
 			{
-				if ( getWeaponSkill(myStats->weapon) == PRO_AXE || getWeaponSkill(myStats->weapon) == PRO_MACE
-					|| myStats->weapon->type == TOOL_WHIP )
+				const int weaponSkill = getWeaponSkill(weapon);
+				if ( weaponSkill == PRO_AXE || weaponSkill == PRO_MACE
+					|| weapon->type == TOOL_WHIP )
 				{
-					if ( myStats->weapon->type == STEEL_FLAIL )
+					if ( weapon->type == STEEL_FLAIL )
 					{
 						if ( local_rng.rand() % 5 == 0 )
 						{
@@ -21812,18 +22094,17 @@ int Entity::getAttackPose() const
 	// fists
 	else
 	{
-	    const auto type = myStats->type;
-		if ( myStats->type == SLIME && this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_SLIME_SPRAY )
+		if ( type == SLIME && this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_SLIME_SPRAY )
 		{
 			pose = MONSTER_POSE_MAGIC_WINDUP2;
 		}
-		else if ( (myStats->type == REVENANT_SKULL 
-			|| myStats->type == MONSTER_ADORCISED_WEAPON 
-			|| myStats->type == FLAME_ELEMENTAL) && this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_SKULL_CAST )
+		else if ( (type == REVENANT_SKULL 
+			|| type == MONSTER_ADORCISED_WEAPON 
+			|| type == FLAME_ELEMENTAL) && this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_SKULL_CAST )
 		{
 			pose = MONSTER_POSE_MAGIC_WINDUP1;
 		}
-		else if ( myStats->type == DRYAD && (this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_MONSTER_D
+		else if ( type == DRYAD && (this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_MONSTER_D
 			|| this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_MONSTER_D_PUSH) )
 		{
 			if ( this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_MONSTER_D )
@@ -21835,7 +22116,7 @@ int Entity::getAttackPose() const
 				pose = MONSTER_POSE_MAGIC_WINDUP1;
 			}
 		}
-		else if ( myStats->type == MYCONID && (this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_MONSTER_M_CAST_SHORT
+		else if ( type == MYCONID && (this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_MONSTER_M_CAST_SHORT
 			|| this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_MONSTER_M_CAST_LONG) )
 		{
 			if ( this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_MONSTER_M_CAST_SHORT )
@@ -21847,7 +22128,7 @@ int Entity::getAttackPose() const
 				pose = MONSTER_POSE_SPECIAL_WINDUP1;
 			}
 		}
-		else if ( myStats->type == GREMLIN && this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_MONSTER_G_CAST )
+		else if ( type == GREMLIN && this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_MONSTER_G_CAST )
 		{
 			pose = MONSTER_POSE_MAGIC_WINDUP1;
 		}
@@ -21874,7 +22155,7 @@ int Entity::getAttackPose() const
 				pose = MONSTER_POSE_MIMIC_MAGIC1;
 			}
 		}
-		else if ( myStats->type == CRYSTALGOLEM )
+		else if ( type == CRYSTALGOLEM )
 		{
 			if ( this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_GOLEM )
 			{
@@ -21885,7 +22166,7 @@ int Entity::getAttackPose() const
 				pose = MONSTER_POSE_MELEE_WINDUP1 + local_rng.rand() % 2;
 			}
 		}
-		else if ( myStats->type == COCKATRICE )
+		else if ( type == COCKATRICE )
 		{
 			if ( this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_COCKATRICE_ATK )
 			{
@@ -21896,15 +22177,15 @@ int Entity::getAttackPose() const
 				pose = MONSTER_POSE_MELEE_WINDUP1 + local_rng.rand() % 2;
 			}
 		}
-		else if ( myStats->type == TROLL )
+		else if ( type == TROLL )
 		{
 			pose = MONSTER_POSE_MELEE_WINDUP1;
 		}
-		else if ( myStats->type == BUGBEAR )
+		else if ( type == BUGBEAR )
 		{
 			pose = MONSTER_POSE_MELEE_WINDUP1;
 		}
-		else if ( myStats->type == MOTH_SMALL )
+		else if ( type == MOTH_SMALL )
 		{
 			if ( this->monsterSpecialTimer == MONSTER_SPECIAL_COOLDOWN_MOTH_CAST )
 			{
@@ -21915,7 +22196,7 @@ int Entity::getAttackPose() const
 				pose = mothGetAttackPose(const_cast<Entity*>(this), MONSTER_POSE_MELEE_WINDUP1);
 			}
 		}
-		else if ( myStats->type == EARTH_ELEMENTAL )
+		else if ( type == EARTH_ELEMENTAL )
 		{
 			switch ( local_rng.rand() % 4 )
 			{
@@ -21945,9 +22226,11 @@ int Entity::getAttackPose() const
 	return pose;
 }
 
-bool Entity::hasRangedWeapon(bool ignoreMonsterNPCType) const
+bool Entity::hasRangedWeapon(
+	bool ignoreMonsterNPCType,
+	const Stat* suppliedStats) const
 {
-	Stat *myStats = getStats();
+	const Stat* myStats = suppliedStats ? suppliedStats : getStats();
 	/*if ( myStats && myStats->type == MOTH_SMALL && myStats->getAttribute("fire_sprite") != "" )
 	{
 		if ( monsterSpecialTimer > 0 )
@@ -21974,28 +22257,12 @@ bool Entity::hasRangedWeapon(bool ignoreMonsterNPCType) const
 	{
 		return true;
 	}
-	else if ( itemCategory(myStats->weapon) == MAGICSTAFF )
-	{
-		return true;
-	}
-	else if ( itemCategory(myStats->weapon) == SPELLBOOK )
-	{
-		return true;
-	}
-	else if ( itemCategory(myStats->weapon) == THROWN )
-	{
-		return true;
-	}
-	else if ( itemCategory(myStats->weapon) == GEM )
-	{
-		return true;
-	}
-	else if ( itemCategory(myStats->weapon) == POTION )
-	{
-		return true;
-	}
-
-	return false;
+	const Category weaponCategory = itemCategory(myStats->weapon);
+	return weaponCategory == MAGICSTAFF
+		|| weaponCategory == SPELLBOOK
+		|| weaponCategory == THROWN
+		|| weaponCategory == GEM
+		|| weaponCategory == POTION;
 }
 
 /*void Entity::returnWeaponarmToNeutral(Entity* weaponarm, Entity* rightbody)
@@ -22762,6 +23029,10 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 	{
 		return;
 	}
+	const real_t weaponArmYawCos = cos(weaponArmLimb->yaw);
+	const real_t weaponArmYawSin = sin(weaponArmLimb->yaw);
+	const real_t weaponArmYawQuarterCos = -weaponArmYawSin;
+	const real_t weaponArmYawQuarterSin = weaponArmYawCos;
 
 	int monsterType = this->getMonsterTypeFromSprite();
 	int myAttack = this->monsterAttack;
@@ -22781,8 +23052,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 		if ( weaponLimb->sprite == items[SHORTBOW].index
 			|| weaponLimb->sprite == items[BONE_SHORTBOW].index )
 		{
-			weaponLimb->x = weaponArmLimb->x - .5 * cos(weaponArmLimb->yaw);
-			weaponLimb->y = weaponArmLimb->y - .5 * sin(weaponArmLimb->yaw);
+			weaponLimb->x = weaponArmLimb->x - .5 * weaponArmYawCos;
+			weaponLimb->y = weaponArmLimb->y - .5 * weaponArmYawSin;
 			weaponLimb->z = weaponArmLimb->z + 1;
 			weaponLimb->pitch = weaponArmLimb->pitch + .25;
 		}
@@ -22792,36 +23063,26 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 			|| weaponLimb->sprite == items[BRANCH_BOW_INFECTED].index
 			|| weaponLimb->sprite == items[COMPOUND_BOW].index )
 		{
-			if ( isPlayer && monsterType == HUMAN )
-			{
-				weaponLimb->x = weaponArmLimb->x - .5 * cos(weaponArmLimb->yaw);
-				weaponLimb->y = weaponArmLimb->y - .5 * sin(weaponArmLimb->yaw);
-				weaponLimb->z = weaponArmLimb->z + 1;
-				weaponLimb->pitch = weaponArmLimb->pitch + .25;
-			}
-			else
-			{
-				weaponLimb->x = weaponArmLimb->x - .5 * cos(weaponArmLimb->yaw);
-				weaponLimb->y = weaponArmLimb->y - .5 * sin(weaponArmLimb->yaw);
-				weaponLimb->z = weaponArmLimb->z + 1;
-				weaponLimb->pitch = weaponArmLimb->pitch + .25;
-			}
+			weaponLimb->x = weaponArmLimb->x - .5 * weaponArmYawCos;
+			weaponLimb->y = weaponArmLimb->y - .5 * weaponArmYawSin;
+			weaponLimb->z = weaponArmLimb->z + 1;
+			weaponLimb->pitch = weaponArmLimb->pitch + .25;
 
 			if ( weaponLimb->sprite == items[LONGBOW].index )
 			{
-				weaponLimb->x -= .5 * cos(weaponArmLimb->yaw);
-				weaponLimb->y -= .5 * sin(weaponArmLimb->yaw);
+				weaponLimb->x -= .5 * weaponArmYawCos;
+				weaponLimb->y -= .5 * weaponArmYawSin;
 			}
 			else if ( weaponLimb->sprite == items[BRANCH_BOW].index 
 				|| weaponLimb->sprite == items[BRANCH_BOW_INFECTED].index )
 			{
-				weaponLimb->x -= .5 * cos(weaponArmLimb->yaw);
-				weaponLimb->y -= .5 * sin(weaponArmLimb->yaw);
+				weaponLimb->x -= .5 * weaponArmYawCos;
+				weaponLimb->y -= .5 * weaponArmYawSin;
 			}
 			else if ( weaponLimb->sprite == items[COMPOUND_BOW].index )
 			{
-				weaponLimb->x += .5 * cos(weaponArmLimb->yaw);
-				weaponLimb->y += .5 * sin(weaponArmLimb->yaw);
+				weaponLimb->x += .5 * weaponArmYawCos;
+				weaponLimb->y += .5 * weaponArmYawSin;
 			}
 		}
 		else if ( weaponLimb->sprite == items[CROSSBOW].index || weaponLimb->sprite == items[HEAVY_CROSSBOW].index
@@ -22834,8 +23095,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 		}
 		else if ( weaponLimb->sprite == items[TOOL_LOCKPICK].index )
 		{
-			weaponLimb->x = weaponArmLimb->x + 1.5 * cos(weaponArmLimb->yaw);
-			weaponLimb->y = weaponArmLimb->y + 1.5 * sin(weaponArmLimb->yaw);
+			weaponLimb->x = weaponArmLimb->x + 1.5 * weaponArmYawCos;
+			weaponLimb->y = weaponArmLimb->y + 1.5 * weaponArmYawSin;
 			weaponLimb->z = weaponArmLimb->z + 1.5;
 			weaponLimb->pitch = weaponArmLimb->pitch + .25;
 		}
@@ -22855,8 +23116,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 						forward = limbs[BUGBEAR][18][0];
 					}
 
-					weaponLimb->x = weaponArmLimb->x + (forward * cos(weaponArmLimb->pitch)) * cos(weaponArmLimb->yaw);
-					weaponLimb->y = weaponArmLimb->y + (forward * cos(weaponArmLimb->pitch)) * sin(weaponArmLimb->yaw);
+					weaponLimb->x = weaponArmLimb->x + (forward * cos(weaponArmLimb->pitch)) * weaponArmYawCos;
+					weaponLimb->y = weaponArmLimb->y + (forward * cos(weaponArmLimb->pitch)) * weaponArmYawSin;
 
 					if ( weaponArmLimb->pitch < PI / 3 )
 					{
@@ -22903,8 +23164,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 				// hold sword with pitch aligned to arm rotation.
 				else
 				{
-					weaponLimb->x = weaponArmLimb->x + .5 * cos(weaponArmLimb->yaw) * (neutralPose);
-					weaponLimb->y = weaponArmLimb->y + .5 * sin(weaponArmLimb->yaw) * (neutralPose);
+					weaponLimb->x = weaponArmLimb->x + .5 * weaponArmYawCos * (neutralPose);
+					weaponLimb->y = weaponArmLimb->y + .5 * weaponArmYawSin * (neutralPose);
 					weaponLimb->z = weaponArmLimb->z - .5;
 					if ( monsterType == BUGBEAR )
 					{
@@ -22919,8 +23180,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 			}
 			else
 			{
-				weaponLimb->x = weaponArmLimb->x + .5 * cos(weaponArmLimb->yaw) * (neutralPose);
-				weaponLimb->y = weaponArmLimb->y + .5 * sin(weaponArmLimb->yaw) * (neutralPose);
+				weaponLimb->x = weaponArmLimb->x + .5 * weaponArmYawCos * (neutralPose);
+				weaponLimb->y = weaponArmLimb->y + .5 * weaponArmYawSin * (neutralPose);
 				weaponLimb->z = weaponArmLimb->z - .5 * (neutralPose);
 				weaponLimb->pitch = weaponArmLimb->pitch + .25 * (neutralPose);
 				if ( monsterType == BUGBEAR )
@@ -22933,11 +23194,11 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 						weaponLimb->pitch = weaponArmLimb->pitch;
 					}
 				}
-				if ( myAttack == MONSTER_POSE_PARRY )
-				{
-					weaponLimb->pitch += 1.0;
-					weaponLimb->x += 2.0 * cos(weaponArmLimb->yaw) - 0.0 * cos(weaponArmLimb->yaw + PI / 2);
-					weaponLimb->y += 2.0 * sin(weaponArmLimb->yaw) - 0.0 * sin(weaponArmLimb->yaw + PI / 2);
+			if ( myAttack == MONSTER_POSE_PARRY )
+			{
+				weaponLimb->pitch += 1.0;
+				weaponLimb->x += 2.0 * weaponArmYawCos;
+				weaponLimb->y += 2.0 * weaponArmYawSin;
 					weaponLimb->z -= 2.0;
 				}
 			}
@@ -23075,8 +23336,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 			weaponLimb->focalx += 2;
 			weaponLimb->focaly += 0.25;
 			weaponLimb->focalz += 0;
-			weaponLimb->x += -1.2 * cos(weaponArmLimb->yaw + PI / 2) + -.6 * cos(weaponArmLimb->yaw);
-			weaponLimb->y += -1.2 * sin(weaponArmLimb->yaw + PI / 2) + -.6 * sin(weaponArmLimb->yaw);
+			weaponLimb->x += -1.2 * weaponArmYawQuarterCos + -.6 * weaponArmYawCos;
+			weaponLimb->y += -1.2 * weaponArmYawQuarterSin + -.6 * weaponArmYawSin;
 			weaponLimb->z += 0.25;
 			switch ( monsterType )
 			{
@@ -23090,13 +23351,13 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 				case SALAMANDER:
 				case GREMLIN:
 				case GNOME:
-					weaponLimb->x += 0.5 * cos(weaponArmLimb->yaw + PI / 2);
-					weaponLimb->y += 0.5 * sin(weaponArmLimb->yaw + PI / 2);
+					weaponLimb->x += 0.5 * weaponArmYawQuarterCos;
+					weaponLimb->y += 0.5 * weaponArmYawQuarterSin;
 					break;
 				case INCUBUS:
 				case SUCCUBUS:
-					weaponLimb->x += 1.75 * cos(weaponArmLimb->yaw + PI / 2) + 0.25 * cos(weaponArmLimb->yaw);
-					weaponLimb->y += 1.75 * sin(weaponArmLimb->yaw + PI / 2) + 0.25 * sin(weaponArmLimb->yaw);
+					weaponLimb->x += 1.75 * weaponArmYawQuarterCos + 0.25 * weaponArmYawCos;
+					weaponLimb->y += 1.75 * weaponArmYawQuarterSin + 0.25 * weaponArmYawSin;
 					weaponLimb->z += 0;
 
 					weaponLimb->focalx += -0.75;
@@ -23151,8 +23412,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 					case HUMAN:
 					case VAMPIRE:
 					case SHOPKEEPER:
-						weaponLimb->x += -.1 * cos(weaponArmLimb->yaw + PI / 2) + 0.25 * cos(weaponArmLimb->yaw);
-						weaponLimb->y += -.1 * sin(weaponArmLimb->yaw + PI / 2) + 0.25 * sin(weaponArmLimb->yaw);
+						weaponLimb->x += -.1 * weaponArmYawQuarterCos + 0.25 * weaponArmYawCos;
+						weaponLimb->y += -.1 * weaponArmYawQuarterSin + 0.25 * weaponArmYawSin;
 						weaponLimb->z += -1.25;
 						weaponLimb->focalx += -0.5;
 						weaponLimb->focaly += 0;
@@ -23168,8 +23429,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 					case SALAMANDER:
 					case GREMLIN:
 					case GNOME:
-						weaponLimb->x += -.1 * cos(weaponArmLimb->yaw + PI / 2) + 0.25 * cos(weaponArmLimb->yaw);
-						weaponLimb->y += -.1 * sin(weaponArmLimb->yaw + PI / 2) + 0.25 * sin(weaponArmLimb->yaw);
+						weaponLimb->x += -.1 * weaponArmYawQuarterCos + 0.25 * weaponArmYawCos;
+						weaponLimb->y += -.1 * weaponArmYawQuarterSin + 0.25 * weaponArmYawSin;
 						weaponLimb->z += -1;
 						weaponLimb->focalx += 0;
 						weaponLimb->focaly += 0;
@@ -23177,8 +23438,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 						break;
 					case SKELETON:
 					case AUTOMATON:
-						weaponLimb->x += -.1 * cos(weaponArmLimb->yaw + PI / 2) + 0.5 * cos(weaponArmLimb->yaw);
-						weaponLimb->y += -.1 * sin(weaponArmLimb->yaw + PI / 2) + 0.5 * sin(weaponArmLimb->yaw);
+						weaponLimb->x += -.1 * weaponArmYawQuarterCos + 0.5 * weaponArmYawCos;
+						weaponLimb->y += -.1 * weaponArmYawQuarterSin + 0.5 * weaponArmYawSin;
 						weaponLimb->z += -1;
 						weaponLimb->focalx += -0.5;
 						weaponLimb->focaly += 0;
@@ -23198,8 +23459,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 					case HUMAN:
 					case VAMPIRE:
 					case SHOPKEEPER:
-						weaponLimb->x += -.1 * cos(weaponArmLimb->yaw + PI / 2) + 0.75 * cos(weaponArmLimb->yaw);
-						weaponLimb->y += -.1 * sin(weaponArmLimb->yaw + PI / 2) + 0.75 * sin(weaponArmLimb->yaw);
+						weaponLimb->x += -.1 * weaponArmYawQuarterCos + 0.75 * weaponArmYawCos;
+						weaponLimb->y += -.1 * weaponArmYawQuarterSin + 0.75 * weaponArmYawSin;
 						weaponLimb->z += -1.25;
 						weaponLimb->focalx += -0.5;
 						weaponLimb->focaly += 0;
@@ -23208,8 +23469,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 							|| weaponLimb->sprite == items[BRANCH_BOW].index
 							|| weaponLimb->sprite == items[BRANCH_BOW_INFECTED].index )
 						{
-							weaponLimb->x += -0.25 * cos(weaponArmLimb->yaw);
-							weaponLimb->y += -0.25 * sin(weaponArmLimb->yaw);
+							weaponLimb->x += -0.25 * weaponArmYawCos;
+							weaponLimb->y += -0.25 * weaponArmYawSin;
 							weaponLimb->z += 0.25;
 							weaponLimb->focalx += 0.5;
 							weaponLimb->focaly += 0;
@@ -23224,8 +23485,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 					case SALAMANDER:
 					case GREMLIN:
 					case GNOME:
-						weaponLimb->x += -.1 * cos(weaponArmLimb->yaw + PI / 2) + 0.5 * cos(weaponArmLimb->yaw);
-						weaponLimb->y += -.1 * sin(weaponArmLimb->yaw + PI / 2) + 0.5 * sin(weaponArmLimb->yaw);
+						weaponLimb->x += -.1 * weaponArmYawQuarterCos + 0.5 * weaponArmYawCos;
+						weaponLimb->y += -.1 * weaponArmYawQuarterSin + 0.5 * weaponArmYawSin;
 						weaponLimb->z += -1;
 						weaponLimb->focalx += 0;
 						weaponLimb->focaly += 0;
@@ -23233,8 +23494,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 						break;
 					case SUCCUBUS:
 					case INCUBUS:
-						weaponLimb->x += -.1 * cos(weaponArmLimb->yaw + PI / 2) + 0.25 * cos(weaponArmLimb->yaw);
-						weaponLimb->y += -.1 * sin(weaponArmLimb->yaw + PI / 2) + 0.25 * sin(weaponArmLimb->yaw);
+						weaponLimb->x += -.1 * weaponArmYawQuarterCos + 0.25 * weaponArmYawCos;
+						weaponLimb->y += -.1 * weaponArmYawQuarterSin + 0.25 * weaponArmYawSin;
 						weaponLimb->z += -1;
 						weaponLimb->focalx += 0;
 						weaponLimb->focaly += 0;
@@ -23242,8 +23503,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 						break;
 					case SKELETON:
 					case AUTOMATON:
-						weaponLimb->x += -.1 * cos(weaponArmLimb->yaw + PI / 2) + 0.25 * cos(weaponArmLimb->yaw);
-						weaponLimb->y += -.1 * sin(weaponArmLimb->yaw + PI / 2) + 0.25 * sin(weaponArmLimb->yaw);
+						weaponLimb->x += -.1 * weaponArmYawQuarterCos + 0.25 * weaponArmYawCos;
+						weaponLimb->y += -.1 * weaponArmYawQuarterSin + 0.25 * weaponArmYawSin;
 						weaponLimb->z += -1.25;
 						weaponLimb->focalx += 0;
 						weaponLimb->focaly += 0;
@@ -23257,8 +23518,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 					|| weaponLimb->sprite == items[BRANCH_BOW_INFECTED].index )
 				{
 					// this applies to all offsets for all monsters.
-					weaponLimb->x += -.1 * cos(weaponArmLimb->yaw + PI / 2) + 0.75 * cos(weaponArmLimb->yaw);
-					weaponLimb->y += -.1 * sin(weaponArmLimb->yaw + PI / 2) + 0.75 * sin(weaponArmLimb->yaw);
+					weaponLimb->x += -.1 * weaponArmYawQuarterCos + 0.75 * weaponArmYawCos;
+					weaponLimb->y += -.1 * weaponArmYawQuarterSin + 0.75 * weaponArmYawSin;
 					weaponLimb->z += 0.25;
 					weaponLimb->focalx += -.75;
 					weaponLimb->focaly += 0;
@@ -23272,8 +23533,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 					case HUMAN:
 					case VAMPIRE:
 					case SHOPKEEPER:
-						weaponLimb->x += -.1 * cos(weaponArmLimb->yaw + PI / 2) + 0.f * cos(weaponArmLimb->yaw);
-						weaponLimb->y += -.1 * sin(weaponArmLimb->yaw + PI / 2) + 0.f * sin(weaponArmLimb->yaw);
+						weaponLimb->x += -.1 * weaponArmYawQuarterCos + 0.f * weaponArmYawCos;
+						weaponLimb->y += -.1 * weaponArmYawQuarterSin + 0.f * weaponArmYawSin;
 						weaponLimb->z += -1.25;
 						weaponLimb->focalx += 0;
 						weaponLimb->focaly += 0;
@@ -23287,8 +23548,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 					case SALAMANDER:
 					case GREMLIN:
 					case GNOME:
-						weaponLimb->x += -.1 * cos(weaponArmLimb->yaw + PI / 2) + 0.5 * cos(weaponArmLimb->yaw);
-						weaponLimb->y += -.1 * sin(weaponArmLimb->yaw + PI / 2) + 0.5 * sin(weaponArmLimb->yaw);
+						weaponLimb->x += -.1 * weaponArmYawQuarterCos + 0.5 * weaponArmYawCos;
+						weaponLimb->y += -.1 * weaponArmYawQuarterSin + 0.5 * weaponArmYawSin;
 						weaponLimb->z += -1;
 						weaponLimb->focalx += 0;
 						weaponLimb->focaly += 0;
@@ -23296,8 +23557,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 						break;
 					case SUCCUBUS:
 					case INCUBUS:
-						weaponLimb->x += -.1 * cos(weaponArmLimb->yaw + PI / 2) + 0.25 * cos(weaponArmLimb->yaw);
-						weaponLimb->y += -.1 * sin(weaponArmLimb->yaw + PI / 2) + 0.25 * sin(weaponArmLimb->yaw);
+						weaponLimb->x += -.1 * weaponArmYawQuarterCos + 0.25 * weaponArmYawCos;
+						weaponLimb->y += -.1 * weaponArmYawQuarterSin + 0.25 * weaponArmYawSin;
 						weaponLimb->z += -1;
 						weaponLimb->focalx += 0;
 						weaponLimb->focaly += 0;
@@ -23305,8 +23566,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 						break;
 					case SKELETON:
 					case AUTOMATON:
-						weaponLimb->x += -.1 * cos(weaponArmLimb->yaw + PI / 2) + 0.25 * cos(weaponArmLimb->yaw);
-						weaponLimb->y += -.1 * sin(weaponArmLimb->yaw + PI / 2) + 0.25 * sin(weaponArmLimb->yaw);
+						weaponLimb->x += -.1 * weaponArmYawQuarterCos + 0.25 * weaponArmYawCos;
+						weaponLimb->y += -.1 * weaponArmYawQuarterSin + 0.25 * weaponArmYawSin;
 						weaponLimb->z += -1.25;
 						weaponLimb->focalx += 0;
 						weaponLimb->focaly += 0;
@@ -23348,8 +23609,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 			if ( monsterType == DRYAD || monsterType == MYCONID || monsterType == SALAMANDER || monsterType == GREMLIN
 				|| monsterType == GNOME )
 			{
-				weaponLimb->x += limbs[monsterType][17][0] * cos(weaponArmLimb->yaw + PI / 2) + limbs[monsterType][17][1] * cos(weaponArmLimb->yaw);
-				weaponLimb->y += limbs[monsterType][17][0] * sin(weaponArmLimb->yaw + PI / 2) + limbs[monsterType][17][1] * sin(weaponArmLimb->yaw);
+				weaponLimb->x += limbs[monsterType][17][0] * weaponArmYawQuarterCos + limbs[monsterType][17][1] * weaponArmYawCos;
+				weaponLimb->y += limbs[monsterType][17][0] * weaponArmYawQuarterSin + limbs[monsterType][17][1] * weaponArmYawSin;
 				weaponLimb->z += limbs[monsterType][17][2];
 
 				weaponLimb->focalx += 0.5;
@@ -23395,8 +23656,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 			weaponLimb->focalx += 2;
 			weaponLimb->focaly += 0.25;
 			weaponLimb->focalz += 2;
-			weaponLimb->x += -1.2 * cos(weaponArmLimb->yaw + PI / 2) + -.1 * cos(weaponArmLimb->yaw);
-			weaponLimb->y += -1.2 * sin(weaponArmLimb->yaw + PI / 2) + -.1 * sin(weaponArmLimb->yaw);
+			weaponLimb->x += -1.2 * weaponArmYawQuarterCos + -.1 * weaponArmYawCos;
+			weaponLimb->y += -1.2 * weaponArmYawQuarterSin + -.1 * weaponArmYawSin;
 			weaponLimb->z += 0.25;
 			switch ( monsterType )
 			{
@@ -23410,13 +23671,13 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 				case SALAMANDER:
 				case GREMLIN:
 				case GNOME:
-					weaponLimb->x += 0.5 * cos(weaponArmLimb->yaw + PI / 2);
-					weaponLimb->y += 0.5 * sin(weaponArmLimb->yaw + PI / 2);
+					weaponLimb->x += 0.5 * weaponArmYawQuarterCos;
+					weaponLimb->y += 0.5 * weaponArmYawQuarterSin;
 					break;
 				case INCUBUS:
 				case SUCCUBUS:
-					weaponLimb->x += 1.75 * cos(weaponArmLimb->yaw + PI / 2) + 0.25 * cos(weaponArmLimb->yaw);
-					weaponLimb->y += 1.75 * sin(weaponArmLimb->yaw + PI / 2) + 0.25 * sin(weaponArmLimb->yaw);
+					weaponLimb->x += 1.75 * weaponArmYawQuarterCos + 0.25 * weaponArmYawCos;
+					weaponLimb->y += 1.75 * weaponArmYawQuarterSin + 0.25 * weaponArmYawSin;
 					weaponLimb->z += 0;
 
 					weaponLimb->focalx += -0.75;
@@ -23451,8 +23712,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 
 		if ( weaponLimb->sprite == items[STEEL_FLAIL].index + 1 )
 		{
-			weaponLimb->x += 3.25 * cos(weaponArmLimb->yaw);
-			weaponLimb->y += 3.25 * sin(weaponArmLimb->yaw);
+				weaponLimb->x += 3.25 * weaponArmYawCos;
+				weaponLimb->y += 3.25 * weaponArmYawSin;
 
 			// overwrite the focals since this animation is fixed positioned
 			weaponLimb->focalx = -2;
@@ -23466,13 +23727,13 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 			switch ( monsterType )
 			{
 			case SKELETON:
-				weaponLimb->x += -0.25 * cos(weaponArmLimb->yaw + PI / 2) + 0.25 * cos(weaponArmLimb->yaw);
-				weaponLimb->y += -0.25 * sin(weaponArmLimb->yaw + PI / 2) + 0.25 * sin(weaponArmLimb->yaw);
+				weaponLimb->x += -0.25 * weaponArmYawQuarterCos + 0.25 * weaponArmYawCos;
+				weaponLimb->y += -0.25 * weaponArmYawQuarterSin + 0.25 * weaponArmYawSin;
 				break;
 			case SUCCUBUS:
 			case INCUBUS:
-				weaponLimb->x += -0.25 * cos(weaponArmLimb->yaw + PI / 2) + 0.5 * cos(weaponArmLimb->yaw);
-				weaponLimb->y += -0.25 * sin(weaponArmLimb->yaw + PI / 2) + 0.5 * sin(weaponArmLimb->yaw);
+				weaponLimb->x += -0.25 * weaponArmYawQuarterCos + 0.5 * weaponArmYawCos;
+				weaponLimb->y += -0.25 * weaponArmYawQuarterSin + 0.5 * weaponArmYawSin;
 				weaponLimb->z += 0.5;
 				break;
 			default:
@@ -23528,8 +23789,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 		if ( sprite == 1514 || sprite == 1515 || sprite == 1992 || sprite == 1993 )
 		{
 			// short arm move weapon closer
-			weaponLimb->x += -0.5 * cos(weaponArmLimb->yaw + PI / 2);
-			weaponLimb->y += -0.5 * sin(weaponArmLimb->yaw + PI / 2);
+			weaponLimb->x += -0.5 * weaponArmYawQuarterCos;
+			weaponLimb->y += -0.5 * weaponArmYawQuarterSin;
 		}
 	}
 	else if ( monsterType == MYCONID )
@@ -23537,8 +23798,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 		if ( sprite == 1520 || sprite == 1998 )
 		{
 			// short arm move weapon closer
-			weaponLimb->x += -0.5 * cos(weaponArmLimb->yaw + PI / 2);
-			weaponLimb->y += -0.5 * sin(weaponArmLimb->yaw + PI / 2);
+			weaponLimb->x += -0.5 * weaponArmYawQuarterCos;
+			weaponLimb->y += -0.5 * weaponArmYawQuarterSin;
 		}
 	}
 
@@ -23553,8 +23814,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 			gib->flags[NOUPDATE] = true;
 			gib->flags[UPDATENEEDED] = false;
 			gib->lightBonus = vec4(0.2f, 0.2f, 0.2f, 0.f);
-			gib->x += 1.5 * cos(weaponArmLimb->yaw);
-			gib->y += 1.5 * sin(weaponArmLimb->yaw);
+			gib->x += 1.5 * weaponArmYawCos;
+			gib->y += 1.5 * weaponArmYawSin;
 			gib->z = weaponLimb->z + 1.0;
 			if ( weaponLimb->flags[INVISIBLE] && !weaponLimb->flags[INVISIBLE_DITHER] )
 			{
@@ -23563,14 +23824,14 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 			if ( monsterType == CREATURE_IMP )
 			{
 				gib->z += 3.0;
-				gib->x += 3.5 * cos(weaponArmLimb->yaw);
-				gib->y += 3.5 * sin(weaponArmLimb->yaw);
+				gib->x += 3.5 * weaponArmYawCos;
+				gib->y += 3.5 * weaponArmYawSin;
 			}
 			else if ( monsterType == TROLL )
 			{
 				gib->z += 2.0;
-				gib->x += 2.5 * cos(weaponArmLimb->yaw);
-				gib->y += 2.5 * sin(weaponArmLimb->yaw);
+				gib->x += 2.5 * weaponArmYawCos;
+				gib->y += 2.5 * weaponArmYawSin;
 			}
 			gib->scalex = 0.25f; //MAKE 'EM SMALL PLEASE!
 			gib->scaley = 0.25f;
@@ -23579,8 +23840,8 @@ void Entity::handleHumanoidWeaponLimb(Entity* weaponLimb, Entity* weaponArmLimb)
 			gib->yaw = ((local_rng.rand() % 6) * 60) * PI / 180.0;
 			gib->pitch = (local_rng.rand() % 360) * PI / 180.0;
 			gib->roll = (local_rng.rand() % 360) * PI / 180.0;
-			gib->vel_x = cos(weaponArmLimb->yaw) * .1;
-			gib->vel_y = sin(weaponArmLimb->yaw) * .1;
+			gib->vel_x = weaponArmYawCos * .1;
+			gib->vel_y = weaponArmYawSin * .1;
 			gib->vel_z = -.15;
 			gib->fskill[3] = 0.01;
 			gib->fskill[4] = 0.01; // GIB_SHRINK
@@ -23605,8 +23866,12 @@ void doParticleEffectForTouchSpell(Entity& my, Entity* focalLimb, Monster monste
 	}
 
 	real_t dir = focalLimb->yaw;
-	real_t x = focalLimb->x + 2.5 * cos(dir);
-	real_t y = focalLimb->y + 2.5 * sin(dir);
+	const real_t dirCos = cos(dir);
+	const real_t dirSin = sin(dir);
+	const real_t dirQuarterCos = -dirSin;
+	const real_t dirQuarterSin = dirCos;
+	real_t x = focalLimb->x + 2.5 * dirCos;
+	real_t y = focalLimb->y + 2.5 * dirSin;
 	real_t z = focalLimb->z - 0.5;
 
 	real_t forwardOffset = 0.0;
@@ -23643,8 +23908,8 @@ void doParticleEffectForTouchSpell(Entity& my, Entity* focalLimb, Monster monste
 	{
 		forwardOffset += 3.5;
 		z += 3.5;
-		x -= 0.5 * cos(dir + PI / 2);
-		y -= 0.5 * sin(dir + PI / 2);
+		x -= 0.5 * dirQuarterCos;
+		y -= 0.5 * dirQuarterSin;
 	}
 	else if ( monsterType == SPIDER )
 	{
@@ -23654,13 +23919,14 @@ void doParticleEffectForTouchSpell(Entity& my, Entity* focalLimb, Monster monste
 	{
 		forwardOffset += 4.0;
 	}
-	x += forwardOffset * cos(dir);
-	y += forwardOffset * sin(dir);
+	x += forwardOffset * dirCos;
+	y += forwardOffset * dirSin;
+	const Uint32 animTick = std::min(20, my.skill[10]); // PLAYER_ATTACKTIME
+	const real_t attackParticleWave = sin(2 * PI * (animTick % 40) / 40.f);
 
 	for ( int i = 1; i < 3; ++i )
 	{
 		//if ( i == 1 || i == 3 ) { continue; }
-		Uint32 animTick = std::min(20, my.skill[10]); // PLAYER_ATTACKTIME
 
 		Entity* entity = newEntity(1243, 1, map.entities, nullptr); //Particle entity.
 		entity->x = x - 0.01 * (5 + local_rng.rand() % 11);
@@ -23670,13 +23936,15 @@ void doParticleEffectForTouchSpell(Entity& my, Entity* focalLimb, Monster monste
 		real_t scaleOut = -2.0;
 		if ( i == 1 )
 		{
-			entity->x += (scaleOut + scaleOut * sin(2 * PI * (animTick % 40) / 40.f)) * cos(dir + PI / 2);
-			entity->y += (scaleOut + scaleOut * sin(2 * PI * (animTick % 40) / 40.f)) * sin(dir + PI / 2);
+			const real_t lateralOffset = scaleOut + scaleOut * attackParticleWave;
+			entity->x += lateralOffset * dirQuarterCos;
+			entity->y += lateralOffset * dirQuarterSin;
 		}
 		else
 		{
-			entity->x += (-scaleOut - scaleOut * sin(2 * PI * (animTick % 40) / 40.f)) * cos(dir + PI / 2);
-			entity->y += (-scaleOut - scaleOut * sin(2 * PI * (animTick % 40) / 40.f)) * sin(dir + PI / 2);
+			const real_t lateralOffset = -scaleOut - scaleOut * attackParticleWave;
+			entity->x += lateralOffset * dirQuarterCos;
+			entity->y += lateralOffset * dirQuarterSin;
 		}
 
 		entity->focalz = -2;
@@ -23873,9 +24141,10 @@ Entity* Entity::spawnAmbientParticles(int chance, int particleSprite, int durati
 void Entity::handleEffectsClient()
 {
 	int bodypart = 0;
+	const bool isPlayerBehavior = behavior == &actPlayer;
 	for ( auto node = this->children.first; node; node = node->next, bodypart++ )
 	{
-		if ( behavior == &actPlayer )
+		if ( isPlayerBehavior )
 		{
 			if ( bodypart < 1 )
 			{
@@ -23901,13 +24170,18 @@ void Entity::handleEffectsClient()
 	{
 		return;
 	}
+	const bool confusedActive = myStats->getEffectActiveUnchecked(EFF_CONFUSED) != 0;
+	const bool invisibleActive = myStats->getEffectActiveUnchecked(EFF_INVISIBLE) != 0;
+	const Monster myMonsterType = confusedActive || invisibleActive
+		? getMonsterTypeFromSprite()
+		: NOTHING;
 
-	if ( myStats->getEffectActive(EFF_MAGICREFLECT) )
+	if ( myStats->getEffectActiveUnchecked(EFF_MAGICREFLECT) )
 	{
 		spawnAmbientParticles(80, 579, 10 + local_rng.rand() % 40, 1.0, false);
 	}
 
-	if ( myStats->getEffectActive(EFF_FEAR) )
+	if ( myStats->getEffectActiveUnchecked(EFF_FEAR) )
 	{
 		if ( ticks % 25 == 0 || ticks % 40 == 0 )
 		{
@@ -23915,22 +24189,22 @@ void Entity::handleEffectsClient()
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_TROLLS_BLOOD) )
+	if ( myStats->getEffectActiveUnchecked(EFF_TROLLS_BLOOD) )
 	{
 		spawnAmbientParticles(80, 169, 20 + local_rng.rand() % 10, 0.5, true);
 	}
 
-	if ( myStats->getEffectActive(EFF_VAMPIRICAURA) )
+	if ( myStats->getEffectActiveUnchecked(EFF_VAMPIRICAURA) )
 	{
 		spawnAmbientParticles(30, 600, 20 + local_rng.rand() % 30, 0.5, true);
 	}
 
-	if ( myStats->getEffectActive(EFF_PACIFY) )
+	if ( myStats->getEffectActiveUnchecked(EFF_PACIFY) )
 	{
 		spawnAmbientParticles(30, 685, 20 + local_rng.rand() % 30, 0.5, true);
 	}
 
-	if ( myStats->getEffectActive(EFF_THORNS) )
+	if ( myStats->getEffectActiveUnchecked(EFF_THORNS) )
 	{
 		if ( ticks % 25 == 0 )
 		{
@@ -23947,11 +24221,11 @@ void Entity::handleEffectsClient()
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_CONFUSED) )
+	if ( confusedActive )
 	{
 		if ( ticks % 25 == 0 )
 		{
-			if ( !strncmp(map.name, "Sanctum", 7) && getMonsterTypeFromSprite() == AUTOMATON && !monsterAllyGetPlayerLeader() )
+			if ( !strncmp(map.name, "Sanctum", 7) && myMonsterType == AUTOMATON && !monsterAllyGetPlayerLeader() )
 			{
 				// boss automatons
 			}
@@ -23968,7 +24242,7 @@ void Entity::handleEffectsClient()
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_STASIS) )
+	if ( myStats->getEffectActiveUnchecked(EFF_STASIS) )
 	{
 		if ( ticks % 25 == 0 )
 		{
@@ -23979,7 +24253,7 @@ void Entity::handleEffectsClient()
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_STATIC) )
+	if ( myStats->getEffectActiveUnchecked(EFF_STATIC) )
 	{
 		int interval = 40;
 		if ( ticks % interval == 0 )
@@ -23995,7 +24269,7 @@ void Entity::handleEffectsClient()
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_MAXIMISE) )
+	if ( myStats->getEffectActiveUnchecked(EFF_MAXIMISE) )
 	{
 		int interval = 40;
 		if ( (ticks + 20) % interval == 0 )
@@ -24010,7 +24284,7 @@ void Entity::handleEffectsClient()
 			fx->actmagicNoLight = 1;
 		}
 	}
-	else if ( myStats->getEffectActive(EFF_MINIMISE) )
+	else if ( myStats->getEffectActiveUnchecked(EFF_MINIMISE) )
 	{
 		int interval = 40;
 		if ( (ticks + 20) % interval == 0 )
@@ -24026,7 +24300,7 @@ void Entity::handleEffectsClient()
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_MAGICIANS_ARMOR) )
+	if ( myStats->getEffectActiveUnchecked(EFF_MAGICIANS_ARMOR) )
 	{
 		int interval = 80;
 		if ( ticks % interval == 0 )
@@ -24069,7 +24343,10 @@ void Entity::handleEffectsClient()
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_GUARD_BODY) || myStats->getEffectActive(EFF_GUARD_SPIRIT) || myStats->getEffectActive(EFF_DIVINE_GUARD) )
+	const bool guardBodyActive = myStats->getEffectActiveUnchecked(EFF_GUARD_BODY);
+	const bool guardSpiritActive = myStats->getEffectActiveUnchecked(EFF_GUARD_SPIRIT);
+	const bool divineGuardActive = myStats->getEffectActiveUnchecked(EFF_DIVINE_GUARD);
+	if ( guardBodyActive || guardSpiritActive || divineGuardActive )
 	{
 		int interval = 80;
 		if ( ticks % interval == 0 )
@@ -24094,7 +24371,7 @@ void Entity::handleEffectsClient()
 			}
 		}
 
-		if ( myStats->getEffectActive(EFF_GUARD_BODY) )
+		if ( guardBodyActive )
 		{
 			if ( ticks % interval == 20 )
 			{
@@ -24116,7 +24393,7 @@ void Entity::handleEffectsClient()
 				fx->actmagicNoLight = 1;
 			}
 		}
-		if ( myStats->getEffectActive(EFF_GUARD_SPIRIT) )
+		if ( guardSpiritActive )
 		{
 			if ( ticks % interval == 40 )
 			{
@@ -24138,7 +24415,7 @@ void Entity::handleEffectsClient()
 				fx->actmagicNoLight = 1;
 			}
 		}
-		if ( myStats->getEffectActive(EFF_DIVINE_GUARD) )
+		if ( divineGuardActive )
 		{
 			if ( ticks % interval == 60 )
 			{
@@ -24162,8 +24439,13 @@ void Entity::handleEffectsClient()
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_FLAME_CLOAK) ||
-		(myStats->type == SALAMANDER && myStats->getEffectActive(EFF_SALAMANDER_HEART) >= 1 && myStats->getEffectActive(EFF_SALAMANDER_HEART) <= 2) )
+	const Uint8 salamanderHeart = myStats->type == SALAMANDER
+		? myStats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART)
+		: 0;
+	const bool salamanderHeartActive =
+		salamanderHeart >= 1 && salamanderHeart <= 2;
+	const bool flameCloakActive = myStats->getEffectActiveUnchecked(EFF_FLAME_CLOAK);
+	if ( flameCloakActive || salamanderHeartActive )
 	{
 		int interval = 40;
 		if ( ticks % interval == 0 )
@@ -24181,7 +24463,7 @@ void Entity::handleEffectsClient()
 			fx->yaw = fx->fskill[2];
 			fx->actmagicNoLight = 0;
 		}
-		if ( (myStats->type == SALAMANDER && myStats->getEffectActive(EFF_SALAMANDER_HEART) >= 1 && myStats->getEffectActive(EFF_SALAMANDER_HEART) <= 2) )
+		if ( salamanderHeartActive )
 		{
 			if ( ((ticks % 10 == 0) && (abs(this->vel_x) > 0.1 || abs(this->vel_y) > 0.1)) )
 			{
@@ -24214,7 +24496,7 @@ void Entity::handleEffectsClient()
 			}
 		}
 
-		if ( myStats->getEffectActive(EFF_FLAME_CLOAK) && (ticks % interval == 0) )
+		if ( flameCloakActive && (ticks % interval == 0) )
 		{
 			if ( Entity* fx = createParticleAOEIndicator(this, this->x, this->y, 0.0, TICKS_PER_SECOND, 16.0) )
 			{
@@ -24237,7 +24519,7 @@ void Entity::handleEffectsClient()
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_SHADOW_TAGGED) )
+	if ( myStats->getEffectActiveUnchecked(EFF_SHADOW_TAGGED) )
 	{
 		if ( ticks % 25 == 0 || ticks % 40 == 0 )
 		{
@@ -24245,20 +24527,30 @@ void Entity::handleEffectsClient()
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_MAGIC_GREASE) )
+	if ( myStats->getEffectActiveUnchecked(EFF_MAGIC_GREASE) )
 	{
 		if ( ticks % 25 == 0 )
 		{
 			if ( Entity* fx = spawnMagicParticleCustom(this, 245, 1.0, 0.5) )
 			{
 				fx->ditheringDisabled = true;
-				real_t dir = atan2(this->vel_y, this->vel_x);
-				//dir += local_rng.rand() % 2 == 0 ? PI / 32 : -PI / 32;
-				real_t spd = sqrt(this->vel_x * this->vel_x + this->vel_y * this->vel_y);
-				fx->vel_x = spd * 0.05 * cos(dir);
-				fx->vel_y = spd * 0.05 * sin(dir);
-				fx->x += 2.0 * cos(dir);
-				fx->y += 2.0 * sin(dir);
+				const real_t dir = atan2(this->vel_y, this->vel_x);
+				// Derive the particle velocity directly and normalize only for its
+				// spawn offset; this avoids reconstructing the vector through trig.
+				const real_t speedSquared = this->vel_x * this->vel_x + this->vel_y * this->vel_y;
+				fx->vel_x = this->vel_x * 0.05;
+				fx->vel_y = this->vel_y * 0.05;
+				if ( speedSquared > 0.0 )
+				{
+					const real_t inverseSpeed = 1.0 / sqrt(speedSquared);
+					fx->x += 2.0 * this->vel_x * inverseSpeed;
+					fx->y += 2.0 * this->vel_y * inverseSpeed;
+				}
+				else
+				{
+					// atan2(0, 0) supplies the original zero-velocity fallback.
+					fx->x += 2.0;
+				}
 				fx->flags[BRIGHT] = true;
 				fx->pitch = PI / 2;
 				fx->roll = 0.0;
@@ -24269,7 +24561,7 @@ void Entity::handleEffectsClient()
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_POLYMORPH) )
+	if ( myStats->getEffectActiveUnchecked(EFF_POLYMORPH) )
 	{
 		if ( ticks % 25 == 0 || ticks % 40 == 0 )
 		{
@@ -24277,12 +24569,12 @@ void Entity::handleEffectsClient()
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_INVISIBLE) && getMonsterTypeFromSprite() == SHADOW )
+	if ( invisibleActive && myMonsterType == SHADOW )
 	{
 		spawnAmbientParticles(20, 175, 20 + local_rng.rand() % 30, 0.5, true);
 	}
 
-	if ( myStats->getEffectActive(EFF_DUSTED) )
+	if ( myStats->getEffectActiveUnchecked(EFF_DUSTED) )
 	{
 		if ( ticks % 25 == 0 || ticks % 40 == 0 )
 		{
@@ -24312,6 +24604,7 @@ void Entity::serverUpdateEffectsForEntity(bool guarantee)
 	{
 		return;
 	}
+	const Uint32 entityUid = getUID();
 
 	for ( int player = 1; player < MAXPLAYERS; ++player )
 	{
@@ -24328,7 +24621,7 @@ void Entity::serverUpdateEffectsForEntity(bool guarantee)
 		*/
 
 		strcpy((char*)net_packet->data, "EFFE");
-		SDLNet_Write32(static_cast<Uint32>(getUID()), &net_packet->data[4]);
+		SDLNet_Write32(entityUid, &net_packet->data[4]);
 
 		int numBytes = NUMEFFECTS / 8;
 		for ( int i = 0; i < numBytes; ++i )
@@ -24336,31 +24629,32 @@ void Entity::serverUpdateEffectsForEntity(bool guarantee)
 			net_packet->data[8 + i] = 0;
 		}
 
-		std::vector<std::pair<Uint8, Uint8>> effectStrengths;
+		std::pair<Uint8, Uint8> effectStrengths[NUMEFFECTS];
+		int effectStrengthCount = 0;
 		for ( int i = 0; i < NUMEFFECTS; ++i )
 		{
-			Uint8 effectValue = myStats->getEffectActive(i);
+			Uint8 effectValue = myStats->getEffectActiveUnchecked(i);
 			if ( effectValue > 0 )
 			{
-				net_packet->data[8 + i / 8] |= power(2, i - (i / 8) * 8);
+				net_packet->data[8 + i / 8] |= static_cast<Uint8>(1u << (i & 7));
 				if ( effectValue > 1 )
 				{
 					// effect index, then value
-					effectStrengths.push_back(std::make_pair(static_cast<Uint8>(i & 0xFF), effectValue));
+					effectStrengths[effectStrengthCount++] = std::make_pair(static_cast<Uint8>(i & 0xFF), effectValue);
 				}
 			}
 		}
-		net_packet->data[8 + numBytes] = (Uint8)effectStrengths.size();
+		net_packet->data[8 + numBytes] = static_cast<Uint8>(effectStrengthCount);
 		net_packet->len = 8 + numBytes + 1;
-		for ( auto& pair : effectStrengths )
+		for ( int i = 0; i < effectStrengthCount; ++i )
 		{
 			if ( net_packet->len + 1 >= NET_PACKET_SIZE )
 			{
 				// no more room
 				break;
 			}
-			net_packet->data[net_packet->len + 0] = pair.first;
-			net_packet->data[net_packet->len + 1] = pair.second;
+			net_packet->data[net_packet->len + 0] = effectStrengths[i].first;
+			net_packet->data[net_packet->len + 1] = effectStrengths[i].second;
 			net_packet->len += 2;
 		}
 
@@ -24491,7 +24785,7 @@ bool Entity::setEffect(int effect, std::variant<bool, Uint8> value, int duration
 				}
 				if ( myStats->type == MONSTER_ADORCISED_WEAPON )
 				{
-					if ( myStats->getEffectActive(EFF_ROOTED) && myStats->EFFECTS_TIMERS[EFF_ROOTED] < 0 )
+					if ( myStats->getEffectActiveUnchecked(EFF_ROOTED) && myStats->EFFECTS_TIMERS[EFF_ROOTED] < 0 )
 					{
 						return false;
 					}
@@ -24607,15 +24901,20 @@ void Entity::monsterAcquireAttackTarget(const Entity& target, Sint32 state, bool
 	{
 		return;
 	}
+	const Uint32 myUid = getUID();
+	const Uint32 targetUid = target.getUID();
+	Stat* cachedTargetStats = target.getStats();
+	const Monster cachedTargetRace = cachedTargetStats ? cachedTargetStats->type : NOTHING;
 
-	bool hadOldTarget = (uidToEntity(monsterTarget) != nullptr);
+	Entity* oldTarget = monsterTarget != 0 ? uidToEntity(monsterTarget) : nullptr;
+	bool hadOldTarget = oldTarget != nullptr;
 	Sint32 oldMonsterState = monsterState;
 
-	if ( target.getRace() == MONSTER_ADORCISED_WEAPON )
+	if ( cachedTargetRace == MONSTER_ADORCISED_WEAPON )
 	{
-		if ( Stat* targetStats = target.getStats() )
+		if ( cachedTargetStats )
 		{
-			if ( targetStats->getAttribute("spirit_weapon") != "" )
+			if ( cachedTargetStats->hasAttribute("spirit_weapon") )
 			{
 				if ( Entity* caster = uidToEntity(target.parent) )
 				{
@@ -24626,22 +24925,22 @@ void Entity::monsterAcquireAttackTarget(const Entity& target, Sint32 state, bool
 		}
 	}
 
-	if ( target.getRace() == DUCK_SMALL )
+	if ( cachedTargetRace == DUCK_SMALL )
 	{
 		return;
 	}
 
-	if ( target.getRace() == MOTH_SMALL )
+	if ( cachedTargetRace == MOTH_SMALL )
 	{
-		if ( Stat* targetStats = target.getStats() )
+		if ( cachedTargetStats )
 		{
-			if ( targetStats->getAttribute("fire_sprite") != "" )
+			if ( cachedTargetStats->hasAttribute("fire_sprite") )
 			{
 				if ( Entity* caster = uidToEntity(target.parent) )
 				{
 					monsterAcquireAttackTarget(*caster, state, false);
 				}
-				if ( Entity* caster = uidToEntity(targetStats->leader_uid) )
+				if ( Entity* caster = uidToEntity(cachedTargetStats->leader_uid) )
 				{
 					monsterAcquireAttackTarget(*caster, state, false);
 				}
@@ -24652,7 +24951,7 @@ void Entity::monsterAcquireAttackTarget(const Entity& target, Sint32 state, bool
 
 	if ( target.behavior == &actMonster || target.behavior == &actPlayer )
 	{
-		if ( !target.monsterIsTargetable() )
+		if ( !target.monsterIsTargetable(false, cachedTargetStats) )
 		{
 			return;
 		}
@@ -24709,7 +25008,7 @@ void Entity::monsterAcquireAttackTarget(const Entity& target, Sint32 state, bool
 		{
 			return;
 		}
-		if ( monsterIsImmobileTurret(nullptr, target.getStats()) && state == MONSTER_STATE_PATH )
+		if ( monsterIsImmobileTurret(nullptr, cachedTargetStats) && state == MONSTER_STATE_PATH )
 		{
 			return;
 		}
@@ -24722,7 +25021,7 @@ void Entity::monsterAcquireAttackTarget(const Entity& target, Sint32 state, bool
 		}
 	}
 
-	if ( &target != uidToEntity(monsterTarget) && !monsterReleaseAttackTarget() )
+	if ( &target != oldTarget && !monsterReleaseAttackTarget() )
 	{
 		//messagePlayer(clientnum, "Entity failed to acquire target!");
 		return;
@@ -24735,10 +25034,9 @@ void Entity::monsterAcquireAttackTarget(const Entity& target, Sint32 state, bool
 
 	if ( myStats->type == LICH_ICE ) // make sure automatons don't attack the leader and vice versa...
 	{
-		Stat* targetStats = target.getStats();
-		if ( targetStats )
+		if ( cachedTargetStats )
 		{
-			if ( targetStats->type == AUTOMATON && !strncmp(targetStats->name, "corrupted automaton", 19) )
+			if ( cachedTargetStats->type == AUTOMATON && !strncmp(cachedTargetStats->name, "corrupted automaton", 19) )
 			{
 				return;
 			}
@@ -24746,7 +25044,7 @@ void Entity::monsterAcquireAttackTarget(const Entity& target, Sint32 state, bool
 	}
 	else if ( myStats->type == AUTOMATON && !strncmp(myStats->name, "corrupted automaton", 19) )
 	{
-		if ( target.getRace() == LICH_ICE )
+		if ( cachedTargetRace == LICH_ICE )
 		{
 			return;
 		}
@@ -24760,20 +25058,18 @@ void Entity::monsterAcquireAttackTarget(const Entity& target, Sint32 state, bool
 	}
 	else if ( myStats->type == BUGBEAR )
 	{
-		Stat* targetStats = target.getStats();
-		if ( targetStats && targetStats->type == BUGBEAR )
+		if ( cachedTargetStats && cachedTargetStats->type == BUGBEAR )
 		{
-			if ( (targetStats && targetStats->leader_uid == getUID()) || target.parent == getUID() )
+			if ( cachedTargetStats->leader_uid == myUid || target.parent == myUid )
 			{
 				return;
 			}
 		}
 	}
 
-	if ( target.getRace() == INCUBUS )
+	if ( cachedTargetRace == INCUBUS )
 	{
-		Stat* targetStats = target.getStats();
-		if ( targetStats && !strncmp(targetStats->name, "inner demon", strlen("inner demon")) )
+		if ( cachedTargetStats && !strncmp(cachedTargetStats->name, "inner demon", strlen("inner demon")) )
 		{
 			Entity* illusionTauntingThisEntity = uidToEntity(static_cast<Uint32>(target.monsterIllusionTauntingThisUid));
 			if ( illusionTauntingThisEntity != this )
@@ -24783,7 +25079,7 @@ void Entity::monsterAcquireAttackTarget(const Entity& target, Sint32 state, bool
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_DISORIENTED) == 1 )
+	if ( myStats->getEffectActiveUnchecked(EFF_DISORIENTED) == 1 )
 	{
 		return;
 	}
@@ -24797,36 +25093,40 @@ void Entity::monsterAcquireAttackTarget(const Entity& target, Sint32 state, bool
 		{
 			// check to see if holding ranged weapon, set hittime to be ready to attack.
 			// set melee hittime close to max in hardcore mode...
-			if ( myStats->type == MONSTER_ADORCISED_WEAPON && myStats->getAttribute("spirit_weapon") != "" )
+			if ( myStats->type == MONSTER_ADORCISED_WEAPON && myStats->hasAttribute("spirit_weapon") )
 			{
 				monsterHitTime = HITRATE * 1.5 - 10;
 			}
-			else if ( ((svFlags & SV_FLAG_HARDCORE) || hasRangedWeapon()) && monsterSpecialTimer <= 0 )
+			else if ( monsterSpecialTimer <= 0 )
 			{
-				if ( hasRangedWeapon() )
+				const bool myHasRangedWeapon = hasRangedWeapon(false, myStats);
+				if ( (svFlags & SV_FLAG_HARDCORE) || myHasRangedWeapon )
 				{
-					if ( myStats->weapon && itemCategory(myStats->weapon) == MAGICSTAFF )
+					if ( myHasRangedWeapon )
 					{
-						monsterHitTime = HITRATE - 6; // 120 ms reaction time
+						if ( myStats->weapon && itemCategory(myStats->weapon) == MAGICSTAFF )
+						{
+							monsterHitTime = HITRATE - 6; // 120 ms reaction time
+						}
+						else
+						{
+							monsterHitTime = 2 * HITRATE - 2;
+						}
 					}
-					else
+					else if ( svFlags & SV_FLAG_HARDCORE )
 					{
-						monsterHitTime = 2 * HITRATE - 2;
+						if ( monsterWasHit ) // retaliating to an attack
+						{
+							monsterHitTime = HITRATE - 12; // 240 ms reaction time
+						}
+						else // monster find enemy in line of sight
+						{
+							monsterHitTime = HITRATE - 30; // 600 ms reaction time
+						}
 					}
-				}
-				else if ( svFlags & SV_FLAG_HARDCORE )
-				{
-					if ( monsterWasHit ) // retaliating to an attack
-					{
-						monsterHitTime = HITRATE - 12; // 240 ms reaction time
-					}
-					else // monster find enemy in line of sight
-					{
-						monsterHitTime = HITRATE - 30; // 600 ms reaction time
-					}
-				}
 			}
 		}
+	}
 	}
 
 	if ( (myStats->type == LICH_FIRE || myStats->type == LICH_ICE)
@@ -24845,20 +25145,19 @@ void Entity::monsterAcquireAttackTarget(const Entity& target, Sint32 state, bool
 	}
 
 	if ( (myStats->type == SHOPKEEPER || myStats->type == HUMAN || (target.behavior == &actPlayer && monsterCanTradeWith(-1))) 
-		&& monsterTarget != target.getUID() )
+		&& monsterTarget != targetUid )
 	{
-		Stat* targetStats = target.getStats();
-		if ( targetStats )
+		if ( cachedTargetStats )
 		{
 			if ( myStats->type == SHOPKEEPER )
 			{
 				for (int c = 0; c < MAXPLAYERS; ++c)
 				{
-					players[c]->worldUI.worldTooltipDialogue.createDialogueTooltip(getUID(),
+					players[c]->worldUI.worldTooltipDialogue.createDialogueTooltip(myUid,
 						Player::WorldUI_t::WorldTooltipDialogue_t::DIALOGUE_ATTACK, Language::get(3243),
-						Language::get(4217 + local_rng.uniform(0, 16)), getMonsterLocalizedName(targetStats->type).c_str());
+						Language::get(4217 + local_rng.uniform(0, 16)), getMonsterLocalizedName(cachedTargetStats->type).c_str());
 				}
-				if (target.behavior == &actPlayer && targetStats->type != HUMAN && targetStats->type != AUTOMATON )
+				if (target.behavior == &actPlayer && cachedTargetStats->type != HUMAN && cachedTargetStats->type != AUTOMATON )
 				{
 					steamAchievementClient(target.skill[2], "BARONY_ACH_RIGHT_TO_REFUSE");
 				}
@@ -24872,13 +25171,13 @@ void Entity::monsterAcquireAttackTarget(const Entity& target, Sint32 state, bool
 						for (int c = 0; c < MAXPLAYERS; ++c)
 						{
 							if (local_rng.getU8() % 2) {
-								players[c]->worldUI.worldTooltipDialogue.createDialogueTooltip(getUID(),
+								players[c]->worldUI.worldTooltipDialogue.createDialogueTooltip(myUid,
 									Player::WorldUI_t::WorldTooltipDialogue_t::DIALOGUE_ATTACK, Language::get(516 + local_rng.uniform(0, 1)),
-									Language::get(4234 + local_rng.uniform(0, 16)), getMonsterLocalizedName(targetStats->type).c_str());
+									Language::get(4234 + local_rng.uniform(0, 16)), getMonsterLocalizedName(cachedTargetStats->type).c_str());
 							} else {
-								players[c]->worldUI.worldTooltipDialogue.createDialogueTooltip(getUID(),
+								players[c]->worldUI.worldTooltipDialogue.createDialogueTooltip(myUid,
 									Player::WorldUI_t::WorldTooltipDialogue_t::DIALOGUE_ATTACK, Language::get(518 + local_rng.uniform(0, 1)),
-									Language::get(4217 + local_rng.uniform(0, 16)), getMonsterLocalizedName(targetStats->type).c_str());
+									Language::get(4217 + local_rng.uniform(0, 16)), getMonsterLocalizedName(cachedTargetStats->type).c_str());
 							}
 						}
 					}
@@ -24891,7 +25190,7 @@ void Entity::monsterAcquireAttackTarget(const Entity& target, Sint32 state, bool
 				{
 					for ( int i = 0; i < MAXPLAYERS; ++i )
 					{
-						if ( players[i]->isLocalPlayer() && shopkeeper[i] == getUID() )
+						if ( players[i]->isLocalPlayer() && shopkeeper[i] == myUid )
 						{
 							players[i]->closeAllGUIs(CLOSEGUI_ENABLE_SHOOTMODE, CLOSEGUI_CLOSE_ALL);
 						}
@@ -24899,7 +25198,7 @@ void Entity::monsterAcquireAttackTarget(const Entity& target, Sint32 state, bool
 						{
 							// inform client of abandonment
 							strcpy((char*)net_packet->data, "SHPC");
-							SDLNet_Write32(getUID(), &net_packet->data[4]);
+							SDLNet_Write32(myUid, &net_packet->data[4]);
 							net_packet->address.host = net_clients[i - 1].host;
 							net_packet->address.port = net_clients[i - 1].port;
 							net_packet->len = 8;
@@ -24911,17 +25210,19 @@ void Entity::monsterAcquireAttackTarget(const Entity& target, Sint32 state, bool
 		}
 	}
 
-	monsterTarget = target.getUID();
+	monsterTarget = targetUid;
 	monsterTargetX = target.x;
 	monsterTargetY = target.y;
 
-	if ( target.getStats() != nullptr )
+	if ( cachedTargetStats != nullptr )
 	{
 		if ( monsterState != MONSTER_STATE_ATTACK && state == MONSTER_STATE_PATH )
 		{
 			if ( myStats->type != LICH_FIRE && myStats->type != LICH_ICE && myStats->type != LICH && myStats->type != DEVIL )
 			{
-				real_t distance = pow(x - target.x, 2) + pow(y - target.y, 2);
+				const real_t dx = x - target.x;
+				const real_t dy = y - target.y;
+				real_t distance = dx * dx + dy * dy;
 				if ( distance < STRIKERANGE * STRIKERANGE )
 				{
 					monsterState = MONSTER_STATE_ATTACK;
@@ -24930,9 +25231,9 @@ void Entity::monsterAcquireAttackTarget(const Entity& target, Sint32 state, bool
 		}
 	}
 
-
+	const Uint8 commandEffect = myStats->getEffectActiveUnchecked(EFF_COMMAND);
 	if ( (monsterAllyIndex > 0 && monsterAllyIndex < MAXPLAYERS) 
-		|| ((myStats->getEffectActive(EFF_COMMAND) >= 1 && myStats->getEffectActive(EFF_COMMAND) < MAXPLAYERS + 1)) )
+		|| (commandEffect >= 1 && commandEffect < MAXPLAYERS + 1) )
 	{
 		serverUpdateEntitySkill(this, 1); // update monsterTarget for player leaders.
 	}
@@ -24974,8 +25275,9 @@ bool Entity::monsterReleaseAttackTarget(bool force)
 
 	monsterTarget = 0;
 
+	const Uint8 commandEffect = myStats->getEffectActiveUnchecked(EFF_COMMAND);
 	if ( (monsterAllyIndex > 0 && monsterAllyIndex < MAXPLAYERS) 
-		|| ((myStats->getEffectActive(EFF_COMMAND) >= 1 && myStats->getEffectActive(EFF_COMMAND) < MAXPLAYERS + 1)) )
+		|| (commandEffect >= 1 && commandEffect < MAXPLAYERS + 1) )
 	{
 		serverUpdateEntitySkill(this, 1); // update monsterTarget for player leaders.
 	}
@@ -24996,7 +25298,7 @@ void Entity::checkGroundForItems()
 	}
 
 	// Calls the function for a monster to pick up an item, if it's a monster that picks up items, only if they are not Asleep
-	if ( !myStats->getEffectActive(EFF_ASLEEP) )
+	if ( !myStats->getEffectActiveUnchecked(EFF_ASLEEP) )
 	{
 		if ( monsterCanTradeWith(-1) )
 		{
@@ -25008,7 +25310,7 @@ void Entity::checkGroundForItems()
 			{
 				case GOBLIN:
 				case HUMAN:
-					if ( myStats->getAttribute("special_npc") == "" )
+					if ( !myStats->hasAttribute("special_npc") )
 					{
 						//checkBetterEquipment(myStats);
 						monsterAddNearbyItemToInventory(myStats, 16, 9);
@@ -25067,6 +25369,10 @@ bool Entity::monsterAddNearbyItemToInventory(Stat* myStats, int rangeToFind, int
 	{
 		return false; //Can't continue without these.
 	}
+	const Uint32 myUid = getUID();
+	const Uint8 commandEffect = myStats->getEffectActiveUnchecked(EFF_COMMAND);
+	const double maxPickupDistance = rangeToFind + 1.0;
+	const double maxPickupDistanceSquared = maxPickupDistance * maxPickupDistance;
 
 	if ( list_Size(&myStats->inventory) >= maxInventoryItems + 1 )
 	{
@@ -25138,6 +25444,7 @@ bool Entity::monsterAddNearbyItemToInventory(Stat* myStats, int rangeToFind, int
 				}
 
 				Entity* entity = (Entity*)node->element;
+				const Uint32 entityUid = entity->getUID();
 				if ( entity->flags[INVISIBLE] )
 				{
 					continue; // ignore invisible items like Sokoban gloves or other scripted events.
@@ -25157,8 +25464,9 @@ bool Entity::monsterAddNearbyItemToInventory(Stat* myStats, int rangeToFind, int
 					continue;
 				}
 
-				double dist = sqrt(pow(this->x - entity->x, 2) + pow(this->y - entity->y, 2));
-				if ( std::floor(dist) > rangeToFind )
+				const double dx = this->x - entity->x;
+				const double dy = this->y - entity->y;
+				if ( dx * dx + dy * dy >= maxPickupDistanceSquared )
 				{
 					// item was too far away, continue.
 					if ( item != nullptr )
@@ -25189,7 +25497,7 @@ bool Entity::monsterAddNearbyItemToInventory(Stat* myStats, int rangeToFind, int
 				node_t* replaceInventoryItem = nullptr;
 				if ( !monsterWantsItem(*item, shouldWield, replaceInventoryItem) )
 				{
-					if ( item && item->interactNPCUid == getUID() && forcePickupItem )
+					if ( item && item->interactNPCUid == myUid && forcePickupItem )
 					{
 						// I don't want this.
 						handleNPCInteractDialogue(*myStats, ALLY_EVENT_INTERACT_ITEM_NOUSE);
@@ -25204,15 +25512,16 @@ bool Entity::monsterAddNearbyItemToInventory(Stat* myStats, int rangeToFind, int
 				bool donationItem = false;
 				for ( int c = 0; c < MAXPLAYERS; ++c )
 				{
-					if ( players[c]->mechanics.donationRevealedOnFloor > 0 && entity->getUID() == players[c]->mechanics.donationRevealedOnFloor )
+					if ( players[c]->mechanics.donationRevealedOnFloor > 0 && entityUid == players[c]->mechanics.donationRevealedOnFloor )
 					{
 						donationItem = true;
+						break;
 					}
 				}
 
 				if ( donationItem )
 				{
-					if ( item->interactNPCUid == getUID() )
+					if ( item->interactNPCUid == myUid )
 					{
 						// item being interacted with, can interact with item.
 					}
@@ -25235,7 +25544,7 @@ bool Entity::monsterAddNearbyItemToInventory(Stat* myStats, int rangeToFind, int
 						{
 							if ( players[c]->entity->getUID() == entity->itemOriginalOwner )
 							{
-								if ( players[c]->entity->checkFriend(this) || (myStats->getEffectActive(EFF_COMMAND) >= 1 && myStats->getEffectActive(EFF_COMMAND) < MAXPLAYERS + 1) )
+								if ( players[c]->entity->checkFriend(this) || (commandEffect >= 1 && commandEffect < MAXPLAYERS + 1) )
 								{
 									// player owned.
 									playerOwned = c;
@@ -25244,14 +25553,14 @@ bool Entity::monsterAddNearbyItemToInventory(Stat* myStats, int rangeToFind, int
 							}
 						}
 					}
-					if ( item->interactNPCUid == getUID() )
+					if ( item->interactNPCUid == myUid )
 					{
 						// item being interacted with, can interact with item.
 					}
 					else if ( (playerOwned >= 0 
 						&& (entity->ticks < 5 * TICKS_PER_SECOND 
 							|| (monsterAllyPickupItems != ALLY_PICKUP_ALL 
-								&& (monsterAllyIndex >= 0 || (myStats->getEffectActive(EFF_COMMAND) >= 1 && myStats->getEffectActive(EFF_COMMAND) < MAXPLAYERS + 1) ) ))
+								&& (monsterAllyIndex >= 0 || (commandEffect >= 1 && commandEffect < MAXPLAYERS + 1) ) ))
 							) 
 						)
 					{
@@ -25371,7 +25680,7 @@ bool Entity::monsterAddNearbyItemToInventory(Stat* myStats, int rangeToFind, int
 				{
 					if ( (*shouldWield) && (*shouldWield)->beatitude < 0 && myStats->type != AUTOMATON )
 					{
-						if ( item && item->interactNPCUid == getUID() && forcePickupItem )
+						if ( item && item->interactNPCUid == myUid && forcePickupItem )
 						{
 							// held item is cursed!
 							handleNPCInteractDialogue(*myStats, ALLY_EVENT_INTERACT_ITEM_CURSED);
@@ -25384,23 +25693,23 @@ bool Entity::monsterAddNearbyItemToInventory(Stat* myStats, int rangeToFind, int
 					}
 
 					if ( myStats->type == AUTOMATON && list_Size(&myStats->inventory) < maxInventoryItems
-						&& !(item->interactNPCUid == getUID() && forcePickupItem) )
+						&& !(item->interactNPCUid == myUid && forcePickupItem) )
 					{
 						addItemToMonsterInventory(*shouldWield); // Automatons are hoarders, except if commanded.
 					}
 					else
 					{
 						Entity* dropped = dropItemMonster((*shouldWield), this, myStats); //And I threw it on the ground!
-						if ( dropped && item && item->interactNPCUid == getUID() )
+						if ( dropped && item && item->interactNPCUid == myUid )
 						{
 							if ( monsterAllyIndex >= 0 && monsterAllyIndex < MAXPLAYERS
-								|| (myStats->getEffectActive(EFF_COMMAND) >= 1 && myStats->getEffectActive(EFF_COMMAND) < MAXPLAYERS + 1) )
+								|| (commandEffect >= 1 && commandEffect < MAXPLAYERS + 1) )
 							{
-								if ( (myStats->getEffectActive(EFF_COMMAND) >= 1 && myStats->getEffectActive(EFF_COMMAND) < MAXPLAYERS + 1) )
+								if ( commandEffect >= 1 && commandEffect < MAXPLAYERS + 1 )
 								{
-									if ( players[myStats->getEffectActive(EFF_COMMAND) - 1] && players[myStats->getEffectActive(EFF_COMMAND) - 1]->entity )
+									if ( players[commandEffect - 1] && players[commandEffect - 1]->entity )
 									{
-										dropped->itemOriginalOwner = players[myStats->getEffectActive(EFF_COMMAND) - 1]->entity->getUID();
+										dropped->itemOriginalOwner = players[commandEffect - 1]->entity->getUID();
 									}
 								}
 								else
@@ -25420,17 +25729,18 @@ bool Entity::monsterAddNearbyItemToInventory(Stat* myStats, int rangeToFind, int
 						steamAchievementClient(playerOwned, "BARONY_ACH_EARN_THIS");
 					}
 
-					if ( item && item->interactNPCUid == getUID() && forcePickupItem )
+					if ( item && item->interactNPCUid == myUid && forcePickupItem )
 					{
-						if ( itemCategory(item) == AMULET || itemCategory(item) == RING )
+						const Category pickedUpItemCategory = itemCategory(item);
+						if ( pickedUpItemCategory == AMULET || pickedUpItemCategory == RING )
 						{
 							playSoundEntity(this, 33 + local_rng.rand() % 2, 64);
 						}
-						else if ( itemCategory(item) == WEAPON || itemCategory(item) == THROWN )
+						else if ( pickedUpItemCategory == WEAPON || pickedUpItemCategory == THROWN )
 						{
 							playSoundEntity(this, 40 + local_rng.rand() % 4, 64);
 						}
-						else if ( itemCategory(item) == ARMOR )
+						else if ( pickedUpItemCategory == ARMOR )
 						{
 							playSoundEntity(this, 44 + local_rng.rand() % 3, 64);
 						}
@@ -25578,9 +25888,9 @@ node_t* Entity::addItemToMonsterInventory(Item* item)
 	return item->node;
 }
 
-bool Entity::shouldMonsterEquipThisWeapon(const Item& itemToEquip) const
+bool Entity::shouldMonsterEquipThisWeapon(const Item& itemToEquip, const Stat* suppliedStats) const
 {
-	Stat* myStats = getStats();
+	const Stat* myStats = suppliedStats ? suppliedStats : getStats();
 	if ( !myStats )
 	{
 		return false;
@@ -25629,7 +25939,9 @@ bool Entity::shouldMonsterEquipThisWeapon(const Item& itemToEquip) const
 		return false; //Don't want junk.
 	}
 
-	if ( itemCategory(myStats->weapon) == MAGICSTAFF || itemCategory(myStats->weapon) == POTION || itemCategory(myStats->weapon) == THROWN || itemCategory(myStats->weapon) == GEM )
+	const Category currentWeaponCategory = itemCategory(myStats->weapon);
+	if ( currentWeaponCategory == MAGICSTAFF || currentWeaponCategory == POTION
+		|| currentWeaponCategory == THROWN || currentWeaponCategory == GEM )
 	{
 		//If current hand item is not cursed, but it's a certain item, don't want to equip this new one.
 		return false;
@@ -25763,19 +26075,21 @@ bool Entity::monsterWantsItem(const Item& item, Item**& shouldEquip, node_t*& re
 	switch ( itemCategory(&item) )
 	{
 		case WEAPON:
+		{
+			const bool currentWeaponIsWeapon = myStats->weapon && itemCategory(myStats->weapon) == WEAPON;
 			if ( !myStats->weapon )
 			{
 				shouldEquip = &myStats->weapon;
 			}
 
-			if ( myStats->weapon && itemCategory(myStats->weapon) == WEAPON && shouldMonsterEquipThisWeapon(item) )
+			if ( currentWeaponIsWeapon && shouldMonsterEquipThisWeapon(item, myStats) )
 			{
 				shouldEquip = &myStats->weapon;
 				return true;
 			}
 			else
 			{
-				if ( myStats->weapon && itemCategory(myStats->weapon) == WEAPON )
+				if ( currentWeaponIsWeapon )
 				{
 					//Weapon ain't better than weapon already holding. Don't want it.
 					if ( myStats->type == AUTOMATON ) // Automatons are hoarders.
@@ -25814,6 +26128,7 @@ bool Entity::monsterWantsItem(const Item& item, Item**& shouldEquip, node_t*& re
 				}
 				return false; //Don't want your junk.
 			}
+		}
 		case ARMOR:
 			if ( myStats->type == AUTOMATON ) // Automatons are hoarders.
 			{
@@ -26191,7 +26506,7 @@ bool Entity::degradeArmor(Stat& hitstats, Item& armor, int armornum)
 	}
 
 	if ( hitstats.shield == &armor && itemCategory(&armor) != SPELLBOOK
-		&& hitstats.getEffectActive(EFF_FORCE_SHIELD) > 0 )
+		&& hitstats.getEffectActiveUnchecked(EFF_FORCE_SHIELD) > 0 )
 	{
 		/*hitstats.setEffectActive(EFF_FORCE_SHIELD, hitstats.getEffectActive(EFF_FORCE_SHIELD) - (Uint8)1);
 		if ( !hitstats.getEffectActive(EFF_FORCE_SHIELD) )
@@ -26361,11 +26676,11 @@ bool Entity::shouldRetreat(Stat& myStats)
 
 	// retreating monsters will not try path when losing sight of target
 
-	if ( myStats.getEffectActive(EFF_PACIFY) || myStats.getEffectActive(EFF_FEAR) || myStats.getEffectActive(EFF_COWARDICE) )
+	if ( myStats.getEffectActiveUnchecked(EFF_PACIFY) || myStats.getEffectActiveUnchecked(EFF_FEAR) || myStats.getEffectActiveUnchecked(EFF_COWARDICE) )
 	{
 		return true;
 	}
-	if ( myStats.getEffectActive(EFF_KNOCKBACK) )
+	if ( myStats.getEffectActiveUnchecked(EFF_KNOCKBACK) )
 	{
 		return true;
 	}
@@ -26373,11 +26688,11 @@ bool Entity::shouldRetreat(Stat& myStats)
 	{
 		return true;
 	}
-	if ( (myStats.getEffectActive(EFF_DASH) || (myStats.weapon && myStats.weapon->type == SPELLBOOK_DASH)) && behavior == &actMonster )
+	if ( (myStats.getEffectActiveUnchecked(EFF_DASH) || (myStats.weapon && myStats.weapon->type == SPELLBOOK_DASH)) && behavior == &actMonster )
 	{
 		return false;
 	}
-	if ( myStats.getEffectActive(EFF_ROOTED) )
+	if ( myStats.getEffectActiveUnchecked(EFF_ROOTED) )
 	{
 		return false;
 	}
@@ -26442,7 +26757,7 @@ bool Entity::shouldRetreat(Stat& myStats)
 			{
 				if ( Stat* targetStats = target->getStats() )
 				{
-					if ( targetStats->getEffectActive(EFF_WEBBED) )
+					if ( targetStats->getEffectActiveUnchecked(EFF_WEBBED) )
 					{
 						return false;
 					}
@@ -26482,19 +26797,19 @@ bool Entity::shouldRetreat(Stat& myStats)
 		return false;
 	}
 
-	if ( myStats.getEffectActive(EFF_COURAGE) )
+	if ( myStats.getEffectActiveUnchecked(EFF_COURAGE) )
 	{
 		return false;
 	}
 
 	if ( myStats.MAXHP >= 100 )
 	{
-		if ( myStats.HP <= myStats.MAXHP / 8 && this->getCHR() >= -2 )
+		if ( myStats.HP <= myStats.MAXHP / 8 && statGetCHR(&myStats, this) >= -2 )
 		{
 			return true;
 		}
 	}
-	else if ( myStats.HP <= myStats.MAXHP / 4 && this->getCHR() >= -2 )
+	else if ( myStats.HP <= myStats.MAXHP / 4 && statGetCHR(&myStats, this) >= -2 )
 	{
 		return true;
 	}
@@ -26509,9 +26824,11 @@ bool Entity::backupWithRangedWeapon(Stat& myStats, int dist, int hasrangedweapon
 	{
 		if ( myStats.weapon || (myStats.type == DRYAD && myStats.getAttribute("monster_d_type") == "watcher") )
 		{
-			if ( distanceLimit >= getMonsterEffectiveDistanceOfRangedWeapon(myStats.weapon) )
+			const int effectiveDistance = getMonsterEffectiveDistanceOfRangedWeapon(
+				myStats.weapon, &myStats);
+			if ( distanceLimit >= effectiveDistance )
 			{
-				distanceLimit = getMonsterEffectiveDistanceOfRangedWeapon(myStats.weapon) - 20;
+				distanceLimit = effectiveDistance - 20;
 			}
 		}
 	}
@@ -26521,11 +26838,11 @@ bool Entity::backupWithRangedWeapon(Stat& myStats, int dist, int hasrangedweapon
 		return false;
 	}
 
-	if ( (myStats.getEffectActive(EFF_DASH) || (myStats.weapon && myStats.weapon->type == SPELLBOOK_DASH)) && behavior == &actMonster )
+	if ( (myStats.getEffectActiveUnchecked(EFF_DASH) || (myStats.weapon && myStats.weapon->type == SPELLBOOK_DASH)) && behavior == &actMonster )
 	{
 		return false;
 	}
-	if ( myStats.getEffectActive(EFF_ROOTED) )
+	if ( myStats.getEffectActiveUnchecked(EFF_ROOTED) )
 	{
 		return false;
 	}
@@ -26545,7 +26862,7 @@ bool Entity::backupWithRangedWeapon(Stat& myStats, int dist, int hasrangedweapon
 	{
 		return false;
 	}
-	if ( myStats.getEffectActive(EFF_COURAGE) )
+	if ( myStats.getEffectActiveUnchecked(EFF_COURAGE) )
 	{
 		return false;
 	}
@@ -27031,11 +27348,11 @@ node_t* Entity::chooseAttackSpellbookFromInventory()
 int Entity::getManaringFromEffects(Entity* my, Stat& myStats)
 {
 	int manaring = 0;
-	if ( myStats.getEffectActive(EFF_MP_REGEN) && myStats.type != AUTOMATON )
+	if ( myStats.getEffectActiveUnchecked(EFF_MP_REGEN) && myStats.type != AUTOMATON )
 	{
 		manaring += 2;
 	}
-	if ( myStats.getEffectActive(EFF_RATION_SWEET) )
+	if ( myStats.getEffectActiveUnchecked(EFF_RATION_SWEET) )
 	{
 		manaring += 1;
 	}
@@ -27126,7 +27443,7 @@ int Entity::getManaRegenInterval(Entity* my, Stat& myStats, bool isPlayer, bool 
 
 	if ( my && bonusManaring >= 2 && ::ticks % TICKS_PER_SECOND == 0 && isPlayer )
 	{
-		Uint8 oldRegen = myStats.getEffectActive(EFF_MP_REGEN);
+		Uint8 oldRegen = myStats.getEffectActiveUnchecked(EFF_MP_REGEN);
 		myStats.clearEffect(EFF_MP_REGEN);
 		int bonusManaringNoRegen = Entity::getManaringFromEquipment(my, myStats, true) + Entity::getManaringFromEffects(my, myStats);
 		if ( bonusManaringNoRegen >= 2 )
@@ -27190,12 +27507,23 @@ int Entity::getManaRegenInterval(Entity* my, Stat& myStats, bool isPlayer, bool 
 	else
 	{
 		int player = -1;
-		for ( int i = 0; i < MAXPLAYERS; ++i )
+		if ( my && (my->behavior == &actPlayer || my->behavior == &actPlayerLimb) )
 		{
-			if ( stats[i] == &myStats )
+			const int candidatePlayer = my->skill[2];
+			if ( candidatePlayer >= 0 && candidatePlayer < MAXPLAYERS && stats[candidatePlayer] == &myStats )
 			{
-				player = i;
-				break;
+				player = candidatePlayer;
+			}
+		}
+		if ( player < 0 )
+		{
+			for ( int i = 0; i < MAXPLAYERS; ++i )
+			{
+				if ( stats[i] == &myStats )
+				{
+					player = i;
+					break;
+				}
 			}
 		}
 		if ( player >= 0 )
@@ -27204,12 +27532,13 @@ int Entity::getManaRegenInterval(Entity* my, Stat& myStats, bool isPlayer, bool 
 
 			if ( !excludeItemsEffectsBonus )
 			{
-				if ( stats[player]->type == DRYAD )
+				if ( myStats.type == DRYAD )
 				{
 					int bonus = 0;
-					if ( !stats[player]->helmet && stats[player]->getEffectActive(EFF_GROWTH) > 1 )
+					const Uint8 growth = myStats.getEffectActiveUnchecked(EFF_GROWTH);
+					if ( !myStats.helmet && growth > 1 )
 					{
-						bonus = std::min(3, stats[player]->getEffectActive(EFF_GROWTH) - 1);
+						bonus = std::min(3, growth - 1);
 					}
 					regenPerMinute *= 1.0 + std::max(0, (bonus)) * 0.1;
 				}
@@ -27236,9 +27565,9 @@ int Entity::getManaRegenInterval(Entity* my, Stat& myStats, bool isPlayer, bool 
 int Entity::getHealringFromEffects(Entity* my, Stat& myStats)
 {
 	double healring = 0;
-	if ( myStats.getEffectActive(EFF_HP_REGEN) )
+	if ( myStats.getEffectActiveUnchecked(EFF_HP_REGEN) )
 	{
-		if ( my && my->monsterAllyGetPlayerLeader() && my->monsterAllySpecial == ALLY_SPECIAL_CMD_REST && myStats.getEffectActive(EFF_ASLEEP) )
+		if ( my && my->monsterAllyGetPlayerLeader() && my->monsterAllySpecial == ALLY_SPECIAL_CMD_REST && myStats.getEffectActiveUnchecked(EFF_ASLEEP) )
 		{
 			healring += 1;
 		}
@@ -27247,17 +27576,17 @@ int Entity::getHealringFromEffects(Entity* my, Stat& myStats)
 			healring += 2;
 		}
 	}
-	if ( myStats.getEffectActive(EFF_TROLLS_BLOOD) )
+	if ( myStats.getEffectActiveUnchecked(EFF_TROLLS_BLOOD) )
 	{
 		healring += 1;
 	}
-	if ( myStats.getEffectActive(EFF_RATION_SWEET) )
+	if ( myStats.getEffectActiveUnchecked(EFF_RATION_SWEET) )
 	{
 		healring += 1;
 	}
 	if ( my )
 	{
-		if ( int bonusFollowerRegen = my->getFollowerBonusHPRegen() )
+		if ( int bonusFollowerRegen = my->getFollowerBonusHPRegen(&myStats) )
 		{
 			if ( bonusFollowerRegen < 0 )
 			{
@@ -27320,7 +27649,7 @@ int Entity::getHealthRegenInterval(Entity* my, Stat& myStats, bool isPlayer, boo
 {
 	if ( !excludeItemsEffectsBonus )
 	{
-		if ( myStats.getEffectActive(EFF_VAMPIRICAURA) )
+		if ( myStats.getEffectActiveUnchecked(EFF_VAMPIRICAURA) )
 		{
 			if ( isPlayer && myStats.EFFECTS_TIMERS[EFF_VAMPIRICAURA] > 0 )
 			{
@@ -27371,31 +27700,21 @@ int Entity::getHealthRegenInterval(Entity* my, Stat& myStats, bool isPlayer, boo
 	{
 		healring = -1;
 	}
-	if ( !(svFlags & SV_FLAG_HUNGER) && isPlayer )
+	if ( !excludeItemsEffectsBonus )
 	{
-		if ( !excludeItemsEffectsBonus )
+		bonusHealring += Entity::getHealringFromEquipment(my, myStats, isPlayer);
+		bonusHealring += Entity::getHealringFromEffects(my, myStats);
+		if ( !(svFlags & SV_FLAG_HUNGER) && isPlayer
+			&& bonusHealring < 0.01 && myStats.type != SKELETON )
 		{
-			bonusHealring += Entity::getHealringFromEquipment(my, myStats, isPlayer);
-			bonusHealring += Entity::getHealringFromEffects(my, myStats);
-			if ( bonusHealring < 0.01 && myStats.type != SKELETON )
-			{
-				return -1;
-			}
-		}
-	}
-	else
-	{
-		if ( !excludeItemsEffectsBonus )
-		{
-			bonusHealring += Entity::getHealringFromEquipment(my, myStats, isPlayer);
-			bonusHealring += Entity::getHealringFromEffects(my, myStats);
+			return -1;
 		}
 	}
 	healring += bonusHealring;
 
 	if ( my && bonusHealring >= 2.0 && ::ticks % TICKS_PER_SECOND == 0 && isPlayer )
 	{
-		Uint8 oldRegen = myStats.getEffectActive(EFF_HP_REGEN);
+		Uint8 oldRegen = myStats.getEffectActiveUnchecked(EFF_HP_REGEN);
 		myStats.clearEffect(EFF_HP_REGEN);
 		int bonusHealringNoRegen = Entity::getHealringFromEquipment(my, myStats, isPlayer) + Entity::getHealringFromEffects(my, myStats);
 		if ( bonusHealringNoRegen >= 2 )
@@ -27440,12 +27759,23 @@ int Entity::getHealthRegenInterval(Entity* my, Stat& myStats, bool isPlayer, boo
 	else
 	{
 		int player = -1;
-		for ( int i = 0; i < MAXPLAYERS; ++i )
+		if ( my && (my->behavior == &actPlayer || my->behavior == &actPlayerLimb) )
 		{
-			if ( stats[i] == &myStats )
+			const int candidatePlayer = my->skill[2];
+			if ( candidatePlayer >= 0 && candidatePlayer < MAXPLAYERS && stats[candidatePlayer] == &myStats )
 			{
-				player = i;
-				break;
+				player = candidatePlayer;
+			}
+		}
+		if ( player < 0 )
+		{
+			for ( int i = 0; i < MAXPLAYERS; ++i )
+			{
+				if ( stats[i] == &myStats )
+				{
+					player = i;
+					break;
+				}
 			}
 		}
 		if ( player >= 0 )
@@ -27550,12 +27880,24 @@ int getBaseManaRegen(Entity* my, Stat& myStats, bool excludeItemsEffectsBonus)
 	//}
 
 	int player = -1;
-	for ( int i = 0; i < MAXPLAYERS; ++i )
+	if ( my && (my->behavior == &actPlayer || my->behavior == &actPlayerLimb) )
 	{
-		if ( stats[i] == &myStats )
+		const int candidatePlayer = my->skill[2];
+		if ( candidatePlayer >= 0 && candidatePlayer < MAXPLAYERS
+			&& stats[candidatePlayer] == &myStats )
 		{
-			player = i;
-			break;
+			player = candidatePlayer;
+		}
+	}
+	if ( player < 0 )
+	{
+		for ( int i = 0; i < MAXPLAYERS; ++i )
+		{
+			if ( stats[i] == &myStats )
+			{
+				player = i;
+				break;
+			}
 		}
 	}
 
@@ -27918,14 +28260,15 @@ bool Entity::SetEntityOnFire(Entity* sourceOfFire)
 			this->chanceToPutOutFire = MAX_CHANCE_STOP_FIRE;
 
 			// If the Entity is not a Monster, it wont have Stats, end here
-			if ( this->getStats() == nullptr )
+			Stat* myStats = this->getStats();
+			if ( myStats == nullptr )
 			{
 				return true; // The Entity was set on fire, it does not have Stats, so it is on fire for maximum duration
 			}
 
 			if ( this->behavior == &actPlayer )
 			{
-				if ( getStats() && getStats()->getEffectActive(EFF_FLAME_CLOAK) )
+				if ( myStats->getEffectActiveUnchecked(EFF_FLAME_CLOAK) )
 				{
 					messagePlayerColor(this->skill[2], MESSAGE_COMBAT, makeColorRGB(0, 255, 0), Language::get(6860));
 				}
@@ -27936,7 +28279,7 @@ bool Entity::SetEntityOnFire(Entity* sourceOfFire)
 			}
 
 			// Determine decrease in time on fire based on the Entity's CON
-			const Sint32 entityCON = this->getStats()->CON;
+			const Sint32 entityCON = myStats->CON;
 
 			// If the Entity's CON is <= 1 then their time is just MAX_TICKS_ON_FIRE
 			if ( entityCON <= 1 )
@@ -28810,11 +29153,11 @@ int Entity::getMagicResistance(Stat* myStats)
 				resistance += 1;
 			}
 		}
-		if ( myStats->getEffectActive(EFF_MAGICRESIST) )
+		if ( myStats->getEffectActiveUnchecked(EFF_MAGICRESIST) )
 		{
 			resistance += 1;
 		}
-		if ( myStats->getEffectActive(EFF_SHRINE_BLUE_BUFF) )
+		if ( myStats->getEffectActiveUnchecked(EFF_SHRINE_BLUE_BUFF) )
 		{
 			resistance += 1;
 		}
@@ -28876,7 +29219,8 @@ int playerEntityMatchesUid(Uint32 uid)
 {
 	for ( int i = 0; i < MAXPLAYERS; ++i )
 	{
-		if ( players[i] && players[i]->entity && players[i]->entity->getUID() == uid )
+		Player* player = players[i];
+		if ( player && player->entity && player->entity->getUID() == uid )
 		{
 			return i;
 		}
@@ -28945,21 +29289,38 @@ list_t* TileEntityListHandler::getTileListForFloor(
         return &gridEntities[x][y];
     }
 
-    auto floorIt = additionalFloorGrids.find(playableFloor);
-    if (floorIt == additionalFloorGrids.end())
+    AdditionalFloorGrid* floorGrid = nullptr;
+    if (playableFloor >= 0
+        && playableFloor < static_cast<PlayableFloorId>(MAX_PLAYABLE_FLOORS_PER_MAP))
     {
-        if (!createFloor)
+        floorGrid = additionalFloorGridCache[static_cast<std::size_t>(playableFloor)];
+    }
+
+    auto floorIt = additionalFloorGrids.end();
+    if (!floorGrid)
+    {
+        floorIt = additionalFloorGrids.find(playableFloor);
+        if (floorIt == additionalFloorGrids.end())
         {
-            return nullptr;
+            if (!createFloor)
+            {
+                return nullptr;
+            }
+            floorIt = additionalFloorGrids.emplace(
+                playableFloor,
+                std::unique_ptr<AdditionalFloorGrid>(new AdditionalFloorGrid())).first;
         }
-        floorIt = additionalFloorGrids.emplace(
-            playableFloor,
-            std::unique_ptr<AdditionalFloorGrid>(new AdditionalFloorGrid())).first;
+        floorGrid = floorIt->second.get();
+        if (playableFloor >= 0
+            && playableFloor < static_cast<PlayableFloorId>(MAX_PLAYABLE_FLOORS_PER_MAP))
+        {
+            additionalFloorGridCache[static_cast<std::size_t>(playableFloor)] = floorGrid;
+        }
     }
 
     const int index = y + x * kMaxMapDimension;
-    auto tileIt = floorIt->second->tiles.find(index);
-    if (tileIt == floorIt->second->tiles.end())
+    auto tileIt = floorGrid->tiles.find(index);
+    if (tileIt == floorGrid->tiles.end())
     {
         if (!createFloor)
         {
@@ -28968,7 +29329,7 @@ list_t* TileEntityListHandler::getTileListForFloor(
         std::unique_ptr<list_t> tile(new list_t{});
         tile->first = nullptr;
         tile->last = nullptr;
-        tileIt = floorIt->second->tiles.emplace(index, std::move(tile)).first;
+        tileIt = floorGrid->tiles.emplace(index, std::move(tile)).first;
     }
     return tileIt->second.get();
 }
@@ -29007,14 +29368,34 @@ node_t* TileEntityListHandler::updateEntity(Entity& entity)
         return nullptr;
     }
 
-    const int x = (static_cast<int>(entity.x) >> 4);
-    const int y = (static_cast<int>(entity.y) >> 4);
-    list_t* tileList = getTileListForFloor(x, y, entity.playableFloor, true);
-    if (!tileList)
-    {
-        list_RemoveNode(entity.myTileListNode);
+	const int x = (static_cast<int>(entity.x) >> 4);
+	const int y = (static_cast<int>(entity.y) >> 4);
+	if ( entity.playableFloor == DEFAULT_PLAYABLE_FLOOR
+		&& x >= 0 && x < kMaxMapDimension
+		&& y >= 0 && y < kMaxMapDimension
+		&& entity.myTileListNode->list == &gridEntities[x][y] )
+	{
+		return entity.myTileListNode;
+	}
+
+	list_t* tileList = getTileListForFloor(x, y, entity.playableFloor, false);
+	if ( !tileList )
+	{
+		tileList = getTileListForFloor(x, y, entity.playableFloor, true);
+	}
+	if (!tileList)
+	{
+		list_RemoveNode(entity.myTileListNode);
         entity.myTileListNode = nullptr;
         return nullptr;
+    }
+
+    // Most position updates stay within the same tile. The node already
+    // identifies that bucket, so avoid removing and reallocating it unless
+    // the entity actually crossed a tile or floor boundary.
+    if (entity.myTileListNode->list == tileList)
+    {
+        return entity.myTileListNode;
     }
 
     list_RemoveNode(entity.myTileListNode);
@@ -29051,6 +29432,7 @@ void TileEntityListHandler::emptyGridEntities()
             list_FreeAll(&gridEntities[i][j]);
         }
     }
+    additionalFloorGridCache.fill(nullptr);
     additionalFloorGrids.clear();
 }
 
@@ -29073,7 +29455,16 @@ std::vector<list_t*> TileEntityListHandler::getEntitiesWithinRadius(
     const int v,
     const int radius)
 {
-    return getEntitiesWithinRadius(u, v, radius, DEFAULT_PLAYABLE_FLOOR);
+	return getEntitiesWithinRadius(u, v, radius, DEFAULT_PLAYABLE_FLOOR);
+}
+
+void TileEntityListHandler::getEntitiesWithinRadius(
+    const int u,
+    const int v,
+    const int radius,
+    std::vector<list_t*>& result)
+{
+    getEntitiesWithinRadius(u, v, radius, DEFAULT_PLAYABLE_FLOOR, result);
 }
 
 std::vector<list_t*> TileEntityListHandler::getEntitiesWithinRadius(
@@ -29083,18 +29474,93 @@ std::vector<list_t*> TileEntityListHandler::getEntitiesWithinRadius(
     const PlayableFloorId playableFloor)
 {
     std::vector<list_t*> returnValue;
-    for (int i = u - radius; i <= u + radius; ++i)
+    getEntitiesWithinRadius(u, v, radius, playableFloor, returnValue);
+    return returnValue;
+}
+
+void TileEntityListHandler::getEntitiesWithinRadius(
+    const int u,
+    const int v,
+    const int radius,
+    const PlayableFloorId playableFloor,
+    std::vector<list_t*>& returnValue)
+{
+    returnValue.clear();
+    const int minX = std::max(0, u - radius);
+    const int maxX = std::min(kMaxMapDimension - 1, u + radius);
+    const int minY = std::max(0, v - radius);
+    const int maxY = std::min(kMaxMapDimension - 1, v + radius);
+    if (radius >= 0 && minX <= maxX && minY <= maxY)
     {
-        for (int j = v - radius; j <= v + radius; ++j)
+        const std::size_t requiredCapacity =
+            static_cast<std::size_t>(maxX - minX + 1)
+            * static_cast<std::size_t>(maxY - minY + 1);
+        if (returnValue.capacity() < requiredCapacity)
         {
-            list_t* list = getTileListForFloor(i, j, playableFloor, false);
-            if (list)
-            {
-                returnValue.push_back(list);
+            returnValue.reserve(requiredCapacity);
+        }
+    }
+	if ( radius == 0 )
+	{
+		if ( list_t* list = getTileListForFloor(u, v, playableFloor, false) )
+		{
+			returnValue.push_back(list);
+		}
+		return;
+	}
+	if ( playableFloor == DEFAULT_PLAYABLE_FLOOR )
+	{
+		// The legacy grid owns every in-bounds bucket, so avoid repeating the
+		// floor dispatch and bounds checks for each tile in the query.
+		for ( int i = minX; i <= maxX; ++i )
+		{
+			for ( int j = minY; j <= maxY; ++j )
+			{
+				if ( gridEntities[i][j].first )
+				{
+					returnValue.push_back(&gridEntities[i][j]);
+				}
+			}
+		}
+		return;
+	}
+
+	AdditionalFloorGrid* floorGrid = nullptr;
+	if ( playableFloor >= 0
+		&& playableFloor < static_cast<PlayableFloorId>(MAX_PLAYABLE_FLOORS_PER_MAP) )
+	{
+		floorGrid = additionalFloorGridCache[static_cast<std::size_t>(playableFloor)];
+	}
+	if ( !floorGrid )
+	{
+		auto floorIt = additionalFloorGrids.find(playableFloor);
+		if ( floorIt == additionalFloorGrids.end() )
+		{
+			return;
+		}
+		floorGrid = floorIt->second.get();
+		if ( playableFloor >= 0
+			&& playableFloor < static_cast<PlayableFloorId>(MAX_PLAYABLE_FLOORS_PER_MAP) )
+		{
+			additionalFloorGridCache[static_cast<std::size_t>(playableFloor)] = floorGrid;
+		}
+	}
+
+    for (int i = minX; i <= maxX; ++i)
+    {
+		int index = minY + i * kMaxMapDimension;
+        for (int j = minY; j <= maxY; ++j, ++index)
+        {
+			auto tileIt = floorGrid->tiles.find(index);
+			if ( tileIt != floorGrid->tiles.end() )
+			{
+				if ( tileIt->second->first )
+				{
+					returnValue.push_back(tileIt->second.get());
+				}
             }
         }
     }
-    return returnValue;
 }
 
 /* returns list of entities within a radius around entity, e.g 1 radius is a 3x3 area around entity. */
@@ -29111,12 +29577,44 @@ std::vector<list_t*> TileEntityListHandler::getEntitiesWithinRadiusAroundEntity(
     return getEntitiesWithinRadius(u, v, radius, entity->playableFloor);
 }
 
+void TileEntityListHandler::getEntitiesWithinRadiusAroundEntity(
+    Entity* entity,
+    const int radius,
+    std::vector<list_t*>& result)
+{
+    if (!entity)
+    {
+        result.clear();
+        return;
+    }
+    const int u = static_cast<int>(entity->x) >> 4;
+    const int v = static_cast<int>(entity->y) >> 4;
+    getEntitiesWithinRadius(u, v, radius, entity->playableFloor, result);
+}
+
 void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 {
 	if ( !limb )
 	{
 		return;
 	}
+	// Humanoid limbs are updated in a batch, so reuse the parent orientation
+	// across the consecutive calls for one actor. Thread-local storage keeps
+	// this safe for any future parallel update paths without adding cache state
+	// to every Entity.
+	static thread_local Entity* cachedEntity = nullptr;
+	static thread_local real_t cachedYaw = 0.0;
+	static thread_local real_t cachedYawCos = 1.0;
+	static thread_local real_t cachedYawSin = 0.0;
+	if ( cachedEntity != this || cachedYaw != this->yaw )
+	{
+		cachedEntity = this;
+		cachedYaw = this->yaw;
+		cachedYawCos = cos(cachedYaw);
+		cachedYawSin = sin(cachedYaw);
+	}
+	const real_t yawCos = cachedYawCos;
+	const real_t yawSin = cachedYawSin;
 	if ( limbType == LIMB_HUMANOID_TORSO )
 	{
 		limb->scalez = 1.f; // reset this scale incase something modifies this.
@@ -29126,8 +29624,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 		case GREMLIN:
 			if ( limbType == LIMB_HUMANOID_CLOAK )
 			{
-				limb->x -= cos(this->yaw) * 1.25;
-				limb->y -= sin(this->yaw) * 1.25;
+				limb->x -= yawCos * 1.25;
+				limb->y -= yawSin * 1.25;
 				limb->z += 0.75;
 				if ( limb->sprite == items[CLOAK_BACKPACK].index )
 				{
@@ -29136,8 +29634,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_TORSO )
 			{
-				limb->x -= .25 * cos(this->yaw);
-				limb->y -= .25 * sin(this->yaw);
+				limb->x -= .25 * yawCos;
+				limb->y -= .25 * yawSin;
 				limb->z += 1.25;
 				/*if ( limb->sprite == 1431 )
 				{
@@ -29171,8 +29669,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_RIGHTLEG )
 			{
-				limb->x += 1.15 * cos(this->yaw + PI / 2);
-				limb->y += 1.15 * sin(this->yaw + PI / 2);
+				limb->x += 1.15 * (-yawSin);
+				limb->y += 1.15 * yawCos;
 				limb->z += 3.75;
 				if ( limb->sprite == 1469 || limb->sprite == 1470 ) // loafer
 				{
@@ -29213,8 +29711,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_LEFTLEG )
 			{
-				limb->x -= 1.15 * cos(this->yaw + PI / 2);
-				limb->y -= 1.15 * sin(this->yaw + PI / 2);
+				limb->x -= 1.15 * (-yawSin);
+				limb->y -= 1.15 * yawCos;
 				limb->z += 3.75;
 				if ( limb->sprite == 1469 || limb->sprite == 1470 ) // loafer
 				{
@@ -29255,8 +29753,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_RIGHTARM )
 			{
-				limb->x += 2.5 * cos(this->yaw + PI / 2) - .5 * cos(this->yaw);
-				limb->y += 2.5 * sin(this->yaw + PI / 2) - .5 * sin(this->yaw);
+				limb->x += 2.5 * (-yawSin) - .5 * yawCos;
+				limb->y += 2.5 * yawCos - .5 * yawSin;
 				limb->z += .5;
 				if ( this->z >= 3.9 && this->z <= 4.1 )
 				{
@@ -29268,8 +29766,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 					&& limb->sprite != 2050 
 					&& limb->sprite != 2054 ) // non default arms
 				{
-					limb->x -= 0.25 * cos(this->yaw + PI / 2);
-					limb->y -= 0.25 * sin(this->yaw + PI / 2);
+					limb->x -= 0.25 * (-yawSin);
+					limb->y -= 0.25 * yawCos;
 				}
 				else
 				{
@@ -29283,8 +29781,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_LEFTARM )
 			{
-				limb->x -= 2.5 * cos(this->yaw + PI / 2) + .5 * cos(this->yaw);
-				limb->y -= 2.5 * sin(this->yaw + PI / 2) + .5 * sin(this->yaw);
+				limb->x -= 2.5 * (-yawSin) + .5 * yawCos;
+				limb->y -= 2.5 * yawCos + .5 * yawSin;
 				limb->z += .5;
 				if ( this->z >= 3.9 && this->z <= 4.1 )
 				{
@@ -29296,8 +29794,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 					&& limb->sprite != 2049 
 					&& limb->sprite != 2053 ) // non default arms
 				{
-					limb->x += 0.25 * cos(this->yaw + PI / 2);
-					limb->y += 0.25 * sin(this->yaw + PI / 2);
+					limb->x += 0.25 * (-yawSin);
+					limb->y += 0.25 * yawCos;
 				}
 				else
 				{
@@ -29313,8 +29811,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 		case GNOME:
 			if ( limbType == LIMB_HUMANOID_CLOAK )
 			{
-				limb->x -= cos(this->yaw) * 1.5;
-				limb->y -= sin(this->yaw) * 1.5;
+				limb->x -= yawCos * 1.5;
+				limb->y -= yawSin * 1.5;
 				limb->z -= 0.5;
 				if ( limb->sprite == items[CLOAK_BACKPACK].index )
 				{
@@ -29323,8 +29821,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_TORSO )
 			{
-				limb->x -= .25 * cos(this->yaw);
-				limb->y -= .25 * sin(this->yaw);
+				limb->x -= .25 * yawCos;
+				limb->y -= .25 * yawSin;
 				limb->z += 1.25;
 				if ( limb->sprite == 1431 )
 				{
@@ -29357,8 +29855,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_RIGHTLEG )
 			{
-				limb->x += 1.25 * cos(this->yaw + PI / 2);
-				limb->y += 1.25 * sin(this->yaw + PI / 2);
+				limb->x += 1.25 * (-yawSin);
+				limb->y += 1.25 * yawCos;
 				limb->z += 2.25;
 				if ( limb->sprite == 1469 || limb->sprite == 1470 )  // loafer
 				{
@@ -29372,8 +29870,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_LEFTLEG )
 			{
-				limb->x -= 1.25 * cos(this->yaw + PI / 2);
-				limb->y -= 1.25 * sin(this->yaw + PI / 2);
+				limb->x -= 1.25 * (-yawSin);
+				limb->y -= 1.25 * yawCos;
 				limb->z += 2.25;
 				if ( limb->sprite == 1469 || limb->sprite == 1470 )  // loafer
 				{
@@ -29387,8 +29885,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_RIGHTARM )
 			{
-				limb->x += 2.5 * cos(this->yaw + PI / 2) - .75 * cos(this->yaw);
-				limb->y += 2.5 * sin(this->yaw + PI / 2) - .75 * sin(this->yaw);
+				limb->x += 2.5 * (-yawSin) - .75 * yawCos;
+				limb->y += 2.5 * yawCos - .75 * yawSin;
 				limb->z -= .25;
 				if ( this->z >= 3.9 && this->z <= 4.1 )
 				{
@@ -29399,8 +29897,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 					&& limb->sprite != 299
 					&& limb->sprite != 2221 )
 				{
-					limb->x -= 0.25 * cos(this->yaw + PI / 2);
-					limb->y -= 0.25 * sin(this->yaw + PI / 2);
+					limb->x -= 0.25 * (-yawSin);
+					limb->y -= 0.25 * yawCos;
 				}
 				if ( limb->sprite == 1434 )
 				{
@@ -29414,8 +29912,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_LEFTARM )
 			{
-				limb->x -= 2.5 * cos(this->yaw + PI / 2) + .75 * cos(this->yaw);
-				limb->y -= 2.5 * sin(this->yaw + PI / 2) + .75 * sin(this->yaw);
+				limb->x -= 2.5 * (-yawSin) + .75 * yawCos;
+				limb->y -= 2.5 * yawCos + .75 * yawSin;
 				limb->z -= .25;
 				if ( this->z >= 3.9 && this->z <= 4.1 )
 				{
@@ -29426,8 +29924,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 					&& limb->sprite != 301
 					&& limb->sprite != 2222 )
 				{
-					limb->x += 0.25 * cos(this->yaw + PI / 2);
-					limb->y += 0.25 * sin(this->yaw + PI / 2);
+					limb->x += 0.25 * (-yawSin);
+					limb->y += 0.25 * yawCos;
 				}
 				if ( limb->sprite == 1436 )
 				{
@@ -29443,33 +29941,33 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 		case CREATURE_IMP:
 			if ( limbType == LIMB_HUMANOID_TORSO )
 			{
-				limb->x -= 2 * cos(this->yaw);
-				limb->y -= 2 * sin(this->yaw);
+				limb->x -= 2 * yawCos;
+				limb->y -= 2 * yawSin;
 				limb->z += 2.75;
 				limb->focalz -= 0.25;
 			}
 			else if ( limbType == LIMB_HUMANOID_RIGHTLEG )
 			{
-				limb->x += 1 * cos(this->yaw + PI / 2);
-				limb->y += 1 * sin(this->yaw + PI / 2);
+				limb->x += 1 * (-yawSin);
+				limb->y += 1 * yawCos;
 				limb->z += 6;
 			}
 			else if ( limbType == LIMB_HUMANOID_LEFTLEG )
 			{
-				limb->x -= 1 * cos(this->yaw + PI / 2);
-				limb->y -= 1 * sin(this->yaw + PI / 2);
+				limb->x -= 1 * (-yawSin);
+				limb->y -= 1 * yawCos;
 				limb->z += 6;
 			}
 			else if ( limbType == LIMB_HUMANOID_RIGHTARM )
 			{
-				limb->x += 3 * cos(this->yaw + PI / 2) - 1 * cos(this->yaw);
-				limb->y += 3 * sin(this->yaw + PI / 2) - 1 * sin(this->yaw);
+				limb->x += 3 * (-yawSin) - 1 * yawCos;
+				limb->y += 3 * yawCos - 1 * yawSin;
 				limb->z += 1;
 			}
 			else if ( limbType == LIMB_HUMANOID_LEFTARM )
 			{
-				limb->x -= 3 * cos(this->yaw + PI / 2) + 1 * cos(this->yaw);
-				limb->y -= 3 * sin(this->yaw + PI / 2) + 1 * sin(this->yaw);
+				limb->x -= 3 * (-yawSin) + 1 * yawCos;
+				limb->y -= 3 * yawCos + 1 * yawSin;
 				limb->z += 1;
 			}
 			break;
@@ -29477,16 +29975,16 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 		case VAMPIRE:
 			if ( limbType == LIMB_HUMANOID_TORSO )
 			{
-				limb->x -= .25 * cos(this->yaw);
-				limb->y -= .25 * sin(this->yaw);
+				limb->x -= .25 * yawCos;
+				limb->y -= .25 * yawSin;
 				limb->z += 2.5;
 
 				this->setTorsoLimbOffset(limb);
 			}
 			else if ( limbType == LIMB_HUMANOID_RIGHTLEG )
 			{
-				limb->x += 1 * cos(this->yaw + PI / 2) + .25 * cos(this->yaw);
-				limb->y += 1 * sin(this->yaw + PI / 2) + .25 * sin(this->yaw);
+				limb->x += 1 * (-yawSin) + .25 * yawCos;
+				limb->y += 1 * yawCos + .25 * yawSin;
 				limb->z += 5;
 				if ( this->z >= 1.4 && this->z <= 1.6 )
 				{
@@ -29496,8 +29994,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_LEFTLEG )
 			{
-				limb->x -= 1 * cos(this->yaw + PI / 2) - .25 * cos(this->yaw);
-				limb->y -= 1 * sin(this->yaw + PI / 2) - .25 * sin(this->yaw);
+				limb->x -= 1 * (-yawSin) - .25 * yawCos;
+				limb->y -= 1 * yawCos - .25 * yawSin;
 				limb->z += 5;
 				if ( this->z >= 1.4 && this->z <= 1.6 )
 				{
@@ -29507,8 +30005,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_RIGHTARM )
 			{
-				limb->x += 2.5 * cos(this->yaw + PI / 2) - .20 * cos(this->yaw);
-				limb->y += 2.5 * sin(this->yaw + PI / 2) - .20 * sin(this->yaw);
+				limb->x += 2.5 * (-yawSin) - .20 * yawCos;
+				limb->y += 2.5 * yawCos - .20 * yawSin;
 				limb->z += 1.5;
 				if ( this->z >= 1.4 && this->z <= 1.6 )
 				{
@@ -29517,8 +30015,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_LEFTARM )
 			{
-				limb->x -= 2.5 * cos(this->yaw + PI / 2) + .20 * cos(this->yaw);
-				limb->y -= 2.5 * sin(this->yaw + PI / 2) + .20 * sin(this->yaw);
+				limb->x -= 2.5 * (-yawSin) + .20 * yawCos;
+				limb->y -= 2.5 * yawCos + .20 * yawSin;
 				limb->z += 1.5;
 				if ( this->z >= 1.4 && this->z <= 1.6 )
 				{
@@ -29529,14 +30027,14 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 		case TROLL:
 			if ( limbType == LIMB_HUMANOID_TORSO )
 			{
-				limb->x -= .5 * cos(this->yaw);
-				limb->y -= .5 * sin(this->yaw);
+				limb->x -= .5 * yawCos;
+				limb->y -= .5 * yawSin;
 				limb->z += 2.25;
 			}
 			else if ( limbType == LIMB_HUMANOID_RIGHTLEG )
 			{
-				limb->x += 2 * cos(this->yaw + PI / 2) - 0.75 * cos(this->yaw);
-				limb->y += 2 * sin(this->yaw + PI / 2) - 0.75 * sin(this->yaw);
+				limb->x += 2 * (-yawSin) - 0.75 * yawCos;
+				limb->y += 2 * yawCos - 0.75 * yawSin;
 				limb->z += 5;
 				if ( this->z >= 1.4 && this->z <= 1.6 )
 				{
@@ -29550,8 +30048,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_LEFTLEG )
 			{
-				limb->x -= 2 * cos(this->yaw + PI / 2) + 0.75 * cos(this->yaw);
-				limb->y -= 2 * sin(this->yaw + PI / 2) + 0.75 * sin(this->yaw);
+				limb->x -= 2 * (-yawSin) + 0.75 * yawCos;
+				limb->y -= 2 * yawCos + 0.75 * yawSin;
 				limb->z += 5;
 				if ( this->z >= 1.4 && this->z <= 1.6 )
 				{
@@ -29565,8 +30063,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_RIGHTARM )
 			{
-				limb->x += 3.5 * cos(this->yaw + PI / 2) - 1 * cos(this->yaw);
-				limb->y += 3.5 * sin(this->yaw + PI / 2) - 1 * sin(this->yaw);
+				limb->x += 3.5 * (-yawSin) - 1 * yawCos;
+				limb->y += 3.5 * yawCos - 1 * yawSin;
 				limb->z += .1;
 				//limb->yaw += MONSTER_WEAPONYAW;
 				if ( this->z >= 1.4 && this->z <= 1.6 )
@@ -29576,8 +30074,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_LEFTARM )
 			{
-				limb->x -= 3.5 * cos(this->yaw + PI / 2) + 1 * cos(this->yaw);
-				limb->y -= 3.5 * sin(this->yaw + PI / 2) + 1 * sin(this->yaw);
+				limb->x -= 3.5 * (-yawSin) + 1 * yawCos;
+				limb->y -= 3.5 * yawCos + 1 * yawSin;
 				limb->z += .1;
 				if ( this->z >= 1.4 && this->z <= 1.6 )
 				{
@@ -29589,8 +30087,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 		case AUTOMATON:
 			if ( limbType == LIMB_HUMANOID_TORSO )
 			{
-				limb->x -= .25 * cos(this->yaw);
-				limb->y -= .25 * sin(this->yaw);
+				limb->x -= .25 * yawCos;
+				limb->y -= .25 * yawSin;
 				limb->z += 2;
 				if ( limb->sprite == items[WIZARD_DOUBLET].index
 					|| limb->sprite == items[HEALER_DOUBLET].index
@@ -29599,8 +30097,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 				{
 					limb->z += 0.15;
 					limb->scalez = 0.9;
-					limb->x += .1 * cos(this->yaw);
-					limb->y += .1 * sin(this->yaw);
+					limb->x += .1 * yawCos;
+					limb->y += .1 * yawSin;
 				}
 				else
 				{
@@ -29610,8 +30108,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_RIGHTLEG )
 			{
-				limb->x += 1 * cos(this->yaw + PI / 2) + .25 * cos(this->yaw);
-				limb->y += 1 * sin(this->yaw + PI / 2) + .25 * sin(this->yaw);
+				limb->x += 1 * (-yawSin) + .25 * yawCos;
+				limb->y += 1 * yawCos + .25 * yawSin;
 				limb->z += 4;
 				if ( this->z >= 1.9 && this->z <= 2.1 )
 				{
@@ -29625,8 +30123,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_LEFTLEG )
 			{
-				limb->x -= 1 * cos(this->yaw + PI / 2) - .25 * cos(this->yaw);
-				limb->y -= 1 * sin(this->yaw + PI / 2) - .25 * sin(this->yaw);
+				limb->x -= 1 * (-yawSin) - .25 * yawCos;
+				limb->y -= 1 * yawCos - .25 * yawSin;
 				limb->z += 4;
 				if ( this->z >= 1.9 && this->z <= 2.1 )
 				{
@@ -29647,13 +30145,13 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 					&& limb->sprite != 471 && limb->sprite != 472 )
 				{
 					// wearing gloves (not default arms), position tighter to body.
-					limb->x += 1.75 * cos(this->yaw + PI / 2) + (-.20) * cos(this->yaw);
-					limb->y += 1.75 * sin(this->yaw + PI / 2) + (-.20) * sin(this->yaw);
+					limb->x += 1.75 * (-yawSin) + (-.20) * yawCos;
+					limb->y += 1.75 * yawCos + (-.20) * yawSin;
 				}
 				else
 				{
-					limb->x += 2.f * cos(this->yaw + PI / 2) - .20 * cos(this->yaw);
-					limb->y += 2.f * sin(this->yaw + PI / 2) - .20 * sin(this->yaw);
+					limb->x += 2.f * (-yawSin) - .20 * yawCos;
+					limb->y += 2.f * yawCos - .20 * yawSin;
 				}
 				limb->z += .6;
 				if ( this->z >= 1.9 && this->z <= 2.1 )
@@ -29670,13 +30168,13 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 					&& limb->sprite != 469 && limb->sprite != 470 )
 				{
 					// wearing gloves (not default arms), position tighter to body.
-					limb->x -= 1.75 * cos(this->yaw + PI / 2) + .20 * cos(this->yaw);
-					limb->y -= 1.75 * sin(this->yaw + PI / 2) + .20 * sin(this->yaw);
+					limb->x -= 1.75 * (-yawSin) + .20 * yawCos;
+					limb->y -= 1.75 * yawCos + .20 * yawSin;
 				}
 				else
 				{
-					limb->x -= 2.f * cos(this->yaw + PI / 2) + .20 * cos(this->yaw);
-					limb->y -= 2.f * sin(this->yaw + PI / 2) + .20 * sin(this->yaw);
+					limb->x -= 2.f * (-yawSin) + .20 * yawCos;
+					limb->y -= 2.f * yawCos + .20 * yawSin;
 				}
 				limb->z += .6;
 				if ( this->z >= 1.9 && this->z <= 2.1 )
@@ -29791,8 +30289,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 
 				if ( limbType == LIMB_HUMANOID_LEFTLEG || limbType == LIMB_HUMANOID_RIGHTLEG )
 				{
-					limb->x -= .5 * cos(this->yaw);
-					limb->y -= .5 * sin(this->yaw);
+					limb->x -= .5 * yawCos;
+					limb->y -= .5 * yawSin;
 				}
 			}
 			else if ( race == SALAMANDER )
@@ -29811,15 +30309,15 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 					|| limbType == LIMB_HUMANOID_RIGHTARM )
 				{
 					limb->z += .5;
-					limb->x += .25 * cos(this->yaw);
-					limb->y += .25 * sin(this->yaw);
+					limb->x += .25 * yawCos;
+					limb->y += .25 * yawSin;
 				}
 			}
 
 			if ( limbType == LIMB_HUMANOID_TORSO )
 			{
-				limb->x -= .25 * cos(this->yaw);
-				limb->y -= .25 * sin(this->yaw);
+				limb->x -= .25 * yawCos;
+				limb->y -= .25 * yawSin;
 				limb->z += 2;
 				if ( race == INSECTOID )
 				{
@@ -29897,8 +30395,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_RIGHTLEG )
 			{
-				limb->x += 1 * cos(this->yaw + PI / 2) + .25 * cos(this->yaw);
-				limb->y += 1 * sin(this->yaw + PI / 2) + .25 * sin(this->yaw);
+				limb->x += 1 * (-yawSin) + .25 * yawCos;
+				limb->y += 1 * yawCos + .25 * yawSin;
 				limb->z += 4;
 				if ( this->z >= (sleepHeight - 0.1) && this->z <= (sleepHeight + 0.1) )
 				{
@@ -29924,8 +30422,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_LEFTLEG )
 			{
-				limb->x -= 1 * cos(this->yaw + PI / 2) - .25 * cos(this->yaw);
-				limb->y -= 1 * sin(this->yaw + PI / 2) - .25 * sin(this->yaw);
+				limb->x -= 1 * (-yawSin) - .25 * yawCos;
+				limb->y -= 1 * yawCos - .25 * yawSin;
 				limb->z += 4;
 				if ( this->z >= (sleepHeight - 0.1) && this->z <= (sleepHeight + 0.1) )
 				{
@@ -29951,8 +30449,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_RIGHTARM )
 			{
-				limb->x += 2.5 * cos(this->yaw + PI / 2) - .20 * cos(this->yaw);
-				limb->y += 2.5 * sin(this->yaw + PI / 2) - .20 * sin(this->yaw);
+				limb->x += 2.5 * (-yawSin) - .20 * yawCos;
+				limb->y += 2.5 * yawCos - .20 * yawSin;
 				limb->z += .5;
 
 				if ( this->z >= (sleepHeight - 0.1) && this->z <= (sleepHeight + 0.1) )
@@ -29962,8 +30460,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_LEFTARM )
 			{
-				limb->x -= 2.5 * cos(this->yaw + PI / 2) + .20 * cos(this->yaw);
-				limb->y -= 2.5 * sin(this->yaw + PI / 2) + .20 * sin(this->yaw);
+				limb->x -= 2.5 * (-yawSin) + .20 * yawCos;
+				limb->y -= 2.5 * yawCos + .20 * yawSin;
 				limb->z += .5;
 
 				if ( this->z >= (sleepHeight - 0.1) && this->z <= (sleepHeight + 0.1) )
@@ -29977,8 +30475,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 		case SUCCUBUS:
 			if ( limbType == LIMB_HUMANOID_TORSO )
 			{
-				limb->x -= .5 * cos(this->yaw);
-				limb->y -= .5 * sin(this->yaw);
+				limb->x -= .5 * yawCos;
+				limb->y -= .5 * yawSin;
 				limb->z += 2.5;
 
 				if ( limb->sprite == items[WIZARD_DOUBLET].index
@@ -29993,8 +30491,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_RIGHTLEG )
 			{
-				limb->x += 1 * cos(this->yaw + PI / 2) - .75 * cos(this->yaw);
-				limb->y += 1 * sin(this->yaw + PI / 2) - .75 * sin(this->yaw);
+				limb->x += 1 * (-yawSin) - .75 * yawCos;
+				limb->y += 1 * yawCos - .75 * yawSin;
 				limb->z += 5;
 				if ( this->z >= 1.4 && this->z <= 1.6 )
 				{
@@ -30008,8 +30506,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_LEFTLEG )
 			{
-				limb->x -= 1 * cos(this->yaw + PI / 2) + .75 * cos(this->yaw);
-				limb->y -= 1 * sin(this->yaw + PI / 2) + .75 * sin(this->yaw);
+				limb->x -= 1 * (-yawSin) + .75 * yawCos;
+				limb->y -= 1 * yawCos + .75 * yawSin;
 				limb->z += 5;
 				if ( this->z >= 1.4 && this->z <= 1.6 )
 				{
@@ -30023,8 +30521,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_RIGHTARM )
 			{
-				limb->x += 2.5 * cos(this->yaw + PI / 2) - .20 * cos(this->yaw);
-				limb->y += 2.5 * sin(this->yaw + PI / 2) - .20 * sin(this->yaw);
+				limb->x += 2.5 * (-yawSin) - .20 * yawCos;
+				limb->y += 2.5 * yawCos - .20 * yawSin;
 				limb->z += .5;
 				if ( this->z >= 1.4 && this->z <= 1.6 )
 				{
@@ -30033,8 +30531,8 @@ void Entity::setHumanoidLimbOffset(Entity* limb, Monster race, int limbType)
 			}
 			else if ( limbType == LIMB_HUMANOID_LEFTARM )
 			{
-				limb->x -= 2.5 * cos(this->yaw + PI / 2) + .20 * cos(this->yaw);
-				limb->y -= 2.5 * sin(this->yaw + PI / 2) + .20 * sin(this->yaw);
+				limb->x -= 2.5 * (-yawSin) + .20 * yawCos;
+				limb->y -= 2.5 * yawCos + .20 * yawSin;
 				limb->z += .5;
 				if ( this->z >= 1.4 && this->z <= 1.6 )
 				{
@@ -30066,6 +30564,8 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 	{
 		return;
 	}
+	const real_t yawCos = cos(this->yaw);
+	const real_t yawSin = sin(this->yaw);
 
 	int race = this->getMonsterTypeFromSprite();
 	int player = -1;
@@ -30088,8 +30588,8 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 	switch ( race )
 	{
 		case BUGBEAR:
-			shieldLimb->x -= limbs[race][19][0] * cos(this->yaw + PI / 2) + limbs[race][19][1] * cos(this->yaw);
-			shieldLimb->y -= limbs[race][19][0] * sin(this->yaw + PI / 2) + limbs[race][19][1] * sin(this->yaw);
+			shieldLimb->x -= limbs[race][19][0] * (-yawSin) + limbs[race][19][1] * yawCos;
+			shieldLimb->y -= limbs[race][19][0] * yawCos + limbs[race][19][1] * yawSin;
 			shieldLimb->z += limbs[race][19][2];
 			shieldLimb->yaw = shieldArmLimb->yaw;
 			shieldLimb->roll = 0;
@@ -30100,8 +30600,8 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 			shieldLimb->focaly = limbs[race][8][1];
 			shieldLimb->focalz = limbs[race][8][2];
 
-			shieldLimb->x -= 2.5 * cos(this->yaw + PI / 2) + .20 * cos(this->yaw);
-			shieldLimb->y -= 2.5 * sin(this->yaw + PI / 2) + .20 * sin(this->yaw);
+			shieldLimb->x -= 2.5 * (-yawSin) + .20 * yawCos;
+			shieldLimb->y -= 2.5 * yawCos + .20 * yawSin;
 			shieldLimb->z += 2.5;
 			shieldLimb->yaw = shieldArmLimb->yaw;
 			shieldLimb->roll = 0;
@@ -30114,8 +30614,8 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 				shieldLimb->yaw += PI / 6;
 				shieldLimb->focalx -= 4;
 				shieldLimb->focalz += .5;
-				shieldLimb->x += 0.5 * cos(this->yaw + PI / 2) - 1 * cos(this->yaw);
-				shieldLimb->y += 0.5 * sin(this->yaw + PI / 2) - 1 * sin(this->yaw);
+				shieldLimb->x += 0.5 * (-yawSin) - 1 * yawCos;
+				shieldLimb->y += 0.5 * yawCos - 1 * yawSin;
 				shieldLimb->z -= 0.5;
 				shieldLimb->scalex = 0.8;
 				shieldLimb->scaley = 0.8;
@@ -30142,12 +30642,15 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 			break;
 		case GNOME:
 		case GREMLIN:
-			shieldLimb->x -= 2.5 * cos(this->yaw + PI / 2) + .20 * cos(this->yaw);
-			shieldLimb->y -= 2.5 * sin(this->yaw + PI / 2) + .20 * sin(this->yaw);
+		{
+			shieldLimb->x -= 2.5 * (-yawSin) + .20 * yawCos;
+			shieldLimb->y -= 2.5 * yawCos + .20 * yawSin;
 			shieldLimb->z += 1;
 			shieldLimb->yaw = shieldArmLimb->yaw;
 			shieldLimb->roll = 0;
 			shieldLimb->pitch = 0;
+			real_t flameYawCos = 0.0;
+			real_t flameYawSin = 0.0;
 
 			if ( shieldLimb->sprite == items[TOOL_LANTERN].index )
 			{
@@ -30159,8 +30662,10 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 				{
 					if ( flameEntity = spawnFlame(shieldLimb, SPRITE_FLAME) )
 					{
-						flameEntity->x += 2 * cos(shieldArmLimb->yaw);
-						flameEntity->y += 2 * sin(shieldArmLimb->yaw);
+						flameYawCos = cos(shieldArmLimb->yaw);
+						flameYawSin = sin(shieldArmLimb->yaw);
+						flameEntity->x += 2 * flameYawCos;
+						flameEntity->y += 2 * flameYawSin;
 						flameEntity->z -= 2;
 						if ( race == GREMLIN )
 						{
@@ -30179,8 +30684,10 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 				{
 					if ( flameEntity = spawnFlame(shieldLimb, SPRITE_FLAME) )
 					{
-						flameEntity->x += 2 * cos(shieldArmLimb->yaw);
-						flameEntity->y += 2 * sin(shieldArmLimb->yaw);
+						flameYawCos = cos(shieldArmLimb->yaw);
+						flameYawSin = sin(shieldArmLimb->yaw);
+						flameEntity->x += 2 * flameYawCos;
+						flameEntity->y += 2 * flameYawSin;
 						flameEntity->z += 1;
 						if ( race == GREMLIN )
 						{
@@ -30193,8 +30700,8 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 			{
 				shieldLimb->focalz += 3;
 				shieldLimb->scalex = 1.05;
-				shieldLimb->x -= -0.25 * cos(this->yaw + PI / 2) + 1.25 * cos(this->yaw);
-				shieldLimb->y -= -0.25 * sin(this->yaw + PI / 2) + 1.25 * sin(this->yaw);
+				shieldLimb->x -= -0.25 * (-yawSin) + 1.25 * yawCos;
+				shieldLimb->y -= -0.25 * yawCos + 1.25 * yawSin;
 				shieldLimb->z += -1.28;
 			}
 			else if ( shieldLimb->sprite >= items[SPELLBOOK_LIGHT].index
@@ -30210,12 +30717,12 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 				}
 				if ( race == GNOME )
 				{
-					shieldLimb->x += -0.75 * cos(this->yaw);
-					shieldLimb->y += -0.75 * sin(this->yaw);
+					shieldLimb->x += -0.75 * yawCos;
+					shieldLimb->y += -0.75 * yawSin;
 					shieldLimb->z += -0.5;
 				}
-				shieldLimb->x += 0.55 * cos(this->yaw + PI / 2) + 0.5 * cos(this->yaw);
-				shieldLimb->y += 0.55 * sin(this->yaw + PI / 2) + 0.5 * sin(this->yaw);
+				shieldLimb->x += 0.55 * (-yawSin) + 0.5 * yawCos;
+				shieldLimb->y += 0.55 * yawCos + 0.5 * yawSin;
 				shieldLimb->z += 0;
 				shieldLimb->scalex = 0.8;
 				shieldLimb->scaley = 0.8;
@@ -30232,25 +30739,29 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 				}
 				else
 				{
-					shieldLimb->x += 0.25 * cos(this->yaw);
-					shieldLimb->y += 0.25 * sin(this->yaw);
+					shieldLimb->x += 0.25 * yawCos;
+					shieldLimb->y += 0.25 * yawSin;
 					shieldLimb->pitch += PI / 16;
 					if ( flameEntity )
 					{
-						flameEntity->x += 0.75 * cos(shieldArmLimb->yaw);
-						flameEntity->y += 0.75 * sin(shieldArmLimb->yaw);
+						flameEntity->x += 0.75 * flameYawCos;
+						flameEntity->y += 0.75 * flameYawSin;
 					}
 				}
 			}
 			break;
+		}
 		case HUMAN:
 		case VAMPIRE:
-			shieldLimb->x -= 2.5 * cos(this->yaw + PI / 2) + .20 * cos(this->yaw);
-			shieldLimb->y -= 2.5 * sin(this->yaw + PI / 2) + .20 * sin(this->yaw);
+		{
+			shieldLimb->x -= 2.5 * (-yawSin) + .20 * yawCos;
+			shieldLimb->y -= 2.5 * yawCos + .20 * yawSin;
 			shieldLimb->z += 2.5;
 			shieldLimb->yaw = shieldArmLimb->yaw;
 			shieldLimb->roll = 0;
 			shieldLimb->pitch = 0;
+			real_t flameYawCos = 0.0;
+			real_t flameYawSin = 0.0;
 
 			if ( shieldLimb->sprite == items[TOOL_LANTERN].index )
 			{
@@ -30262,8 +30773,10 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 			    {
 					if ( flameEntity = spawnFlame(shieldLimb, SPRITE_FLAME) )
 					{
-						flameEntity->x += 2 * cos(shieldArmLimb->yaw);
-						flameEntity->y += 2 * sin(shieldArmLimb->yaw);
+						flameYawCos = cos(shieldArmLimb->yaw);
+						flameYawSin = sin(shieldArmLimb->yaw);
+						flameEntity->x += 2 * flameYawCos;
+						flameEntity->y += 2 * flameYawSin;
 						flameEntity->z -= 2;
 					}
 			    }
@@ -30278,8 +30791,10 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 			    {
 					if ( flameEntity = spawnFlame(shieldLimb, SPRITE_FLAME) )
 					{
-						flameEntity->x += 2 * cos(shieldArmLimb->yaw);
-						flameEntity->y += 2 * sin(shieldArmLimb->yaw);
+						flameYawCos = cos(shieldArmLimb->yaw);
+						flameYawSin = sin(shieldArmLimb->yaw);
+						flameEntity->x += 2 * flameYawCos;
+						flameEntity->y += 2 * flameYawSin;
 						flameEntity->z += 1;
 					}
 			    }
@@ -30288,8 +30803,8 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 			{
 				shieldLimb->focalz += 3;
 				shieldLimb->scalex = 1.05;
-				shieldLimb->x -= -0.25 * cos(this->yaw + PI / 2) + 1.25 * cos(this->yaw);
-				shieldLimb->y -= -0.25 * sin(this->yaw + PI / 2) + 1.25 * sin(this->yaw);
+				shieldLimb->x -= -0.25 * (-yawSin) + 1.25 * yawCos;
+				shieldLimb->y -= -0.25 * yawCos + 1.25 * yawSin;
 				shieldLimb->z += -1.28;
 			}
 			else if ( shieldLimb->sprite >= items[SPELLBOOK_LIGHT].index
@@ -30299,8 +30814,8 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 				shieldLimb->yaw += PI / 6;
 				shieldLimb->focalx -= 4;
 				shieldLimb->focalz += .5;
-				shieldLimb->x += 0.5 * cos(this->yaw + PI / 2) + .5 * cos(this->yaw);
-				shieldLimb->y += 0.5 * sin(this->yaw + PI / 2) + .5 * sin(this->yaw);
+				shieldLimb->x += 0.5 * (-yawSin) + .5 * yawCos;
+				shieldLimb->y += 0.5 * yawCos + .5 * yawSin;
 				shieldLimb->z -= 1;
 				shieldLimb->scalex = 0.8;
 				shieldLimb->scaley = 0.8;
@@ -30318,25 +30833,29 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 				}
 				else
 				{
-					shieldLimb->x += 0.25 * cos(this->yaw);
-					shieldLimb->y += 0.25 * sin(this->yaw);
+					shieldLimb->x += 0.25 * yawCos;
+					shieldLimb->y += 0.25 * yawSin;
 					shieldLimb->pitch += PI / 16;
 					if ( flameEntity )
 					{
-						flameEntity->x += 0.75 * cos(shieldArmLimb->yaw);
-						flameEntity->y += 0.75 * sin(shieldArmLimb->yaw);
+						flameEntity->x += 0.75 * flameYawCos;
+						flameEntity->y += 0.75 * flameYawSin;
 					}
 				}
 			}
 			break;
+		}
 		case SKELETON:
 		case AUTOMATON:
-			shieldLimb->x -= 3.f * cos(this->yaw + PI / 2) + .20 * cos(this->yaw);
-			shieldLimb->y -= 3.f * sin(this->yaw + PI / 2) + .20 * sin(this->yaw);
+		{
+			shieldLimb->x -= 3.f * (-yawSin) + .20 * yawCos;
+			shieldLimb->y -= 3.f * yawCos + .20 * yawSin;
 			shieldLimb->z += 2.5;
 			shieldLimb->yaw = shieldArmLimb->yaw;
 			shieldLimb->roll = 0;
 			shieldLimb->pitch = 0;
+			real_t flameYawCos = 0.0;
+			real_t flameYawSin = 0.0;
 
 			if ( shieldLimb->sprite != items[TOOL_TORCH].index && shieldLimb->sprite != items[TOOL_LANTERN].index && shieldLimb->sprite != items[TOOL_CRYSTALSHARD].index )
 			{
@@ -30351,20 +30870,20 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 				shieldLimb->scalex = 1.05;
 				if ( race == SKELETON )
 				{
-					shieldLimb->x -= -0.2 * cos(this->yaw + PI / 2) + 1.6 * cos(this->yaw);
-					shieldLimb->y -= -0.2 * sin(this->yaw + PI / 2) + 1.6 * sin(this->yaw);
+					shieldLimb->x -= -0.2 * (-yawSin) + 1.6 * yawCos;
+					shieldLimb->y -= -0.2 * yawCos + 1.6 * yawSin;
 					if ( behavior == &actMonster )
 					{
 						// additional offsets for skellie monsters since the player offsets slightly different
-						shieldLimb->x += -0.25 * cos(this->yaw);
-						shieldLimb->y += -0.25 * sin(this->yaw);
+						shieldLimb->x += -0.25 * yawCos;
+						shieldLimb->y += -0.25 * yawSin;
 						shieldLimb->z += -0.25;
 					}
 				}
 				else if ( race == AUTOMATON )
 				{
-					shieldLimb->x -= 0.1 * cos(this->yaw + PI / 2) + 2.1 * cos(this->yaw);
-					shieldLimb->y -= 0.1 * sin(this->yaw + PI / 2) + 2.1 * sin(this->yaw);
+					shieldLimb->x -= 0.1 * (-yawSin) + 2.1 * yawCos;
+					shieldLimb->y -= 0.1 * yawCos + 2.1 * yawSin;
 					shieldLimb->z += 0.1;
 					
 					// originally shieldLimb->x/y was -1.1 * cos or sin but it fell outside the player bounding box and was visible in hud
@@ -30383,8 +30902,10 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 			    {
 					if ( flameEntity = spawnFlame(shieldLimb, SPRITE_FLAME) )
 					{
-						flameEntity->x += 2.5 * cos(shieldLimb->yaw + PI / 16);
-						flameEntity->y += 2.5 * sin(shieldLimb->yaw + PI / 16);
+						flameYawCos = cos(shieldLimb->yaw + PI / 16);
+						flameYawSin = sin(shieldLimb->yaw + PI / 16);
+						flameEntity->x += 2.5 * flameYawCos;
+						flameEntity->y += 2.5 * flameYawSin;
 						flameEntity->z -= 2;
 					}
 			    }
@@ -30399,8 +30920,10 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 			    {
 					if ( flameEntity = spawnFlame(shieldLimb, SPRITE_FLAME) )
 					{
-						flameEntity->x += 2.5 * cos(shieldLimb->yaw);
-						flameEntity->y += 2.5 * sin(shieldLimb->yaw);
+						flameYawCos = cos(shieldLimb->yaw);
+						flameYawSin = sin(shieldLimb->yaw);
+						flameEntity->x += 2.5 * flameYawCos;
+						flameEntity->y += 2.5 * flameYawSin;
 						flameEntity->z += 1;
 					}
 			    }
@@ -30421,8 +30944,8 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 					shieldLimb->focalz -= .5;
 				}
 				shieldLimb->focalz += .5;
-				shieldLimb->x += 0.5 * cos(this->yaw + PI / 2) + .5 * cos(this->yaw);
-				shieldLimb->y += 0.5 * sin(this->yaw + PI / 2) + .5 * sin(this->yaw);
+				shieldLimb->x += 0.5 * (-yawSin) + .5 * yawCos;
+				shieldLimb->y += 0.5 * yawCos + .5 * yawSin;
 				shieldLimb->z -= 1;
 				shieldLimb->scalex = 0.8;
 				shieldLimb->scaley = 0.8;
@@ -30455,13 +30978,13 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 				}
 				else
 				{
-					shieldLimb->x += 0.25 * cos(this->yaw);
-					shieldLimb->y += 0.25 * sin(this->yaw);
+					shieldLimb->x += 0.25 * yawCos;
+					shieldLimb->y += 0.25 * yawSin;
 					shieldLimb->pitch += PI / 16;
 					if ( flameEntity )
 					{
-						flameEntity->x += 0.75 * cos(shieldArmLimb->yaw);
-						flameEntity->y += 0.75 * sin(shieldArmLimb->yaw);
+						flameEntity->x += 0.75 * flameYawCos;
+						flameEntity->y += 0.75 * flameYawSin;
 					}
 				}
 			}
@@ -30476,6 +30999,7 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 				}
 			}
 			break;
+		}
 		case GOBLIN:
 		case GOATMAN:
 		case INSECTOID:
@@ -30484,12 +31008,15 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 		case DRYAD:
 		case MYCONID:
 		case SALAMANDER:
-			shieldLimb->x -= 2.5 * cos(this->yaw + PI / 2) + .20 * cos(this->yaw);
-			shieldLimb->y -= 2.5 * sin(this->yaw + PI / 2) + .20 * sin(this->yaw);
+		{
+			shieldLimb->x -= 2.5 * (-yawSin) + .20 * yawCos;
+			shieldLimb->y -= 2.5 * yawCos + .20 * yawSin;
 			shieldLimb->z += 2.5;
 			shieldLimb->yaw = shieldArmLimb->yaw;
 			shieldLimb->roll = 0;
 			shieldLimb->pitch = 0;
+			real_t flameYawCos = 0.0;
+			real_t flameYawSin = 0.0;
 
 			/*if ( shieldLimb->sprite != items[TOOL_TORCH].index && shieldLimb->sprite != items[TOOL_LANTERN].index && shieldLimb->sprite != items[TOOL_CRYSTALSHARD].index )
 			{
@@ -30514,8 +31041,10 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 			    {
 					if ( flameEntity = spawnFlame(shieldLimb, SPRITE_FLAME) )
 					{
-						flameEntity->x += 2 * cos(shieldLimb->yaw);
-						flameEntity->y += 2 * sin(shieldLimb->yaw);
+						flameYawCos = cos(shieldLimb->yaw);
+						flameYawSin = sin(shieldLimb->yaw);
+						flameEntity->x += 2 * flameYawCos;
+						flameEntity->y += 2 * flameYawSin;
 						flameEntity->z -= 2;
 					}
 			    }
@@ -30530,8 +31059,10 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 			    {
 					if ( flameEntity = spawnFlame(shieldLimb, SPRITE_FLAME) )
 					{
-						flameEntity->x += 2 * cos(shieldLimb->yaw);
-						flameEntity->y += 2 * sin(shieldLimb->yaw);
+						flameYawCos = cos(shieldLimb->yaw);
+						flameYawSin = sin(shieldLimb->yaw);
+						flameEntity->x += 2 * flameYawCos;
+						flameEntity->y += 2 * flameYawSin;
 						flameEntity->z += 1;
 					}
 			    }
@@ -30569,8 +31100,8 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 					shieldLimb->focalz -= 1.0;
 					shieldLimb->z -= 1.0;
 				}
-				shieldLimb->x += 0.5 * cos(this->yaw + PI / 2) + .5 * cos(this->yaw);
-				shieldLimb->y += 0.5 * sin(this->yaw + PI / 2) + .5 * sin(this->yaw);
+				shieldLimb->x += 0.5 * (-yawSin) + .5 * yawCos;
+				shieldLimb->y += 0.5 * yawCos + .5 * yawSin;
 				shieldLimb->z -= 0.5;
 				shieldLimb->scalex = 0.8;
 				shieldLimb->scaley = 0.8;
@@ -30585,13 +31116,13 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 				{
 					if ( race == SUCCUBUS )
 					{
-						shieldLimb->x -= 0.05 * cos(this->yaw + PI / 2) + (1.75) * cos(this->yaw);
-						shieldLimb->y -= 0.05 * sin(this->yaw + PI / 2) + (1.75) * sin(this->yaw);
+						shieldLimb->x -= 0.05 * (-yawSin) + (1.75) * yawCos;
+						shieldLimb->y -= 0.05 * yawCos + (1.75) * yawSin;
 					}
 					else
 					{
-						shieldLimb->x -= 0.05 * cos(this->yaw + PI / 2) + (1.5) * cos(this->yaw);
-						shieldLimb->y -= 0.05 * sin(this->yaw + PI / 2) + (1.5) * sin(this->yaw);
+						shieldLimb->x -= 0.05 * (-yawSin) + (1.5) * yawCos;
+						shieldLimb->y -= 0.05 * yawCos + (1.5) * yawSin;
 					}
 					shieldLimb->z += -2.28;
 				}
@@ -30599,18 +31130,18 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 				{
 					if ( race == GOATMAN )
 					{
-						shieldLimb->x -= -0.25 * cos(this->yaw + PI / 2) + 1.5 * cos(this->yaw);
-						shieldLimb->y -= -0.25 * sin(this->yaw + PI / 2) + 1.5 * sin(this->yaw);
+						shieldLimb->x -= -0.25 * (-yawSin) + 1.5 * yawCos;
+						shieldLimb->y -= -0.25 * yawCos + 1.5 * yawSin;
 					}
 					else if ( race == GOBLIN )
 					{
-						shieldLimb->x -= -0.25 * cos(this->yaw + PI / 2) + 1.25 * cos(this->yaw);
-						shieldLimb->y -= -0.25 * sin(this->yaw + PI / 2) + 1.25 * sin(this->yaw);
+						shieldLimb->x -= -0.25 * (-yawSin) + 1.25 * yawCos;
+						shieldLimb->y -= -0.25 * yawCos + 1.25 * yawSin;
 					}
 					else
 					{
-						shieldLimb->x -= -0.25 * cos(this->yaw + PI / 2) + 1.0 * cos(this->yaw);
-						shieldLimb->y -= -0.25 * sin(this->yaw + PI / 2) + 1.0 * sin(this->yaw);
+						shieldLimb->x -= -0.25 * (-yawSin) + 1.0 * yawCos;
+						shieldLimb->y -= -0.25 * yawCos + 1.0 * yawSin;
 					}
 					shieldLimb->z += -1.78;
 				}
@@ -30627,17 +31158,18 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 				}
 				else
 				{
-					shieldLimb->x += 0.25 * cos(this->yaw);
-					shieldLimb->y += 0.25 * sin(this->yaw);
+					shieldLimb->x += 0.25 * yawCos;
+					shieldLimb->y += 0.25 * yawSin;
 					shieldLimb->pitch += PI / 16;
 					if ( flameEntity )
 					{
-						flameEntity->x += 0.75 * cos(shieldArmLimb->yaw);
-						flameEntity->y += 0.75 * sin(shieldArmLimb->yaw);
+						flameEntity->x += 0.75 * flameYawCos;
+						flameEntity->y += 0.75 * flameYawSin;
 					}
 				}
 			}
 			break;
+		}
 		default:
 			break;
 	}
@@ -30673,8 +31205,8 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 			shieldLimb->focaly += 1.25;
 			if ( race == GREMLIN )
 			{
-				shieldLimb->x += 0.25 * cos(this->yaw);
-				shieldLimb->y += 0.25 * sin(this->yaw);
+				shieldLimb->x += 0.25 * yawCos;
+				shieldLimb->y += 0.25 * yawSin;
 			}
 		}
 		else
@@ -30689,14 +31221,14 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 
 		if ( race == AUTOMATON )
 		{
-			shieldLimb->x += 0.6 * cos(this->yaw + PI / 2) + -0.5 * cos(this->yaw);
-			shieldLimb->y += 0.6 * sin(this->yaw + PI / 2) + -0.5 * sin(this->yaw);
+			shieldLimb->x += 0.6 * (-yawSin) + -0.5 * yawCos;
+			shieldLimb->y += 0.6 * yawCos + -0.5 * yawSin;
 			shieldLimb->z += -1.75;
 		}
 		else if ( race == SKELETON )
 		{
-			shieldLimb->x += 0.75 * cos(this->yaw + PI / 2) + -0.5 * cos(this->yaw);
-			shieldLimb->y += 0.75 * sin(this->yaw + PI / 2) + -0.5 * sin(this->yaw);
+			shieldLimb->x += 0.75 * (-yawSin) + -0.5 * yawCos;
+			shieldLimb->y += 0.75 * yawCos + -0.5 * yawSin;
 			shieldLimb->z += -0.5;
 		}
 		else if ( race == GREMLIN )
@@ -30776,8 +31308,8 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 			shieldLimb->focaly *= 1.0 - animRatio;
 			shieldLimb->roll *= 1.0 - animRatio;
 			shieldLimb->pitch *= 1.0 - animRatio;
-			shieldLimb->x += yDist * cos(this->yaw + PI / 2) + xDist * cos(this->yaw);
-			shieldLimb->y += yDist * sin(this->yaw + PI / 2) + xDist * sin(this->yaw);
+			shieldLimb->x += yDist * (-yawSin) + xDist * yawCos;
+			shieldLimb->y += yDist * yawCos + xDist * yawSin;
 
 			shieldLimb->yaw += shieldLimbFociRotateSpin;
 
@@ -30874,9 +31406,9 @@ void Entity::handleHumanoidShieldLimb(Entity* shieldLimb, Entity* shieldArmLimb)
 	}
 }
 
-bool Entity::isSmiteWeakMonster()
+bool Entity::isSmiteWeakMonster(Stat* suppliedStats)
 {
-	Stat* myStats = getStats();
+	Stat* myStats = suppliedStats ? suppliedStats : getStats();
 	if ( myStats )
 	{
 		switch ( myStats->type )
@@ -30899,7 +31431,7 @@ bool Entity::isSmiteWeakMonster()
 				break;
 			case MIMIC:
 			case MINIMIMIC:
-				if ( myStats->getEffectActive(EFF_MIMIC_VOID) )
+				if ( myStats->getEffectActiveUnchecked(EFF_MIMIC_VOID) )
 				{
 					return true;
 				}
@@ -30941,15 +31473,19 @@ bool Entity::isBossMonster()
 
 void Entity::handleKnockbackDamage(Stat& myStats, Entity* knockedInto)
 {
-	if ( knockedInto != NULL && (myStats.getEffectActive(EFF_KNOCKBACK) || myStats.getEffectActive(EFF_DASH) >= 2)
+	const Uint8 dashEffect = myStats.getEffectActiveUnchecked(EFF_DASH);
+	const Uint8 knockbackEffect = myStats.getEffectActiveUnchecked(EFF_KNOCKBACK);
+	if ( knockedInto != NULL && (knockbackEffect || dashEffect >= 2)
 		&& myStats.HP > 0 && myStats.type != MONSTER_ADORCISED_WEAPON )
 	{
+		const auto entityBehavior = behavior;
+		const auto knockedIntoBehavior = knockedInto->behavior;
 		Entity* whoKnockedMe = nullptr;
 		int spellID = SPELL_NONE;
 		int playerSource = -1;
-		if ( myStats.getEffectActive(EFF_DASH) >= 2 && behavior == &actPlayer )
+		if ( dashEffect >= 2 && entityBehavior == &actPlayer )
 		{
-			int effect = myStats.getEffectActive(EFF_DASH) - 2;
+			int effect = dashEffect - 2;
 			int type = effect / (MAXPLAYERS + 1);
 			if ( type == 0 )
 			{
@@ -30967,7 +31503,7 @@ void Entity::handleKnockbackDamage(Stat& myStats, Entity* knockedInto)
 		}
 		else
 		{
-			if ( behavior == &actMonster )
+			if ( entityBehavior == &actMonster )
 			{
 				whoKnockedMe = uidToEntity(this->monsterKnockbackUID);
 			}
@@ -30980,7 +31516,7 @@ void Entity::handleKnockbackDamage(Stat& myStats, Entity* knockedInto)
 		int damageOnHit = 0;
 		bool spellEvent = false;
 		bool immuneDamageOnHit = spellID == SPELL_DASH;
-		if ( knockedInto->behavior == &actDoor || knockedInto->behavior == &::actIronDoor )
+		if ( knockedIntoBehavior == &actDoor || knockedIntoBehavior == &::actIronDoor )
 		{
 			damageOnHit = 5 + local_rng.rand() % 6;
 			if ( !immuneDamageOnHit )
@@ -30999,7 +31535,7 @@ void Entity::handleKnockbackDamage(Stat& myStats, Entity* knockedInto)
 				}
 			}
 
-			if ( knockedInto->behavior == &actDoor )
+			if ( knockedIntoBehavior == &actDoor )
 			{
 				if ( whoKnockedMe && whoKnockedMe->behavior == &actPlayer )
 				{
@@ -31009,7 +31545,7 @@ void Entity::handleKnockbackDamage(Stat& myStats, Entity* knockedInto)
 				playSoundEntity(knockedInto, 28, 64);
 				spellEvent = true;
 			}
-			else if ( knockedInto->behavior == &::actIronDoor )
+			else if ( knockedIntoBehavior == &::actIronDoor )
 			{
 				setEffect(EFF_DASH, false, 0, false);
 				setEffect(EFF_KNOCKBACK, false, 0, false);
@@ -31043,7 +31579,7 @@ void Entity::handleKnockbackDamage(Stat& myStats, Entity* knockedInto)
 				setEffect(EFF_DASH, false, 0, false);
 			}
 		}
-		else if ( knockedInto->behavior == &::actFurniture )
+		else if ( knockedIntoBehavior == &::actFurniture )
 		{
 			// break it down!
 			damageOnHit = 5 + local_rng.rand() % 6;
@@ -31069,17 +31605,18 @@ void Entity::handleKnockbackDamage(Stat& myStats, Entity* knockedInto)
 
 		if ( damageOnHit > 0 && whoKnockedMe )
 		{
-			if ( getStats() && !immuneDamageOnHit )
+			Stat* targetStats = getStats();
+			if ( targetStats && !immuneDamageOnHit )
 			{
 				// update enemy bar for attacker
-				if ( !strcmp(getStats()->name, "") )
+				if ( !strcmp(targetStats->name, "") )
 				{
-					updateEnemyBar(whoKnockedMe, this, getMonsterLocalizedName(getStats()->type).c_str(), getStats()->HP, getStats()->MAXHP,
+					updateEnemyBar(whoKnockedMe, this, getMonsterLocalizedName(targetStats->type).c_str(), targetStats->HP, targetStats->MAXHP,
 						false, DamageGib::DMG_DEFAULT);
 				}
 				else
 				{
-					updateEnemyBar(whoKnockedMe, this, getStats()->name, getStats()->HP, getStats()->MAXHP,
+					updateEnemyBar(whoKnockedMe, this, targetStats->name, targetStats->HP, targetStats->MAXHP,
 						false, DamageGib::DMG_DEFAULT);
 				}
 			}
@@ -31332,9 +31869,9 @@ bool monsterChangesColorWhenAlly(Stat* myStats, Entity* entity)
 	{
 		return false;
 	}
-	if ( race == MOTH_SMALL && (entity 
-		&& ((entity->sprite == 1822 || entity->sprite == 1822 + 1 || entity->sprite == 1822 + 2) 
-		|| (myStats && myStats->getAttribute("fire_sprite") != ""))) )
+	if ( race == MOTH_SMALL && entity
+		&& (entity->sprite == 1822 || entity->sprite == 1823 || entity->sprite == 1824
+		|| (myStats && myStats->hasAttribute("fire_sprite"))) )
 	{
 		return false;
 	}
@@ -31408,7 +31945,7 @@ void Entity::handleQuiverThirdPersonModel(Stat& myStats, int mySprite)
 		{
 			monsterType = static_cast<Monster>(effectShapeshift);
 		}
-		else if ( myStats.playerRace > 0 || myStats.getEffectActive(EFF_POLYMORPH) || effectPolymorph != NOTHING )
+		else if ( myStats.playerRace > 0 || myStats.getEffectActiveUnchecked(EFF_POLYMORPH) || effectPolymorph != NOTHING )
 		{
 			monsterType = getMonsterFromPlayerRace(myStats.playerRace);
 			if ( effectPolymorph != NOTHING )
@@ -31568,24 +32105,25 @@ real_t Entity::getDamageTableEquipmentMod(Stat& myStats, Item& item, real_t base
 
 real_t Entity::getDamageTableMultiplier(Entity* my, Stat& myStats, DamageTableType damageType, int* magicResistance, int* outNumSources)
 {
-	real_t damageMultiplier = damagetables[myStats.type][damageType];
+	const Monster entityType = myStats.type;
+	real_t damageMultiplier = damagetables[entityType][damageType];
 #ifdef SAM_FRAMEWORK_ENABLED
 	// SAM 2.8 keeps these overrides outside monster.hpp's translation-unit-local
 	// damagetables array. Consult the shared registry at the engine read site.
 	if ( SAMCombat::anySpeciesResist() )
 	{
 		double overrideMultiplier = damageMultiplier;
-		if ( SAMCombat::speciesResist(static_cast<int>(myStats.type),
+		if ( SAMCombat::speciesResist(static_cast<int>(entityType),
 			static_cast<int>(damageType), &overrideMultiplier) )
 		{
 			damageMultiplier = static_cast<real_t>(overrideMultiplier);
 		}
 	}
 #endif
-	if ( myStats.getEffectActive(EFF_SHADOW_TAGGED) )
+	if ( myStats.getEffectActiveUnchecked(EFF_SHADOW_TAGGED) )
 	{
-		if ( myStats.type == LICH || myStats.type == LICH_FIRE || myStats.type == LICH_ICE
-			|| myStats.type == DEVIL )
+		if ( entityType == LICH || entityType == LICH_FIRE || entityType == LICH_ICE
+			|| entityType == DEVIL )
 		{
 			return 1.5; // rough average.
 		}
@@ -31595,157 +32133,9 @@ real_t Entity::getDamageTableMultiplier(Entity* my, Stat& myStats, DamageTableTy
 		}
 	}
 
-	std::vector<real_t> allBonuses;
-
-	//messagePlayer(0, "%f", damageMultiplier);
-	if ( myStats.type == GOATMAN && myStats.getEffectActive(EFF_DRUNK) )
-	{
-		allBonuses.push_back(-.2);
-	}
-	if ( damageType == DamageTableType::DAMAGE_TABLE_MAGIC
-		&& myStats.type == BUGBEAR && myStats.defending && myStats.shield )
-	{
-		damageMultiplier = 0.1;
-	}
-	int followerResist = my ? my->getFollowerBonusDamageResist() : 0;
-	if ( followerResist != 0 )
-	{
-		allBonuses.push_back(-followerResist / 100.0);
-	}
-
-	if ( damageType == DAMAGE_TABLE_MAGIC )
-	{
-		if ( myStats.getEffectActive(EFF_RATION_HERBAL) )
-		{
-			allBonuses.push_back(-0.2);
-		}
-
-		if ( myStats.getEffectActive(EFF_GUARD_SPIRIT) || myStats.getEffectActive(EFF_DIVINE_GUARD) )
-		{
-			real_t guardBonus = -0.1 * myStats.getEffectActive(EFF_GUARD_SPIRIT);
-			guardBonus = std::min(guardBonus, -0.025 * myStats.getEffectActive(EFF_DIVINE_GUARD));
-			allBonuses.push_back(guardBonus);
-		}
-	}
-
-	if ( damageType != DAMAGE_TABLE_MAGIC )
-	{
-		if ( myStats.type == MYCONID )
-		{
-			if ( !myStats.helmet && myStats.getEffectActive(EFF_GROWTH) > 1 )
-			{
-				int bonus = std::min(3, myStats.getEffectActive(EFF_GROWTH) - 1);
-				allBonuses.push_back(-0.05 * bonus);
-			}
-		}
-	}
-
-	allBonuses.push_back(-myStats.getEnsembleEffectBonus(Stat::ENSEMBLE_LYRE_TIER) / 100.0);
-
-	if ( myStats.cloak && myStats.cloak->type == CLOAK_GUARDIAN )
-	{
-		real_t res = 0.25;
-		if ( myStats.cloak->beatitude >= 0 || shouldInvertEquipmentBeatitude(&myStats) )
-		{
-			res = std::min(0.75, 0.25 + 0.25 * (abs(myStats.cloak->beatitude)));
-		}
-		allBonuses.push_back(-res);
-	}
-
-	if ( damageType == DAMAGE_TABLE_MAGIC )
-	{
-		int resistance = magicResistance ? *magicResistance : Entity::getMagicResistance(&myStats);
-		for ( int i = 0; i < resistance; ++i, allBonuses.push_back(-Entity::magicResistancePerPoint) ) {}
-	}
-
-	bool isPlayer = false;
-	bool shapeshifted = false;
-	for ( int i = 0; i < MAXPLAYERS; ++i )
-	{
-		if ( &myStats == stats[i] )
-		{
-			if ( myStats.type == TROLL || myStats.type == RAT || myStats.type == SPIDER || myStats.type == CREATURE_IMP )
-			{
-				shapeshifted = true;
-			}
-			isPlayer = true;
-			break;
-		}
-	}
-
-	if ( !shapeshifted )
-	{
-		if ( damageType == DAMAGE_TABLE_AXE || damageType == DAMAGE_TABLE_SWORD )
-		{
-			if ( myStats.breastplate && myStats.breastplate->type == CHAIN_HAUBERK )
-			{
-				allBonuses.push_back(-Entity::getDamageTableEquipmentMod(myStats, *myStats.breastplate, 0.2, 0.05));
-			}
-			if ( myStats.gloves && myStats.gloves->type == CHAIN_GLOVES )
-			{
-				allBonuses.push_back(-Entity::getDamageTableEquipmentMod(myStats, *myStats.gloves, 0.1, 0.05));
-			}
-			if ( myStats.shoes && myStats.shoes->type == CHAIN_BOOTS )
-			{
-				allBonuses.push_back(-Entity::getDamageTableEquipmentMod(myStats, *myStats.shoes, 0.1, 0.05));
-			}
-			if ( myStats.helmet && myStats.helmet->type == CHAIN_COIF )
-			{
-				allBonuses.push_back(-Entity::getDamageTableEquipmentMod(myStats, *myStats.helmet, 0.1, 0.05));
-			}
-		}
-		if ( damageType == DAMAGE_TABLE_POLEARM || damageType == DAMAGE_TABLE_RANGED )
-		{
-			if ( myStats.breastplate && myStats.breastplate->type == QUILTED_GAMBESON )
-			{
-				allBonuses.push_back(-Entity::getDamageTableEquipmentMod(myStats, *myStats.breastplate, 0.2, 0.05));
-			}
-			if ( myStats.gloves && myStats.gloves->type == QUILTED_GLOVES )
-			{
-				allBonuses.push_back(-Entity::getDamageTableEquipmentMod(myStats, *myStats.gloves, 0.1, 0.05));
-			}
-			if ( myStats.shoes && myStats.shoes->type == QUILTED_BOOTS )
-			{
-				allBonuses.push_back(-Entity::getDamageTableEquipmentMod(myStats, *myStats.shoes, 0.1, 0.05));
-			}
-			if ( myStats.helmet && myStats.helmet->type == QUILTED_CAP )
-			{
-				allBonuses.push_back(-Entity::getDamageTableEquipmentMod(myStats, *myStats.helmet, 0.1, 0.05));
-			}
-		}
-		if ( damageType == DAMAGE_TABLE_UNARMED || damageType == DAMAGE_TABLE_MACE )
-		{
-			if ( myStats.breastplate && myStats.breastplate->type == BONE_BREASTPIECE )
-			{
-				allBonuses.push_back(-Entity::getDamageTableEquipmentMod(myStats, *myStats.breastplate, 0.2, 0.05));
-			}
-			if ( myStats.gloves && myStats.gloves->type == BONE_BRACERS )
-			{
-				allBonuses.push_back(-Entity::getDamageTableEquipmentMod(myStats, *myStats.gloves, 0.1, 0.05));
-			}
-			if ( myStats.shoes && myStats.shoes->type == BONE_BOOTS )
-			{
-				allBonuses.push_back(-Entity::getDamageTableEquipmentMod(myStats, *myStats.shoes, 0.1, 0.05));
-			}
-			if ( myStats.helmet && myStats.helmet->type == BONE_HELM )
-			{
-				allBonuses.push_back(-Entity::getDamageTableEquipmentMod(myStats, *myStats.helmet, 0.1, 0.05));
-			}
-		}
-		if ( damageType == DAMAGE_TABLE_MAGIC )
-		{
-			if ( myStats.breastplate && myStats.breastplate->type == BANDIT_BREASTPIECE )
-			{
-				allBonuses.push_back(-Entity::getDamageTableEquipmentMod(myStats, *myStats.breastplate, 0.15, 0.05));
-			}
-		}
-	}
-
-	//std::sort(allBonuses.begin(), allBonuses.end());
-
 	real_t multipliedBonuses = 1.0;
 	real_t summedExtraDamage = 0.0;
-	for ( auto val : allBonuses )
+	auto addBonus = [&](const real_t val)
 	{
 		if ( val > 0.01 ) // extra damage
 		{
@@ -31759,7 +32149,175 @@ real_t Entity::getDamageTableMultiplier(Entity* my, Stat& myStats, DamageTableTy
 				*outNumSources += 1;
 			}
 		}
+	};
+
+	//messagePlayer(0, "%f", damageMultiplier);
+	if ( entityType == GOATMAN && myStats.getEffectActiveUnchecked(EFF_DRUNK) )
+	{
+		addBonus(-.2);
 	}
+	if ( damageType == DamageTableType::DAMAGE_TABLE_MAGIC
+		&& entityType == BUGBEAR && myStats.defending && myStats.shield )
+	{
+		damageMultiplier = 0.1;
+	}
+	const bool myIsMonster = my && my->behavior == &actMonster;
+	int followerResist = myIsMonster ? my->getFollowerBonusDamageResist(&myStats) : 0;
+	if ( followerResist != 0 )
+	{
+		addBonus(-followerResist / 100.0);
+	}
+
+	if ( damageType == DAMAGE_TABLE_MAGIC )
+	{
+		const Uint8 rationHerbal = myStats.getEffectActiveUnchecked(EFF_RATION_HERBAL);
+		const Uint8 guardSpirit = myStats.getEffectActiveUnchecked(EFF_GUARD_SPIRIT);
+		const Uint8 divineGuard = myStats.getEffectActiveUnchecked(EFF_DIVINE_GUARD);
+		if ( rationHerbal )
+		{
+			addBonus(-0.2);
+		}
+
+		if ( guardSpirit || divineGuard )
+		{
+			real_t guardBonus = -0.1 * guardSpirit;
+			guardBonus = std::min(guardBonus, -0.025 * divineGuard);
+			addBonus(guardBonus);
+		}
+	}
+
+	if ( damageType != DAMAGE_TABLE_MAGIC )
+	{
+		if ( entityType == MYCONID )
+		{
+			const Uint8 growth = myStats.getEffectActiveUnchecked(EFF_GROWTH);
+			if ( !myStats.helmet && growth > 1 )
+			{
+				int bonus = std::min(3, growth - 1);
+				addBonus(-0.05 * bonus);
+			}
+		}
+	}
+
+	addBonus(-myStats.getEnsembleEffectBonus(Stat::ENSEMBLE_LYRE_TIER) / 100.0);
+
+	if ( myStats.cloak && myStats.cloak->type == CLOAK_GUARDIAN )
+	{
+		real_t res = 0.25;
+		if ( myStats.cloak->beatitude >= 0 || shouldInvertEquipmentBeatitude(&myStats) )
+		{
+			res = std::min(0.75, 0.25 + 0.25 * (abs(myStats.cloak->beatitude)));
+		}
+		addBonus(-res);
+	}
+
+	if ( damageType == DAMAGE_TABLE_MAGIC )
+	{
+		int resistance = magicResistance ? *magicResistance : Entity::getMagicResistance(&myStats);
+		for ( int i = 0; i < resistance; ++i )
+		{
+			addBonus(-Entity::magicResistancePerPoint);
+		}
+	}
+
+	bool isPlayer = false;
+	bool shapeshifted = false;
+	if ( my && (my->behavior == &actPlayer || my->behavior == &actPlayerLimb) )
+	{
+		const int player = my->skill[2];
+		if ( player >= 0 && player < MAXPLAYERS && stats[player] == &myStats )
+		{
+			if ( entityType == TROLL || entityType == RAT || entityType == SPIDER || entityType == CREATURE_IMP )
+			{
+				shapeshifted = true;
+			}
+			isPlayer = true;
+		}
+	}
+	if ( !isPlayer )
+	{
+		for ( int i = 0; i < MAXPLAYERS; ++i )
+		{
+			if ( &myStats == stats[i] )
+			{
+				if ( entityType == TROLL || entityType == RAT || entityType == SPIDER || entityType == CREATURE_IMP )
+				{
+					shapeshifted = true;
+				}
+				isPlayer = true;
+				break;
+			}
+		}
+	}
+
+	if ( !shapeshifted )
+	{
+		if ( damageType == DAMAGE_TABLE_AXE || damageType == DAMAGE_TABLE_SWORD )
+		{
+			if ( myStats.breastplate && myStats.breastplate->type == CHAIN_HAUBERK )
+			{
+				addBonus(-Entity::getDamageTableEquipmentMod(myStats, *myStats.breastplate, 0.2, 0.05));
+			}
+			if ( myStats.gloves && myStats.gloves->type == CHAIN_GLOVES )
+			{
+				addBonus(-Entity::getDamageTableEquipmentMod(myStats, *myStats.gloves, 0.1, 0.05));
+			}
+			if ( myStats.shoes && myStats.shoes->type == CHAIN_BOOTS )
+			{
+				addBonus(-Entity::getDamageTableEquipmentMod(myStats, *myStats.shoes, 0.1, 0.05));
+			}
+			if ( myStats.helmet && myStats.helmet->type == CHAIN_COIF )
+			{
+				addBonus(-Entity::getDamageTableEquipmentMod(myStats, *myStats.helmet, 0.1, 0.05));
+			}
+		}
+		if ( damageType == DAMAGE_TABLE_POLEARM || damageType == DAMAGE_TABLE_RANGED )
+		{
+			if ( myStats.breastplate && myStats.breastplate->type == QUILTED_GAMBESON )
+			{
+				addBonus(-Entity::getDamageTableEquipmentMod(myStats, *myStats.breastplate, 0.2, 0.05));
+			}
+			if ( myStats.gloves && myStats.gloves->type == QUILTED_GLOVES )
+			{
+				addBonus(-Entity::getDamageTableEquipmentMod(myStats, *myStats.gloves, 0.1, 0.05));
+			}
+			if ( myStats.shoes && myStats.shoes->type == QUILTED_BOOTS )
+			{
+				addBonus(-Entity::getDamageTableEquipmentMod(myStats, *myStats.shoes, 0.1, 0.05));
+			}
+			if ( myStats.helmet && myStats.helmet->type == QUILTED_CAP )
+			{
+				addBonus(-Entity::getDamageTableEquipmentMod(myStats, *myStats.helmet, 0.1, 0.05));
+			}
+		}
+		if ( damageType == DAMAGE_TABLE_UNARMED || damageType == DAMAGE_TABLE_MACE )
+		{
+			if ( myStats.breastplate && myStats.breastplate->type == BONE_BREASTPIECE )
+			{
+				addBonus(-Entity::getDamageTableEquipmentMod(myStats, *myStats.breastplate, 0.2, 0.05));
+			}
+			if ( myStats.gloves && myStats.gloves->type == BONE_BRACERS )
+			{
+				addBonus(-Entity::getDamageTableEquipmentMod(myStats, *myStats.gloves, 0.1, 0.05));
+			}
+			if ( myStats.shoes && myStats.shoes->type == BONE_BOOTS )
+			{
+				addBonus(-Entity::getDamageTableEquipmentMod(myStats, *myStats.shoes, 0.1, 0.05));
+			}
+			if ( myStats.helmet && myStats.helmet->type == BONE_HELM )
+			{
+				addBonus(-Entity::getDamageTableEquipmentMod(myStats, *myStats.helmet, 0.1, 0.05));
+			}
+		}
+		if ( damageType == DAMAGE_TABLE_MAGIC )
+		{
+			if ( myStats.breastplate && myStats.breastplate->type == BANDIT_BREASTPIECE )
+			{
+				addBonus(-Entity::getDamageTableEquipmentMod(myStats, *myStats.breastplate, 0.15, 0.05));
+			}
+		}
+	}
+
 	if ( isPlayer && damageType == DAMAGE_TABLE_MAGIC )
 	{
 		Sint32 INT = std::min(90, statGetINT(&myStats, my));
@@ -31779,9 +32337,10 @@ real_t Entity::getDamageTableMultiplier(Entity* my, Stat& myStats, DamageTableTy
 
 	real_t bonus = summedExtraDamage - (1.0 - floor(100.0 * multipliedBonuses) / 100.0);
 
-	if ( myStats.getEffectActive(EFF_DIVINE_FIRE) )
+	const Uint8 divineFire = myStats.getEffectActiveUnchecked(EFF_DIVINE_FIRE);
+	if ( divineFire )
 	{
-		for ( int i = 0; i < (myStats.getEffectActive(EFF_DIVINE_FIRE) & 0xF); ++i )
+		for ( int i = 0; i < (divineFire & 0xF); ++i )
 		{
 			if ( bonus < 0.0 )
 			{
@@ -31859,11 +32418,12 @@ void Entity::createWorldUITooltip()
 
 bool Entity::bEntityTooltipRequiresButtonHeld() const
 {
-	if ( behavior == &actPortal || behavior == &actLadder
-		|| behavior == &actLadderReverse
-		|| behavior == &actPlayableFloorTransition
-		|| behavior == &::actMidGamePortal || behavior == &::actExpansionEndGamePortal
-		|| behavior == &actWinningPortal || behavior == &actCustomPortal )
+	const auto entityBehavior = behavior;
+	if ( entityBehavior == &actPortal || entityBehavior == &actLadder
+		|| entityBehavior == &actLadderReverse
+		|| entityBehavior == &actPlayableFloorTransition
+		|| entityBehavior == &::actMidGamePortal || entityBehavior == &::actExpansionEndGamePortal
+		|| entityBehavior == &actWinningPortal || entityBehavior == &actCustomPortal )
 	{
 		return true;
 	}
@@ -31876,7 +32436,8 @@ bool Entity::bEntityHighlightedForPlayer(const int player) const
 	{
 		return false;
 	}
-	if ( (behavior == &actPlayer || behavior == &actPlayerLimb) 
+	const auto entityBehavior = behavior;
+	if ( (entityBehavior == &actPlayer || entityBehavior == &actPlayerLimb)
 		&& StatueManager.activeEditing && highlightForUI > 0.001 )
 	{
 		return true;
@@ -31888,8 +32449,8 @@ bool Entity::bEntityHighlightedForPlayer(const int player) const
 	{
 		return true;
 	}
-	if ( (behavior == &actMonster && !isInertMimic())
-		|| behavior == &actPlayer )
+	if ( (entityBehavior == &actMonster && !isInertMimic())
+		|| entityBehavior == &actPlayer )
 	{
 		return false;
 	}
@@ -31928,6 +32489,11 @@ int getEntityHungerInterval(int player, Entity* my, Stat* myStats, EntityHungerI
 		{
 			isInsectoidPlayer = true;
 		}
+	}
+	else if ( my && my->behavior == &actMonster )
+	{
+		// Monster entities cannot use a player stat slot, so avoid the fallback
+		// player-stat scan below for the common attribute-query path.
 	}
 	else if ( myStats )
 	{
@@ -31996,18 +32562,23 @@ void Entity::alertAlliesOnBeingHit(Entity* attacker, std::unordered_set<Entity*>
 	{
 		return;
 	}
+	Stat* attackerStats = attacker->getStats();
+	const auto entityBehavior = behavior;
+	const auto attackerBehavior = attacker->behavior;
+	const bool entityHasPlayerLeader = monsterAllyGetPlayerLeader() != nullptr;
+	const bool attackerHasPlayerLeader = attacker->monsterAllyGetPlayerLeader() != nullptr;
 
 	bool infightingStop = false;
 	static ConsoleVariable<bool> cvar_infightingprotect("/infighting_protect", true);
 	static ConsoleVariable<bool> cvar_infightingprotectplayerallies("/infighting_protect_player_allies", true);
-	if ( (behavior == &actMonster && attacker->behavior == &actPlayer)
-		|| (behavior == &actPlayer && attacker->behavior == &actMonster) )
+	if ( (entityBehavior == &actMonster && attackerBehavior == &actPlayer)
+		|| (entityBehavior == &actPlayer && attackerBehavior == &actMonster) )
 	{
 		infightingStop = *cvar_infightingprotectplayerallies;
 	}
-	else if ( behavior == &actMonster && attacker->behavior == &actMonster )
+	else if ( entityBehavior == &actMonster && attackerBehavior == &actMonster )
 	{
-		if ( !monsterAllyGetPlayerLeader() && !attacker->monsterAllyGetPlayerLeader() )
+		if ( !entityHasPlayerLeader && !attackerHasPlayerLeader )
 		{
 			infightingStop = *cvar_infightingprotect;
 		}
@@ -32023,8 +32594,10 @@ void Entity::alertAlliesOnBeingHit(Entity* attacker, std::unordered_set<Entity*>
 		{
 			continue;
 		}
-		if ( entity->behavior == &actMonster && entity != this )
+		const auto candidateBehavior = entity->behavior;
+		if ( candidateBehavior == &actMonster && entity != this )
 		{
+			const bool candidateHasPlayerLeader = entity->monsterAllyGetPlayerLeader() != nullptr;
 			Stat* buddystats = entity->getStats();
 			if ( buddystats != nullptr )
 			{
@@ -32036,30 +32609,28 @@ void Entity::alertAlliesOnBeingHit(Entity* attacker, std::unordered_set<Entity*>
 				{
 					continue; // shopkeepers don't care about hitting humans/robots etc.
 				}
-				if ( (hitstats->type == SHOPKEEPER || this->monsterCanTradeWith(-1)) && entity->monsterAllyGetPlayerLeader())
+				if ( (hitstats->type == SHOPKEEPER || this->monsterCanTradeWith(-1)) && candidateHasPlayerLeader)
 				{
 					continue; // hitting a shopkeeper, player followers won't retaliate against player
 				}
-				if ( entity->checkFriend(this) )
+				if ( entity->checkFriend(this, buddystats, hitstats) )
 				{
 					if ( entity->monsterState == MONSTER_STATE_WAIT )
 					{
-						if ( infightingStop && entity->checkFriend(attacker) )
+						if ( infightingStop && entity->checkFriend(attacker, buddystats, attackerStats) )
 						{
-							if ( attacker->behavior == &actPlayer )
+							if ( attackerBehavior == &actPlayer )
 							{
-								if ( (monsterAllyGetPlayerLeader() == nullptr) 
-									!= (entity->monsterAllyGetPlayerLeader() == nullptr) )
+								if ( entityHasPlayerLeader != candidateHasPlayerLeader )
 								{
 									// if the fight is between player allies, outside mobs do not interfere
 									//messagePlayer(0, MESSAGE_DEBUG, "Stopped an ally infight 1.");
 									continue;
 								}
 							}
-							else if ( behavior == &actPlayer )
+							else if ( entityBehavior == &actPlayer )
 							{
-								if ( (attacker->monsterAllyGetPlayerLeader() == nullptr)
-									!= (entity->monsterAllyGetPlayerLeader() == nullptr) )
+								if ( attackerHasPlayerLeader != candidateHasPlayerLeader )
 								{
 									// if the fight is between player allies, outside mobs do not interfere
 									//messagePlayer(0, MESSAGE_DEBUG, "Stopped an ally infight 2.");
@@ -32119,7 +32690,8 @@ void Entity::seedEntityRNG(Uint32 seed)
 
 bool Entity::entityCanVomit() const
 {
-	if ( behavior != &actMonster && behavior != actPlayer )
+	const auto entityBehavior = behavior;
+	if ( entityBehavior != &actMonster && entityBehavior != actPlayer )
 	{
 		return false;
 	}
@@ -32131,7 +32703,7 @@ bool Entity::entityCanVomit() const
 	}
 
 	bool shapeshifted = false;
-	if ( behavior == &actPlayer )
+	if ( entityBehavior == &actPlayer )
 	{
 		if ( myStats->type != HUMAN )
 		{
@@ -32152,7 +32724,7 @@ bool Entity::entityCanVomit() const
 		return false;
 	}
 
-	if ( myStats->getEffectActive(EFF_NAUSEA_PROTECTION) )
+	if ( myStats->getEffectActiveUnchecked(EFF_NAUSEA_PROTECTION) )
 	{
 		return false;
 	}
@@ -32160,10 +32732,10 @@ bool Entity::entityCanVomit() const
 	return true;
 }
 
-int Entity::getFollowerBonusDamageResist()
+int Entity::getFollowerBonusDamageResist(const Stat* suppliedStats)
 {
 	int resist = 0;
-	if ( Stat* myStats = getStats() )
+	if ( const Stat* myStats = suppliedStats ? suppliedStats : getStats() )
 	{
 		if ( behavior == &actMonster )
 		{
@@ -32293,10 +32865,10 @@ int Entity::getHPRestoreOnLevelUp(Entity* entity, Stat* myStats, int baseHP, boo
 	return hpMod;
 }
 
-int Entity::getFollowerBonusHPRegen()
+int Entity::getFollowerBonusHPRegen(const Stat* suppliedStats)
 {
 	int regen = 0;
-	if ( Stat* myStats = getStats() )
+	if ( const Stat* myStats = suppliedStats ? suppliedStats : getStats() )
 	{
 		if ( behavior == &actMonster )
 		{
@@ -32335,7 +32907,7 @@ bool Entity::onEntityTrapHitSacredPath(Entity* trap)
 {
 	if ( Stat* myStats = getStats() )
 	{
-		if ( Uint8 effectStrength = myStats->getEffectActive(EFF_SACRED_PATH) )
+		if ( Uint8 effectStrength = myStats->getEffectActiveUnchecked(EFF_SACRED_PATH) )
 		{
 			int duration = myStats->EFFECTS_TIMERS[EFF_SACRED_PATH];
 			if ( effectStrength == 1 )
@@ -32357,10 +32929,10 @@ bool Entity::onEntityTrapHitSacredPath(Entity* trap)
 	return false;
 }
 
-int Entity::getEntityBonusTrapResist()
+int Entity::getEntityBonusTrapResist(const Stat* suppliedStats)
 {
 	int resist = 0;
-	if ( Stat* myStats = getStats() )
+	if ( const Stat* myStats = suppliedStats ? suppliedStats : getStats() )
 	{
 		if ( behavior == &actMonster )
 		{
@@ -32402,7 +32974,7 @@ int Entity::getEntityBonusTrapResist()
 				resist += 50;
 			}
 		}
-		if ( myStats->getEffectActive(EFF_SACRED_PATH) )
+		if ( myStats->getEffectActiveUnchecked(EFF_SACRED_PATH) )
 		{
 			resist = 100;
 		}
@@ -32410,10 +32982,10 @@ int Entity::getEntityBonusTrapResist()
 	return std::min(100, std::max(-100, resist));
 }
 
-int Entity::getEntityInspirationFromAllies()
+int Entity::getEntityInspirationFromAllies(const Stat* suppliedStats)
 {
 	int inspiration = 0;
-	if ( Stat* myStats = getStats() )
+	if ( const Stat* myStats = suppliedStats ? suppliedStats : getStats() )
 	{
 		if ( behavior == &actMonster )
 		{
@@ -32525,15 +33097,18 @@ int Entity::getEntityInspirationFromAllies()
 bool Entity::doSilkenBowOnAttack(Entity* attacker)
 {
 	Stat* hitstats = getStats();
-	if ( !hitstats || !attacker || !(attacker->behavior == &actMonster || attacker->behavior == &actPlayer) ) { return false; }
+	if ( !hitstats || !attacker ) { return false; }
+	const auto attackerBehavior = attacker->behavior;
+	if ( !(attackerBehavior == &actMonster || attackerBehavior == &actPlayer) ) { return false; }
 
 	if ( attacker == this ) { return false; }
 
 	Stat* attackerStats = attacker->getStats();
 	if ( !attackerStats ) { return false; }
 
-	int attackerPlayer = (attacker->behavior == &actPlayer) ? attacker->skill[2] : -1;
-	int playerHit = this->behavior == &actPlayer ? this->skill[2] : -1;
+	const auto defenderBehavior = behavior;
+	int attackerPlayer = (attackerBehavior == &actPlayer) ? attacker->skill[2] : -1;
+	int playerHit = defenderBehavior == &actPlayer ? skill[2] : -1;
 
 	bool tryEffect = false;
 	if ( hitstats->helmet && hitstats->helmet->type == HAT_SILKEN_BOW )
@@ -32575,7 +33150,7 @@ bool Entity::doSilkenBowOnAttack(Entity* attacker)
 		{
 			chance = 0;
 		}
-		else if ( attacker->behavior == &actMonster
+		else if ( attackerBehavior == &actMonster
 			&& (attacker->monsterAllySummonRank != 0
 				|| (attackerStats->type == INCUBUS && !strncmp(attackerStats->name, "inner demon", strlen("inner demon"))))
 			)
@@ -32644,9 +33219,10 @@ bool Entity::doSilkenBowOnAttack(Entity* attacker)
 bool Entity::windEffectsEntity(Entity* entity)
 {
 	if ( !entity ) { return false; }
+	const auto entityBehavior = entity->behavior;
 	if ( multiplayer == CLIENT )
 	{
-		if ( entity->behavior == &actPlayer && players[entity->skill[2]]->isLocalPlayer() )
+		if ( entityBehavior == &actPlayer && players[entity->skill[2]]->isLocalPlayer() )
 		{
 			/*if ( stats[entity->skill[2]]->shoes && stats[entity->skill[2]]->shoes->type == CLEAT_BOOTS
 				&& entity->effectShapeshift == NOTHING )
@@ -32657,17 +33233,18 @@ bool Entity::windEffectsEntity(Entity* entity)
 		}
 		return false;
 	}
-	if ( entity->behavior == &actMonster )
+	if ( entityBehavior == &actMonster )
 	{
 		if ( entity->flags[PASSABLE] )
 		{
 			return false;
 		}
-		if ( !entity->monsterIsTargetable() )
+		Stat* myStats = entity->getStats();
+		if ( !entity->monsterIsTargetable(false, myStats) )
 		{
 			return false;
 		}
-		if ( Stat* myStats = entity->getStats() )
+		if ( myStats )
 		{
 			if ( myStats->type == LICH
 				|| myStats->type == DEVIL
@@ -32686,11 +33263,11 @@ bool Entity::windEffectsEntity(Entity* entity)
 			return true;
 		}
 	}
-	else if ( (entity->behavior == &actPlayer && players[entity->skill[2]]->isLocalPlayer())
+	else if ( (entityBehavior == &actPlayer && players[entity->skill[2]]->isLocalPlayer())
 		|| (actWindEffectsProjectiles 
-			&& (entity->behavior == &actArrow
-				|| entity->behavior == &actMagicMissile 
-				|| entity->behavior == &actThrown)) )
+			&& (entityBehavior == &actArrow
+				|| entityBehavior == &actMagicMissile
+				|| entityBehavior == &actThrown)) )
 	{
 		/*if ( entity->behavior == &actPlayer )
 		{
@@ -32708,53 +33285,98 @@ bool Entity::windEffectsEntity(Entity* entity)
 void Entity::processEntityWind()
 {
 	static real_t redirectionStrength = 0.1;
+	const auto entityBehavior = behavior;
+	static thread_local bool windDirectionCached = false;
+	static thread_local real_t cachedWindDirection = 0.0;
+	static thread_local real_t cachedWindDirectionCos = 1.0;
+	static thread_local real_t cachedWindDirectionSin = 0.0;
 	if ( fabs(creatureWindVelocity) > 0.1 )
 	{
-		if ( behavior == &actArrow )
+		if ( entityBehavior == &actArrow )
 		{
-			real_t dirx = cos(creatureWindDir - yaw);
-			real_t diry = sin(creatureWindDir - yaw);
-			real_t tangent = atan2(diry, dirx);
+			real_t tangent = creatureWindDir - yaw;
+			while ( tangent > PI )
+			{
+				tangent -= 2 * PI;
+			}
+			while ( tangent < -PI )
+			{
+				tangent += 2 * PI;
+			}
 			this->yaw += creatureWindVelocity * (tangent) * redirectionStrength;
 		}
-		else if ( behavior == &actMagicMissile )
+		else if ( entityBehavior == &actMagicMissile )
 		{
 			real_t dir = atan2(this->vel_y, this->vel_x);
-			real_t spd = sqrt(this->vel_x * this->vel_x + this->vel_y * this->vel_y);
-			real_t dirx = cos(creatureWindDir - dir);
-			real_t diry = sin(creatureWindDir - dir);
-			real_t tangent = atan2(diry, dirx);
-			dir += creatureWindVelocity * (tangent) * redirectionStrength;
-			this->vel_x = spd * cos(dir);
-			this->vel_y = spd * sin(dir);
+			real_t tangent = creatureWindDir - dir;
+			while ( tangent > PI )
+			{
+				tangent -= 2 * PI;
+			}
+			while ( tangent < -PI )
+			{
+				tangent += 2 * PI;
+			}
+			const real_t rotation = creatureWindVelocity * tangent * redirectionStrength;
+			const real_t rotationCos = cos(rotation);
+			const real_t rotationSin = sin(rotation);
+			const real_t velocityX = this->vel_x;
+			const real_t velocityY = this->vel_y;
+			this->vel_x = velocityX * rotationCos - velocityY * rotationSin;
+			this->vel_y = velocityX * rotationSin + velocityY * rotationCos;
+			dir += rotation;
 			this->yaw = dir;
 		}
-		else if ( behavior == &actThrown )
+		else if ( entityBehavior == &actThrown )
 		{
 			real_t dir = atan2(this->vel_y, this->vel_x);
-			real_t spd = sqrt(this->vel_x * this->vel_x + this->vel_y * this->vel_y);
-			real_t dirx = cos(creatureWindDir - dir);
-			real_t diry = sin(creatureWindDir - dir);
-			real_t tangent = atan2(diry, dirx);
-			dir += creatureWindVelocity * (tangent) * redirectionStrength;
-			this->vel_x = spd * cos(dir);
-			this->vel_y = spd * sin(dir);
+			real_t tangent = creatureWindDir - dir;
+			while ( tangent > PI )
+			{
+				tangent -= 2 * PI;
+			}
+			while ( tangent < -PI )
+			{
+				tangent += 2 * PI;
+			}
+			const real_t rotation = creatureWindVelocity * tangent * redirectionStrength;
+			const real_t rotationCos = cos(rotation);
+			const real_t rotationSin = sin(rotation);
+			const real_t velocityX = this->vel_x;
+			const real_t velocityY = this->vel_y;
+			this->vel_x = velocityX * rotationCos - velocityY * rotationSin;
+			this->vel_y = velocityX * rotationSin + velocityY * rotationCos;
 			//this->yaw = dir;
 		}
-		else if ( behavior == &actMonster )
+		else if ( entityBehavior == &actMonster )
 		{
-			int myDex = monsterGetDexterityForMovement();
-			real_t weightratio = monsterGetWeightRatio();
+			if ( !windDirectionCached || cachedWindDirection != creatureWindDir )
+			{
+				windDirectionCached = true;
+				cachedWindDirection = creatureWindDir;
+				cachedWindDirectionCos = cos(creatureWindDir);
+				cachedWindDirectionSin = sin(creatureWindDir);
+			}
+			Stat* myStats = getStats();
+			int myDex = monsterGetDexterityForMovement(myStats);
+			real_t weightratio = monsterGetWeightRatio(myStats);
 			real_t maxVel = .045 * (myDex + 10) * weightratio;
 
-			real_t velx = maxVel * 1.0 * creatureWindVelocity * cos(creatureWindDir);
-			real_t vely = maxVel * 1.0 * creatureWindVelocity * sin(creatureWindDir);
+			real_t velx = maxVel * creatureWindVelocity * cachedWindDirectionCos;
+			real_t vely = maxVel * creatureWindVelocity * cachedWindDirectionSin;
 			real_t dist = clipMove(&x, &y, velx, vely, this);
 		}
 		else
 		{
-			vel_x += creatureWindVelocity * cos(creatureWindDir);
-			vel_y += creatureWindVelocity * sin(creatureWindDir);
+			if ( !windDirectionCached || cachedWindDirection != creatureWindDir )
+			{
+				windDirectionCached = true;
+				cachedWindDirection = creatureWindDir;
+				cachedWindDirectionCos = cos(creatureWindDir);
+				cachedWindDirectionSin = sin(creatureWindDir);
+			}
+			vel_x += creatureWindVelocity * cachedWindDirectionCos;
+			vel_y += creatureWindVelocity * cachedWindDirectionSin;
 		}
 		creatureWindVelocity *= 0.9;
 	}
@@ -32765,9 +33387,9 @@ void Entity::processEntityWind()
 	}
 }
 
-real_t Entity::monsterGetWeightRatio()
+real_t Entity::monsterGetWeightRatio(Stat* suppliedStats)
 {
-	Stat* myStats = getStats();
+	Stat* myStats = suppliedStats ? suppliedStats : getStats();
 	if ( !myStats ) { return 1.0; }
 	Sint32 weight = 0;
 	if ( myStats->helmet != NULL )
@@ -32810,46 +33432,58 @@ real_t Entity::monsterGetWeightRatio()
 	{
 		weight += myStats->mask->getWeight();
 	}
-	weight += myStats->getGoldWeight();
+	weight += myStats->getGoldWeight(false);
 	weight /= 2; // on monsters weight shouldn't matter so much
-	double weightratio = (1000 + std::max((Sint32)0, getSTR()) * 100 - weight) / (double)(1000 + std::max((Sint32)0, getSTR()) * 100);
+	const Sint32 strength = std::max(static_cast<Sint32>(0), statGetSTR(myStats, this));
+	double weightratio = (1000 + strength * 100 - weight) / (double)(1000 + strength * 100);
 	weightratio = fmin(fmax(0, weightratio), 1);
 	return weightratio;
 }
 
 void Entity::creatureHandleLiftZ()
 {
+	const auto entityBehavior = behavior;
 	Monster type = getMonsterTypeFromSprite();
 	Stat* myStats = getStats();
 	real_t shiftMult = 1.0;
-	if ( myStats && (myStats->getEffectActive(EFF_LIFT)) )
+	if ( myStats && (myStats->getEffectActiveUnchecked(EFF_LIFT)) )
 	{
 		creatureHoverZ += 0.25;
 	}
-	else if ( myStats && (myStats->getEffectActive(EFF_STASIS)) )
+	else if ( myStats && (myStats->getEffectActiveUnchecked(EFF_STASIS)) )
 	{
 		creatureHoverZ += 0.025;
 	}
-	else if ( myStats && type == SALAMANDER
-		&& myStats->getEffectActive(EFF_SALAMANDER_HEART) >= 1 && myStats->getEffectActive(EFF_SALAMANDER_HEART) <= 2 )
+	else if ( myStats && type == SALAMANDER )
 	{
-		creatureHoverZ += 0.025;
-		shiftMult = 0.5;
+		const Uint8 salamanderHeart = myStats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART);
+		if ( salamanderHeart >= 1 && salamanderHeart <= 2 )
+		{
+			creatureHoverZ += 0.025;
+			shiftMult = 0.5;
+		}
+		else
+		{
+			creatureHoverZ = 0.0;
+		}
 	}
 	else
 	{
 		creatureHoverZ = 0.0;
 	}
 
-	real_t height = 2.0 * sin(std::min(creatureHoverZ, PI / 2));
-	if ( creatureHoverZ >= PI / 2 )
+	real_t shift = 0.0;
+	if ( creatureHoverZ != 0.0 )
 	{
-		height += 0.5 * cos(creatureHoverZ);
+		real_t height = 2.0 * sin(std::min(creatureHoverZ, PI / 2));
+		if ( creatureHoverZ >= PI / 2 )
+		{
+			height += 0.5 * cos(creatureHoverZ);
+		}
+		shift = 2 * height * shiftMult;
 	}
-	
-	real_t shift = 2 * height * shiftMult;
 
-	if ( multiplayer == CLIENT && behavior == &actMonster )
+	if ( multiplayer == CLIENT && entityBehavior == &actMonster )
 	{
 		switch ( type )
 		{
@@ -32953,7 +33587,7 @@ bool Entity::degradeAmuletProc(Stat* myStats, ItemType type)
 {
 	if ( !myStats || (myStats && !myStats->amulet) ) { return false; }
 	int player = -1;
-	if ( behavior == &actPlayer )
+	if ( this->behavior == &actPlayer )
 	{
 		player = this->skill[2];
 	}
@@ -33022,7 +33656,7 @@ bool Entity::myconidReboundOnHit(Entity* attacker)
 		&& myStats->type == MYCONID
 		&& !myStats->helmet
 		&& myStats->sex == MALE
-		&& myStats->getEffectActive(EFF_GROWTH) > 1 )
+		&& myStats->getEffectActiveUnchecked(EFF_GROWTH) > 1 )
 	{
 		if ( !isMobile() )
 		{
@@ -33048,7 +33682,7 @@ bool Entity::modifyDamageMultipliersFromEffects(Entity* hitentity, Entity* attac
 
 	Stat* attackerStats = attacker ? attacker->getStats() : nullptr;
 	bool result = false;
-	if ( hitstats->getEffectActive(EFF_BLOOD_WARD) )
+	if ( hitstats->getEffectActiveUnchecked(EFF_BLOOD_WARD) )
 	{
 		real_t reduction = std::min(getSpellDamageSecondaryFromID(SPELL_BLOOD_WARD, hitentity, nullptr, hitentity) / 100.0, std::max(0.0, getSpellDamageFromID(SPELL_BLOOD_WARD, hitentity, nullptr, hitentity) / 100.0));
 		if ( attackerStats )
@@ -33080,15 +33714,16 @@ bool Entity::modifyDamageMultipliersFromEffects(Entity* hitentity, Entity* attac
 			}
 		}
 	}
-	if ( hitstats->getEffectActive(EFF_SIGIL) )
+	const Uint8 sigil = hitstats->getEffectActiveUnchecked(EFF_SIGIL);
+	if ( sigil )
 	{
-		int caster = StatusEffectOwnerEncoding::decodeOwnerNibbleToPlayer(hitstats->getEffectActive(EFF_SIGIL));
+		int caster = StatusEffectOwnerEncoding::decodeOwnerNibbleToPlayer(sigil);
 		if ( caster >= 0 && caster < MAXPLAYERS )
 		{
 			if ( hitentity->behavior == &actMonster 
 				&& !hitentity->monsterAllyGetPlayerLeader() )
 			{
-				damageMultiplier += 0.1 + (0.1 * (int)(hitstats->getEffectActive(EFF_SIGIL) & 0xF));
+				damageMultiplier += 0.1 + (0.1 * (int)(sigil & 0xF));
 				if ( players[caster]->entity )
 				{
 					players[caster]->mechanics.updateSustainedSpellEvent(SPELL_SIGIL, 30.0, 1.0, hitentity);
@@ -33097,12 +33732,13 @@ bool Entity::modifyDamageMultipliersFromEffects(Entity* hitentity, Entity* attac
 			}
 		}
 	}
-	if ( hitstats->getEffectActive(EFF_SANCTUARY) )
+	const Uint8 sanctuary = hitstats->getEffectActiveUnchecked(EFF_SANCTUARY);
+	if ( sanctuary )
 	{
-		real_t reduction = std::min(0.8, std::max(0.0, 0.1 + (0.15 * (int)(hitstats->getEffectActive(EFF_SANCTUARY) & 0xF))));
+		real_t reduction = std::min(0.8, std::max(0.0, 0.1 + (0.15 * (int)(sanctuary & 0xF))));
 		damageMultiplier = std::max(0.1, damageMultiplier * (1.0 - reduction));
 
-		int caster = StatusEffectOwnerEncoding::decodeOwnerNibbleToPlayer(hitstats->getEffectActive(EFF_SANCTUARY));
+		int caster = StatusEffectOwnerEncoding::decodeOwnerNibbleToPlayer(sanctuary);
 		if ( caster >= 0 && caster < MAXPLAYERS )
 		{
 			if ( players[caster]->entity )
@@ -33140,15 +33776,16 @@ real_t Entity::getHealingSpellPotionModifierFromEffects(bool processLevelup)
 	real_t result = 1.0;
 	if ( Stat* myStats = getStats() )
 	{
-		if ( myStats->getEffectActive(EFF_SIGIL) )
+		const Uint8 sigil = myStats->getEffectActiveUnchecked(EFF_SIGIL);
+		if ( sigil )
 		{
-			int caster = StatusEffectOwnerEncoding::decodeOwnerNibbleToPlayer(myStats->getEffectActive(EFF_SIGIL));
+			int caster = StatusEffectOwnerEncoding::decodeOwnerNibbleToPlayer(sigil);
 			if ( caster >= 0 && caster < MAXPLAYERS )
 			{
 				if ( (behavior == &actMonster
 					&& monsterAllyGetPlayerLeader()) || behavior == &actPlayer )
 				{
-					result += 0.1 + (0.1 * (int)(myStats->getEffectActive(EFF_SIGIL) & 0xF));
+					result += 0.1 + (0.1 * (int)(sigil & 0xF));
 					if ( processLevelup )
 					{
 						if ( players[caster]->entity )

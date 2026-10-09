@@ -71,7 +71,7 @@ void initRevenantSkull(Entity* my, Stat* myStats)
 
 			my->setHardcoreStats(*myStats);
 
-			if ( myStats->getAttribute("revenant_skull") != "" )
+			if ( myStats->hasAttribute("revenant_skull") )
 			{
 				myStats->HP = 80 + std::max(0, (myStats->LVL - 5)) * 4;
 				myStats->MAXHP = myStats->HP;
@@ -435,6 +435,10 @@ void revenantSkullAnimate(Entity* my, Stat* myStats, double dist)
 	my->sizey = 4;
 
 	Monster monsterType = my->sprite == 1804 ? FLAME_ELEMENTAL : (my->sprite == 1797 ? MONSTER_ADORCISED_WEAPON : REVENANT_SKULL);
+	const bool hasSpiritWeapon = monsterType == MONSTER_ADORCISED_WEAPON
+		&& myStats && myStats->hasAttribute("spirit_weapon");
+	const bool hasAdorcisedWeapon = monsterType == MONSTER_ADORCISED_WEAPON
+		&& myStats && myStats->hasAttribute("adorcised_weapon");
 
 	my->focalx = limbs[monsterType][0][0];
 	my->focaly = limbs[monsterType][0][1];
@@ -442,7 +446,7 @@ void revenantSkullAnimate(Entity* my, Stat* myStats, double dist)
 	if ( multiplayer != CLIENT )
 	{
 		my->z = limbs[monsterType][5][2];
-		if ( myStats && !myStats->getEffectActive(EFF_LEVITATING) )
+		if ( myStats && !myStats->getEffectActiveUnchecked(EFF_LEVITATING) )
 		{
 			myStats->setEffectActive(EFF_LEVITATING, 1);
 			myStats->EFFECTS_TIMERS[EFF_LEVITATING] = 0;
@@ -452,7 +456,7 @@ void revenantSkullAnimate(Entity* my, Stat* myStats, double dist)
 
 		if ( monsterType == REVENANT_SKULL && myStats )
 		{
-			if ( myStats->getAttribute("revenant_skull") != "" )
+			if ( const std::string revenantLifetime = myStats->getAttribute("revenant_skull"); !revenantLifetime.empty() )
 			{
 				if ( my->parent != 0 )
 				{
@@ -464,7 +468,7 @@ void revenantSkullAnimate(Entity* my, Stat* myStats, double dist)
 					}
 				}
 
-				int lifetime = std::stoi(myStats->getAttribute("revenant_skull"));
+				int lifetime = std::stoi(revenantLifetime);
 				--lifetime;
 				if ( lifetime <= 0 )
 				{
@@ -479,7 +483,7 @@ void revenantSkullAnimate(Entity* my, Stat* myStats, double dist)
 		}
 		else if ( monsterType == MONSTER_ADORCISED_WEAPON && myStats )
 		{
-			if ( myStats->getAttribute("spirit_weapon") != "" )
+			if ( hasSpiritWeapon )
 			{
 				my->flags[PASSABLE] = true;
 			}
@@ -493,7 +497,7 @@ void revenantSkullAnimate(Entity* my, Stat* myStats, double dist)
 			}
 			else
 			{
-				if ( myStats->getAttribute("spirit_weapon") != "" )
+				if ( hasSpiritWeapon )
 				{
 					if ( my->parent != 0 )
 					{
@@ -516,7 +520,7 @@ void revenantSkullAnimate(Entity* my, Stat* myStats, double dist)
 						}
 					}
 				}
-				if ( myStats->getAttribute("adorcised_weapon") != "" )
+				if ( hasAdorcisedWeapon )
 				{
 					if ( my->ticks > std::stoi(myStats->getAttribute("adorcised_weapon")) )
 					{
@@ -548,7 +552,8 @@ void revenantSkullAnimate(Entity* my, Stat* myStats, double dist)
 		if ( keystatus[SDLK_j] && myStats )
 		{
 			keystatus[SDLK_j] = 0;
-			myStats->setEffectValueUnsafe(EFF_PARALYZED, myStats->getEffectActive(EFF_PARALYZED) ? 0 : 1);
+			const bool paralyzed = myStats->getEffectActiveUnchecked(EFF_PARALYZED);
+			myStats->setEffectValueUnsafe(EFF_PARALYZED, paralyzed ? 0 : 1);
 		}
 	}
 
@@ -678,7 +683,7 @@ void revenantSkullAnimate(Entity* my, Stat* myStats, double dist)
 
 							if ( pick == MONSTER_POSE_RANGED_WINDUP2 )
 							{
-								if ( adorcisedWeapon && myStats->getAttribute("spirit_weapon") != "" )
+								if ( adorcisedWeapon && hasSpiritWeapon )
 								{
 									pick = MONSTER_POSE_RANGED_WINDUP3;
 								}
@@ -812,7 +817,7 @@ void revenantSkullAnimate(Entity* my, Stat* myStats, double dist)
 								my->attack(MONSTER_ATTACK == MONSTER_POSE_MAGIC_WINDUP1 ? MONSTER_POSE_MAGIC_CAST1 : 1, 0, nullptr); // slop
 								MONSTER_ATTACKTIME = temp;
 
-								if ( adorcisedWeapon && myStats->getAttribute("spirit_weapon") != "" )
+								if ( adorcisedWeapon && hasSpiritWeapon )
 								{
 									// knockback to lunge forward
 									if ( my->setEffect(EFF_KNOCKBACK, true, 25, false) )
@@ -1013,10 +1018,14 @@ void revenantSkullAnimate(Entity* my, Stat* myStats, double dist)
 
 		switch ( bodypart )
 		{
-			case REVENANT_SKULL_BODY:
-			{
-				entity->x += limbs[monsterType][6][0] * cos(entity->yaw);
-				entity->y += limbs[monsterType][6][1] * sin(entity->yaw);
+		case REVENANT_SKULL_BODY:
+		{
+			const real_t entityYawCos = cos(entity->yaw);
+			const real_t entityYawSin = sin(entity->yaw);
+			const real_t entityYawQuarterCos = -entityYawSin;
+			const real_t entityYawQuarterSin = entityYawCos;
+			entity->x += limbs[monsterType][6][0] * entityYawCos;
+			entity->y += limbs[monsterType][6][1] * entityYawSin;
 				entity->z += limbs[monsterType][6][2];
 				entity->focalx = limbs[monsterType][1][0];
 				entity->focaly = limbs[monsterType][1][1];
@@ -1122,14 +1131,15 @@ void revenantSkullAnimate(Entity* my, Stat* myStats, double dist)
 					entity->fskill[1] += 0.1;
 				}
 
-				SKULL_FLOAT_X = limbs[monsterType][10][0] * sin(entity->fskill[1] * limbs[monsterType][11][0]) * cos(entity->yaw + PI / 2);
-				SKULL_FLOAT_Y = limbs[monsterType][10][1] * sin(entity->fskill[1] * limbs[monsterType][11][1]) * sin(entity->yaw + PI / 2);
+				SKULL_FLOAT_X = limbs[monsterType][10][0] * sin(entity->fskill[1] * limbs[monsterType][11][0]) * entityYawQuarterCos;
+				SKULL_FLOAT_Y = limbs[monsterType][10][1] * sin(entity->fskill[1] * limbs[monsterType][11][1]) * entityYawQuarterSin;
 				SKULL_FLOAT_Z = limbs[monsterType][10][2] * sin(entity->fskill[1] * limbs[monsterType][11][2]);
-				real_t floatAtkZ = SKULL_FLOAT_ATK < 0 ? 2 * sin(SKULL_FLOAT_ATK * PI / 8) : 0.5 * sin(SKULL_FLOAT_ATK * PI / 8);
+				const real_t floatAtkSin = sin(SKULL_FLOAT_ATK * PI / 8);
+				real_t floatAtkZ = SKULL_FLOAT_ATK < 0 ? 2 * floatAtkSin : 0.5 * floatAtkSin;
 				SKULL_FLOAT_Z += floatAtkZ;
 
-				SKULL_FLOAT_X += SKULL_FLOAT_ATK * cos(entity->yaw);
-				SKULL_FLOAT_Y += SKULL_FLOAT_ATK * sin(entity->yaw);
+				SKULL_FLOAT_X += SKULL_FLOAT_ATK * entityYawCos;
+				SKULL_FLOAT_Y += SKULL_FLOAT_ATK * entityYawSin;
 
 				{
 					SKULL_FLOAT_X += SKULL_CIRCLE_SCALE * limbs[monsterType][8][0] * cos(entity->yaw + SKULL_CIRCLE_ANIM);
@@ -1174,17 +1184,13 @@ void revenantSkullAnimate(Entity* my, Stat* myStats, double dist)
 				entity->y += SKULL_FLOAT_Y;
 				entity->z += SKULL_FLOAT_Z;
 
-				if ( monsterType == FLAME_ELEMENTAL )
+				if ( monsterType == FLAME_ELEMENTAL || adorcisedWeapon )
 				{
-					entity->roll = (PI / 32) * sin(entity->fskill[1] * limbs[monsterType][11][0]);
-					entity->yaw += (PI / 32) * sin(entity->fskill[1] * limbs[monsterType][11][0]);
-				}
-				else if ( adorcisedWeapon )
-				{
-					entity->roll = (PI / 32) * sin(entity->fskill[1] * limbs[monsterType][11][0]);
-					entity->yaw += (PI / 32) * sin(entity->fskill[1] * limbs[monsterType][11][0]);
+					const real_t attackBob = sin(entity->fskill[1] * limbs[monsterType][11][0]);
+					entity->roll = (PI / 32) * attackBob;
+					entity->yaw += (PI / 32) * attackBob;
 
-					if ( multiplayer != CLIENT )
+					if ( adorcisedWeapon && multiplayer != CLIENT )
 					{
 						if ( myStats->weapon )
 						{
@@ -1215,10 +1221,12 @@ void revenantSkullAnimate(Entity* my, Stat* myStats, double dist)
 					if ( my->ticks % 5 == 0 )
 					{
 						Entity* fx = spawnMagicParticleCustom(entity, 233, 0.5, 1.0);
-						fx->x -= 2.0 * cos(entity->yaw);
-						fx->y -= 2.0 * cos(entity->yaw);
-						fx->vel_x = 0.1 * cos(entity->yaw + PI);
-						fx->vel_y = 0.1 * sin(entity->yaw + PI);
+						const real_t flameYawCos = cos(entity->yaw);
+						const real_t flameYawSin = sin(entity->yaw);
+						fx->x -= 2.0 * flameYawCos;
+						fx->y -= 2.0 * flameYawCos;
+						fx->vel_x = -0.1 * flameYawCos;
+						fx->vel_y = -0.1 * flameYawSin;
 						fx->vel_z = -0.15;
 						fx->behavior = &actSprite;
 						fx->flags[SPRITE] = true;
@@ -1234,9 +1242,10 @@ void revenantSkullAnimate(Entity* my, Stat* myStats, double dist)
 					const real_t inc = squishRate * (PI / TICKS_PER_SECOND);
 					real_t& slimeBob = entity->fskill[24];
 					slimeBob = fmod(slimeBob + inc, PI * 2);
-					entity->scalex = 0.9 - sin(slimeBob) * squishFactor;
-					entity->scaley = 0.9 - sin(slimeBob) * squishFactor;
-					entity->scalez = 0.9 + sin(slimeBob) * squishFactor;
+					const real_t slimeBobSin = sin(slimeBob);
+					entity->scalex = 0.9 - slimeBobSin * squishFactor;
+					entity->scaley = 0.9 - slimeBobSin * squishFactor;
+					entity->scalez = 0.9 + slimeBobSin * squishFactor;
 				}
 				else
 				{
@@ -1368,7 +1377,7 @@ void hologramAnimate(Entity* my, Stat* myStats, double dist)
 	}
 	if ( multiplayer != CLIENT )
 	{
-		if ( !hologramParent || (myStats && !myStats->getEffectActive(EFF_MIST_FORM)) )
+		if ( !hologramParent || (myStats && !myStats->getEffectActiveUnchecked(EFF_MIST_FORM)) )
 		{
 			my->setHP(0);
 			my->setObituary(Language::get(6668));
@@ -1380,7 +1389,10 @@ void hologramAnimate(Entity* my, Stat* myStats, double dist)
 
 	int bodypart = 0;
 	node_t* node = nullptr;
-	std::vector<Entity*> myLimbs;
+	static thread_local std::vector<Entity*> myLimbs;
+	static thread_local std::vector<Entity*> limbsCopy;
+	myLimbs.clear();
+	limbsCopy.clear();
 	for ( bodypart = 0, node = my->children.first; node != nullptr; node = node->next, ++bodypart )
 	{
 		if ( bodypart < LIMB_HUMANOID_TORSO )
@@ -1404,7 +1416,6 @@ void hologramAnimate(Entity* my, Stat* myStats, double dist)
 		{
 			parentOffset = -1;
 		}
-		std::vector<Entity*> limbsCopy;
 		limbsCopy.push_back(hologramParent);
 		
 		int listSize = list_Size(&hologramParent->children);
@@ -1421,6 +1432,8 @@ void hologramAnimate(Entity* my, Stat* myStats, double dist)
 
 		int index = -1;
 		Entity* firstLimb = nullptr;
+		real_t rotationCos = 1.0;
+		real_t rotationSin = 0.0;
 		for ( auto entity : myLimbs )
 		{
 			++index;
@@ -1428,10 +1441,12 @@ void hologramAnimate(Entity* my, Stat* myStats, double dist)
 			{
 				firstLimb = entity;
 				firstLimb->fskill[0] += 0.05;
+				rotationCos = cos(firstLimb->fskill[0]);
+				rotationSin = sin(firstLimb->fskill[0]);
 			}
 			if ( index < limbsCopy.size() )
 			{
-				Entity* limb = limbsCopy.at(index);
+				Entity* limb = limbsCopy[index];
 				entity->sprite = limb->sprite;
 				entity->flags[INVISIBLE] = limb->flags[INVISIBLE];
 				entity->flags[INVISIBLE_DITHER] = limb->flags[INVISIBLE_DITHER];
@@ -1445,18 +1460,12 @@ void hologramAnimate(Entity* my, Stat* myStats, double dist)
 				}
 				else
 				{
-					real_t x = (hologramParent->x - limb->x);
-					real_t y = (hologramParent->y - limb->y);
-					real_t tangent = atan2(y, x);
-					real_t length = sqrt(x * x + y * y);
-					tangent += firstLimb->fskill[0];
-					x = length * cos(tangent);
-					y = length * sin(tangent);
-
-					entity->x = my->x - (hologramParent->x - limb->x);
-					entity->y = my->y - (hologramParent->y - limb->y);
-					entity->x = my->x - x;
-					entity->y = my->y - y;
+					const real_t x = hologramParent->x - limb->x;
+					const real_t y = hologramParent->y - limb->y;
+					const real_t rotatedX = x * rotationCos - y * rotationSin;
+					const real_t rotatedY = x * rotationSin + y * rotationCos;
+					entity->x = my->x - rotatedX;
+					entity->y = my->y - rotatedY;
 				}
 				entity->z = limb->z;
 				entity->focalx = limb->focalx;
@@ -1814,7 +1823,7 @@ void earthElementalAnimate(Entity* my, Stat* myStats, double dist)
 	if ( multiplayer != CLIENT )
 	{
 		my->z = limbs[EARTH_ELEMENTAL][5][2];
-		if ( !myStats->getEffectActive(EFF_LEVITATING) )
+		if ( !myStats->getEffectActiveUnchecked(EFF_LEVITATING) )
 		{
 			myStats->setEffectActive(EFF_LEVITATING, 1);
 			myStats->EFFECTS_TIMERS[EFF_LEVITATING] = 0;
@@ -1876,6 +1885,23 @@ void earthElementalAnimate(Entity* my, Stat* myStats, double dist)
 		//	}
 		//}
 	}
+
+	const real_t earthYawCos = cos(my->yaw);
+	const real_t earthYawSin = sin(my->yaw);
+	const real_t earthYawQuarterCos = -earthYawSin;
+	const real_t earthYawQuarterSin = earthYawCos;
+	const real_t sinThirtyDegrees = 0.5;
+	const real_t cosThirtyDegrees = 0.86602540378443864676;
+	const real_t earthYawOneSixthCos = earthYawCos * cosThirtyDegrees - earthYawSin * sinThirtyDegrees;
+	const real_t earthYawOneSixthSin = earthYawSin * cosThirtyDegrees + earthYawCos * sinThirtyDegrees;
+	const real_t earthYawTwoSixthsCos = earthYawCos * sinThirtyDegrees - earthYawSin * cosThirtyDegrees;
+	const real_t earthYawTwoSixthsSin = earthYawSin * sinThirtyDegrees + earthYawCos * cosThirtyDegrees;
+	const real_t earthYawThreeSixthsCos = earthYawQuarterCos;
+	const real_t earthYawThreeSixthsSin = earthYawQuarterSin;
+	const real_t earthYawFourSixthsCos = -earthYawCos * sinThirtyDegrees - earthYawSin * cosThirtyDegrees;
+	const real_t earthYawFourSixthsSin = earthYawCos * cosThirtyDegrees - earthYawSin * sinThirtyDegrees;
+	const real_t earthYawFiveSixthsCos = -earthYawCos * cosThirtyDegrees - earthYawSin * sinThirtyDegrees;
+	const real_t earthYawFiveSixthsSin = earthYawCos * sinThirtyDegrees - earthYawSin * cosThirtyDegrees;
 
 	//Move bodyparts
 	Entity* body = nullptr;
@@ -2260,8 +2286,8 @@ void earthElementalAnimate(Entity* my, Stat* myStats, double dist)
 		{
 		case EARTH_BODY:
 		{
-			entity->x += limbs[EARTH_ELEMENTAL][4][0] * cos(my->yaw) + limbs[EARTH_ELEMENTAL][4][1] * cos(my->yaw + PI / 2);
-			entity->y += limbs[EARTH_ELEMENTAL][4][0] * sin(my->yaw) + limbs[EARTH_ELEMENTAL][4][1] * sin(my->yaw + PI / 2);
+			entity->x += limbs[EARTH_ELEMENTAL][4][0] * earthYawCos + limbs[EARTH_ELEMENTAL][4][1] * earthYawQuarterCos;
+			entity->y += limbs[EARTH_ELEMENTAL][4][0] * earthYawSin + limbs[EARTH_ELEMENTAL][4][1] * earthYawQuarterSin;
 			entity->z += limbs[EARTH_ELEMENTAL][4][2];
 			entity->focalx = limbs[EARTH_ELEMENTAL][3][0];
 			entity->focaly = limbs[EARTH_ELEMENTAL][3][1];
@@ -2328,14 +2354,14 @@ void earthElementalAnimate(Entity* my, Stat* myStats, double dist)
 					}
 				}
 
-				entity->x += 2.0 * cos(my->yaw);
-				entity->y += 2.0 * sin(my->yaw);
+				entity->x += 2.0 * earthYawCos;
+				entity->y += 2.0 * earthYawSin;
 			}
 			else
 			{
 				EARTH_SPAWN_ANIM = std::max(0.0, EARTH_SPAWN_ANIM - 0.05);
-				entity->x += EARTH_SPAWN_ANIM * 2.0 * cos(my->yaw);
-				entity->y += EARTH_SPAWN_ANIM * 2.0 * sin(my->yaw);
+				entity->x += EARTH_SPAWN_ANIM * 2.0 * earthYawCos;
+				entity->y += EARTH_SPAWN_ANIM * 2.0 * earthYawSin;
 				if ( EARTH_LIMB_FSKILL_ROLL > PI )
 				{
 					real_t diff = std::max(0.05, (2 * PI - EARTH_LIMB_FSKILL_ROLL) / 10);
@@ -2387,8 +2413,9 @@ void earthElementalAnimate(Entity* my, Stat* myStats, double dist)
 				{
 					EARTH_FLOAT_ANIM += spawnRate * 0.1;
 				}
-				EARTH_FLOAT_X = spawnRate * limbs[EARTH_ELEMENTAL][12][0] * sin(EARTH_FLOAT_ANIM * limbs[EARTH_ELEMENTAL][11][0]) * cos(my->yaw);
-				EARTH_FLOAT_Y = spawnRate * limbs[EARTH_ELEMENTAL][12][1] * sin(EARTH_FLOAT_ANIM * limbs[EARTH_ELEMENTAL][11][0]) * sin(my->yaw);
+				const real_t earthFloatXYAnim = sin(EARTH_FLOAT_ANIM * limbs[EARTH_ELEMENTAL][11][0]);
+				EARTH_FLOAT_X = spawnRate * limbs[EARTH_ELEMENTAL][12][0] * earthFloatXYAnim * earthYawCos;
+				EARTH_FLOAT_Y = spawnRate * limbs[EARTH_ELEMENTAL][12][1] * earthFloatXYAnim * earthYawSin;
 
 				EARTH_FLOAT_Z = EARTH_SPAWN_ANIM * 8.0;
 				EARTH_FLOAT_Z += spawnRate * limbs[EARTH_ELEMENTAL][12][2] * sin(zAngle);
@@ -2412,8 +2439,8 @@ void earthElementalAnimate(Entity* my, Stat* myStats, double dist)
 
 			if ( EARTH_DEFEND > 0.0 )
 			{
-				entity->x -= EARTH_DEFEND * cos(my->yaw);
-				entity->y -= EARTH_DEFEND * sin(my->yaw);
+				entity->x -= EARTH_DEFEND * earthYawCos;
+				entity->y -= EARTH_DEFEND * earthYawSin;
 				entity->pitch += 0.25 * sin(EARTH_DEFEND * PI / 2);
 			}
 
@@ -2435,8 +2462,8 @@ void earthElementalAnimate(Entity* my, Stat* myStats, double dist)
 		}
 		case EARTH_EYES:
 		{
-			entity->x += limbs[EARTH_ELEMENTAL][2][0] * cos(my->yaw) + limbs[EARTH_ELEMENTAL][2][1] * cos(my->yaw + PI / 2);
-			entity->y += limbs[EARTH_ELEMENTAL][2][0] * sin(my->yaw) + limbs[EARTH_ELEMENTAL][2][1] * sin(my->yaw + PI / 2);
+			entity->x += limbs[EARTH_ELEMENTAL][2][0] * earthYawCos + limbs[EARTH_ELEMENTAL][2][1] * earthYawQuarterCos;
+			entity->y += limbs[EARTH_ELEMENTAL][2][0] * earthYawSin + limbs[EARTH_ELEMENTAL][2][1] * earthYawQuarterSin;
 			entity->z += limbs[EARTH_ELEMENTAL][2][2];
 			entity->focalx = limbs[EARTH_ELEMENTAL][1][0];
 			entity->focaly = limbs[EARTH_ELEMENTAL][1][1];
@@ -2451,14 +2478,14 @@ void earthElementalAnimate(Entity* my, Stat* myStats, double dist)
 				{
 					entity->z += EARTH_FLOAT_Z;
 					entity->z = std::min(7.5, entity->z);
-					entity->x += 4.0 * cos(my->yaw);
-					entity->y += 4.0 * sin(my->yaw);
+					entity->x += 4.0 * earthYawCos;
+					entity->y += 4.0 * earthYawSin;
 				}
 				else
 				{
 					entity->z += 7.5 * EARTH_SPAWN_ANIM;
-					entity->x += 4.0 * EARTH_SPAWN_ANIM * cos(my->yaw);
-					entity->y += 4.0 * EARTH_SPAWN_ANIM * sin(my->yaw);
+					entity->x += 4.0 * EARTH_SPAWN_ANIM * earthYawCos;
+					entity->y += 4.0 * EARTH_SPAWN_ANIM * earthYawSin;
 
 					//entity->roll = sin(EARTH_SPAWN_ANIM * PI);
 				}
@@ -2511,41 +2538,47 @@ void earthElementalAnimate(Entity* my, Stat* myStats, double dist)
 					}
 					if ( bodyRotate < PI )
 					{
-						entity->x += 4.0 * sin(bodyRotate) * cos(my->yaw);
-						entity->y += 4.0 * sin(bodyRotate) * sin(my->yaw);
+						const real_t bodyRotateSin = sin(bodyRotate);
+						entity->x += 4.0 * bodyRotateSin * earthYawCos;
+						entity->y += 4.0 * bodyRotateSin * earthYawSin;
 					}
 				}
+				const real_t attack2Sin = sin(EARTH_ATTACK_2 * PI / 2);
 				if ( EARTH_ATTACK_2 < 0.0 )
 				{
-					entity->x += 2.0 * sin(EARTH_ATTACK_2 * PI / 2) * cos(my->yaw);
-					entity->y += 2.0 * sin(EARTH_ATTACK_2 * PI / 2) * sin(my->yaw);
+					entity->x += 2.0 * attack2Sin * earthYawCos;
+					entity->y += 2.0 * attack2Sin * earthYawSin;
 				}
 				else
 				{
-					entity->x += 4.0 * std::max(0.0, sin(EARTH_ATTACK_2 * PI / 2)) * cos(my->yaw);
-					entity->y += 4.0 * std::max(0.0, sin(EARTH_ATTACK_2 * PI / 2)) * sin(my->yaw);
+					entity->x += 4.0 * std::max(0.0, attack2Sin) * earthYawCos;
+					entity->y += 4.0 * std::max(0.0, attack2Sin) * earthYawSin;
 				}
 			}
 
+			const real_t armYawCos = cos(yaw);
+			const real_t armYawSin = sin(yaw);
+			const real_t armYawQuarterCos = -armYawSin;
+			const real_t armYawQuarterSin = armYawCos;
 			real_t sideDist = (1.0 - 0.5 * std::max(0.0, EARTH_ATTACK_2));
 			sideDist = std::max(0.25, sideDist - EARTH_DEFEND);
 			sideDist *= limbs[EARTH_ELEMENTAL][7][1];
-			entity->x += 2.0 * EARTH_DEFEND * cos(yaw);
-			entity->y += 2.0 * EARTH_DEFEND * sin(yaw);
+			entity->x += 2.0 * EARTH_DEFEND * armYawCos;
+			entity->y += 2.0 * EARTH_DEFEND * armYawSin;
 
 			if ( EARTH_SPAWN_STATE <= 1 )
 			{
-				entity->x += 2.0 * cos(my->yaw + 1 * PI / 6);
-				entity->y += 2.0 * sin(my->yaw + 1 * PI / 6);
+				entity->x += 2.0 * earthYawOneSixthCos;
+				entity->y += 2.0 * earthYawOneSixthSin;
 			}
 			else
 			{
-				entity->x += EARTH_SPAWN_ANIM * cos(my->yaw + 1 * PI / 6);
-				entity->y += EARTH_SPAWN_ANIM * sin(my->yaw + 1 * PI / 6);
+				entity->x += EARTH_SPAWN_ANIM * earthYawOneSixthCos;
+				entity->y += EARTH_SPAWN_ANIM * earthYawOneSixthSin;
 			}
 
-			entity->x += limbs[EARTH_ELEMENTAL][7][0] * cos(yaw) + sideDist * cos(yaw + PI / 2);
-			entity->y += limbs[EARTH_ELEMENTAL][7][0] * sin(yaw) + sideDist * sin(yaw + PI / 2);
+			entity->x += limbs[EARTH_ELEMENTAL][7][0] * armYawCos + sideDist * armYawQuarterCos;
+			entity->y += limbs[EARTH_ELEMENTAL][7][0] * armYawSin + sideDist * armYawQuarterSin;
 			entity->z += limbs[EARTH_ELEMENTAL][7][2];
 			entity->focalx = limbs[EARTH_ELEMENTAL][6][0];
 			entity->focaly = limbs[EARTH_ELEMENTAL][6][1];
@@ -2567,9 +2600,11 @@ void earthElementalAnimate(Entity* my, Stat* myStats, double dist)
 				{
 					pitchAngle += 2 * PI;
 				}
-				entity->x += 1.0 * sin(-pitchAngle) * cos(my->yaw);
-				entity->y += 1.0 * sin(-pitchAngle) * sin(my->yaw);
-				entity->z += 0.5 * cos(-pitchAngle);
+				const real_t pitchAngleSin = sin(-pitchAngle);
+				const real_t pitchAngleCos = cos(-pitchAngle);
+				entity->x += 1.0 * pitchAngleSin * earthYawCos;
+				entity->y += 1.0 * pitchAngleSin * earthYawSin;
+				entity->z += 0.5 * pitchAngleCos;
 
 				entity->z -= EARTH_ATTACK_FLOAT;
 			}
@@ -2594,42 +2629,48 @@ void earthElementalAnimate(Entity* my, Stat* myStats, double dist)
 					}
 					if ( bodyRotate >= PI )
 					{
-						entity->x -= 4.0 * sin(bodyRotate) * cos(my->yaw);
-						entity->y -= 4.0 * sin(bodyRotate) * sin(my->yaw);
+						const real_t bodyRotateSin = sin(bodyRotate);
+						entity->x -= 4.0 * bodyRotateSin * earthYawCos;
+						entity->y -= 4.0 * bodyRotateSin * earthYawSin;
 					}
 				}
 
+				const real_t attack3Sin = sin(EARTH_ATTACK_3 * PI / 2);
 				if ( EARTH_ATTACK_3 < 0.0 )
 				{
-					entity->x += 2.0 * sin(EARTH_ATTACK_3 * PI / 2) * cos(my->yaw);
-					entity->y += 2.0 * sin(EARTH_ATTACK_3 * PI / 2) * sin(my->yaw);
+					entity->x += 2.0 * attack3Sin * earthYawCos;
+					entity->y += 2.0 * attack3Sin * earthYawSin;
 				}
 				else
 				{
-					entity->x += 4.0 * std::max(0.0, sin(EARTH_ATTACK_3 * PI / 2)) * cos(my->yaw);
-					entity->y += 4.0 * std::max(0.0, sin(EARTH_ATTACK_3 * PI / 2)) * sin(my->yaw);
+					entity->x += 4.0 * std::max(0.0, attack3Sin) * earthYawCos;
+					entity->y += 4.0 * std::max(0.0, attack3Sin) * earthYawSin;
 				}
 			}
 
+			const real_t armYawCos = cos(yaw);
+			const real_t armYawSin = sin(yaw);
+			const real_t armYawQuarterCos = -armYawSin;
+			const real_t armYawQuarterSin = armYawCos;
 			real_t sideDist = (1.0 - 0.5 * std::max(0.0, EARTH_ATTACK_3));
 			sideDist = std::max(0.25, sideDist - EARTH_DEFEND);
 			sideDist *= limbs[EARTH_ELEMENTAL][8][1];
-			entity->x += 2.0 * EARTH_DEFEND * cos(yaw);
-			entity->y += 2.0 * EARTH_DEFEND * sin(yaw);
+			entity->x += 2.0 * EARTH_DEFEND * armYawCos;
+			entity->y += 2.0 * EARTH_DEFEND * armYawSin;
 
 			if ( EARTH_SPAWN_STATE <= 1 )
 			{
-				entity->x += 2.0 * cos(my->yaw + 4 * PI / 6);
-				entity->y += 2.0 * sin(my->yaw + 4 * PI / 6);
+				entity->x += 2.0 * earthYawFourSixthsCos;
+				entity->y += 2.0 * earthYawFourSixthsSin;
 			}
 			else
 			{
-				entity->x += EARTH_SPAWN_ANIM * cos(my->yaw + 4 * PI / 6);
-				entity->y += EARTH_SPAWN_ANIM * sin(my->yaw + 4 * PI / 6);
+				entity->x += EARTH_SPAWN_ANIM * earthYawFourSixthsCos;
+				entity->y += EARTH_SPAWN_ANIM * earthYawFourSixthsSin;
 			}
 
-			entity->x += limbs[EARTH_ELEMENTAL][8][0] * cos(yaw) + sideDist * cos(yaw + PI / 2);
-			entity->y += limbs[EARTH_ELEMENTAL][8][0] * sin(yaw) + sideDist * sin(yaw + PI / 2);
+			entity->x += limbs[EARTH_ELEMENTAL][8][0] * armYawCos + sideDist * armYawQuarterCos;
+			entity->y += limbs[EARTH_ELEMENTAL][8][0] * armYawSin + sideDist * armYawQuarterSin;
 			entity->z += limbs[EARTH_ELEMENTAL][8][2];
 			entity->focalx = limbs[EARTH_ELEMENTAL][6][0];
 			entity->focaly = limbs[EARTH_ELEMENTAL][6][1];
@@ -2651,8 +2692,9 @@ void earthElementalAnimate(Entity* my, Stat* myStats, double dist)
 				{
 					pitchAngle += 2 * PI;
 				}
-				entity->x += 1.0 * sin(-pitchAngle) * cos(my->yaw);
-				entity->y += 1.0 * sin(-pitchAngle) * sin(my->yaw);
+				const real_t pitchAngleSin = sin(-pitchAngle);
+				entity->x += 1.0 * pitchAngleSin * earthYawCos;
+				entity->y += 1.0 * pitchAngleSin * earthYawSin;
 				entity->z += 0.75 * cos(-pitchAngle);
 
 				entity->z -= EARTH_ATTACK_FLOAT;
@@ -2661,8 +2703,8 @@ void earthElementalAnimate(Entity* my, Stat* myStats, double dist)
 		}
 		case EARTH_PEBBLE1:
 		{
-			entity->x += limbs[EARTH_ELEMENTAL][10][0] * cos(my->yaw) + limbs[EARTH_ELEMENTAL][10][1] * cos(my->yaw + PI / 2);
-			entity->y += limbs[EARTH_ELEMENTAL][10][0] * sin(my->yaw) + limbs[EARTH_ELEMENTAL][10][1] * sin(my->yaw + PI / 2);
+			entity->x += limbs[EARTH_ELEMENTAL][10][0] * earthYawCos + limbs[EARTH_ELEMENTAL][10][1] * earthYawQuarterCos;
+			entity->y += limbs[EARTH_ELEMENTAL][10][0] * earthYawSin + limbs[EARTH_ELEMENTAL][10][1] * earthYawQuarterSin;
 			entity->z += limbs[EARTH_ELEMENTAL][10][2];
 			entity->focalx = limbs[EARTH_ELEMENTAL][9][0];
 			entity->focaly = limbs[EARTH_ELEMENTAL][9][1];
@@ -2678,15 +2720,15 @@ void earthElementalAnimate(Entity* my, Stat* myStats, double dist)
 
 			if ( EARTH_SPAWN_STATE <= 1 )
 			{
-				entity->x += 2.0 * cos(my->yaw + 3 * PI / 6);
-				entity->y += 2.0 * sin(my->yaw + 3 * PI / 6);
+				entity->x += 2.0 * earthYawThreeSixthsCos;
+				entity->y += 2.0 * earthYawThreeSixthsSin;
 				entity->z = std::min(7.5, entity->z);
 			}
 			else
 			{
 				EARTH_PEBBLE_IDLE_ANIM += MONSTER_ATTACK > 0 ? 0.2 : 0.1;
-				entity->x += EARTH_SPAWN_ANIM * cos(my->yaw + 3 * PI / 6);
-				entity->y += EARTH_SPAWN_ANIM * sin(my->yaw + 3 * PI / 6);
+				entity->x += EARTH_SPAWN_ANIM * earthYawThreeSixthsCos;
+				entity->y += EARTH_SPAWN_ANIM * earthYawThreeSixthsSin;
 				entity->z += 2.0;
 			}
 			entity->x += 1.0 * cos(EARTH_PEBBLE_IDLE_ANIM);
@@ -2695,8 +2737,8 @@ void earthElementalAnimate(Entity* my, Stat* myStats, double dist)
 		}
 		case EARTH_PEBBLE2:
 		{
-			entity->x += limbs[EARTH_ELEMENTAL][10][0] * cos(my->yaw) + limbs[EARTH_ELEMENTAL][10][1] * cos(my->yaw + PI / 2);
-			entity->y += limbs[EARTH_ELEMENTAL][10][0] * sin(my->yaw) + limbs[EARTH_ELEMENTAL][10][1] * sin(my->yaw + PI / 2);
+			entity->x += limbs[EARTH_ELEMENTAL][10][0] * earthYawCos + limbs[EARTH_ELEMENTAL][10][1] * earthYawQuarterCos;
+			entity->y += limbs[EARTH_ELEMENTAL][10][0] * earthYawSin + limbs[EARTH_ELEMENTAL][10][1] * earthYawQuarterSin;
 			entity->z += limbs[EARTH_ELEMENTAL][10][2];
 			entity->focalx = limbs[EARTH_ELEMENTAL][9][0];
 			entity->focaly = limbs[EARTH_ELEMENTAL][9][1];
@@ -2712,16 +2754,16 @@ void earthElementalAnimate(Entity* my, Stat* myStats, double dist)
 
 			if ( EARTH_SPAWN_STATE <= 1 )
 			{
-				entity->x += 2.0 * cos(my->yaw + 5 * PI / 6);
-				entity->y += 2.0 * sin(my->yaw + 5 * PI / 6);
+				entity->x += 2.0 * earthYawFiveSixthsCos;
+				entity->y += 2.0 * earthYawFiveSixthsSin;
 				entity->z = std::min(7.5, entity->z);
 			}
 			else
 			{
 				EARTH_PEBBLE_IDLE_ANIM += MONSTER_ATTACK > 0 ? 0.4 : 0.2;
 				entity->z += 1.0;
-				entity->x += EARTH_SPAWN_ANIM * cos(my->yaw + 5 * PI / 6);
-				entity->y += EARTH_SPAWN_ANIM * sin(my->yaw + 5 * PI / 6);
+				entity->x += EARTH_SPAWN_ANIM * earthYawFiveSixthsCos;
+				entity->y += EARTH_SPAWN_ANIM * earthYawFiveSixthsSin;
 			}
 			entity->x += 1.5 * (cos(my->yaw + PI / 2 + EARTH_PEBBLE_IDLE_ANIM));
 			entity->y += 1.5 * (sin(my->yaw + PI / 2 + EARTH_PEBBLE_IDLE_ANIM));
@@ -2729,8 +2771,8 @@ void earthElementalAnimate(Entity* my, Stat* myStats, double dist)
 		}
 		case EARTH_PEBBLE3:
 		{
-			entity->x += limbs[EARTH_ELEMENTAL][10][0] * cos(my->yaw) + limbs[EARTH_ELEMENTAL][10][1] * cos(my->yaw + PI / 2);
-			entity->y += limbs[EARTH_ELEMENTAL][10][0] * sin(my->yaw) + limbs[EARTH_ELEMENTAL][10][1] * sin(my->yaw + PI / 2);
+			entity->x += limbs[EARTH_ELEMENTAL][10][0] * earthYawCos + limbs[EARTH_ELEMENTAL][10][1] * earthYawQuarterCos;
+			entity->y += limbs[EARTH_ELEMENTAL][10][0] * earthYawSin + limbs[EARTH_ELEMENTAL][10][1] * earthYawQuarterSin;
 			entity->z += limbs[EARTH_ELEMENTAL][10][2];
 			entity->focalx = limbs[EARTH_ELEMENTAL][9][0];
 			entity->focaly = limbs[EARTH_ELEMENTAL][9][1];
@@ -2747,19 +2789,21 @@ void earthElementalAnimate(Entity* my, Stat* myStats, double dist)
 			if ( EARTH_SPAWN_STATE <= 1 )
 			{
 				entity->z = std::min(7.5, entity->z);
-				entity->x += 2.0 * cos(my->yaw + 2 * PI / 6);
-				entity->y += 2.0 * sin(my->yaw + 2 * PI / 6);
+				entity->x += 2.0 * earthYawTwoSixthsCos;
+				entity->y += 2.0 * earthYawTwoSixthsSin;
 			}
 			else
 			{
 				EARTH_PEBBLE_IDLE_ANIM += MONSTER_ATTACK > 0 ? 0.3 : 0.15;
-				entity->x += EARTH_SPAWN_ANIM * cos(my->yaw + 2 * PI / 6);
-				entity->y += EARTH_SPAWN_ANIM * sin(my->yaw + 2 * PI / 6);
+				entity->x += EARTH_SPAWN_ANIM * earthYawTwoSixthsCos;
+				entity->y += EARTH_SPAWN_ANIM * earthYawTwoSixthsSin;
 			}
-			entity->x += 1.0 * (cos(my->yaw + EARTH_PEBBLE_IDLE_ANIM));
-			entity->y += 1.0 * (sin(my->yaw + EARTH_PEBBLE_IDLE_ANIM));
-			entity->x += 2.0 * (cos(my->yaw + PI / 2 + EARTH_PEBBLE_IDLE_ANIM));
-			entity->y += 2.0 * (sin(my->yaw + PI / 2 + EARTH_PEBBLE_IDLE_ANIM));
+			const real_t pebbleYawCos = cos(my->yaw + EARTH_PEBBLE_IDLE_ANIM);
+			const real_t pebbleYawSin = sin(my->yaw + EARTH_PEBBLE_IDLE_ANIM);
+			entity->x += 1.0 * pebbleYawCos;
+			entity->y += 1.0 * pebbleYawSin;
+			entity->x += 2.0 * (-pebbleYawSin);
+			entity->y += 2.0 * pebbleYawCos;
 			break;
 		}
 		default:

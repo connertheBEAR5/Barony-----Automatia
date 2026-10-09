@@ -511,6 +511,7 @@ static bool pressurePlateEntityMeetsRequirements(
 #define TRAP_ON my->skill[0]
 void actTrap(Entity* my)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	if ( (svFlags & SV_FLAG_CHEATS) && *cvar_wire_debug )
 	{
 		my->flags[INVISIBLE] = false;
@@ -531,22 +532,30 @@ void actTrap(Entity* my)
 		my->switchUpdateNeighbors();
 	}
 
-	std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2);
-	for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end() && !somebodyonme; ++it )
+	const int pressurePlateTileX = static_cast<int>(floor(my->x / 16));
+	const int pressurePlateTileY = static_cast<int>(floor(my->y / 16));
+	TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2, nearbyTileLists);
+	for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end() && !somebodyonme; ++it )
 	{
 		list_t* currentList = *it;
 		for ( node = currentList->first; node != nullptr; node = node->next )
 		{
 			entity = (Entity*)node->element;
-			if ( entity->behavior == &actItem && entity->flags[INVISIBLE] )
+			if ( !entity )
 			{
 				continue;
 			}
-			if ( entity->behavior == &actPlayer || entity->behavior == &actItem 
-				|| (entity->behavior == &actMonster && !entity->isInertMimic()) || entity->behavior == &actBoulder
-				|| entity->behavior == &actBomb || entity->behavior == &actDecoyBox )
+			const auto entityBehavior = entity->behavior;
+			if ( entityBehavior == &actItem && entity->flags[INVISIBLE] )
 			{
-				if ( floor(entity->x / 16) == floor(my->x / 16) && floor(entity->y / 16) == floor(my->y / 16) )
+				continue;
+			}
+			if ( entityBehavior == &actPlayer || entityBehavior == &actItem
+				|| (entityBehavior == &actMonster && !entity->isInertMimic()) || entityBehavior == &actBoulder
+				|| entityBehavior == &actBomb || entityBehavior == &actDecoyBox )
+			{
+				if ( static_cast<int>(floor(entity->x / 16)) == pressurePlateTileX
+					&& static_cast<int>(floor(entity->y / 16)) == pressurePlateTileY )
 				{
 					switch ( my->pressurePlateTriggerType )
 					{
@@ -554,43 +563,43 @@ void actTrap(Entity* my)
 					case Entity::PRESSURE_PLATE_DEFAULT_ALL:
 						break;
 					case Entity::PRESSURE_PLATE_PLAYERS:
-						if ( entity->behavior != &actPlayer )
+						if ( entityBehavior != &actPlayer )
 						{
 							continue;
 						}
 						break;
 					case Entity::PRESSURE_PLATE_MONSTERS:
-						if ( entity->behavior != &actMonster )
+						if ( entityBehavior != &actMonster )
 						{
 							continue;
 						}
 						break;
 					case Entity::PRESSURE_PLATE_ITEMS:
-						if ( entity->behavior != &actItem )
+						if ( entityBehavior != &actItem )
 						{
 							continue;
 						}
 						break;
 					case Entity::PRESSURE_PLATE_BOULDERS:
-						if ( entity->behavior != &actBoulder )
+						if ( entityBehavior != &actBoulder )
 						{
 							continue;
 						}
 						break;
 					case Entity::PRESSURE_PLATE_PLAYERS_OR_MONSTERS:
-						if ( !(entity->behavior == &actPlayer || entity->behavior == &actMonster) )
+						if ( !(entityBehavior == &actPlayer || entityBehavior == &actMonster) )
 						{
 							continue;
 						}
 						break;
 					case Entity::PRESSURE_PLATE_PLAYERS_OR_ALLIES:
-						if ( !(entity->behavior == &actPlayer || (entity->behavior == &actMonster && entity->monsterAllyGetPlayerLeader())) )
+						if ( !(entityBehavior == &actPlayer || (entityBehavior == &actMonster && entity->monsterAllyGetPlayerLeader())) )
 						{
 							continue;
 						}
 						break;
 					case Entity::PRESSURE_PLATE_MONSTERS_NON_ALLY:
-						if ( entity->behavior != &actMonster )
+						if ( entityBehavior != &actMonster )
 						{
 							continue;
 						}
@@ -601,7 +610,7 @@ void actTrap(Entity* my)
 						break;
 					}
 
-if ( entity->behavior == &actMonster
+if ( entityBehavior == &actMonster
 	&& entity->getMonsterTypeFromSprite() == DUCK_SMALL
 	&& entity->monsterSpecialState == DUCK_RETURN )
 {
@@ -637,6 +646,7 @@ somebodyonme = true;
 #define TRAPPERMANENT_ON my->skill[0]
 void actTrapPermanent(Entity* my)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	if ( (svFlags & SV_FLAG_CHEATS) && *cvar_wire_debug )
 	{
 		my->flags[INVISIBLE] = false;
@@ -657,7 +667,8 @@ void actTrapPermanent(Entity* my)
 		for ( node = map.creatures->first; node != nullptr; node = node->next ) //Only looking at players? Don't search full map.entities.
 		{
 			entity = (Entity*)node->element;
-			if ( entity->behavior == &actPlayer )
+			const auto entityBehavior = entity->behavior;
+			if ( entityBehavior == &actPlayer )
 			{
 				if ( entity->x < 26 * 16 || entity->y < 6 * 16 || entity->y >= 26 * 16 )   // hardcoded, I know...
 				{
@@ -675,7 +686,8 @@ void actTrapPermanent(Entity* my)
 			for ( node = map.creatures->first; node != nullptr; node = node->next )
 			{
 				entity = (Entity*)node->element;
-				if ( entity->behavior == &actMonster && (entity->getRace() == LICH_FIRE || entity->getRace() == LICH_ICE) )
+				const auto entityBehavior = entity->behavior;
+				if ( entityBehavior == &actMonster && (entity->getRace() == LICH_FIRE || entity->getRace() == LICH_ICE) )
 				{
 					monsterAlive = true;
 				}
@@ -696,7 +708,8 @@ void actTrapPermanent(Entity* my)
 			for ( node = map.creatures->first; node != nullptr; node = node->next ) //Only looking at players? Don't search full map.entities.
 			{
 				entity = (Entity*)node->element;
-				if ( entity->behavior == &actPlayer )
+				const auto entityBehavior = entity->behavior;
+				if ( entityBehavior == &actPlayer )
 				{
 					if ( entity->x < 29 * 16 )   // hardcoded, I know...
 					{
@@ -717,23 +730,27 @@ void actTrapPermanent(Entity* my)
 		{
 			// skip checking for entities.
 			return;
-		}
-		std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2);
-		for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+			}
+			TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2, nearbyTileLists);
+		const int pressurePlateTileX = static_cast<int>(floor(my->x / 16));
+		const int pressurePlateTileY = static_cast<int>(floor(my->y / 16));
+		for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 		{
 			list_t* currentList = *it;
 			for ( node = currentList->first; node != nullptr; node = node->next )
-			{
-				entity = (Entity*)node->element;
-				if ( entity->behavior == &actItem && entity->flags[INVISIBLE] )
+				{
+					entity = (Entity*)node->element;
+					const auto entityBehavior = entity->behavior;
+					if ( entityBehavior == &actItem && entity->flags[INVISIBLE] )
 				{
 					continue;
 				}
-				if ( entity->behavior == &actPlayer || entity->behavior == &actItem 
-					|| (entity->behavior == &actMonster && !entity->isInertMimic()) || entity->behavior == &actBoulder
-					|| entity->behavior == &actBomb || entity->behavior == &actDecoyBox )
-				{
-					if ( floor(entity->x / 16) == floor(my->x / 16) && floor(entity->y / 16) == floor(my->y / 16) )
+					if ( entityBehavior == &actPlayer || entityBehavior == &actItem
+						|| (entityBehavior == &actMonster && !entity->isInertMimic()) || entityBehavior == &actBoulder
+						|| entityBehavior == &actBomb || entityBehavior == &actDecoyBox )
+					{
+						if ( static_cast<int>(floor(entity->x / 16)) == pressurePlateTileX
+							&& static_cast<int>(floor(entity->y / 16)) == pressurePlateTileY )
 					{
 						switch ( my->pressurePlateTriggerType )
 						{
@@ -741,43 +758,43 @@ void actTrapPermanent(Entity* my)
 						case Entity::PRESSURE_PLATE_DEFAULT_ALL:
 							break;
 						case Entity::PRESSURE_PLATE_PLAYERS:
-							if ( entity->behavior != &actPlayer )
+							if ( entityBehavior != &actPlayer )
 							{
 								continue;
 							}
 							break;
 						case Entity::PRESSURE_PLATE_MONSTERS:
-							if ( entity->behavior != &actMonster )
+							if ( entityBehavior != &actMonster )
 							{
 								continue;
 							}
 							break;
 						case Entity::PRESSURE_PLATE_ITEMS:
-							if ( entity->behavior != &actItem )
+							if ( entityBehavior != &actItem )
 							{
 								continue;
 							}
 							break;
 						case Entity::PRESSURE_PLATE_BOULDERS:
-							if ( entity->behavior != &actBoulder )
+							if ( entityBehavior != &actBoulder )
 							{
 								continue;
 							}
 							break;
 						case Entity::PRESSURE_PLATE_PLAYERS_OR_MONSTERS:
-							if ( !(entity->behavior == &actPlayer || entity->behavior == &actMonster) )
+							if ( !(entityBehavior == &actPlayer || entityBehavior == &actMonster) )
 							{
 								continue;
 							}
 							break;
 						case Entity::PRESSURE_PLATE_PLAYERS_OR_ALLIES:
-							if ( !(entity->behavior == &actPlayer || (entity->behavior == &actMonster && entity->monsterAllyGetPlayerLeader())) )
+							if ( !(entityBehavior == &actPlayer || (entityBehavior == &actMonster && entity->monsterAllyGetPlayerLeader())) )
 							{
 								continue;
 							}
 							break;
 						case Entity::PRESSURE_PLATE_MONSTERS_NON_ALLY:
-							if ( entity->behavior != &actMonster )
+							if ( entityBehavior != &actMonster )
 							{
 								continue;
 							}
@@ -788,7 +805,7 @@ void actTrapPermanent(Entity* my)
 							break;
 						}
 
-						if ( entity->behavior == &actMonster && entity->getMonsterTypeFromSprite() == DUCK_SMALL
+						if ( entityBehavior == &actMonster && entity->getMonsterTypeFromSprite() == DUCK_SMALL
 							&& entity->monsterSpecialState == DUCK_RETURN )
 						{
 							continue;
@@ -2322,6 +2339,7 @@ void Entity::actWallLock()
 				{
 					if ( players[i] && players[i]->entity )
 					{
+						const Uint32 playerEntityUid = players[i]->entity->getUID();
 						if ( wallLockState == LOCK_NO_KEY )
 						{
 							if ( !players[i]->isLocalPlayer() )
@@ -2332,7 +2350,7 @@ void Entity::actWallLock()
 									messagePlayer(i, MESSAGE_INTERACTION, Language::get(6430), Language::get(6383 + wallLockMaterial));
 									playSoundEntity(this, 152, 64);
 								}
-								else if ( wallLockPlayerInteracting == players[i]->entity->getUID() )
+								else if ( wallLockPlayerInteracting == playerEntityUid )
 								{
 									// chosen one, allow them to unlock the door.
 									wallLockClientInteractDelay = TICKS_PER_SECOND * 10;
@@ -2368,7 +2386,7 @@ void Entity::actWallLock()
 								else if ( wallLockPlayerInteracting != 0 )
 								{
 									// someone else is using that
-									if ( wallLockPlayerInteracting != players[i]->entity->getUID() )
+									if ( wallLockPlayerInteracting != playerEntityUid )
 									{
 										messagePlayer(i, MESSAGE_INTERACTION, Language::get(6377), Language::get(6383 + wallLockMaterial));
 									}
@@ -2663,6 +2681,8 @@ bool entityInsideWind(Entity* entity1, Entity* wind)
 	real_t starty = wind->y;
 	int numTiles = wind->actWindTileBonusLength;
 	bool result = false;
+	const real_t windYawCos = cos(wind->yaw);
+	const real_t windYawSin = sin(wind->yaw);
 	while ( numTiles >= 0 )
 	{
 		int map_x = wind->x / 16;
@@ -2680,8 +2700,8 @@ bool entityInsideWind(Entity* entity1, Entity* wind)
 			}
 		}
 		--numTiles;
-		wind->x += 16.0 * cos(wind->yaw);
-		wind->y += 16.0 * sin(wind->yaw);
+		wind->x += 16.0 * windYawCos;
+		wind->y += 16.0 * windYawSin;
 	}
 
 	wind->x = startx;
@@ -2691,6 +2711,7 @@ bool entityInsideWind(Entity* entity1, Entity* wind)
 
 void Entity::actWind()
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	if ( actWindLifetime > 0 )
 	{
 		--actWindLifetime;
@@ -2713,11 +2734,13 @@ void Entity::actWind()
 		{
 			if ( windEffectsEntity(entity) && entityInsideWind(entity, this) )
 			{
+				const real_t windYawCos = cos(this->yaw);
+				const real_t windYawSin = sin(this->yaw);
 				real_t dirx = entity->creatureWindVelocity * cos(entity->creatureWindDir);
 				real_t diry = entity->creatureWindVelocity * sin(entity->creatureWindDir);
 				entity->creatureWindVelocity = *cvar_map_tile_wind;
-				dirx += cos(this->yaw);
-				diry += sin(this->yaw);
+				dirx += windYawCos;
+				diry += windYawSin;
 				entity->creatureWindDir = atan2(diry, dirx);
 			}
 		}
@@ -2726,12 +2749,16 @@ void Entity::actWind()
 	{
 		int map_x = static_cast<int>(x / 16);
 		int map_y = static_cast<int>(y / 16);
-		std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadius(
+		TileEntityList.getEntitiesWithinRadius(
 			map_x,
 			map_y,
 			actWindTileBonusLength + 2,
-			playableFloor);
-		for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+			playableFloor,
+			nearbyTileLists);
+		const Uint32 windUid = getUID();
+		const real_t windYawCos = cos(yaw);
+		const real_t windYawSin = sin(yaw);
+		for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 		{
 			list_t* currentList = *it;
 			for ( node_t* node = currentList->first; node != nullptr; node = node->next )
@@ -2739,32 +2766,29 @@ void Entity::actWind()
 				Entity* entity = (Entity*)node->element;
 				if ( windEffectsEntity(entity) && entityInsideWind(entity, this) )
 				{
-					auto hitProps = getParticleEmitterHitProps(getUID(), entity);
+					const auto entityBehavior = entity->behavior;
+					auto hitProps = getParticleEmitterHitProps(windUid, entity);
 					if ( !hitProps )
 					{
 						continue;
 					}
-					if ( entity->behavior != &actPlayer && entity->behavior != &actMonster )
+					if ( entityBehavior != &actPlayer && entityBehavior != &actMonster )
 					{
-						if ( !hitProps )
-						{
-							continue;
-						}
 						if ( hitProps->hits == 0 )
 						{
-							if ( entity->behavior == &actArrow || entity->behavior == &actThrown || entity->behavior == &actMagicMissile )
+							if ( entityBehavior == &actArrow || entityBehavior == &actThrown || entityBehavior == &actMagicMissile )
 							{
 								if ( Entity* caster = uidToEntity(this->parent) )
 								{
-									if ( entity->behavior == &actArrow )
+									if ( entityBehavior == &actArrow )
 									{
 										entity->arrowPower += getSpellDamageSecondaryFromID(SPELL_WINDGATE, caster, nullptr, caster);
 									}
-									else if ( entity->behavior == &actThrown )
+									else if ( entityBehavior == &actThrown )
 									{
 										entity->thrownProjectilePower += getSpellDamageSecondaryFromID(SPELL_WINDGATE, caster, nullptr, caster);
 									}
-									else if ( entity->behavior == &actMagicMissile )
+									else if ( entityBehavior == &actMagicMissile )
 									{
 										entity->actmagicAdditionalDamage += getSpellDamageSecondaryFromID(SPELL_WINDGATE, caster, nullptr, caster);
 									}
@@ -2796,8 +2820,8 @@ void Entity::actWind()
 					real_t dirx = entity->creatureWindVelocity * cos(entity->creatureWindDir);
 					real_t diry = entity->creatureWindVelocity * sin(entity->creatureWindDir);
 					entity->creatureWindVelocity = *cvar_map_tile_wind;
-					dirx += cos(this->yaw);
-					diry += sin(this->yaw);
+					dirx += windYawCos;
+					diry += windYawSin;
 					entity->creatureWindDir = atan2(diry, dirx);
 					hitProps->hits++;
 					hitProps->tick = ::ticks;
@@ -2810,16 +2834,20 @@ void Entity::actWind()
 	{
 		real_t eff_x = static_cast<int>(x / 16) * 16.0 + 8.0;
 		real_t eff_y = static_cast<int>(y / 16) * 16.0 + 8.0;
+		const real_t windYawCos = cos(yaw);
+		const real_t windYawSin = sin(yaw);
+		const real_t windYawQuarterCos = -windYawSin;
+		const real_t windYawQuarterSin = windYawCos;
 
 		if ( ticks % 10 == 0 )
 		{
 			Entity* fx = newEntityWithSpatialContext(
 				982, 1, map.entities, nullptr, this);
-			fx->x = eff_x - 8.0 * cos(yaw) + (-4.0 + local_rng.rand() % 9) * cos(yaw + PI / 2);
-			fx->y = eff_y - 8.0 * sin(yaw) + (-4.0 + local_rng.rand() % 9) * sin(yaw + PI / 2);
+			fx->x = eff_x - 8.0 * windYawCos + (-4.0 + local_rng.rand() % 9) * windYawQuarterCos;
+			fx->y = eff_y - 8.0 * windYawSin + (-4.0 + local_rng.rand() % 9) * windYawQuarterSin;
 			fx->z = 4.0 - local_rng.rand() % 9;
-			fx->vel_x = 1.5 * cos(yaw);
-			fx->vel_y = 1.5 * sin(yaw);
+			fx->vel_x = 1.5 * windYawCos;
+			fx->vel_y = 1.5 * windYawSin;
 			fx->scalex = 0.5;
 			fx->scaley = fx->scalex;
 			fx->scalez = fx->scalex;

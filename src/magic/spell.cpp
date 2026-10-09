@@ -1039,7 +1039,7 @@ real_t getBonusFromCasterOfSpellElement(Entity* caster, Stat* casterStats, spell
 	{
 		if ( casterStats )
 		{
-			if ( Uint8 effectStrength = casterStats->getEffectActive(EFF_INCOHERENCE) )
+			if ( Uint8 effectStrength = casterStats->getEffectActiveUnchecked(EFF_INCOHERENCE) )
 			{
 				real_t mult = std::min(0.9, 0.2 + (effectStrength - 1) * 0.1);
 				real_t bonus = -mult;
@@ -1066,7 +1066,7 @@ real_t getBonusFromCasterOfSpellElement(Entity* caster, Stat* casterStats, spell
 
 	if ( casterStats )
 	{
-		if ( casterStats->getEffectActive(EFF_PWR) )
+		if ( casterStats->getEffectActiveUnchecked(EFF_PWR) )
 		{
 			bonus += 0.25;
 			int percentMP = static_cast<int>(100.0 * (real_t)casterStats->MP / std::max(1, casterStats->MAXMP));
@@ -1076,25 +1076,27 @@ real_t getBonusFromCasterOfSpellElement(Entity* caster, Stat* casterStats, spell
 		}
 		if ( casterStats->type == DRYAD )
 		{
-			if ( !casterStats->helmet && casterStats->getEffectActive(EFF_GROWTH) > 1 )
+			const Uint8 growth = casterStats->getEffectActiveUnchecked(EFF_GROWTH);
+			if ( !casterStats->helmet && growth > 1 )
 			{
-				bonus += (casterStats->getEffectActive(EFF_GROWTH) - 1) * 0.1;
-				if ( casterStats->getEffectActive(EFF_BASTION_ROOTS) )
+				bonus += (growth - 1) * 0.1;
+				if ( casterStats->getEffectActiveUnchecked(EFF_BASTION_ROOTS) )
 				{
-					bonus += (casterStats->getEffectActive(EFF_GROWTH) - 1) * 0.1;
+					bonus += (growth - 1) * 0.1;
 				}
 			}
 		}
 		bonus += (casterStats->getEnsembleEffectBonus(Stat::ENSEMBLE_LUTE_EFF_1)) / 100.0;
-		if ( casterStats->getEffectActive(EFF_COUNSEL) )
+		const Uint8 counsel = casterStats->getEffectActiveUnchecked(EFF_COUNSEL);
+		if ( counsel )
 		{
 			if ( spellSkillID == PRO_SORCERY
 				|| spellSkillID == PRO_MYSTICISM )
 			{
-				bonus += 0.2 + (0.1 * std::max(0, ((int)(casterStats->getEffectActive(EFF_COUNSEL) & 0xF) - 1)));
+				bonus += 0.2 + (0.1 * std::max(0, ((int)(counsel & 0xF) - 1)));
 			}
 		}
-		if ( casterStats->getEffectActive(EFF_RATION_SOUR) )
+		if ( casterStats->getEffectActiveUnchecked(EFF_RATION_SOUR) )
 		{
 			bonus += 0.25;
 		}
@@ -1183,7 +1185,7 @@ real_t getBonusFromCasterOfSpellElement(Entity* caster, Stat* casterStats, spell
 
 		if ( casterStats->type == SALAMANDER )
 		{
-			if ( Uint8 effectStrength = casterStats->getEffectActive(EFF_SALAMANDER_HEART) )
+			if ( Uint8 effectStrength = casterStats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART) )
 			{
 				if ( effectStrength == 1 || effectStrength == 2 )
 				{
@@ -1193,7 +1195,7 @@ real_t getBonusFromCasterOfSpellElement(Entity* caster, Stat* casterStats, spell
 			}
 		}
 
-		if ( Uint8 effectStrength = casterStats->getEffectActive(EFF_INCOHERENCE) )
+		if ( Uint8 effectStrength = casterStats->getEffectActiveUnchecked(EFF_INCOHERENCE) )
 		{
 			real_t mult = std::min(0.9, 0.2 + (effectStrength - 1) * 0.1);
 			bonus = -mult;
@@ -1853,7 +1855,7 @@ void spell_changeHealth(Entity* entity, int amount, bool overdrewFromHP, bool do
 		amount *= healMult;
 	}
 	Stat* entitystats = entity->getStats();
-	Sint32 prevHP = entitystats ? entity->getStats()->HP : 0;
+	Sint32 prevHP = entitystats ? entitystats->HP : 0;
 	entity->modHP(amount);
 
 	if ( entitystats && entitystats->HP > prevHP )
@@ -1986,7 +1988,7 @@ int canUseShapeshiftSpellInCurrentForm(const int player, Item& item)
 	{
 		return -1;
 	}
-	if ( !stats[player]->getEffectActive(EFF_SHAPESHIFT) )
+	if ( !stats[player]->getEffectActiveUnchecked(EFF_SHAPESHIFT) )
 	{
 		return 0;
 	}

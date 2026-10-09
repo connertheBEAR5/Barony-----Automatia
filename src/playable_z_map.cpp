@@ -7,6 +7,7 @@
 -------------------------------------------------------------------------------*/
 
 #include "main.hpp"
+#include "paths.hpp"
 
 std::size_t map_t::playableFloorTileCount() const
 {
@@ -45,17 +46,6 @@ Sint32* map_t::tilesForPlayableFloor(const PlayableFloorId playableFloor)
 	return reinterpret_cast<Sint32*>(floor->tiles.data());
 }
 
-bool map_t::playableFloorUsesAuthoredLayerStack(
-	const PlayableFloorId playableFloor) const
-{
-	if ( playableFloor == DEFAULT_PLAYABLE_FLOOR )
-	{
-		return true;
-	}
-	const PlayableFloorData* floor = playableFloors.find(playableFloor);
-	return floor && floor->derivedFromMapLayers;
-}
-
 bool map_t::playableFloorsShareRenderedWorld(
 	const PlayableFloorId first,
 	const PlayableFloorId second) const
@@ -71,14 +61,28 @@ bool map_t::playableFloorsShareRenderedWorld(
 
 bool map_t::hasAuthoredPlayableFloorStack() const
 {
+	if ( playableFloors.authoredLayerStackState >= 0 )
+	{
+		return playableFloors.authoredLayerStackState != 0;
+	}
+
+	// Legacy maps contain only the implicit Z0 floor. Avoid walking the floor
+	// table for every entity light-layer query in that common case.
+	if ( playableFloors.floors.size() <= 1 )
+	{
+		playableFloors.authoredLayerStackState = 0;
+		return false;
+	}
 	for ( const PlayableFloorData& floor : playableFloors.floors )
 	{
 		if ( floor.id > DEFAULT_PLAYABLE_FLOOR
 			&& floor.derivedFromMapLayers )
 		{
+			playableFloors.authoredLayerStackState = 1;
 			return true;
 		}
 	}
+	playableFloors.authoredLayerStackState = 0;
 	return false;
 }
 
@@ -147,6 +151,7 @@ bool map_t::ensurePlayableFloorGeometry(
 		{
 			floor->tiles[index] = static_cast<std::int32_t>(tiles[index]);
 		}
+		invalidatePlayableFloorPathMaps();
 		return true;
 	}
 
@@ -181,6 +186,7 @@ bool map_t::ensurePlayableFloorGeometry(
 			}
 		}
 	}
+	invalidatePlayableFloorPathMaps();
 	return true;
 }
 
@@ -240,48 +246,6 @@ bool map_t::findLowerPlayableFloorLanding(
 	return false;
 }
 
-Sint32 map_t::tileAt(
-	const int x,
-	const int y,
-	const int layer,
-	const PlayableFloorId playableFloor) const
-{
-	if ( x < 0 || y < 0 || layer < 0
-		|| x >= static_cast<int>(width)
-		|| y >= static_cast<int>(height)
-		|| layer >= MAPLAYERS )
-	{
-		return 0;
-	}
-
-	if ( playableFloor != DEFAULT_PLAYABLE_FLOOR )
-	{
-		const PlayableFloorData* floor = playableFloors.find(playableFloor);
-		if ( floor && floor->derivedFromMapLayers )
-		{
-			const int authoredLayer = layer + playableFloor;
-			if ( authoredLayer < 0 || authoredLayer >= MAPLAYERS || !tiles )
-			{
-				return 0;
-			}
-			const std::size_t authoredIndex = static_cast<std::size_t>(authoredLayer)
-				+ static_cast<std::size_t>(y) * MAPLAYERS
-				+ static_cast<std::size_t>(x) * MAPLAYERS * height;
-			return tiles[authoredIndex];
-		}
-	}
-
-	const Sint32* floorTiles = tilesForPlayableFloor(playableFloor);
-	if ( !floorTiles )
-	{
-		return 0;
-	}
-	const std::size_t index = static_cast<std::size_t>(layer)
-		+ static_cast<std::size_t>(y) * MAPLAYERS
-		+ static_cast<std::size_t>(x) * MAPLAYERS * height;
-	return floorTiles[index];
-}
-
 bool map_t::setTileAt(
 	const int x,
 	const int y,
@@ -295,6 +259,23 @@ bool map_t::setTileAt(
 		|| layer >= MAPLAYERS )
 	{
 		return false;
+	}
+	if ( playableFloor == DEFAULT_PLAYABLE_FLOOR )
+	{
+		if ( !tiles )
+		{
+			return false;
+		}
+		const std::size_t index = static_cast<std::size_t>(layer)
+			+ static_cast<std::size_t>(y) * MAPLAYERS
+			+ static_cast<std::size_t>(x) * MAPLAYERS * height;
+		if ( tiles[index] == tile )
+		{
+			return true;
+		}
+		tiles[index] = tile;
+		invalidatePlayableFloorPathMaps();
+		return true;
 	}
 	if ( playableFloor != DEFAULT_PLAYABLE_FLOOR )
 	{
@@ -322,6 +303,10 @@ bool map_t::setTileAt(
 		const std::size_t authoredIndex = static_cast<std::size_t>(authoredLayer)
 			+ static_cast<std::size_t>(y) * MAPLAYERS
 			+ static_cast<std::size_t>(x) * MAPLAYERS * height;
+		if ( tiles[authoredIndex] == tile )
+		{
+			return true;
+		}
 		tiles[authoredIndex] = tile;
 
 		/* Keep every already-created derived render view coherent. */
@@ -341,6 +326,7 @@ bool map_t::setTileAt(
 				+ static_cast<std::size_t>(x) * MAPLAYERS * height;
 			derived.tiles[derivedIndex] = tile;
 		}
+		invalidatePlayableFloorPathMaps();
 		return true;
 	}
 
@@ -352,13 +338,18 @@ bool map_t::setTileAt(
 	const std::size_t index = static_cast<std::size_t>(layer)
 		+ static_cast<std::size_t>(y) * MAPLAYERS
 		+ static_cast<std::size_t>(x) * MAPLAYERS * height;
+	if ( floorTiles[index] == tile )
+	{
+		return true;
+	}
 	floorTiles[index] = tile;
+	invalidatePlayableFloorPathMaps();
 	return true;
 }
 
 bool map_t::tileHasAttribute(int x, int y, int layer, Uint32 attribute)
 {
-	return tileHasAttribute(x, y, layer, attribute, DEFAULT_PLAYABLE_FLOOR);
+	return (tileAttributeMask(x, y, layer, DEFAULT_PLAYABLE_FLOOR) & attribute) != 0;
 }
 
 bool map_t::tileHasAttribute(
@@ -368,37 +359,46 @@ bool map_t::tileHasAttribute(
 	const Uint32 attribute,
 	const PlayableFloorId playableFloor) const
 {
+	return (tileAttributeMask(x, y, layer, playableFloor) & attribute) != 0;
+}
+
+Uint32 map_t::tileAttributeMask(
+	const int x,
+	const int y,
+	const int layer,
+	const PlayableFloorId playableFloor) const
+{
 	if ( x < 0 || y < 0 || layer < 0
 		|| x >= static_cast<int>(width)
 		|| y >= static_cast<int>(height)
 		|| layer >= MAPLAYERS )
 	{
-		return false;
+		return 0;
 	}
 	const Sint32 key = layer + y * MAPLAYERS + x * MAPLAYERS * height;
 	if ( playableFloor == DEFAULT_PLAYABLE_FLOOR )
 	{
 		auto find = tileAttributes.find(key);
-		return find != tileAttributes.end() && (find->second & attribute);
+		return find != tileAttributes.end() ? find->second : 0;
 	}
 	const PlayableFloorData* floor = playableFloors.find(playableFloor);
 	if ( !floor )
 	{
-		return false;
+		return 0;
 	}
 	if ( floor->derivedFromMapLayers )
 	{
 		const int authoredLayer = layer + playableFloor;
 		if ( authoredLayer < 0 || authoredLayer >= MAPLAYERS )
 		{
-			return false;
+			return 0;
 		}
 		const Sint32 authoredKey = authoredLayer + y * MAPLAYERS + x * MAPLAYERS * height;
 		auto find = tileAttributes.find(authoredKey);
-		return find != tileAttributes.end() && (find->second & attribute);
+		return find != tileAttributes.end() ? find->second : 0;
 	}
 	auto find = floor->tileAttributes.find(key);
-	return find != floor->tileAttributes.end() && (find->second & attribute);
+	return find != floor->tileAttributes.end() ? find->second : 0;
 }
 
 void map_t::setTileAttribute(

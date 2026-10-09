@@ -1,0 +1,291 @@
+BARONY AUTOMATIA VR - SUPERVISOR CATCH-UP
+=========================================
+
+Snapshot date: 2026-09-25
+Repository: C:\Users\conne\Barony-----Automatia
+Required branch: vr-openxr-steamvr
+Working-tree policy: preserve the current dirty tree
+
+
+1. PURPOSE OF THIS HANDOFF
+--------------------------
+
+This document gives a supervisor enough context to review and continue the
+current Windows OpenXR/SteamVR work without reconstructing earlier sessions.
+The immediate completed feature is an in-game VR model viewer and hand-
+alignment authoring workflow. The broader branch also contains the existing
+OpenXR renderer, tracked controls/hands, VR UI, network pose support, installer
+integration, and many unrelated Automatia/playable-Z edits.
+
+This is a source snapshot, not a clean commit. Never assume every dirty file
+belongs to the model-viewer task. Do not reset, clean, switch branches, discard
+changes, merge into main, commit, or push unless the user explicitly asks.
+
+
+2. NON-NEGOTIABLE PROJECT CONTRACT
+----------------------------------
+
+* Keep all VR work on `vr-openxr-steamvr`.
+* Preserve the native Windows x64 CMake/Visual Studio build.
+* Keep one executable: desktop uses `barony.exe`; VR uses `barony.exe --vr`.
+* Keep Steamworks enabled and OpenAL enabled; FMOD remains disabled.
+* Keep the existing Steam side-by-side installer architecture.
+* Never overwrite the vanilla `Barony\barony.exe` or bundle vanilla assets.
+* Gameplay/simulation updates once; rendering may produce two XR eye views.
+* Do not claim headset acceptance from compiler or automated test results.
+
+
+3. CURRENT MODEL-VIEWER RESULT
+------------------------------
+
+The VR-only Modding menu now exposes `View Model`. The workflow is:
+
+  selected mod root
+      -> constrained voxel browser
+      -> safe voxel load
+      -> standalone preview or left/right hand attachment
+      -> position / rotation / scale editing
+      -> Save or Save As / Export
+      -> `<mod>/vr/held_models.json`
+      -> runtime author-profile hot reload
+      -> production held-item transform and voxel renderer
+
+The viewer deliberately uses production code paths. A pose that looks correct
+in the viewer should exercise the same generic model profile, item-pose
+composition, controller orientation, and custom voxel draw used in gameplay.
+
+Implemented behavior:
+
+* Browse only under the chosen mod root; directory rows cannot escape upward.
+* Load model paths through the virtual filesystem; do not persist absolute
+  developer paths.
+* Reject excessive voxel allocations above 16 MiB.
+* Preview a standalone model with stable head parallax.
+* Attach to either tracked hand and follow its grip position/orientation.
+* Edit XYZ position, XYZ Euler rotation, and uniform scale at three step sizes.
+* Reset position, rotation, scale, or the complete transform.
+* Save the selected mod profile or export to a writable destination.
+* Preserve unrelated JSON fields and other model records.
+* Clear the viewer dirty state after successful Save or Export.
+* Detect both profile-file and model-list changes for runtime hot reload.
+* Warn before losing dirty changes when changing model/closing the viewer.
+* Release viewer state when the main-menu UI is destroyed.
+* Scroll focused menus with right-stick Y after the production deadzone.
+
+Not implemented:
+
+* Optional grid/axis overlays.
+* Physical grab-and-move transform authoring.
+* Merging `vr/held_models.json` metadata from several simultaneously mounted
+  mods. PhysFS currently resolves only the highest-priority file.
+
+
+4. PROFILE SCHEMA AND PRECEDENCE
+--------------------------------
+
+The generic mod-authored profile is:
+
+  <mod>/vr/held_models.json
+
+Entries are keyed by normalized virtual model path. They contain position,
+rotation, scale, and optional grip-point data. The exact examples and tuning
+order are in `BARONY_VR_HELD_ITEM_POSES.md` and the Model Viewer guide.
+
+Runtime precedence, highest first:
+
+  1. explicit item override in root `vr_hand_items.json`
+  2. explicit model override in root `vr_hand_items.json`
+  3. category/default override in root `vr_hand_items.json`
+  4. path-based mod author profile from `vr/held_models.json`
+  5. compiled fallback
+
+This ordering lets a mod provide a useful default while allowing a release or
+local profile to correct one concrete gameplay item.
+
+
+5. PRIMARY FILE MAP
+-------------------
+
+New model profile and viewer:
+
+  src/vr/vr_model_profile.hpp
+  src/vr/vr_model_profile.cpp
+  src/vr/vr_model_viewer.hpp
+  src/vr/vr_model_viewer.cpp
+
+Runtime held-item integration:
+
+  src/vr/vr_item_pose.hpp
+  src/vr/vr_item_pose.cpp
+  src/vr/vr_hands.hpp
+  src/vr/vr_hands.cpp
+  src/game.cpp
+  src/draw.hpp
+  src/opengl.cpp
+
+UI/menu integration and controller scrolling:
+
+  src/ui/MainMenu.cpp
+  src/ui/Frame.cpp
+  src/vr/vr_actions.hpp
+  src/vr/vr_actions.cpp
+  src/vr/vr_input.cpp
+
+Build and focused tests:
+
+  CMakeLists.txt
+  src/CMakeLists.txt
+  tests/vr_model_profile_tests.cpp
+  tests/vr_controls_tests.cpp
+  tests/vr_item_pose_tests.cpp
+  tests/vr_ui_math_tests.cpp
+  tests/vr_gestures_tests.cpp
+
+Reference configuration:
+
+  vr_hand_items.json
+
+
+6. REVIEW ORDER FOR A SUPERVISOR
+--------------------------------
+
+1. Read this file and `AUTOMATIA_WINDOWS_BUILD_CATCH_UP.md`.
+2. Read `helpful stuff/VR Model Viewer and Hand Alignment Guide.txt`.
+3. Review `vr_model_profile.*` for schema, safe writes, preservation, and
+   precedence boundaries.
+4. Review `vr_model_viewer.*` for browser containment, load caps, dirty-state
+   prompts, and preview/attachment state.
+5. Trace the author-profile result through `vr_item_pose.cpp`, `vr_hands.cpp`,
+   and the custom voxel draw path.
+6. Review the small UI hooks in `MainMenu.cpp` and `Frame.cpp`.
+7. Review focused tests before looking at the broad repository diff.
+8. Treat `RELEVANT_TRACKED_CHANGES.patch` as context only; it can include
+   earlier dirty work in shared integration files and must not be applied
+   blindly.
+
+
+7. VALIDATION ALREADY COMPLETED
+-------------------------------
+
+Commands:
+
+  cmake --build build --config Release --target vr_model_profile_tests vr_controls_tests barony --parallel 1
+
+  ctest --test-dir build -C Release --output-on-failure -R "^vr_(model_profile|controls|item_pose|ui_math|gestures)$"
+
+  ctest --test-dir build -C Release --output-on-failure
+
+  ctest --test-dir build -C Release --output-on-failure -R "^sam_21_integration_contract$"
+
+  cmake --build build --config Release --target windows-installer --parallel 1
+
+  py -3 tools/package_windows_release.py --validate-only --output-dir build/BaronyAutomatia-Windows-x64
+
+Results:
+
+* Focused VR tests: 5/5 passed.
+* Full CTest: 25/25 enabled tests passed.
+* `playable_z_runtime_characterization` remains intentionally disabled.
+* S.A.M. integration contract: 1/1 passed independently.
+* Windows side-by-side installer target: succeeded.
+* Staged-package validator: succeeded.
+* No physical Quest/SteamVR headset test was run for this snapshot.
+
+
+8. CURRENT ARTIFACT EVIDENCE
+----------------------------
+
+  build/Release/barony.exe
+    size: 17,591,808 bytes
+    SHA-256: 46984C7BA4251FCAA0BD2195E52FD45AA62C4DD75AE5118BD14343A47656E5A7
+
+  build/Release/editor.exe
+    size: 2,676,736 bytes
+    SHA-256: 7ECF94B63E4BE6ED04B3306D3D8E8997E146380830C2B3604971221F03D5C6AC
+
+  build/installer/Barony-Automatia-Steam-dev-windows-x64.exe
+    size: 36,120,116 bytes
+    SHA-256: 68C6D9D8C41A3A04CF41B25BA27AE17B327070550E1C524CDB4CCC5E54F1C760
+
+The staged `barony.exe` and `editor.exe` matched the Release hashes. The staged
+package contained `openxr_loader.dll`, `jsoncpp.dll`, and
+`vr_hand_items.json`.
+
+The installer was built and validated, not executed during this documentation
+pass. An existing Steam-side installation is not updated until the user runs
+the installer.
+
+
+9. STATIC REVIEW NOTES
+----------------------
+
+A whole-tree `git diff --check` reports 58 whitespace findings in eight older
+dirty files:
+
+  src/acthudweapon.cpp
+  src/actmonster.cpp
+  src/actplayer.cpp
+  src/draw.cpp
+  src/entity.cpp
+  src/game.cpp
+  src/interface/playerinventory.cpp
+  src/ui/GameUI.cpp
+
+The new model-profile/viewer files do not contain trailing whitespace. Do not
+perform a broad formatting rewrite: it would obscure ownership in this large
+dirty tree. Review or fix an old finding only when it intersects a concrete
+functional change.
+
+
+10. MANUAL HEADSET ACCEPTANCE STILL REQUIRED
+---------------------------------------------
+
+With SteamVR configured as the active OpenXR runtime and a Quest 2/3 connected:
+
+* Launch `barony.exe --vr` and confirm runtime/system/session diagnostics.
+* Open Modding -> View Model using VR pointer/focus controls.
+* Browse a writable directory mod and load a known voxel.
+* Confirm standalone scale, parallax, clipping, lighting, and recenter behavior.
+* Attach to each hand and confirm handle-to-grip alignment through full wrist
+  rotation, not only one pose.
+* Exercise all transform axes, step sizes, resets, save, reload, and export.
+* Confirm Save/Discard/Cancel prevents accidental loss.
+* Return to gameplay and confirm turning, right-stick click, hotwheel, menus,
+  projectile origin, torch particles, and tracked hands remain correct.
+* Travel between maps, die/return to menu, and verify the OpenXR session,
+  mirror, audio, and UI recover without gray frames or a crash.
+* Run normal desktop mode afterward and verify it remains unchanged.
+
+
+11. KNOWN RISKS / NEXT WORK
+---------------------------
+
+* Final grip alignment is headset- and content-sensitive; automated tests
+  cannot certify it.
+* Multi-mod author-profile merging is not implemented.
+* Optional viewer grid/axes and physical grab authoring remain future work.
+* Shared files such as `game.cpp`, `MainMenu.cpp`, and renderer code contain
+  earlier branch work; inspect function-level diffs before editing.
+* Maintain the existing package validator and dependency closure. Do not add
+  loader/DLL exceptions merely to make packaging pass.
+
+The best next milestone is a controlled Quest/SteamVR acceptance session of
+the viewer and runtime pose path, followed by narrow corrections backed by a
+reproducible model/profile and screenshots or logs.
+
+
+12. ARCHIVE USE
+---------------
+
+The supervisor ZIP contains:
+
+* this detailed catch-up;
+* a generated manifest and artifact/validation record;
+* current git branch/status/log evidence;
+* selected source, tests, configuration, installer integration, and docs;
+* a scoped tracked-change patch for review.
+
+It intentionally excludes built executables, installer binaries, vanilla game
+assets, user saves, Steam credentials, and personal runtime logs. Use the
+source snapshots for review/reference. Continue development in the live
+working tree, not by replacing it with the ZIP contents.

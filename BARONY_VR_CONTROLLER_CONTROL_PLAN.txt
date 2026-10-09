@@ -1,0 +1,2240 @@
+BARONY AUTOMATIA - QUEST 2 / QUEST 3 VR CONTROLLER CONTROL PLAN
+================================================================
+
+IMPORTANT 2026-09-15 CONTROL-AUDIT REVISION
+===========================================
+
+Document status: Historical source audit plus superseded early proposals.
+The capability inventory remains useful, but every proposed mapping below that
+conflicts with this revision is obsolete. The authoritative implementation and
+test status is BARONY_VR_CONTROLS_IMPLEMENTATION_REPORT.txt.
+
+LOCKED DEFAULTS AFTER THE AUDIT
+
+    Left stick                 Move / strafe
+    Right stick                Snap or smooth turn
+    Right stick click          Toggle ten-slot hotbar radial
+    Radial stick movement      Highlight only; NEVER activate on release
+    A or right trigger         Explicitly activate highlighted radial slot
+    B                          Open inventory in-world; cancel/back in UI
+    Right trigger              Primary action; tablet left-click/drag
+    Left trigger               Defend (physical crouch owns Sneak)
+    A                          Interact / Use; UI confirm
+    X                          Cast prepared spell
+    Y                          Context / alternate use; tablet right-click
+    Left stick click           Callout
+    Y+B                        Pause/unpause Barony (either press order)
+    Quest menu                 Reserved for SteamVR; never required by Barony
+    Left/right grip            Hand pose/grip presentation, not a Use substitute
+
+Quest Touch input is routed as semantic OpenXR actions owned by clientnum. It
+must never be exposed as a synthetic SDL controller, assigned to another local
+player, or allowed to auto-activate an item when the radial stick recenters.
+
+The old proposals that used right-stick deflection to open/commit the wheel,
+grip as Use/right-click, X/Y hold wheels, right-stick click for minimap, or
+Quest Menu for a required Barony action are explicitly superseded.
+
+Revision: 2.0 audit correction
+Date: 2026-09-15
+Target branch: vr-openxr-steamvr
+Target runtime: OpenXR through SteamVR
+Target controllers: Meta Quest 2 Touch and Meta Quest 3 Touch through SteamVR
+
+
+PURPOSE
+=======
+
+This document does two jobs:
+
+1. Inventory the things a player can do in Barony with the existing controller
+   input and controller-driven user interface.
+
+2. Define an intentional VR control scheme that provides those capabilities
+   through tracked Quest controllers without making the controls arbitrary,
+   exhausting, or dependent on unreliable gestures.
+
+This is deliberately a design pass before further controller code changes.
+The current waist hotbar and ten-slot right-stick item wheel are a protected
+baseline because the latest headset test reported that they work and should not
+be changed casually.
+
+The design is intended to support the whole game, not only walking and attacking.
+It includes the main menu, character creation, gameplay, inventory, equipment,
+spells, followers, map, log, shops, chests, books, signs, modal prompts, pause,
+multiplayer communication, death, and loading transitions.
+
+
+DESIGN LABELS USED IN THIS DOCUMENT
+===================================
+
+CURRENT
+    Behavior found in the present VR implementation or existing controller code.
+
+PROPOSED
+    Target behavior for the proper VR control implementation.
+
+PRESERVE
+    Existing behavior that should not be changed without a specific regression.
+
+DEFERRED
+    Valuable behavior that is not required for the first stable control pass.
+
+FALLBACK
+    A non-motion method retained so the game remains playable if tracked-hand
+    interaction is uncomfortable or temporarily unavailable.
+
+
+NON-NEGOTIABLE CONSTRAINTS
+==========================
+
+1. Work remains isolated on vr-openxr-steamvr. Do not merge into maindev or
+   master as part of this work.
+
+2. Quest controllers are received through OpenXR. The game must not hard-code
+   Quest hardware or depend on the proprietary Oculus PC SDK.
+
+3. The normal desktop keyboard, mouse, and gamepad controls must continue to
+   work outside VR.
+
+4. The ten-slot hotbar remains ten slots in desktop and VR.
+
+5. The working right-stick item wheel and waist hotbar remain recognizable and
+   stable. Improvements may correct labels, spacing, depth, or interaction, but
+   must not silently change selection semantics.
+
+6. Menus must always have both tracked-pointer operation and a conventional
+   controller-navigation fallback. A player must never be trapped because a ray
+   is occluded, a hand pose is invalid, or a pointer misses a small target.
+
+7. Head pose controls the camera. Controller input must not recreate the old
+   pitch-dependent projection or world-swimming problem.
+
+8. HMD yaw may define forward movement, but HMD pitch and roll must never tilt
+   movement into the floor or ceiling.
+
+9. Physical crouching may activate sneak, but there must also be a button method
+   and configurable height/calibration. Physical movement must not permit looking
+   through walls or walking freely into another room.
+
+10. Loading a different .lmp must keep the OpenXR frame loop alive and must not
+    strand the player in a gray SteamVR compositor view.
+
+11. Every essential action must be reachable while seated. Room-scale movement,
+    large gestures, or standing height cannot be mandatory.
+
+12. Gesture design must pass three questions:
+       Is it intuitive?
+       Is it necessary?
+       Could it be combined with an existing control without ambiguity?
+
+
+PART I - EXISTING BARONY CONTROLLER CAPABILITY INVENTORY
+========================================================
+
+The existing input system exposes named bindings, controller layout presets,
+context-specific menu bindings, and mouse-equivalent operations. Some actions
+have a dedicated gamepad button in a preset. Others are reached through a menu.
+The distinction matters: VR does not need a unique physical button for every
+menu page, but every operation must remain reachable.
+
+
+1. PHYSICAL INPUT SURFACE USED BY THE EXISTING GAME
+---------------------------------------------------
+
+The conventional gamepad model contains:
+
+    Left analog stick X/Y
+    Right analog stick X/Y
+    Left stick click
+    Right stick click
+    D-pad up/down/left/right
+    A / south face button
+    B / east face button
+    X / west face button
+    Y / north face button
+    Left bumper
+    Right bumper
+    Left analog trigger
+    Right analog trigger
+    Back / Select
+    Start
+
+The Quest Touch model available through the current OpenXR profile contains:
+
+    Left thumbstick X/Y and click
+    Right thumbstick X/Y and click
+    Left trigger analog value
+    Right trigger analog value
+    Left squeeze/grip analog value
+    Right squeeze/grip analog value
+    X button
+    Y button
+    A button
+    B button
+    Left menu button when exposed by the runtime
+    Left grip pose
+    Right grip pose
+    Right aim pose
+
+Quest Touch has no physical D-pad, Back button, or conventional shoulder bumpers.
+A good VR layout therefore cannot copy a gamepad one button at a time. It needs
+contexts, a small number of radial menus, and a spatial tablet.
+
+
+2. CORE GAMEPLAY ACTIONS
+------------------------
+
+Movement:
+
+    Move Forward
+    Move Backward
+    Move Left
+    Move Right
+    Turn Left
+    Turn Right
+    Look Up
+    Look Down
+    Quick Turn
+    Sneak
+
+Combat and immediate actions:
+
+    Attack
+    Use
+    Cast Spell
+    Defend
+    Alternate Use Modifier
+
+Hotbar actions:
+
+    Hotbar Left
+    Hotbar Right
+    Hotbar Up / Select
+    Hotbar Down / Cancel
+    Magic Hotbar
+    Hotbar Slot 1
+    Hotbar Slot 2
+    Hotbar Slot 3
+    Hotbar Slot 4
+    Hotbar Slot 5
+    Hotbar Slot 6
+    Hotbar Slot 7
+    Hotbar Slot 8
+    Hotbar Slot 9
+    Hotbar Slot 10
+    HotbarFacebarModifierLeft
+    HotbarFacebarModifierRight
+    HotbarInventoryClearSlot
+
+Information and utility actions:
+
+    Character Status
+    Pause Game
+    Spell List
+    Skill Sheet
+    Autosort Inventory
+    Open Map
+    Open Log
+    Compendium
+    Toggle Minimap
+    Expand Inventory Tooltip
+    Interact Tooltip Next
+    Interact Tooltip Prev
+    Screenshot
+
+Party and communication actions:
+
+    Call Out
+    Command NPC
+    Show NPC Commands
+    Cycle NPCs
+    Chat
+    Voice Chat
+
+Developer or special-purpose bindings also exist as Console Command,
+ConsoleCommand1, ConsoleCommand2, and ConsoleCommand3, in addition to login
+flows. Those should remain accessible through existing desktop paths and should
+not consume prime VR buttons.
+
+
+3. WHAT THE CORE ACTIONS MEAN IN PLAY
+-------------------------------------
+
+Move Forward / Backward / Left / Right
+    Move the authoritative player body. Movement remains governed by Barony's
+    normal collision, speed, status effects, network, and gameplay rules.
+
+Turn Left / Turn Right
+    Rotate the authoritative player body with a conventional controller. In VR,
+    this becomes optional snap or smooth body turning. It is distinct from
+    looking around with the HMD.
+
+Look Up / Look Down
+    Desktop vertical camera control. In VR this is replaced by HMD orientation
+    and must not modify the legacy vertical projection a second time.
+
+Quick Turn
+    A rapid body-facing change, useful on a gamepad. In VR it may become an
+    optional comfort turn but is not a mandatory primary binding.
+
+Sneak
+    Engage Barony's gameplay sneak/crouch behavior. VR supports both physical
+    crouch detection and a button fallback.
+
+Attack
+    Perform the selected weapon/item's normal primary action. This can mean a
+    melee attack, ranged attack, tool use, or another item-defined action.
+
+Use
+    Activate the currently targeted world interaction according to existing
+    Barony reach, line-of-sight, and gameplay rules. Examples include doors,
+    switches, levers, ladders, chests, items, signs, and NPC interactions.
+
+Cast Spell
+    Cast the currently selected/readied spell according to normal mana, skill,
+    cooldown, and gameplay rules.
+
+Defend
+    Use the normal blocking/defending behavior. Existing layouts sometimes pair
+    this with Sneak through context.
+
+Alternate Use Modifier
+    Request an item's alternate/contextual action where supported.
+
+Hotbar Left / Right / Select / Cancel
+    Navigate or activate the hotbar through conventional controller focus.
+
+Hotbar Slot 1-10
+    Select or activate a specific hotbar slot. Slot 10 is not optional and is
+    visually labeled 0 in keyboard-style displays.
+
+Character Status
+    Open the principal character/inventory interface.
+
+Pause Game
+    Open the pause/system menu without also attacking or activating the world.
+
+Spell List / Skill Sheet / Map / Log / Compendium
+    Open their respective information interfaces.
+
+Autosort Inventory
+    Invoke the existing inventory sorting operation.
+
+Toggle Minimap
+    Change minimap visibility without opening the full map.
+
+Expand Inventory Tooltip
+    Show additional details for a focused item or UI target.
+
+Interact Tooltip Next / Prev
+    Cycle through multiple nearby interaction targets when their prompts overlap.
+
+Call Out
+    Place or send the game's contextual communication callout.
+
+Command NPC / Show NPC Commands / Cycle NPCs
+    Select and control followers through the existing follower command system.
+
+Chat / Voice Chat
+    Participate in multiplayer communication. VR needs access, but these do not
+    require permanent prime buttons when an in-world tablet can expose them.
+
+
+4. CONTROLLER-DRIVEN MENU AND SYSTEM ACTIONS
+--------------------------------------------
+
+The input layer also contains contextual bindings which are not all shown in the
+player-facing gameplay binding list. They are essential for full controller
+parity and must be accounted for by the VR interface.
+
+General menu navigation:
+
+    MenuUp
+    MenuDown
+    MenuLeft
+    MenuRight
+    MenuConfirm
+    MenuCancel
+    MenuListCancel
+    MenuStart
+    MenuSelect / MenuBack
+    MenuAlt1
+    MenuAlt2
+    MenuPageLeft
+    MenuPageRight
+    MenuPageLeftAlt
+    MenuPageRightAlt
+    MenuScrollUp
+    MenuScrollDown
+    MenuScrollLeft
+    MenuScrollRight
+    MenuMouseWheelUp
+    MenuMouseWheelDown
+    MenuMouseWheelLeft
+    MenuMouseWheelRight
+    MenuMouseWheelUpAlt
+    MenuMouseWheelDownAlt
+    MenuLeftClick
+    MenuRightClick
+    MenuMiddleClick
+
+Alternate menu navigation:
+
+    AltMenuUp
+    AltMenuDown
+    AltMenuLeft
+    AltMenuRight
+
+UI module navigation:
+
+    UINavLeftBumper
+    UINavRightBumper
+    UINavLeftTrigger
+    UINavRightTrigger
+
+Face-hotbar contextual navigation:
+
+    HotbarFacebarLeft
+    HotbarFacebarRight
+    HotbarFacebarUp
+    HotbarFacebarCancel
+
+Inventory grid movement:
+
+    InventoryMoveUp
+    InventoryMoveDown
+    InventoryMoveLeft
+    InventoryMoveRight
+    InventoryMoveUpAnalog
+    InventoryMoveDownAnalog
+    InventoryMoveLeftAnalog
+    InventoryMoveRightAnalog
+
+Inventory and portrait actions:
+
+    InventoryCharacterRotateLeft
+    InventoryCharacterRotateRight
+    InventoryCharacterRotateLeftMouse
+    InventoryCharacterRotateRightMouse
+    InventoryTooltipPromptAppraise
+    PaperDollContextMenu
+    ResetPortraitRotation
+    InspectWithMouse
+
+Log actions:
+
+    LogHome
+    LogEnd
+    LogPageUp
+    LogPageDown
+    LogScrollUp
+    LogScrollDown
+    LogClose
+
+Map/minimap actions:
+
+    MinimapUp
+    MinimapDown
+    MinimapLeft
+    MinimapRight
+    MinimapPing
+    MinimapClose
+    Minimap Scale
+
+Login and assignment actions:
+
+    GamepadLoginA
+    GamepadLoginB
+    GamepadLoginStart
+    KeyboardLogin
+
+These actions demonstrate why simply injecting A/B and analog-stick SDL events
+is not a complete VR control implementation. The action meaning changes with the
+active menu and GUI module.
+
+
+5. GUI MODULES THAT MUST REMAIN OPERABLE
+----------------------------------------
+
+The player GUI declares these modules or modes:
+
+    No GUI / normal gameplay
+    Inventory
+    Magic / spells
+    Shop
+    Chest
+    Remove Curse
+    Identify
+    Tinkering
+    Alchemy
+    Feather
+    Follower menu
+    Character sheet
+    Skills list
+    Book view
+    Hotbar
+    Status effects
+    Log
+    Map
+    Sign view
+    Item effect GUI
+    Portrait
+    Assist shrine
+    Mailbox
+    Callout interface
+
+Other full-screen or modal flows include:
+
+    Startup and main menu
+    Character creation
+    Local/controller assignment
+    Multiplayer lobby and connection UI
+    Save/load selection
+    Settings
+    Controller bindings/help
+    Pause menu
+    Confirmation dialogs
+    Game-over/death flow
+    Level loading and .lmp transition states
+
+Every one of these must support confirm, cancel/back, focus navigation, scrolling,
+and any page/tab movement used by that screen. Pointing alone is insufficient.
+
+
+6. INVENTORY AND ITEM OPERATIONS TO PRESERVE
+--------------------------------------------
+
+The exact options depend on item type and active GUI, but the VR interface must
+preserve the ability to:
+
+    Focus an item
+    Inspect/read its tooltip
+    Expand its tooltip
+    Pick up an item from the world
+    Put an item into inventory
+    Select an item
+    Equip and unequip an item
+    Use or consume an item
+    Apply an item to another target when the game supports it
+    Drag an item between inventory cells
+    Drag an item between inventory and equipment/paper-doll slots
+    Drag an item into or out of a chest
+    Drag an item onto a hotbar slot
+    Clear or replace a hotbar assignment
+    Buy and sell in a shop
+    Appraise an item
+    Identify an item
+    Remove a curse from an item
+    Drop an item when permitted
+    Access an item's right-click/context operation
+    Sort the inventory
+    Move between inventory, equipment, hotbar, and side modules
+    Read books and signs
+    Use tinkering, alchemy, feather, shrine, and mailbox interfaces
+
+The controller fallback may express some of these through focus plus A or a
+context menu. The tracked-pointer path should behave like a complete mouse:
+
+    Right trigger press       = left mouse down
+    Right trigger hold/move   = left mouse drag
+    Right trigger release     = left mouse up
+    Right grip/palm press      = right mouse click
+    Point without pressing    = mouse hover/focus
+
+A drag must remain captured by the original UI target until release even if the
+ray temporarily leaves the panel. Losing pose validity must release or cancel the
+drag safely so an item cannot remain stuck to an invisible cursor.
+
+
+7. EXISTING GAMEPAD PRESET CHARACTERISTICS
+------------------------------------------
+
+The source defines Standard, Expert, Classic, and Minimal gamepad layouts. The
+details vary, but they establish these expectations:
+
+Standard-style expectations:
+
+    Right trigger performs Attack.
+    A performs Use.
+    Left bumper casts a spell.
+    Left trigger performs Defend/Sneak.
+    Back opens Character Status.
+    Start pauses.
+    Left stick click performs Call Out.
+    D-pad directions cover follower and contextual utility actions.
+    Right stick click toggles the minimap.
+    X/B/Y and a D-pad direction navigate hotbar behavior.
+    Right bumper performs Quick Turn.
+
+Expert-style differences include moving Use and Call Out to other face/shoulder
+buttons while preserving the same set of capabilities.
+
+Classic-style behavior emphasizes D-pad hotbar navigation and face-button
+follower actions.
+
+Minimal-style behavior leaves many utility operations unbound and relies more on
+menus, but still preserves movement, attack, use, defend, pause, and hotbar play.
+
+The VR layout should be closer to a purpose-built Standard layout than to Minimal.
+It should avoid hiding core actions merely because Touch lacks a D-pad.
+
+
+PART II - CURRENT VR BASELINE
+=============================
+
+The current implementation already has useful pieces. This document does not
+assume they are all final, but it treats reported working behavior carefully.
+
+
+CURRENT INPUTS
+--------------
+
+    Left stick drives movement and conventional menu navigation.
+    Right stick drives the ten-slot gameplay item wheel.
+    Releasing the right stick commits the selected slot using normal hotbar logic.
+    Right trigger drives Attack in gameplay.
+    Right trigger behaves as pointer left-click/hold/drag over the tablet.
+    Left trigger drives the conventional left-trigger Defend behavior.
+    A drives Use/Confirm or a right-hand world-use path.
+    B is routed as Cancel in menus and as an inventory/status toggle in gameplay.
+    Right grip drives world use/grab outside the tablet.
+    Right grip behaves as right-click over the tablet.
+    X and Y currently enter the existing gamepad input path.
+    Right stick click currently enters the pause/start path.
+    Left grip currently enters a shoulder-button path.
+    Left and right controller grip poses are located through OpenXR.
+    Right controller aim pose drives the tablet pointer.
+
+CURRENT PRESENTATION
+--------------------
+
+    A ten-slot keyboard-style waist hotbar is visible.
+    A ten-slot radial item wheel is available from the right stick.
+    Slots use the correlation labels 1 through 9 and 0.
+    Tracked hands can be rendered.
+    An equipped item may replace the corresponding empty-hand presentation.
+    A spatial tablet captures existing Barony UI pages.
+    The HMD controls the view independently of the old desktop pitch projection.
+    Player movement uses flattened HMD yaw as a forward reference.
+    Physical crouch calibration/standing-eye-height work has begun.
+
+REPORTED BASELINE TO PRESERVE
+-----------------------------
+
+    The item wheel selection now works.
+    The waist hotbar and wheel layout are liked in their current basic form.
+    Stereo/IPD is usable.
+    The previous pitch-dependent world-swimming issue was corrected.
+
+KNOWN CONTROL RISKS TO ELIMINATE
+--------------------------------
+
+    B has changed roles repeatedly and has regressed inventory access before.
+    Menu confirm/cancel has failed in main menu or character creation.
+    Forcing Touch to masquerade as keyboard/mouse caused layout confusion.
+    One raw OpenXR button can currently be translated through different SDL paths
+    without a single explicit context owner.
+    Pointer click, world use, attack, and radial selection can conflict at context
+    boundaries if routing order is not deterministic.
+    Invalid controller pose can make a hand or pointer jump.
+    A loading transition can stop useful XR composition and expose SteamVR gray.
+
+
+PART III - VR CONTROL DESIGN PRINCIPLES
+=======================================
+
+1. SEMANTIC ACTIONS, NOT BUTTON EMULATION
+-----------------------------------------
+
+OpenXR input should first become semantic actions such as InventoryToggle,
+PrimaryAttack, UIPrimaryPress, or ItemWheelSelect. SDL/gamepad event injection is
+a compatibility output, not the architecture's source of truth.
+
+2. ONE OWNER FOR EVERY INPUT
+----------------------------
+
+At any instant, an input is owned by exactly one active context. For example,
+right trigger means UI left-click while the tablet owns input and cannot also
+attack the world behind it.
+
+3. DIRECT CONTROLS FOR FREQUENT ACTIONS
+---------------------------------------
+
+Movement, attack, defend, use, inventory, item selection, spell casting, pause,
+and cancel receive direct or one-step controls. Less frequent screens can live on
+the tablet.
+
+4. RADIALS FOR FAMILIES, NOT RANDOM COMMANDS
+--------------------------------------------
+
+The item wheel contains hotbar slots. The spell wheel contains spells. The
+follower wheel contains follower commands. Radials do not mix unrelated actions.
+
+5. POINTER PLUS CONTROLLER FALLBACK
+-----------------------------------
+
+Menus support spatial pointing because it feels natural in VR, but left-stick
+focus navigation and A/B confirm/cancel always remain available.
+
+6. NO REQUIRED FATIGUING GESTURES
+---------------------------------
+
+Swinging may become an optional melee mode. Trigger attack remains available.
+Frequent actions must work while seated with hands resting comfortably.
+
+7. PHYSICALITY WITH GAMEPLAY AUTHORITY
+--------------------------------------
+
+Tracked hands choose direction and presentation, but Barony remains authoritative
+for reach, cooldowns, collision, attack results, item ownership, and networking.
+VR must not create a second physics game beside Barony.
+
+8. CONSISTENT BUTTON MEANING
+----------------------------
+
+    A means affirmative/use.
+    B means inventory in gameplay and back/cancel in UI.
+    Right trigger means primary action or primary pointer click.
+    Right grip means contextual physical interaction or pointer right-click.
+    Left menu means pause/system.
+
+The context changes the domain, not the intent.
+
+9. SAFE TRANSITIONS
+--------------------
+
+Input edges are cleared when entering/leaving gameplay, opening/closing tablet,
+changing .lmp, pausing, losing focus, or reacquiring an OpenXR session. A held
+trigger must not become an attack after closing a menu.
+
+10. ACCESSIBILITY IS PART OF THE BASE DESIGN
+--------------------------------------------
+
+Dominant hand, seated height, standing height, crouch threshold, snap/smooth turn,
+turn angle, pointer smoothing, hold thresholds, haptic strength, and motion melee
+must be configurable without editing files.
+
+
+PART IV - PROPOSED QUEST TOUCH MAPPING
+======================================
+
+This is the target default. Any code change should be judged against this table.
+
+
+HEADSET
+-------
+
+HMD orientation
+    Rotate the rendering camera in yaw, pitch, and roll.
+
+HMD horizontal position
+    Move the local rendering camera within a bounded body-relative area. Do not
+    bypass collision or write raw room-space position into network coordinates.
+
+HMD vertical position
+    Move the rendering camera naturally and drive calibrated physical-crouch
+    detection. It does not directly alter world scale.
+
+HMD yaw for locomotion
+    Flatten to the gameplay ground plane and use as the default forward direction
+    for left-stick movement. Pitch and roll are discarded for locomotion.
+
+
+LEFT CONTROLLER
+---------------
+
+Left stick
+    Gameplay: move forward/back and strafe left/right relative to flattened HMD
+    yaw.
+    UI: move conventional focus when pointer use is inconvenient.
+    Map: pan while the full map page owns input.
+
+Left stick click
+    Gameplay: Call Out or place the standard contextual ping.
+    Map: place a minimap/map ping.
+    UI: no destructive action.
+
+Left trigger
+    Gameplay: Defend/block using normal Barony semantics.
+    Physical crouch disabled/unavailable: also serves as Sneak according to the
+    existing defend/sneak context.
+    UI: no pointer click by default, avoiding accidental two-hand activation.
+
+Left grip/squeeze
+    Gameplay: Alternate Use Modifier and offhand grip intent.
+    World: interact with a valid left-hand reachable/grabbable target when the
+    interaction system supports two hands.
+    UI: optionally hold/reposition the tablet only after that behavior is stable;
+    it must not replace Back.
+
+X tap
+    Cast the currently selected/readied spell.
+
+X hold (250 ms default)
+    Open the spell-selection radial. Select with the right stick. Release X to
+    commit the highlighted spell without immediately casting it. B cancels.
+
+Y tap
+    Cycle the currently selected follower/NPC target when followers exist.
+    If there is no valid follower, do nothing and provide a subtle unavailable
+    haptic rather than invoking an unrelated action.
+
+Y hold (250 ms default)
+    Open the follower-command radial for the selected follower or group. Select
+    with the right stick. Release Y to issue the command. B cancels.
+
+Left menu button
+    Open/close Pause in gameplay.
+    Back out of the pause menu if it is already open.
+    The application must not steal runtime-reserved system controls.
+
+
+RIGHT CONTROLLER
+----------------
+
+Right stick deflection in gameplay
+    PRESERVE: open and control the ten-slot item/hotbar wheel.
+    PRESERVE: release past the wheel-release threshold to select/activate the
+    highlighted slot through normal hotbar semantics.
+
+Right stick during X hold
+    Select a spell from the spell radial instead of opening the item wheel.
+
+Right stick during Y hold
+    Select a follower command instead of opening the item wheel.
+
+Right stick in tablet/menu
+    Scroll the hovered panel or focused list. It must not open the item wheel.
+
+Right stick in full map
+    Pan the map. Map zoom uses visible plus/minus buttons or a deliberate modifier,
+    not an accidental item-wheel gesture.
+
+Right stick click
+    Toggle the minimap in gameplay when the stick is centered.
+    Suppress the click while a radial is active or immediately after radial
+    selection so item selection cannot toggle the minimap accidentally.
+
+Right trigger
+    Gameplay: Attack using the equipped item's normal primary action.
+    Tablet/menu: pointer left mouse down, hold/drag, and release.
+    World pointer over a UI surface: UI takes priority over Attack.
+
+Right grip/squeeze (the palm/grip button)
+    Gameplay/world: contextual tracked-hand use/grab on a valid target.
+    Tablet/menu: pointer right-click/context action.
+    It must not attack.
+
+A
+    Gameplay: Use the targeted world object as a reliable non-motion fallback.
+    Menu/tablet: Confirm/activate the focused control.
+    Character creation/lobby: select the highlighted option.
+
+B
+    Gameplay: open the tablet directly to the Inventory page.
+    Tablet: go back one nested page; if already at the tablet root, close it.
+    Menu: Cancel/Back.
+    Modal: choose the explicit cancel/no path where allowed.
+    B must never be consumed by the item wheel when that wheel is closed.
+
+
+WAIST HOTBAR
+------------
+
+PRESERVE the ten-slot waist hotbar.
+
+    Slots appear individually, not as one stretched desktop strip.
+    Labels are 1, 2, 3, 4, 5, 6, 7, 8, 9, 0.
+    The same labels appear on the radial wheel.
+    Slot contents and selected state match the authoritative normal hotbar.
+    It identifies itself as keyboard-style only for label semantics; the entire
+    VR controller must not be forced into keyboard/mouse mode.
+    It does not duplicate the desktop HUD behind or above itself.
+    It remains readable at waist glance angle without blocking forward vision.
+    Empty slots remain separate and consistently spaced.
+
+
+ITEM WHEEL
+----------
+
+PRESERVE the working right-stick wheel selection behavior.
+
+    Centered stick: wheel closed.
+    Stick exceeds open deadzone: wheel opens.
+    Stick angle chooses exactly one of ten equal sectors.
+    Hysteresis prevents flicker at sector borders.
+    Selected slot receives scale/color/depth emphasis.
+    Stick returns below release threshold: commit exactly once and close.
+    A usable consumable uses normal hotbar activation behavior.
+    An equippable item uses normal hotbar equip/select behavior.
+    Empty slot gives unavailable feedback and causes no unrelated action.
+    B cancels without activation.
+    No desktop hotbar strip is rendered behind the wheel.
+    Wheel geometry is head-readable but body/hand anchored enough not to swim.
+
+Recommended numeric defaults:
+
+    Open threshold: 0.55 stick magnitude
+    Release threshold: 0.25 stick magnitude
+    Sector hysteresis: approximately 4 degrees
+    Commit debounce: one commit per open-close cycle
+
+
+PART V - INPUT CONTEXT STATE MACHINE
+====================================
+
+The final implementation should route input through explicit states. Boolean
+checks scattered across rendering and SDL event code are not sufficient.
+
+
+STATE 1: GAMEPLAY
+-----------------
+
+Owns movement, combat, world use, item wheel, spell/follower shortcuts, minimap,
+callout, crouch, and pause.
+
+Entry requirements:
+
+    No modal menu owns input.
+    Tablet is closed.
+    Loading transition has completed.
+    OpenXR session is visible and rendering may proceed.
+
+Exit behavior:
+
+    Release synthetic mouse buttons.
+    Cancel uncommitted radial state.
+    Preserve authoritative hotbar selection.
+    Clear button edges so held inputs do not fire in the next state.
+
+
+STATE 2: ITEM_RADIAL
+--------------------
+
+Entered by right-stick deflection from Gameplay. Owns right stick and B cancel.
+Right trigger can remain inert or preview details; it must not attack. The radial
+commits on stick release exactly once.
+
+
+STATE 3: SPELL_RADIAL
+---------------------
+
+Entered by holding X. Owns X release, right stick, and B cancel. Selecting a spell
+does not cast it. A separate X tap casts later.
+
+
+STATE 4: FOLLOWER_RADIAL
+------------------------
+
+Entered by holding Y. Owns Y release, right stick, and B cancel. It must indicate
+the target follower/group and disable invalid commands visibly.
+
+
+STATE 5: TABLET_ROOT
+--------------------
+
+Owns pointer, trigger drag, right-grip context click, focus navigation, A confirm,
+B back/close, and page controls. Gameplay Attack and world Use are suppressed.
+
+Tablet root pages:
+
+    Inventory
+    Character / Skills
+    Spells
+    Quests / Log
+    Map
+    Compendium
+    Settings / VR calibration where appropriate
+
+XP belongs on the tablet, not permanently above the player's forward view.
+Status effects appear near the compact health/mana presentation and also have a
+detailed tablet page.
+
+
+STATE 6: TABLET_MODAL
+---------------------
+
+Used for item context menus, confirmation prompts, quantity selection, identify,
+remove curse, shop transactions, and similar modal operations. The modal owns
+confirm/cancel until resolved. B closes only the top modal, not the whole tablet.
+
+
+STATE 7: MAIN_MENU_OR_CHARACTER_CREATION
+----------------------------------------
+
+Owns pointer plus conventional controller navigation. Left stick changes focus,
+A confirms, B backs out, and Left Menu may open a system/pause-like overlay only
+where valid. Gameplay actions are suppressed.
+
+The startmainmenu.lmp environment may continue rendering behind the spatial menu,
+but menu ownership must not depend on a playable character existing.
+
+
+STATE 8: PAUSE
+--------------
+
+Owns menu navigation and pointer. Left Menu or B returns according to menu depth.
+No combat or world interaction can leak through.
+
+
+STATE 9: LOADING_TRANSITION
+---------------------------
+
+Entered before changing a .lmp or rebuilding gameplay state. Input is neutralized.
+OpenXR still submits valid frames using a stable loading composition, last safe
+eye image, or dedicated loading environment. The session and reference spaces are
+not destroyed merely because the Barony map changed.
+
+On completion:
+
+    Rebind camera/body anchors to the new level.
+    Revalidate hands and pointer poses.
+    Clear transient presses and drags.
+    Resume Gameplay or the requested Menu state.
+
+
+STATE 10: XR_FOCUS_LOST
+-----------------------
+
+When the runtime loses focus or controller tracking:
+
+    Release all synthetic keys, buttons, and mouse drags.
+    Stop attacks and movement.
+    Keep processing OpenXR lifecycle events.
+    Present a stable frame if the runtime requests one.
+    Resume without generating stale button edges.
+
+
+INPUT OWNERSHIP PRIORITY
+------------------------
+
+Highest to lowest:
+
+    OpenXR/session safety
+    Loading transition
+    Modal dialog
+    Pause/main menu/character creation
+    Tablet
+    Spell or follower radial
+    Item radial
+    Gameplay
+
+Only the highest active owner consumes a given action.
+
+
+PART VI - COMPLETE ACTION DISPOSITION MATRIX
+============================================
+
+This section ensures no known controller action disappears from the VR design.
+
+
+LOCOMOTION AND VIEW
+-------------------
+
+Move Forward                 -> Left stick, HMD-relative ground-plane movement
+Move Backward                -> Left stick, HMD-relative ground-plane movement
+Move Left                    -> Left stick strafe
+Move Right                   -> Left stick strafe
+Turn Left                    -> Optional snap/smooth turn setting
+Turn Right                   -> Optional snap/smooth turn setting
+Look Up                      -> Replaced by HMD orientation in VR
+Look Down                    -> Replaced by HMD orientation in VR
+Quick Turn                   -> Optional comfort setting or tablet binding
+Sneak                        -> Physical crouch plus Left Trigger fallback
+
+
+COMBAT AND WORLD
+----------------
+
+Attack                       -> Right Trigger
+Use                          -> A fallback; Right Grip tracked interaction
+Cast Spell                   -> X tap
+Defend                       -> Left Trigger
+Alternate Use Modifier       -> Left Grip
+Interact Tooltip Next        -> Tablet/focus action; optional A repeat cycling
+Interact Tooltip Prev        -> Tablet/focus action; optional reverse control
+
+
+HOTBAR AND SELECTION
+--------------------
+
+Hotbar Left                  -> Superseded by direct ten-slot radial selection
+Hotbar Right                 -> Superseded by direct ten-slot radial selection
+Hotbar Up / Select           -> Radial release or A on tablet hotbar
+Hotbar Down / Cancel         -> B while radial is active
+Magic Hotbar                 -> X-hold spell radial
+Hotbar Slot 1                -> Item radial sector 1 and waist label 1
+Hotbar Slot 2                -> Item radial sector 2 and waist label 2
+Hotbar Slot 3                -> Item radial sector 3 and waist label 3
+Hotbar Slot 4                -> Item radial sector 4 and waist label 4
+Hotbar Slot 5                -> Item radial sector 5 and waist label 5
+Hotbar Slot 6                -> Item radial sector 6 and waist label 6
+Hotbar Slot 7                -> Item radial sector 7 and waist label 7
+Hotbar Slot 8                -> Item radial sector 8 and waist label 8
+Hotbar Slot 9                -> Item radial sector 9 and waist label 9
+Hotbar Slot 10               -> Item radial sector 10 and waist label 0
+HotbarFacebarModifierLeft    -> Context retained internally if required by game
+HotbarFacebarModifierRight   -> Context retained internally if required by game
+HotbarFacebarLeft            -> Superseded by direct radial; retained for fallback
+HotbarFacebarRight           -> Superseded by direct radial; retained for fallback
+HotbarFacebarUp              -> Radial release or A on focused tablet slot
+HotbarFacebarCancel          -> B cancels the active radial/focus operation
+HotbarInventoryClearSlot     -> Right-grip context action on tablet hotbar slot
+
+
+PLAYER INFORMATION
+------------------
+
+Character Status             -> B opens Inventory tablet root
+Spell List                   -> Spells tablet button/page
+Skill Sheet                  -> Character/Skills tablet button/page
+Autosort Inventory           -> Visible Inventory tablet button
+Open Map                     -> Map tablet button/page
+Open Log                     -> Quests/Log tablet button/page
+Compendium                   -> Compendium tablet button/page
+Toggle Minimap               -> Centered Right Stick click
+Expand Inventory Tooltip     -> Pointer hover then visible expand; focus fallback
+Screenshot                   -> Desktop mirror/Steam screenshot path; not prime
+
+
+PARTY AND COMMUNICATION
+-----------------------
+
+Call Out                     -> Left Stick click
+Command NPC                  -> Y-hold follower radial
+Show NPC Commands            -> Y-hold follower radial display
+Cycle NPCs                   -> Y tap
+Chat                         -> Tablet communication page / existing keyboard
+Voice Chat                   -> Tablet toggle/push-to-talk setting or existing path
+
+
+SYSTEM
+------
+
+Pause Game                   -> Left Menu
+Controller bindings/help     -> VR controls page in Settings
+Recenter/calibrate height    -> Explicit VR Settings actions, not hidden chord
+GamepadScreenshot            -> Existing screenshot path from desktop/controller
+Console Command              -> Desktop/debug only; no default VR prime binding
+ConsoleCommand1              -> Desktop/debug only; no default VR prime binding
+ConsoleCommand2              -> Desktop/debug only; no default VR prime binding
+ConsoleCommand3              -> Desktop/debug only; no default VR prime binding
+
+
+GENERAL MENU
+------------
+
+MenuUp                       -> Left stick up focus movement
+MenuDown                     -> Left stick down focus movement
+MenuLeft                     -> Left stick left focus movement
+MenuRight                    -> Left stick right focus movement
+MenuConfirm                  -> A or pointer Right Trigger release
+MenuCancel                   -> B
+MenuListCancel               -> B
+MenuStart                    -> Left Menu where appropriate
+MenuSelect / MenuBack        -> B or visible Back button
+MenuAlt1                     -> X context only when screen labels it
+MenuAlt2                     -> Y context only when screen labels it
+MenuPageLeft                 -> Visible previous tab and focus path
+MenuPageRight                -> Visible next tab and focus path
+MenuPageLeftAlt              -> Visible previous alternate page and focus path
+MenuPageRightAlt             -> Visible next alternate page and focus path
+MenuScrollUp                 -> Right stick up in UI
+MenuScrollDown               -> Right stick down in UI
+MenuScrollLeft               -> Right stick left in UI
+MenuScrollRight              -> Right stick right in UI
+MenuMouseWheel directions    -> Right stick converted to controlled scroll
+MenuMouseWheelUpAlt          -> Right stick or visible alternate scroll control
+MenuMouseWheelDownAlt        -> Right stick or visible alternate scroll control
+MenuLeftClick                -> Pointer Right Trigger
+MenuRightClick               -> Pointer Right Grip
+MenuMiddleClick              -> Visible UI action; no default hidden gesture
+AltMenuUp                    -> Left stick up according to active menu
+AltMenuDown                  -> Left stick down according to active menu
+AltMenuLeft                  -> Left stick left according to active menu
+AltMenuRight                 -> Left stick right according to active menu
+UINavLeftBumper              -> Visible previous-tab control or focus navigation
+UINavRightBumper             -> Visible next-tab control or focus navigation
+UINavLeftTrigger             -> Visible previous-module control where required
+UINavRightTrigger            -> Visible next-module control where required
+
+
+INVENTORY
+---------
+
+InventoryMoveUp             -> Left stick up focus fallback
+InventoryMoveDown           -> Left stick down focus fallback
+InventoryMoveLeft           -> Left stick left focus fallback
+InventoryMoveRight          -> Left stick right focus fallback
+InventoryMoveUpAnalog       -> Left stick up with controlled repeat delay
+InventoryMoveDownAnalog     -> Left stick down with controlled repeat delay
+InventoryMoveLeftAnalog     -> Left stick left with controlled repeat delay
+InventoryMoveRightAnalog    -> Left stick right with controlled repeat delay
+InventoryCharacterRotateLeft -> Right stick left when portrait owns focus
+InventoryCharacterRotateRight -> Right stick right when portrait owns focus
+InventoryCharacterRotateLeftMouse -> Pointer drag left on portrait
+InventoryCharacterRotateRightMouse -> Pointer drag right on portrait
+InventoryTooltipPromptAppraise -> Visible Appraise/context action
+PaperDollContextMenu        -> Right Grip/right-click on equipment slot
+ResetPortraitRotation       -> Visible reset control or Right Stick click in portrait
+InspectWithMouse            -> Pointer hover/trigger selection
+
+
+LOG
+---
+
+LogHome                     -> Visible Home control or focus shortcut
+LogEnd                      -> Visible End control or focus shortcut
+LogPageUp                   -> Right stick scroll plus visible previous page
+LogPageDown                 -> Right stick scroll plus visible next page
+LogScrollUp                 -> Right stick controlled scroll
+LogScrollDown               -> Right stick controlled scroll
+LogClose                    -> B
+
+
+MAP/MINIMAP
+-----------
+
+MinimapUp                   -> Left stick up while Map page owns input
+MinimapDown                 -> Left stick down while Map page owns input
+MinimapLeft                 -> Left stick left while Map page owns input
+MinimapRight                -> Left stick right while Map page owns input
+MinimapPing                 -> A or Left Stick click on pointed map location
+MinimapClose                -> B
+Minimap Scale               -> Visible plus/minus and right-stick zoom modifier
+
+
+LOGIN/ASSIGNMENT
+----------------
+
+GamepadLoginA               -> A
+GamepadLoginB               -> B
+GamepadLoginStart           -> Left Menu
+KeyboardLogin               -> Existing keyboard fallback remains available
+
+
+PART VII - SPATIAL TABLET AND MENU BEHAVIOR
+===========================================
+
+The tablet is the VR replacement for large desktop overlays. It is not simply a
+shrunk desktop screenshot floating at an arbitrary angle.
+
+
+PLACEMENT
+---------
+
+    Open in a comfortable zone approximately 0.65 to 0.9 meters from the eyes.
+    Place below direct eye level so forward view remains available.
+    Face the panel toward the current head yaw at open time.
+    Keep it stable in body/world space while open; do not rigidly follow every
+    small head rotation.
+    Allow an explicit reposition action later, not automatic swimming.
+    Use enough angular size for existing pixel art and text to remain readable.
+
+
+PAGE ORGANIZATION
+-----------------
+
+Persistent top or side navigation should include:
+
+    Inventory
+    Character / Skills
+    Spells
+    Quests / Log
+    Map
+    Compendium
+    Settings or VR quick settings where appropriate
+
+Inventory page should include:
+
+    Inventory grid
+    Equipment/paper doll
+    Ten-slot hotbar
+    Health and mana summary
+    XP bar
+    Status effects
+    Visible Autosort action
+    Visible Map page button near Spells and Quests/Log
+
+The XP bar should not remain as a permanent high forward HUD element in active
+VR gameplay. It belongs on the tablet and may appear temporarily after XP gain if
+the player enables notifications.
+
+
+POINTER
+-------
+
+    Right aim pose casts a ray to the tablet plane.
+    Ray-plane intersection produces logical desktop UI coordinates.
+    Hover changes existing UI focus where safe.
+    Right Trigger down captures the hovered widget as left mouse down.
+    Motion while held sends drag coordinates to the captured widget.
+    Right Trigger release sends left mouse up exactly once.
+    Right Grip sends a right-click/context action.
+    Pointer smoothing may filter position, never add visible lag to button edges.
+    Invalid pose freezes the cursor briefly, then cancels safely instead of jumping.
+
+
+CONTROLLER FALLBACK
+-------------------
+
+    Left stick moves focus through the existing UI graph.
+    A confirms or begins/ends the focused drag behavior supported by the game.
+    B backs out.
+    Right stick scrolls.
+    Visible tabs avoid requiring memorized page chords.
+
+
+MAIN MENU AND CHARACTER CREATION
+--------------------------------
+
+Every startup menu should appear as a readable spatial panel in the
+startmainmenu.lmp environment. It must support:
+
+    Right-hand pointing
+    Trigger click
+    Left-stick focus movement
+    A confirm
+    B cancel/back
+    Scroll where required
+    Text entry through physical keyboard initially
+
+No player entity, gameplay camera, inventory module, or hotbar may be required to
+make the menu pointer work. This directly prevents the regression where VR could
+not start a game from character creation.
+
+
+PART VIII - TRACKED HANDS AND WORLD INTERACTION
+===============================================
+
+
+HAND POSE
+---------
+
+Each hand uses the full OpenXR grip pose: position and quaternion orientation.
+Using position alone is invalid and causes the reported sideways/wrist desync.
+
+    Left grip pose drives the left hand model.
+    Right grip pose drives the right hand model.
+    Right aim pose drives pointer/aim rays, not the wrist mesh directly.
+    Coordinate conversion must be centralized and shared with HMD conversion.
+    Pose validity and tracking flags must be checked every frame.
+    Brief invalidity holds the last valid pose; prolonged invalidity hides/fades
+    the hand and releases active interactions safely.
+
+
+HAND MODELS
+-----------
+
+    Open hand uses the matching existing hand.vox asset where available.
+    Grip/squeeze transitions to the matching fist/punch-hand model or pose.
+    Equipped right-hand item replaces the right open hand presentation according
+    to the established Barony first-person item rules.
+    Equipped offhand item replaces or augments the left hand presentation.
+    Handedness and item orientation use per-category attachment transforms rather
+    than one transform for every item.
+    Desktop first-person viewmodel behavior remains unchanged outside VR.
+
+
+WORLD USE/GRAB
+--------------
+
+Right Grip requests contextual interaction with the best valid target near the
+right hand or aim ray. It does not directly move arbitrary entities.
+
+Candidate targets include:
+
+    Loose pickup items
+    Doors
+    Levers and switches
+    Chests and containers
+    Ladders/exits
+    Signs/books where interaction is valid
+    NPC interaction targets
+
+Validation order:
+
+    Target exposes an existing Use interaction.
+    Target is within normal gameplay reach.
+    Target passes line-of-sight/collision checks.
+    Target is not behind the tablet or active menu.
+    Player state permits the interaction.
+    Server/authoritative gameplay accepts the action.
+
+The first stable version should translate the gesture into existing Use/pickup
+semantics. It should not invent physics ownership, throw trajectories, or bypass
+network authority.
+
+
+ATTACK DIRECTION
+----------------
+
+Right Trigger remains the reliable attack input. For items where directional aim
+is meaningful, use the right aim pose to derive aim orientation while preserving
+Barony range, cooldown, and attack rules.
+
+For melee:
+
+    Stable baseline: trigger initiates the normal attack using hand/weapon aim.
+    Optional later mode: validated controller velocity may initiate a swing.
+    Motion melee must have speed thresholds, cooldown gating, and haptic feedback.
+    Small tracking jitter must never attack.
+    Trigger mode remains available for accessibility and seated play.
+
+For bows, throwing, gesture casting, and two-handed weapon physics:
+
+    DEFERRED until core menu, item, combat, and world interaction parity is stable.
+
+
+HAPTICS
+-------
+
+Use short, restrained feedback:
+
+    Light pulse when radial sector changes
+    Firm pulse when item/spell/command selection commits
+    Light pulse on valid UI hover only if enabled
+    Click pulse on successful UI activation
+    Firm pulse on successful world interaction
+    Existing gameplay-appropriate pulse on attack impact/block where detectable
+    Distinct soft unavailable pulse on invalid action
+
+Haptics must never be the only feedback channel.
+
+
+PART IX - BODY, HEIGHT, CROUCH, AND ROOM MOVEMENT
+================================================
+
+
+HEIGHT CALIBRATION
+------------------
+
+VR settings should include:
+
+    Play mode: Standing or Seated
+    Calibrate Current Standing Height
+    Calibrate Current Seated Height
+    Manual eye-height adjustment
+    World-scale adjustment within a safe narrow range
+    Crouch threshold
+    Crouch release hysteresis
+    Physical crouch enabled
+
+Calibration should save a reference HMD height in local space. Player eye height
+in Barony is derived from the character/body anchor plus calibrated local offset.
+Changing perceived world scale is not the same as changing camera height. The two
+settings must not be conflated.
+
+
+PHYSICAL CROUCH
+---------------
+
+Suggested behavior:
+
+    Calibrate neutral eye height H0.
+    Read current HMD height H.
+    Compute drop = H0 - H.
+    Enter crouch/sneak when drop exceeds configurable threshold, e.g. 0.30 m.
+    Exit only when drop falls below a lower threshold, e.g. 0.22 m.
+    Require a brief stability time to avoid flicker.
+    Preserve Left Trigger sneak fallback.
+
+Physical crouch changes gameplay sneak only once through the normal simulation
+input. It does not run player logic once per eye.
+
+
+BOUNDED ROOM MOVEMENT
+---------------------
+
+The HMD may move locally around the body, but the player cannot physically walk
+through Barony collision or inspect another room for free.
+
+Proposed policy:
+
+    Allow local horizontal offset up to approximately 0.60 m (about 2 ft).
+    Collision-test the resulting camera/head volume against nearby geometry.
+    Clamp or fade invalid offsets rather than showing through walls.
+    At the boundary, move/recenter the body only through normal collision-aware
+    locomotion if that optional mode is enabled.
+    Default behavior is clamp plus a gentle boundary cue, not automatic body walk.
+    A calibration/recenter action restores the neutral body-relative origin.
+
+HMD pitch must never create camera translation. Only tracked position changes the
+local positional offset.
+
+
+GROUND ALIGNMENT
+----------------
+
+The perceived floor should line up with the calibrated real floor in standing
+mode. This requires correct world scale, player eye height, and reference-space
+origin. Do not fix floor alignment by scaling only the projection matrix.
+
+Validation objects should include a door, wall, one floor tile, one stair, and a
+known player-eye-height marker. A nominal door should feel approximately 6 feet
+tall if that matches the chosen Barony world interpretation, while a full tile
+story may feel around 8 feet. The final constants must be derived and centralized,
+then tuned in headset testing rather than scattered across camera code.
+
+
+PART X - IMPLEMENTATION ARCHITECTURE
+====================================
+
+
+1. VR ACTION ROUTER
+-------------------
+
+Introduce or formalize a central router conceptually responsible for:
+
+    Reading OpenXR boolean/float/vector2/pose actions
+    Tracking pressed/released/held edges
+    Selecting one active input context
+    Resolving tap versus hold
+    Driving semantic Barony actions
+    Producing compatibility SDL/controller events only where appropriate
+    Releasing synthetic state on context/session transitions
+
+Suggested semantic action names:
+
+    Move2D
+    Turn2D
+    PrimaryAttack
+    Defend
+    WorldUse
+    AlternateUse
+    InventoryToggle
+    PauseToggle
+    CastSelectedSpell
+    OpenSpellWheel
+    OpenFollowerWheel
+    OpenItemWheel
+    ToggleMinimap
+    CallOut
+    UIPrimary
+    UISecondary
+    UIConfirm
+    UICancel
+    UINavigate2D
+    UIScroll2D
+    Recenter
+
+
+2. OPENXR ACTIONS AND BINDINGS
+------------------------------
+
+Use OpenXR actions for semantic values and poses. Suggested action groupings:
+
+Gameplay action set:
+
+    move
+    item_wheel_axis
+    attack
+    defend
+    use
+    alternate_use
+    inventory
+    pause
+    cast_spell
+    spell_wheel
+    follower_command
+    callout
+    toggle_minimap
+
+UI action set:
+
+    ui_point_pose
+    ui_primary
+    ui_secondary
+    ui_confirm
+    ui_cancel
+    ui_navigate
+    ui_scroll
+
+Pose/haptic action set or shared actions:
+
+    left_grip_pose
+    right_grip_pose
+    left_aim_pose
+    right_aim_pose
+    left_haptic
+    right_haptic
+
+OpenXR action sets may remain attached for the session, with active action sets
+selected per frame according to the router context. The runtime interaction
+profile is queried and logged; Quest is a target profile, not a hard-coded device
+identity.
+
+Quest Touch suggested binding profile and component paths:
+
+    Interaction profile:
+        /interaction_profiles/oculus/touch_controller
+
+    Left movement stick:
+        /user/hand/left/input/thumbstick
+
+    Left stick click:
+        /user/hand/left/input/thumbstick/click
+
+    Left trigger:
+        /user/hand/left/input/trigger/value
+
+    Left squeeze/grip:
+        /user/hand/left/input/squeeze/value
+
+    X and Y:
+        /user/hand/left/input/x/click
+        /user/hand/left/input/y/click
+
+    Application menu:
+        /user/hand/left/input/menu/click
+
+    Right item/radial stick:
+        /user/hand/right/input/thumbstick
+
+    Right stick click:
+        /user/hand/right/input/thumbstick/click
+
+    Right trigger:
+        /user/hand/right/input/trigger/value
+
+    Right squeeze/grip:
+        /user/hand/right/input/squeeze/value
+
+    A and B:
+        /user/hand/right/input/a/click
+        /user/hand/right/input/b/click
+
+    Controller poses:
+        /user/hand/left/input/grip/pose
+        /user/hand/right/input/grip/pose
+        /user/hand/left/input/aim/pose
+        /user/hand/right/input/aim/pose
+
+    Haptic outputs to add when supported:
+        /user/hand/left/output/haptic
+        /user/hand/right/output/haptic
+
+Suggested bindings are not evidence that every action is active. At startup the
+implementation must attach action sets, call xrSyncActions for the active sets,
+query each action state, and honor isActive/pose-validity flags. SteamVR may
+present a different interaction profile for another standards-compliant
+controller; the semantic router should continue to work when corresponding
+bindings are supplied.
+
+The present baseline only binds the right aim pose. Adding the left aim pose is
+required before claiming that dominant-hand switching is complete.
+
+
+3. TAP/HOLD PROCESSING
+----------------------
+
+X and Y need deterministic tap/hold behavior:
+
+    Button down records time but does not immediately fire tap action.
+    Before hold threshold: release fires tap.
+    At hold threshold: matching radial opens and tap is canceled.
+    Releasing after hold commits or closes the radial and never fires tap.
+    Entering a modal/loading/focus-lost state cancels pending taps.
+
+Default hold threshold should begin around 250 ms and be configurable within a
+reasonable range.
+
+
+4. SYNTHETIC INPUT HYGIENE
+--------------------------
+
+Whenever the router changes context:
+
+    Release synthetic left mouse button.
+    Release synthetic right mouse button.
+    Neutralize synthetic gamepad axes not owned by the new context.
+    Clear one-shot button pulses.
+    Keep physical held state separately so a new press edge is required.
+
+This prevents closing inventory with a held trigger from attacking immediately.
+
+
+5. HAND AND POINTER TRANSFORMS
+------------------------------
+
+Use a single documented OpenXR-to-Barony coordinate conversion for HMD, grip, and
+aim poses. Tests should cover:
+
+    Identity pose
+    +X/+Y/+Z translation
+    90-degree yaw
+    90-degree pitch
+    90-degree roll
+    Combined rotation and translation
+    Left/right hand mirroring
+
+Never derive wrist orientation from controller position or aim direction alone.
+
+
+6. SETTINGS AND PERSISTENCE
+---------------------------
+
+Suggested VR settings:
+
+    Dominant hand: Right / Left
+    Locomotion forward: Head / Left hand / Body
+    Turning: None / Snap / Smooth
+    Snap turn angle
+    Smooth turn speed
+    Standing / Seated mode
+    Calibrate height
+    Manual eye height
+    Physical crouch enabled
+    Crouch enter threshold
+    Crouch exit threshold
+    World scale fine adjustment
+    Pointer smoothing
+    Pointer handedness
+    Haptic strength
+    Motion melee: Off / Optional
+    Waist hotbar enabled
+    Waist hotbar distance/height
+    Tablet distance/scale
+
+Defaults must be safe and playable without calibration, while clearly prompting
+for calibration if the floor/height estimate is implausible.
+
+
+PART XI - IMPLEMENTATION PHASES
+===============================
+
+The phases are ordered to avoid adding advanced hand gestures on top of unreliable
+menu routing.
+
+
+PHASE 0 - FREEZE AND CHARACTERIZE THE WORKING BASELINE
+------------------------------------------------------
+
+Work:
+
+    Record current item-wheel thresholds and activation path.
+    Record current hotbar layout and ten-slot data source.
+    Add/retain tests for ten angular sectors and labels 1-9,0.
+    Record current B, A, trigger, grip, and menu routing by context.
+    Confirm no desktop/gamepad behavior is intentionally changed.
+
+Exit criteria:
+
+    Working wheel/hotbar behavior is protected by tests.
+    Context conflicts are listed before code is moved.
+
+
+PHASE 1 - CENTRAL CONTEXT ROUTING AND COMPLETE MENU PARITY
+----------------------------------------------------------
+
+Work:
+
+    Implement explicit router states and ownership priority.
+    Make A confirm and B cancel/back work in startup, character creation, lobby,
+    pause, game over, and every modal screen.
+    Make B open Inventory from gameplay and never disappear due to device layout.
+    Make Left Menu pause.
+    Release synthetic states at every transition.
+    Retain left-stick focus navigation alongside pointer input.
+
+Exit criteria:
+
+    A complete new game can be started using only VR controllers.
+    A save can be loaded using only VR controllers.
+    Inventory can always be opened and closed.
+    No attack/use leaks through a menu.
+
+
+PHASE 2 - FULL TABLET MOUSE EQUIVALENCE
+---------------------------------------
+
+Work:
+
+    Implement right-trigger press/drag/release capture.
+    Implement right-grip right click.
+    Handle invalid pointer pose safely.
+    Validate inventory drag/drop, equipment, hotbar, chest, and shop operations.
+    Add visible page navigation including Map.
+    Keep XP and detailed status in tablet presentation.
+
+Exit criteria:
+
+    Items can be moved between inventory cells.
+    Items can be equipped and assigned to hotbar.
+    Chest and shop transfers work.
+    Context/right-click behavior works.
+    Every tablet page can be opened and closed without a mouse.
+
+
+PHASE 3 - SPELL AND FOLLOWER RADIALS
+------------------------------------
+
+Work:
+
+    Add X tap/hold processing.
+    Add spell wheel using existing selected-spell rules.
+    Add Y tap/hold processing.
+    Add follower target and command wheel.
+    Ensure item wheel keeps priority only when no modifier radial owns the stick.
+    Add haptic and visual commit feedback.
+
+Exit criteria:
+
+    Cast current spell quickly.
+    Select a spell without opening tablet.
+    Select follower and issue every existing command.
+    Item wheel remains unchanged in ordinary gameplay.
+
+
+PHASE 4 - TRACKED HAND CORRECTION AND WORLD USE
+-----------------------------------------------
+
+Work:
+
+    Apply full grip-pose quaternion to each hand.
+    Add open/fist hand state based on squeeze.
+    Attach equipped/offhand items with category-specific transforms.
+    Add valid-target highlighting.
+    Route Right Grip to existing Use/pickup semantics with reach/LOS checks.
+    Use aim pose for pointer and aimed attacks.
+
+Exit criteria:
+
+    Hands follow translation and wrist rotation without sideways instability.
+    Fists close predictably.
+    Equipped items replace the correct hand model.
+    Doors, levers, chests, and pickups can be activated by tracked-hand intent.
+    A remains a reliable Use fallback.
+
+
+PHASE 5 - HEIGHT, CROUCH, AND BOUNDED POSITIONAL MOVEMENT
+--------------------------------------------------------
+
+Work:
+
+    Separate camera height from world scale.
+    Add standing/seated calibration.
+    Add crouch thresholds and hysteresis.
+    Add bounded/collision-aware HMD local offset.
+    Add explicit recenter/calibration settings.
+
+Exit criteria:
+
+    Player does not feel abnormally tall or short after calibration.
+    Real crouch enters/exits Sneak without flicker.
+    Leaning works naturally.
+    Pitching the head causes no translation or world swimming.
+    Physical walking cannot reveal rooms through walls.
+
+
+PHASE 6 - ROBUST LOADING AND XR LIFECYCLE
+-----------------------------------------
+
+Work:
+
+    Keep frame wait/begin/end active through .lmp changes where session state
+    permits.
+    Submit a stable loading layer/frame.
+    Decouple map destruction from OpenXR session/swapchain destruction.
+    Rebind body/camera/hand anchors after loading.
+    Clear input edges and pointer capture.
+
+Exit criteria:
+
+    Changing floors/maps never leaves a persistent SteamVR gray screen.
+    Hands and controls recover after transition.
+    No stale attack, click, or movement occurs on load completion.
+
+
+PHASE 7 - OPTIONAL MOTION COMBAT AND POLISH
+-------------------------------------------
+
+Work:
+
+    Add optional velocity-based melee only after baseline controls are stable.
+    Add impact haptics and item-specific attachment tuning.
+    Add left-handed mapping.
+    Add comfort/accessibility tuning.
+    Update the in-game controller help screen with diagrams and context pages.
+
+Exit criteria:
+
+    Motion combat is optional and does not regress trigger combat.
+    Left-handed players can invert pointer/combat hands.
+    Every control can be discovered in-game.
+
+
+PART XII - REQUIRED TEST MATRIX
+==============================
+
+
+AUTOMATED TESTS
+---------------
+
+Input router:
+
+    A in Gameplay calls Use once.
+    A in Main Menu confirms once and never calls Use.
+    B in Gameplay opens Inventory.
+    B in Tablet backs/closes according to depth.
+    B in Character Creation backs out.
+    Trigger in Gameplay attacks.
+    Trigger in Tablet clicks/drags and never attacks.
+    Right Grip in Gameplay calls contextual Use.
+    Right Grip in Tablet right-clicks and never calls world Use.
+    Context transition releases held synthetic inputs.
+    Focus loss neutralizes all gameplay inputs.
+
+Tap/hold:
+
+    X short tap casts once.
+    X hold opens spell wheel and does not cast.
+    Y short tap cycles follower once.
+    Y hold opens follower wheel and does not cycle.
+    Loading or B cancels pending tap/hold state.
+
+Radials:
+
+    All ten item sectors are reachable.
+    Boundary hysteresis is stable.
+    One open-close cycle commits once.
+    Cancel commits nothing.
+    Empty slot performs nothing.
+    Labels map 1-9,0 to slots 1-10.
+    Spell/follower modifier suppresses item wheel.
+
+Transforms:
+
+    HMD pitch changes orientation but not tracked position.
+    HMD yaw movement vector remains horizontal.
+    Grip quaternions produce correct wrist rotations.
+    Aim and grip pose conversions share coordinate convention.
+    Left/right eye and hand transforms are not mirrored accidentally.
+
+Crouch:
+
+    Enter and exit thresholds have hysteresis.
+    Seated mode does not crouch permanently.
+    Calibration resets the neutral height.
+
+Loading:
+
+    Map transition cancels pointer drag and radial state.
+    XR session state is not destroyed by a map-only reset.
+
+
+DESKTOP REGRESSION TESTS
+------------------------
+
+    Keyboard movement, mouse look, attack, use, and inventory work.
+    Conventional controller Standard layout works.
+    Main menu and character creation work with keyboard/mouse/gamepad.
+    Ten desktop hotbar slots remain present.
+    Desktop inventory drag/drop and context menus work.
+    Non-VR launch does not initialize VR input or show VR UI.
+    Existing CTest suite and SAM integration contract pass.
+
+
+HEADSET TEST SCRIPT - STARTUP
+-----------------------------
+
+    Start SteamVR and connect Quest 2 or Quest 3.
+    Launch barony.exe --vr from its Steam shortcut.
+    Confirm startmainmenu.lmp appears as VR environment.
+    Point at menu entries and click with Right Trigger.
+    Navigate same entries with Left Stick and A.
+    Use B to return.
+    Create a character entirely with VR controllers.
+    Start a new game.
+
+
+HEADSET TEST SCRIPT - GAMEPLAY
+------------------------------
+
+    Move in all four left-stick directions.
+    Face a different direction with HMD and press forward.
+    Confirm movement follows flattened headset yaw.
+    Look up/down/roll without world swimming.
+    Lean in each direction and verify bounded positional tracking.
+    Attack with Right Trigger.
+    Defend with Left Trigger.
+    Use a door with A.
+    Use a door or lever with Right Grip tracked interaction.
+    Pick up an item.
+    Open all ten item-wheel sectors and verify commit.
+    Verify waist hotbar matches item wheel selection.
+    Tap X to cast.
+    Hold X to select a spell without casting.
+    Open B Inventory and close it again.
+    Pause and resume.
+
+
+HEADSET TEST SCRIPT - TABLET
+----------------------------
+
+    Hover every major page button.
+    Click with Right Trigger.
+    Drag an item between cells while holding Trigger.
+    Equip an item.
+    Assign an item to each hotbar slot, including slot 10.
+    Right-click with Right Grip.
+    Open Map, Spells, Character/Skills, Quests/Log, and Compendium.
+    Scroll long lists.
+    Open and close nested modal prompts with A/B.
+    Verify no weapon attack occurs behind the tablet.
+
+
+HEADSET TEST SCRIPT - SPECIAL GUI
+---------------------------------
+
+    Open a chest and transfer items both directions.
+    Open a shop and buy/sell.
+    Use identify and remove-curse interfaces.
+    Use tinkering, alchemy, feather, shrine, and mailbox if available.
+    Read a book/sign and close it.
+    Open follower controls and issue commands.
+    Test multiplayer lobby/controller assignment.
+
+
+HEADSET TEST SCRIPT - HEIGHT AND TRANSITIONS
+--------------------------------------------
+
+    Calibrate standing height.
+    Compare floor and door scale.
+    Physically crouch and verify Sneak.
+    Stand and verify Sneak releases.
+    Switch to seated mode and calibrate.
+    Lean to the positional boundary near a wall.
+    Confirm the camera cannot pass through wall geometry.
+    Travel to another .lmp/floor.
+    Confirm a stable loading presentation instead of persistent gray.
+    Confirm hands, pointer, hotbar, and B Inventory still work after load.
+
+
+PART XIII - LOGGING AND DIAGNOSTICS
+==================================
+
+Log once at startup or on meaningful state changes, not every frame:
+
+    Active OpenXR interaction profile
+    Which hand is dominant
+    Controller action bindings successfully suggested
+    Gameplay/UI action sets attached
+    Current VR control-plan/build identifier
+    Height mode and calibrated height
+    Crouch thresholds
+    Snap/smooth turn mode
+    Input context transitions when debug logging is enabled
+    Pointer pose loss/recovery when debug logging is enabled
+    Loading-state entry/exit
+    Runtime focus loss/recovery
+
+Do not log raw controller/HMD poses every frame by default. A bounded temporary
+diagnostic mode may sample them for transform debugging.
+
+
+PART XIV - CONTROLLER HELP SCREEN CONTENT
+=========================================
+
+The in-game Controller Settings/Help area should contain separate context pages.
+
+Page 1 - Gameplay:
+
+    Left Stick      Move relative to headset direction
+    Right Stick     Select hotbar item wheel
+    Right Trigger   Attack
+    Left Trigger    Defend / sneak fallback
+    A               Use
+    B               Inventory tablet
+    X tap           Cast selected spell
+    X hold          Spell wheel
+    Y tap           Cycle follower
+    Y hold          Follower command wheel
+    Left Stick Click Call out / ping
+    Right Stick Click Toggle minimap
+    Left Menu       Pause
+    Right Grip      Grab / contextual world use
+    Left Grip       Alternate use / offhand grip
+
+Page 2 - Menus and tablet:
+
+    Point right hand        Aim cursor
+    Right Trigger           Click / hold / drag
+    Right Grip              Right click / context action
+    Left Stick              Move focus
+    Right Stick             Scroll
+    A                       Confirm
+    B                       Back / close
+
+Page 3 - Body and comfort:
+
+    HMD turn                Look freely
+    HMD lean                Bounded positional movement
+    Physical crouch         Sneak when enabled/calibrated
+    VR Settings             Height, turn, scale, pointer, haptics
+
+The screen must show the currently active mapping and handedness, not a generic
+Xbox diagram when Touch controllers are active.
+
+
+PART XV - ACCEPTANCE CRITERIA FOR "PROPER VR CONTROLS"
+=======================================================
+
+The control work is not stable and ready for broad testing until all of these are
+true:
+
+    [ ] Start a new game from startup using only Touch controllers.
+    [ ] Complete character creation using only Touch controllers.
+    [ ] Load a game using only Touch controllers.
+    [ ] Move, attack, defend, use, cast, sneak, pause, and open inventory.
+    [ ] Select and activate all ten hotbar slots with the preserved item wheel.
+    [ ] Use the waist hotbar without duplicate/shrunken desktop HUD artifacts.
+    [ ] Move inventory items with trigger hold-and-drag.
+    [ ] Invoke context/right-click actions with Right Grip.
+    [ ] Reach all tablet pages including Map.
+    [ ] Use shops, chests, and important modal item interfaces.
+    [ ] Issue follower commands and callouts.
+    [ ] Hands follow both position and wrist orientation.
+    [ ] Empty hands and equipped items use appropriate models/transforms.
+    [ ] Tracked interaction respects Barony reach, LOS, authority, and collision.
+    [ ] Height feels correct after standing or seated calibration.
+    [ ] Physical crouch drives Sneak without flicker.
+    [ ] HMD pitch never moves the camera position or stretches the world.
+    [ ] Bounded leaning cannot reveal geometry through walls.
+    [ ] Changing .lmp does not strand SteamVR in persistent gray.
+    [ ] Controller loss/focus loss stops movement and synthetic clicks safely.
+    [ ] Desktop keyboard/mouse and gamepad play remain intact.
+    [ ] Full enabled CTest suite and SAM contract pass.
+    [ ] A real Quest 2 or Quest 3 headset test completes the full script.
+
+
+PART XVI - DEFERRED FEATURES
+============================
+
+These are intentionally deferred until the above acceptance criteria pass:
+
+    Physics-driven sword collision as the only melee method
+    Mandatory arm-swing attacks
+    Two-handed weapon constraints
+    Physical bow draw/release
+    Physics throwing
+    Gesture spell drawing
+    Networked hand poses
+    Networked HMD pose beyond any later gameplay requirement
+    Full room-scale body locomotion
+    Standalone Quest builds
+
+Deferral does not forbid later work. It prevents advanced gestures from blocking
+a complete, reliable, controller-playable Barony VR foundation.
+
+
+PART XVII - SOURCE AREAS USED FOR THIS INVENTORY
+================================================
+
+Primary source areas to revisit during implementation:
+
+    src/ui/MainMenu.cpp
+        Player-visible default controller bindings and Standard, Expert, Classic,
+        and Minimal layout definitions.
+
+    src/input.cpp
+        Default gameplay bindings and context-specific menu, inventory, log, map,
+        login, click, scroll, and navigation bindings.
+
+    src/player.hpp
+        Player GUI module enumeration.
+
+    src/interface/interface.hpp
+        GUI and inventory mode enumeration.
+
+    src/interface/playerinventory.cpp and related interface sources
+        Inventory focus, drag/drop, equipment, hotbar, context, and item actions.
+
+    src/vr/vr_input.cpp and src/vr/vr_input.hpp
+        Current OpenXR Touch bindings, pose handling, SDL compatibility routing,
+        pointer behavior, item wheel, and input-context behavior.
+
+    src/vr/openxr_backend.cpp and related VR renderer files
+        Frame lifecycle, pose location, hand/view transforms, loading behavior,
+        mirror, and build diagnostics.
+
+Inventory audit performed for this revision:
+
+    49 unique player-facing action names were collected from the current
+    Standard, Expert, Classic, and Minimal layout definitions.
+
+    91 unique system/context binding names were collected from the current input
+    initialization code.
+
+    After overlap was removed, 127 unique named actions remained.
+
+    Every one of those 127 names appears in Part VI with an explicit VR
+    disposition.
+
+    All 19 current OpenXR interaction-profile/component paths in vr_input.cpp
+    appear in this document. Proposed left-aim and haptic paths are identified as
+    additions rather than falsely described as current behavior.
+
+
+FINAL DESIGN DECISIONS
+======================
+
+1. B is the gameplay Inventory button and the universal UI Back/Cancel button.
+
+2. Right Stick keeps the working ten-slot item wheel in gameplay.
+
+3. X is Cast on tap and Spell Wheel on hold.
+
+4. Y is Cycle Follower on tap and Follower Command Wheel on hold.
+
+5. Right Trigger is Attack in gameplay and complete left-click/drag in UI.
+
+6. Right Grip is contextual tracked-hand Use in gameplay and right-click in UI.
+
+7. A is the reliable Use/Confirm fallback in every relevant context.
+
+8. Left Menu is Pause. Right Stick click toggles minimap only from centered
+   gameplay state.
+
+9. Headset yaw defines default forward locomotion; headset pitch and roll do not
+   enter the movement vector.
+
+10. Physical crouch augments, but never removes, a button fallback.
+
+11. Pointer and focus navigation coexist. Neither is allowed to become the only
+    way to start or operate the game.
+
+12. Proper tracked hands use full grip position and orientation. Aim pose is kept
+    separate for rays and aiming.
+
+13. Motion melee is optional and later. Reliable trigger gameplay comes first.
+
+14. Loading transitions remain inside a valid OpenXR frame/session lifecycle.
+
+15. This plan is the control contract for the next implementation pass. Any
+    intentional mapping change should update this file and the in-game help in
+    the same change.
+
+
+2026-09-25 MODEL VIEWER AND UI-SCROLLING ADDENDUM
+=================================================
+
+The VR Model Viewer is an authoring tool under Modding -> View Model. It does
+not replace, remap, or silently consume the gameplay control scheme.
+
+While a scrollable menu owns focus, the right stick supplies vertical menu
+scrolling after the normal deadzone is applied. This routing is limited to UI
+focus: gameplay turning, right-stick click, hotwheel selection, and their
+existing release behavior remain authoritative outside the scrollable menu.
+
+Model-viewer controls are ordinary menu widgets and pointer actions. Transform
+buttons edit position, rotation, and scale; Attach Left/Right previews the
+same runtime item-pose path on a tracked hand. Save writes the selected mod's
+generic model profile, while Save As / Export writes to an explicit writable
+destination. These authoring actions are not additional gameplay bindings and
+must not be added to controller interaction-profile JSON.
+
+Any later control-map change must continue to preserve both pointer and focus
+navigation so a VR player can reach, operate, and leave the viewer without a
+keyboard or mouse.

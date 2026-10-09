@@ -40,6 +40,18 @@
 #define SPRITE_ALPHA_ANIM_SIZE my->fskill[3]
 #define SPRITE_CHECK_PARENT_EXISTS my->skill[8]
 
+static const std::array<real_t, TICKS_PER_SECOND> spriteAlphaSine = []
+{
+	std::array<real_t, TICKS_PER_SECOND> values{};
+	for ( std::size_t phase = 0; phase < values.size(); ++phase )
+	{
+		values[phase] = sin(
+			2 * PI * static_cast<real_t>(phase)
+			/ static_cast<real_t>(TICKS_PER_SECOND));
+	}
+	return values;
+}();
+
 void actSprite(Entity* my)
 {
 	if ( SPRITE_CHECK_PARENT_EXISTS > 0 )
@@ -106,7 +118,8 @@ void actSprite(Entity* my)
 	}
 	if ( SPRITE_ALPHA_VAR > 0.0001 )
 	{
-		SPRITE_CURRENT_ALPHA = SPRITE_ALPHA_VAR + SPRITE_ALPHA_ANIM_SIZE * sin(2 * PI * (my->ticks % TICKS_PER_SECOND) / (real_t)(TICKS_PER_SECOND));
+		SPRITE_CURRENT_ALPHA = SPRITE_ALPHA_VAR
+			+ SPRITE_ALPHA_ANIM_SIZE * spriteAlphaSine[my->ticks % TICKS_PER_SECOND];
 	}
 	if ( abs(my->vel_z) > 0.001 )
 	{
@@ -169,13 +182,14 @@ void actSpriteWorldTooltip(Entity* my)
 	Entity* parent = uidToEntity(my->parent);
 	if ( parent )
 	{
+		const auto parentBehavior = parent->behavior;
 		// Tooltip Z is local to its parent; keep the parent's structural/spatial
 		// context in sync when an item or actor changes playable floors.
 		my->inheritSpatialContextFrom(parent);
 		my->x = parent->x;
 		my->y = parent->y;
 
-		if ( parent->behavior == &actDoor || parent->behavior == &actIronDoor )
+		if ( parentBehavior == &actDoor || parentBehavior == &actIronDoor )
 		{
 			if ( parent->flags[PASSABLE] )
 			{
@@ -189,10 +203,14 @@ void actSpriteWorldTooltip(Entity* my)
 				}
 			}
 		}
-		else if ( parent->behavior == &actBell )
+		else if ( parentBehavior == &actBell )
 		{
-			my->x += parent->focalx * cos(parent->yaw) + parent->focaly * cos(parent->yaw + PI / 2);
-			my->y += parent->focalx * sin(parent->yaw) + parent->focaly * sin(parent->yaw + PI / 2);
+			const real_t parentYawCos = cos(parent->yaw);
+			const real_t parentYawSin = sin(parent->yaw);
+			const real_t parentYawQuarterCos = -parentYawSin;
+			const real_t parentYawQuarterSin = parentYawCos;
+			my->x += parent->focalx * parentYawCos + parent->focaly * parentYawQuarterCos;
+			my->y += parent->focalx * parentYawSin + parent->focaly * parentYawQuarterSin;
 		}
 
 		bool inrange = (my->worldTooltipActive == 1);
@@ -567,11 +585,23 @@ Entity* spawnPoof(Sint16 x, Sint16 y, Sint16 z, real_t scale, bool updateClients
 
 void actSleepZ(Entity* my)
 {
+	static const std::array<std::pair<real_t, real_t>, 360> orbitPhases = []
+	{
+		std::array<std::pair<real_t, real_t>, 360> phases{};
+		for ( std::size_t phase = 0; phase < phases.size(); ++phase )
+		{
+			const real_t angle = static_cast<real_t>(phase) * (PI / 180);
+			phases[phase] = { cos(angle), sin(angle) };
+		}
+		return phases;
+	}();
+	const auto& phase = orbitPhases[static_cast<std::size_t>(ticks % orbitPhases.size())];
+
 	// spin around
 	my->x -= my->fskill[0];
 	my->y -= my->fskill[1];
-	my->fskill[0] = cos((ticks % 360) * (PI / 180)) * my->scalex * 3;
-	my->fskill[1] = sin((ticks % 360) * (PI / 180)) * my->scaley * 3;
+	my->fskill[0] = phase.first * my->scalex * 3;
+	my->fskill[1] = phase.second * my->scaley * 3;
 	my->x += my->fskill[0];
 	my->y += my->fskill[1];
 

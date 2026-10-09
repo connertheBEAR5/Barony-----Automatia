@@ -38,6 +38,7 @@ void list_FreeAll(list_t* list)
 	}
 	list->first = NULL;
 	list->last = NULL;
+	list->size = 0;
 }
 
 /*-------------------------------------------------------------------------------
@@ -54,7 +55,8 @@ void list_RemoveNode(node_t* node)
 	{
 		return;
 	}
-	if (node->list && node->list == map.entities)
+	const bool nodeIsMapEntity = node->list && node->list == map.entities;
+	if ( nodeIsMapEntity )
 	{
 		Entity* entity = ((Entity*)node->element);
 		map.entities_map.erase(entity->getUID());
@@ -78,57 +80,63 @@ void list_RemoveNode(node_t* node)
 	}
 
 #ifndef EDITOR
-	for ( int i = 0; i < MAXPLAYERS; ++i )
+	// Map-entity nodes contain Entity pointers; inventory and chest selections
+	// contain Item pointers, so they cannot reference the same object. Avoid
+	// scanning every local player's UI state for this high-churn list.
+	if ( !nodeIsMapEntity )
 	{
-		if ( !players[i] || !players[i]->isLocalPlayer() )
+		for ( int i = 0; i < MAXPLAYERS; ++i )
 		{
-			continue;
-		}
-		if ( openedChest[i] && inputs.getUIInteraction(i)->selectedItem )
-		{
-			list_t* chest_inventory = nullptr;
-			if ( multiplayer == CLIENT )
+			if ( !players[i] || !players[i]->isLocalPlayer() )
 			{
-				chest_inventory = &chestInv[i];
+				continue;
 			}
-			else if ( openedChest[i] )
+			if ( openedChest[i] && inputs.getUIInteraction(i)->selectedItem )
 			{
-				chest_inventory = openedChest[i]->getChestInventoryList();
-			}
+				list_t* chest_inventory = nullptr;
+				if ( multiplayer == CLIENT )
+				{
+					chest_inventory = &chestInv[i];
+				}
+				else if ( openedChest[i] )
+				{
+					chest_inventory = openedChest[i]->getChestInventoryList();
+				}
 
-			if ( chest_inventory )
+				if ( chest_inventory )
+				{
+					Item* tmp = ((Item*)node->element);
+					if ( tmp == inputs.getUIInteraction(i)->selectedItem )
+					{
+						// important! crashes occur when deleting items you've selected...
+						inputs.getUIInteraction(i)->selectedItem = nullptr;
+						inputs.getUIInteraction(i)->selectedItemFromChest = 0;
+					}
+				}
+			}
+			if ( stats[i] && node->list && node->list == &stats[i]->inventory )
 			{
 				Item* tmp = ((Item*)node->element);
-				if ( tmp == inputs.getUIInteraction(i)->selectedItem )
+				if ( tmp )
 				{
-					// important! crashes occur when deleting items you've selected...
-					inputs.getUIInteraction(i)->selectedItem = nullptr;
-					inputs.getUIInteraction(i)->selectedItemFromChest = 0;
-				}
-			}
-		}
-		if ( stats[i] && node->list && node->list == &stats[i]->inventory )
-		{
-			Item* tmp = ((Item*)node->element);
-			if ( tmp )
-			{
-				if ( tmp == inputs.getUIInteraction(i)->selectedItem )
-				{
-					// important! crashes occur when deleting items you've selected...
-					inputs.getUIInteraction(i)->selectedItem = nullptr; 
-					inputs.getUIInteraction(i)->selectedItemFromChest = 0;
-					// printlog("Reset selectedItem");
-				}
-				if ( GenericGUI[i].isItemUsedForCurrentGUI(*tmp) )
-				{
-					GenericGUI[i].clearCurrentGUIFromItem(*tmp);
-				}
-				if ( players[i]->paperDoll.enabled )
-				{
-					auto slot = players[i]->paperDoll.getSlotForItem(*tmp);
-					if ( slot != Player::PaperDoll_t::SLOT_MAX )
+					if ( tmp == inputs.getUIInteraction(i)->selectedItem )
 					{
-						players[i]->paperDoll.dollSlots[slot].item = 0;
+						// important! crashes occur when deleting items you've selected...
+						inputs.getUIInteraction(i)->selectedItem = nullptr;
+						inputs.getUIInteraction(i)->selectedItemFromChest = 0;
+						// printlog("Reset selectedItem");
+					}
+					if ( GenericGUI[i].isItemUsedForCurrentGUI(*tmp) )
+					{
+						GenericGUI[i].clearCurrentGUIFromItem(*tmp);
+					}
+					if ( players[i]->paperDoll.enabled )
+					{
+						auto slot = players[i]->paperDoll.getSlotForItem(*tmp);
+						if ( slot != Player::PaperDoll_t::SLOT_MAX )
+						{
+							players[i]->paperDoll.dollSlots[slot].item = 0;
+						}
 					}
 				}
 			}
@@ -170,6 +178,10 @@ void list_RemoveNode(node_t* node)
 			node->next->prev = node->prev;
 		}
 	}
+	if ( node->list && node->list->size > 0 )
+	{
+		--node->list->size;
+	}
 
 	// once the node is removed from the list, delete it
 	// If a node has a deconstructor, then deconstruct it.  Otherwise it's a class and we'll delete it (which calls the destructor)
@@ -199,6 +211,12 @@ node_t* list_AddNodeFirst(list_t* list)
 	if ( !list )
 	{
 		return nullptr;
+	}
+	if ( !list->first && !list->last )
+	{
+		// Some legacy callers reset these pointers directly instead of calling
+		// list_FreeAll(). Keep the cached count synchronized for that case.
+		list->size = 0;
 	}
 
 	node_t* node;
@@ -231,6 +249,7 @@ node_t* list_AddNodeFirst(list_t* list)
 		list->last = node;
 	}
 	list->first = node;
+	++list->size;
 
 	return node;
 }
@@ -250,6 +269,10 @@ node_t* list_AddNodeLast(list_t* list)
 	if ( !list )
 	{
 		return nullptr;
+	}
+	if ( !list->first && !list->last )
+	{
+		list->size = 0;
 	}
 
 	node_t* node;
@@ -282,6 +305,7 @@ node_t* list_AddNodeLast(list_t* list)
 		list->first = node;
 	}
 	list->last = node;
+	++list->size;
 
 	return node;
 }
@@ -299,8 +323,17 @@ node_t* list_AddNodeLast(list_t* list)
 
 node_t* list_AddNode(list_t* list, int index)
 {
+	if ( !list )
+	{
+		return NULL;
+	}
+	if ( !list->first && !list->last )
+	{
+		list->size = 0;
+	}
+	const Uint32 listSize = list_Size(list);
 	node_t* node;
-	if ( index < 0 || index > list_Size(list))
+	if ( index < 0 || static_cast<Uint32>(index) > listSize )
 	{
 		return NULL;
 	}
@@ -341,7 +374,7 @@ node_t* list_AddNode(list_t* list, int index)
 	}
 	else
 	{
-		if ( list_Size(list) )
+		if ( listSize )
 		{
 			// inserting at the end of a list
 			node->prev = list->last;
@@ -358,30 +391,9 @@ node_t* list_AddNode(list_t* list, int index)
 			list->last = node;
 		}
 	}
+	++list->size;
 
 	return node;
-}
-
-/*-------------------------------------------------------------------------------
-
-	list_Size
-
-	returns the number of nodes in the given list
-
--------------------------------------------------------------------------------*/
-
-Uint32 list_Size(list_t* list)
-{
-	node_t* node;
-	int c;
-
-	if ( !list )
-	{
-		return 0;
-	}
-
-	for ( c = 0, node = list->first; node != NULL; node = node->next, c++ );
-	return c;
 }
 
 /*-------------------------------------------------------------------------------
@@ -436,6 +448,7 @@ list_t* list_CopyNew(list_t* srclist)
 	}
 	destlist->first = NULL;
 	destlist->last = NULL;
+	destlist->size = 0;
 
 	node_t* node;
 	for ( node = srclist->first; node != NULL; node = node->next )
@@ -465,21 +478,30 @@ list_t* list_CopyNew(list_t* srclist)
 
 Uint32 list_Index(node_t* node)
 {
-	if (node == nullptr) {
+	if ( node == nullptr || node->list == nullptr )
+	{
 		return UINT32_MAX;
 	}
-	node_t* tempnode;
-	int i;
 
-	for ( i = 0, tempnode = node->list->first; tempnode != NULL; tempnode = tempnode->next, i++ )
+	const Uint32 listSize = list_Size(node->list);
+	node_t* firstNode = node->list->first;
+	node_t* lastNode = node->list->last;
+	for ( Uint32 firstIndex = 0, lastIndex = listSize; firstNode && firstIndex < lastIndex; ++firstIndex )
 	{
-		if ( tempnode == node )
+		if ( firstNode == node )
 		{
-			break;
+			return firstIndex;
 		}
+		if ( lastNode == node )
+		{
+			return lastIndex - 1;
+		}
+		firstNode = firstNode->next;
+		lastNode = lastNode->prev;
+		--lastIndex;
 	}
 
-	return i;
+	return listSize;
 }
 
 /*-------------------------------------------------------------------------------
@@ -492,11 +514,31 @@ Uint32 list_Index(node_t* node)
 
 node_t* list_Node(list_t* list, int index)
 {
-	if (index < 0) {
+	if ( !list || index < 0 )
+	{
 		return NULL;
 	}
-    int i = 0;
-	node_t* node = list->first;
-	for (; i != index && node; node = node->next, i++ );
+
+	const Uint32 listSize = list_Size(list);
+	if ( static_cast<Uint32>(index) >= listSize )
+	{
+		return NULL;
+	}
+
+	if ( static_cast<Uint32>(index) <= listSize / 2 )
+	{
+		node_t* node = list->first;
+		for ( int i = 0; node && i < index; ++i )
+		{
+			node = node->next;
+		}
+		return node;
+	}
+
+	node_t* node = list->last;
+	for ( Uint32 i = listSize - 1; node && i > static_cast<Uint32>(index); --i )
+	{
+		node = node->prev;
+	}
 	return node;
 }

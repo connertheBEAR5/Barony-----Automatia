@@ -156,8 +156,7 @@ void Entity::actPedestalBase()
 				auto& player = players[c];
 				if ( player && player->entity )
 				{
-					real_t dist = entityDist(player->entity, this);
-					if ( dist < 512 && ticks % 5 == 0 )
+					if ( entityDistSquared(player->entity, this) < 512.0 * 512.0 && ticks % 5 == 0 )
 					{
 						cameravars[c].shakex += .02;
 						cameravars[c].shakey += 2;
@@ -210,7 +209,7 @@ void Entity::actPedestalBase()
 		&& pedestalInit
 		&& !pedestalInGround
 		&& !strncmp(map.name, "Boss", 4)
-		&& numMonsterTypeAliveOnMap(LICH, baronHerx) == 0;
+		&& numMonsterTypeAliveOnMap(LICH, baronHerx, 1) == 0;
 
 	if ( baronHerxDefeated )
 	{
@@ -311,8 +310,9 @@ void Entity::actPedestalBase()
 			{
 				continue;
 			}
-			if ( entity == this || (entity->flags[PASSABLE] && entity->behavior != &actDeathGhost)
-				|| entity->behavior == &actDoorFrame || entity == orbEntity )
+			const auto entityBehavior = entity->behavior;
+			if ( entity == this || (entity->flags[PASSABLE] && entityBehavior != &actDeathGhost)
+				|| entityBehavior == &actDoorFrame || entity == orbEntity )
 			{
 				continue;
 			}

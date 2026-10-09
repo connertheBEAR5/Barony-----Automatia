@@ -2937,7 +2937,7 @@ public:
 	void stripOutPositiveNegativeItemDetails(std::string& str, std::string& positiveValues, std::string& negativeValues);
 	void stripOutHighlightBracketText(std::string& str, std::string& bracketText);
 	void getWordIndexesItemDetails(void* field, std::string& str, std::string& highlightValues, std::string& positiveValues, std::string& negativeValues,
-		std::map<int, Uint32>& highlightIndexes, std::map<int, Uint32>& positiveIndexes, std::map<int, Uint32>& negativeIndexes, ItemTooltip_t& tooltip);
+		std::vector<int>& highlightIndexes, std::vector<int>& positiveIndexes, std::vector<int>& negativeIndexes, ItemTooltip_t& tooltip);
 };
 extern ItemTooltips_t ItemTooltips;
 
@@ -3567,11 +3567,11 @@ struct EquipmentModelOffsets_t
 			real_t scaley = 0.0;
 			real_t scalez = 0.0;
 		};
-		std::map<int, AdditionalOffset_t> adjustToOversizeMask;
-		std::map<int, AdditionalOffset_t> adjustToExpandedHelm;
+		std::unordered_map<int, AdditionalOffset_t> adjustToOversizeMask;
+		std::unordered_map<int, AdditionalOffset_t> adjustToExpandedHelm;
 	};
-	std::map<int, std::map<int, ModelOffset_t>> monsterModelsMap;
-	std::map<int, ModelOffset_t> miscItemsBaseOffsets;
+	std::unordered_map<int, std::unordered_map<int, ModelOffset_t>> monsterModelsMap;
+	std::unordered_map<int, ModelOffset_t> miscItemsBaseOffsets;
 	void readBaseItemsFromFile();
 	void readFromFile(std::string monsterName, int monsterType = NOTHING);
 	int modelOffsetExists(int monster, int sprite, int monsterSprite);

@@ -101,12 +101,9 @@ bool boulderCheckIfBlockedExit(Entity* my)
 			{
 				if ( players[c] && players[c]->entity )
 				{
-					list_t* path = generatePath(players[c]->entity->x / 16, players[c]->entity->y / 16, ladder->x / 16, ladder->y / 16,
-						players[c]->entity, ladder, GeneratePathTypes::GENERATE_PATH_BOULDER_BREAK, true);
-					if ( path != NULL )
+					if ( generatePathExists(players[c]->entity->x / 16, players[c]->entity->y / 16, ladder->x / 16, ladder->y / 16,
+						players[c]->entity, ladder, GeneratePathTypes::GENERATE_PATH_BOULDER_BREAK, true) )
 					{
-						list_FreeAll(path);
-						free(path);
 						//messagePlayer(0, "found path to exit");
 						return true;
 					}
@@ -131,35 +128,36 @@ bool doesEntityStopBoulder(Entity* entity)
 	{
 		return false;
 	}
-	if ( entity->behavior == &actGate )
+	const auto entityBehavior = entity->behavior;
+	if ( entityBehavior == &actGate )
 	{
 		return true;
 	}
-	else if ( entity->behavior == &actIronDoor )
+	else if ( entityBehavior == &actIronDoor )
 	{
 		return true;
 	}
-	else if ( entity->behavior == &actBoulder )
+	else if ( entityBehavior == &actBoulder )
 	{
 		return true;
 	}
-	else if ( entity->behavior == &actChest )
+	else if ( entityBehavior == &actChest )
 	{
 		return true;
 	}
-	else if ( entity->behavior == &actHeadstone )
+	else if ( entityBehavior == &actHeadstone )
 	{
 		return true;
 	}
-	else if ( entity->behavior == &actFountain )
+	else if ( entityBehavior == &actFountain )
 	{
 		return true;
 	}
-	else if ( entity->behavior == &actSink )
+	else if ( entityBehavior == &actSink )
 	{
 		return true;
 	}
-	else if ( entity->behavior == &actStalagCeiling )
+	else if ( entityBehavior == &actStalagCeiling )
 	{
 		if ( entity->z > -8 )
 		{
@@ -167,59 +165,59 @@ bool doesEntityStopBoulder(Entity* entity)
 			return true;
 		}
 	}
-	else if ( entity->behavior == &actStalagFloor )
+	else if ( entityBehavior == &actStalagFloor )
 	{
 		return true;
 	}
-	else if ( entity->behavior == &actStalagColumn )
+	else if ( entityBehavior == &actStalagColumn )
 	{
 		return true;
 	}
-	else if ( entity->behavior == &actPedestalBase )
+	else if ( entityBehavior == &actPedestalBase )
 	{
 		return true;
 	}
-	else if ( entity->behavior == &actColumn )
+	else if ( entityBehavior == &actColumn )
 	{
 		return true;
 	}
-	else if ( entity->behavior == &actTeleportShrine /*entity->behavior == &actSpellShrine*/ )
+	else if ( entityBehavior == &actTeleportShrine /*entity->behavior == &actSpellShrine*/ )
 	{
 		return true;
 	}
-	else if ( entity->behavior == &actStatue )
+	else if ( entityBehavior == &actStatue )
 	{
 		return true;
 	}
-	else if ( entity->behavior == &actPowerCrystal || entity->behavior == &actPowerCrystalBase )
+	else if ( entityBehavior == &actPowerCrystal || entityBehavior == &actPowerCrystalBase )
 	{
 		return true;
 	}
-	else if ( entity->behavior == &actPistonBase || entity->behavior == &actPistonCam )
+	else if ( entityBehavior == &actPistonBase || entityBehavior == &actPistonCam )
 	{
 		return true;
 	}
-	else if ( entity->behavior == &actColliderDecoration && entity->colliderHasCollision != 0 && !(entity->isColliderWeakToBoulders()) )
+	else if ( entityBehavior == &actColliderDecoration && entity->colliderHasCollision != 0 && !(entity->isColliderWeakToBoulders()) )
 	{
 		return true;
 	}
-	else if ( entity->behavior == &::actDaedalusShrine )
+	else if ( entityBehavior == &::actDaedalusShrine )
 	{
 		return true;
 	}
-	else if ( entity->behavior == &::actAssistShrine )
+	else if ( entityBehavior == &::actAssistShrine )
 	{
 		return true;
 	}
-	else if ( entity->behavior == &actCauldron )
+	else if ( entityBehavior == &actCauldron )
 	{
 		return true;
 	}
-	else if ( entity->behavior == &actWorkbench )
+	else if ( entityBehavior == &actWorkbench )
 	{
 		return true;
 	}
-	else if ( entity->behavior == &actMailbox )
+	else if ( entityBehavior == &actMailbox )
 	{
 		return true;
 	}
@@ -242,9 +240,10 @@ int boulderCheckAgainstEntity(Entity* my, Entity* entity, bool ignoreInsideEntit
 		return 0;
 	}
 
-	if ( entity->behavior == &actPlayer || entity->behavior == &actMonster )
+	const auto entityBehavior = entity->behavior;
+	if ( entityBehavior == &actPlayer || entityBehavior == &actMonster )
 	{
-		if ( entity->behavior == &actMonster && entity->isUntargetableBat() && my->z > -2.0 ) // boulder doesnt kill when not in air
+		if ( entityBehavior == &actMonster && entity->isUntargetableBat() && my->z > -2.0 ) // boulder doesnt kill when not in air
 		{
 			return 0;
 		}
@@ -262,7 +261,7 @@ int boulderCheckAgainstEntity(Entity* my, Entity* entity, bool ignoreInsideEntit
 					return 0;
 				}
 
-				if ( entity->behavior == &actPlayer )
+				if ( entityBehavior == &actPlayer )
 				{
 					Uint32 color = makeColorRGB(255, 0, 0);
 					messagePlayerColor(entity->skill[2], MESSAGE_STATUS, color, Language::get(455));
@@ -306,7 +305,7 @@ int boulderCheckAgainstEntity(Entity* my, Entity* entity, bool ignoreInsideEntit
 					damage = my->boulderShatterEarthDamage;
 				}
 
-				int trapResist = entity->getEntityBonusTrapResist();
+				int trapResist = entity->getEntityBonusTrapResist(stats);
 				if ( trapResist != 0 )
 				{
 					real_t mult = std::max(0.0, 1.0 - (trapResist / 100.0));
@@ -315,7 +314,7 @@ int boulderCheckAgainstEntity(Entity* my, Entity* entity, bool ignoreInsideEntit
 
 				if ( entity->onEntityTrapHitSacredPath(my) )
 				{
-					if ( entity->behavior == &actPlayer )
+					if ( entityBehavior == &actPlayer )
 					{
 						messagePlayerColor(entity->skill[2], MESSAGE_COMBAT, makeColorRGB(0, 255, 0),
 							Language::get(6490));
@@ -324,7 +323,7 @@ int boulderCheckAgainstEntity(Entity* my, Entity* entity, bool ignoreInsideEntit
 				}
 				else if ( stats->helmet )
 				{
-					bool shapeshifted = (entity->behavior == &actPlayer && entity->effectShapeshift != NOTHING);
+					bool shapeshifted = (entityBehavior == &actPlayer && entity->effectShapeshift != NOTHING);
 
 					if ( !shapeshifted 
 						&& (stats->helmet->type == HELM_MINING || stats->helmet->type == HAT_TOPHAT) )
@@ -381,7 +380,7 @@ int boulderCheckAgainstEntity(Entity* my, Entity* entity, bool ignoreInsideEntit
 
 						playSoundEntity(entity, 76, 64);
 
-						if ( entity->behavior == &actPlayer )
+						if ( entityBehavior == &actPlayer )
 						{
 							int player = entity->skill[2];
 							if ( stats->helmet->status > BROKEN )
@@ -412,7 +411,7 @@ int boulderCheckAgainstEntity(Entity* my, Entity* entity, bool ignoreInsideEntit
 				if ( my->sprite == BOULDER_LAVA_SPRITE )
 				{
 					entity->modHP(-damage);
-					if ( entity->behavior == &actPlayer && stats->HP < oldHP )
+					if ( entityBehavior == &actPlayer && stats->HP < oldHP )
 					{
 						Compendium_t::Events_t::eventUpdateWorld(entity->skill[2], Compendium_t::CPDM_TRAP_DAMAGE, "brimstone boulder", oldHP - stats->HP);
 					}
@@ -422,7 +421,7 @@ int boulderCheckAgainstEntity(Entity* my, Entity* entity, bool ignoreInsideEntit
 				else if ( my->sprite == BOULDER_ARCANE_SPRITE )
 				{
 					entity->modHP(-damage);
-					if ( entity->behavior == &actPlayer && stats->HP < oldHP )
+					if ( entityBehavior == &actPlayer && stats->HP < oldHP )
 					{
 						Compendium_t::Events_t::eventUpdateWorld(entity->skill[2], Compendium_t::CPDM_TRAP_DAMAGE, "arcane boulder", oldHP - stats->HP);
 					}
@@ -445,7 +444,7 @@ int boulderCheckAgainstEntity(Entity* my, Entity* entity, bool ignoreInsideEntit
 						}
 						applyGenericMagicDamage(players[BOULDER_PLAYERPUSHED % MAXPLAYERS]->entity, 
 							entity, *my, spellID, damage, true);
-						if ( entity->behavior == &actPlayer && stats->HP < oldHP )
+						if ( entityBehavior == &actPlayer && stats->HP < oldHP )
 						{
 							Compendium_t::Events_t::eventUpdateWorld(entity->skill[2], Compendium_t::CPDM_TRAP_DAMAGE, "boulder trap", oldHP - stats->HP);
 						}
@@ -454,7 +453,7 @@ int boulderCheckAgainstEntity(Entity* my, Entity* entity, bool ignoreInsideEntit
 					{
 						applyGenericMagicDamage(players[BOULDER_PLAYERPUSHED]->entity,
 							entity, *my, SPELL_NONE, damage, true);
-						if ( entity->behavior == &actPlayer && stats->HP < oldHP )
+						if ( entityBehavior == &actPlayer && stats->HP < oldHP )
 						{
 							Compendium_t::Events_t::eventUpdateWorld(entity->skill[2], Compendium_t::CPDM_TRAP_DAMAGE, "boulder trap", oldHP - stats->HP);
 						}
@@ -462,7 +461,7 @@ int boulderCheckAgainstEntity(Entity* my, Entity* entity, bool ignoreInsideEntit
 					else
 					{
 						entity->modHP(-damage);
-						if ( entity->behavior == &actPlayer && stats->HP < oldHP )
+						if ( entityBehavior == &actPlayer && stats->HP < oldHP )
 						{
 							Compendium_t::Events_t::eventUpdateWorld(entity->skill[2], Compendium_t::CPDM_TRAP_DAMAGE, "boulder trap", oldHP - stats->HP);
 						}
@@ -472,7 +471,7 @@ int boulderCheckAgainstEntity(Entity* my, Entity* entity, bool ignoreInsideEntit
 				}
 
 				bool lifeSaving = (stats->HP <= 0 && stats->amulet && stats->amulet->type == AMULET_LIFESAVING);
-				if ( entity->behavior == &actPlayer )
+				if ( entityBehavior == &actPlayer )
 				{
 					if ( stats->HP <= 0 )
 					{
@@ -508,7 +507,7 @@ int boulderCheckAgainstEntity(Entity* my, Entity* entity, bool ignoreInsideEntit
 
 				if ( !lifeSaving )
 				{
-					if ( stats->HP <= 0 && entity->behavior == &actPlayer 
+					if ( stats->HP <= 0 && entityBehavior == &actPlayer
 						&& ((stats->playerRace == RACE_SKELETON && stats->stat_appearance == 0) || stats->type == SKELETON) )
 					{
 						if ( stats->MP >= 75 )
@@ -762,7 +761,7 @@ int boulderCheckAgainstEntity(Entity* my, Entity* entity, bool ignoreInsideEntit
 			playSoundEntity(my, 181, 128);
 		}
 	}
-	else if ( entity->isDamageableCollider() && entity->isColliderWeakToBoulders() )
+	else if ( entity->isColliderWeakToBoulders() )
 	{
 		if ( ignoreInsideEntity || entityInsideEntity(my, entity) )
 		{
@@ -787,6 +786,7 @@ int boulderCheckAgainstEntity(Entity* my, Entity* entity, bool ignoreInsideEntit
 void actBoulder(Entity* my)
 {
 	int i;
+	static thread_local std::vector<list_t*> nearbyTileLists;
 
 	if ( multiplayer == CLIENT )
 	{
@@ -801,6 +801,7 @@ void actBoulder(Entity* my)
 		}
 		return;
 	}
+	const Uint32 myUid = my->getUID();
 	my->skill[2] = -16; // invokes actBoulder() on clients
 	my->flags[UPDATENEEDED] = true;
 
@@ -847,7 +848,7 @@ void actBoulder(Entity* my)
 			for ( int c = 0; c < 8; ++c )
 			{
 				my->yaw = ((double)c + ((local_rng.rand() % 100) / 100.f)) * (PI * 2) / 8.f;
-				castSpell(my->getUID(), &spell_fireball, true, true);
+				castSpell(myUid, &spell_fireball, true, true);
 			}
 			list_RemoveNode(my->mynode);
 			return;
@@ -914,8 +915,8 @@ void actBoulder(Entity* my)
 		{
 			if ( my->z >= -8 && my->z < 0.0 && fabs(my->vel_z) > 2 )
 			{
-				std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2);
-				for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+				TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2, nearbyTileLists);
+				for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 				{
 					list_t* currentList = *it;
 					node_t* node;
@@ -964,11 +965,11 @@ void actBoulder(Entity* my)
 			{
 				if ( players[i]->isLocalPlayer() )
 				{
-					inputs.addRumbleForHapticType(i, Inputs::HAPTIC_SFX_BOULDER_BOUNCE_VOL, my->getUID());
+					inputs.addRumbleForHapticType(i, Inputs::HAPTIC_SFX_BOULDER_BOUNCE_VOL, myUid);
 				}
 				else
 				{
-					inputs.addRumbleRemotePlayer(i, Inputs::HAPTIC_SFX_BOULDER_BOUNCE_VOL, my->getUID());
+					inputs.addRumbleRemotePlayer(i, Inputs::HAPTIC_SFX_BOULDER_BOUNCE_VOL, myUid);
 				}
 			}
 			nobounce = true;
@@ -982,11 +983,11 @@ void actBoulder(Entity* my)
 				{
 					if ( players[i]->isLocalPlayer() )
 					{
-						inputs.addRumbleForHapticType(i, Inputs::HAPTIC_SFX_BOULDER_BOUNCE_VOL, my->getUID());
+						inputs.addRumbleForHapticType(i, Inputs::HAPTIC_SFX_BOULDER_BOUNCE_VOL, myUid);
 					}
 					else
 					{
-						inputs.addRumbleRemotePlayer(i, Inputs::HAPTIC_SFX_BOULDER_BOUNCE_VOL, my->getUID());
+						inputs.addRumbleRemotePlayer(i, Inputs::HAPTIC_SFX_BOULDER_BOUNCE_VOL, myUid);
 					}
 				}
 			}
@@ -1010,13 +1011,17 @@ void actBoulder(Entity* my)
 		{
 			my->x += my->vel_x;
 			my->y += my->vel_y;
-			double dist = sqrt(pow(my->vel_x, 2) + pow(my->vel_y, 2));
-			my->pitch += dist * .06;
+			if ( my->vel_x != 0.0 || my->vel_y != 0.0 )
+			{
+				my->pitch += sqrt(my->vel_x * my->vel_x + my->vel_y * my->vel_y) * .06;
+			}
 			my->roll = PI / 2;
 		}
 	}
 	else if ( !BOULDER_STOPPED )
 	{
+		const real_t boulderYawCos = cos(my->yaw);
+		const real_t boulderYawSin = sin(my->yaw);
 		if ( my->flags[PASSABLE] )
 		{
 			my->flags[PASSABLE] = false;
@@ -1027,8 +1032,8 @@ void actBoulder(Entity* my)
 		}
 
 		// horizontal velocity
-		my->vel_x += cos(my->yaw) * .1;
-		my->vel_y += sin(my->yaw) * .1;
+		my->vel_x += boulderYawCos * .1;
+		my->vel_y += boulderYawSin * .1;
 		real_t maxSpeed = 1.5;
 		if ( my->sprite == BOULDER_LAVA_SPRITE || my->sprite == BOULDER_ARCANE_SPRITE )
 		{
@@ -1058,8 +1063,9 @@ void actBoulder(Entity* my)
 		//int y = std::min<int>(std::max<int>(0, (my->y + my->vel_y * 8) / 16), map.height - 1);
 
 		real_t clipDist = clipMove(&my->x, &my->y, my->vel_x, my->vel_y, my);
-		double dist = sqrt(pow(my->vel_x, 2) + pow(my->vel_y, 2));
-		if ( clipDist != dist && !hit.entity/*map.tiles[OBSTACLELAYER + y * MAPLAYERS + x * MAPLAYERS * map.height]*/ )
+		const real_t velocitySquared = my->vel_x * my->vel_x + my->vel_y * my->vel_y;
+		if ( (clipDist < 0.0 || clipDist * clipDist != velocitySquared)
+			&& !hit.entity/*map.tiles[OBSTACLELAYER + y * MAPLAYERS + x * MAPLAYERS * map.height]*/ )
 		{
 			playSoundEntity(my, 181, 128);
 			BOULDER_STOPPED = 1;
@@ -1115,14 +1121,15 @@ void actBoulder(Entity* my)
 		}
 		else
 		{
+			const real_t dist = clipDist;
 			my->pitch += dist * .06;
 			my->roll = PI / 2;
 
 			// crush objects
 			if ( dist && !BOULDER_NOGROUND )
 			{
-				std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2);
-				for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+				TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2, nearbyTileLists);
+				for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 				{
 					list_t* currentList = *it;
 					node_t* node;
@@ -1247,8 +1254,8 @@ void actBoulder(Entity* my)
 							{
 								hasRingOfStr = true;
 							}
-							else if ( stats[i]->getEffectActive(EFF_POTION_STR)
-								|| stats[i]->getEffectActive(EFF_GREATER_MIGHT) )
+							else if ( stats[i]->getEffectActiveUnchecked(EFF_POTION_STR)
+								|| stats[i]->getEffectActiveUnchecked(EFF_GREATER_MIGHT) )
 							{
 								hasRingOfStr = true;
 							}
@@ -1404,11 +1411,12 @@ void actBoulder(Entity* my)
 			else
 			{
 				real_t clipDist = clipMove(&my->x, &my->y, my->vel_x, my->vel_y, my);
+				real_t dist = 0.0;
 				/*my->x += my->vel_x;
 				my->y += my->vel_y;*/
-				double dist = sqrt(pow(my->vel_x, 2) + pow(my->vel_y, 2));
 				if ( clipDist > 0.001 )
 				{
+					dist = sqrt(my->vel_x * my->vel_x + my->vel_y * my->vel_y);
 					my->pitch += dist * .06;
 				}
 
@@ -1479,6 +1487,10 @@ void actBoulder(Entity* my)
 				// crush objects
 				if ( !BOULDER_NOGROUND )
 				{
+					if ( clipDist <= 0.001 )
+					{
+						dist = sqrt(my->vel_x * my->vel_x + my->vel_y * my->vel_y);
+					}
 					if ( clipDist != dist )
 					{
 						if ( BOULDER_SOUND_ON_PUSH > 0 )
@@ -1525,11 +1537,11 @@ void actBoulder(Entity* my)
 					{
 						if ( players[i]->isLocalPlayer() )
 						{
-							inputs.addRumbleForHapticType(i, Inputs::HAPTIC_SFX_BOULDER_ROLL_LOW_VOL, my->getUID());
+							inputs.addRumbleForHapticType(i, Inputs::HAPTIC_SFX_BOULDER_ROLL_LOW_VOL, myUid);
 						}
 						else
 						{
-							inputs.addRumbleRemotePlayer(i, Inputs::HAPTIC_SFX_BOULDER_ROLL_LOW_VOL, my->getUID());
+							inputs.addRumbleRemotePlayer(i, Inputs::HAPTIC_SFX_BOULDER_ROLL_LOW_VOL, myUid);
 						}
 					}
 
@@ -1585,11 +1597,11 @@ void actBoulder(Entity* my)
 			{
 				if ( players[i]->isLocalPlayer() )
 				{
-					inputs.addRumbleForHapticType(i, Inputs::HAPTIC_SFX_BOULDER_ROLL_HIGH_VOL, my->getUID());
+					inputs.addRumbleForHapticType(i, Inputs::HAPTIC_SFX_BOULDER_ROLL_HIGH_VOL, myUid);
 				}
 				else
 				{
-					inputs.addRumbleRemotePlayer(i, Inputs::HAPTIC_SFX_BOULDER_ROLL_HIGH_VOL, my->getUID());
+					inputs.addRumbleRemotePlayer(i, Inputs::HAPTIC_SFX_BOULDER_ROLL_HIGH_VOL, myUid);
 				}
 			}
 		}
@@ -1633,7 +1645,7 @@ void actBoulder(Entity* my)
 						blood->x = my->x - 4 + local_rng.rand() % 9;
 						blood->y = my->y - 4 + local_rng.rand() % 9;
 						blood->z = 8.0 + (local_rng.rand() % 20) / 100.0;
-						blood->parent = my->getUID();
+						blood->parent = myUid;
 						blood->sizex = 2;
 						blood->sizey = 2;
 						int randomScale = local_rng.rand() % 10;

@@ -59,7 +59,7 @@ void initImp(Entity* my, Stat* myStats)
 			myStats->setEffectActive(EFF_LEVITATING, 1);
 			myStats->EFFECTS_TIMERS[EFF_LEVITATING] = 0;
 
-			if ( rng.rand() % 4 == 0 && strncmp(map.name, "Hell Boss", 9) && myStats->getAttribute("spawn_no_sleep") == "" )
+			if ( rng.rand() % 4 == 0 && strncmp(map.name, "Hell Boss", 9) && !myStats->hasAttribute("spawn_no_sleep") )
 			{
 				myStats->setEffectActive(EFF_ASLEEP, 1);
 				myStats->EFFECTS_TIMERS[EFF_ASLEEP] = 1800 + rng.rand() % 3600;
@@ -280,11 +280,15 @@ void impMoveBodyparts(Entity* my, Stat* myStats, double dist)
 	Entity* entity = nullptr;
 	Entity* rightbody = nullptr;
 	int bodypart;
+	const real_t yawCos = cos(my->yaw);
+	const real_t yawSin = sin(my->yaw);
+	const real_t yawQuarterCos = -yawSin;
+	const real_t yawQuarterSin = yawCos;
 
 	// set invisibility //TODO: isInvisible()?
 	if ( multiplayer != CLIENT )
 	{
-		if ( myStats->getEffectActive(EFF_INVISIBLE) )
+		if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[BLOCKSIGHT] = false;
@@ -337,7 +341,7 @@ void impMoveBodyparts(Entity* my, Stat* myStats, double dist)
 		}
 
 		// sleeping
-		if ( myStats->getEffectActive(EFF_ASLEEP) )
+		if ( myStats->getEffectActiveUnchecked(EFF_ASLEEP) )
 		{
 			my->pitch = PI / 4;
 		}
@@ -501,46 +505,46 @@ void impMoveBodyparts(Entity* my, Stat* myStats, double dist)
 		{
 			// torso
 			case LIMB_HUMANOID_TORSO:
-				entity->x -= 2 * cos(my->yaw);
-				entity->y -= 2 * sin(my->yaw);
+				entity->x -= 2 * yawCos;
+				entity->y -= 2 * yawSin;
 				entity->z += 2.75;
 				break;
 			// right leg
 			case LIMB_HUMANOID_RIGHTLEG:
-				entity->x += 1 * cos(my->yaw + PI / 2);
-				entity->y += 1 * sin(my->yaw + PI / 2);
+				entity->x += 1 * yawQuarterCos;
+				entity->y += 1 * yawQuarterSin;
 				entity->z += 6;
 				break;
 			// left leg
 			case LIMB_HUMANOID_LEFTLEG:
-				entity->x -= 1 * cos(my->yaw + PI / 2);
-				entity->y -= 1 * sin(my->yaw + PI / 2);
+				entity->x -= 1 * yawQuarterCos;
+				entity->y -= 1 * yawQuarterSin;
 				entity->z += 6;
 				break;
 			// right arm
 			case LIMB_HUMANOID_RIGHTARM:
-				entity->x += 3 * cos(my->yaw + PI / 2) - 1 * cos(my->yaw);
-				entity->y += 3 * sin(my->yaw + PI / 2) - 1 * sin(my->yaw);
+				entity->x += 3 * yawQuarterCos - 1 * yawCos;
+				entity->y += 3 * yawQuarterSin - 1 * yawSin;
 				entity->z += 1;
 				entity->yaw += MONSTER_WEAPONYAW;
 				break;
 			// left arm
 			case LIMB_HUMANOID_LEFTARM:
-				entity->x -= 3 * cos(my->yaw + PI / 2) + 1 * cos(my->yaw);
-				entity->y -= 3 * sin(my->yaw + PI / 2) + 1 * sin(my->yaw);
+				entity->x -= 3 * yawQuarterCos + 1 * yawCos;
+				entity->y -= 3 * yawQuarterSin + 1 * yawSin;
 				entity->z += 1;
 				break;
 			// right wing
 			case 7:
-				entity->x += 1 * cos(my->yaw + PI / 2) - 2.5 * cos(my->yaw);
-				entity->y += 1 * sin(my->yaw + PI / 2) - 2.5 * sin(my->yaw);
+				entity->x += 1 * yawQuarterCos - 2.5 * yawCos;
+				entity->y += 1 * yawQuarterSin - 2.5 * yawSin;
 				entity->z += 1;
 				entity->yaw += cos(entity->fskill[1]) * PI / 6 + PI / 6;
 				break;
 			// left wing
 			case 8:
-				entity->x -= 1 * cos(my->yaw + PI / 2) + 2.5 * cos(my->yaw);
-				entity->y -= 1 * sin(my->yaw + PI / 2) + 2.5 * sin(my->yaw);
+				entity->x -= 1 * yawQuarterCos + 2.5 * yawCos;
+				entity->y -= 1 * yawQuarterSin + 2.5 * yawSin;
 				entity->z += 1;
 				entity->yaw -= cos(entity->fskill[1]) * PI / 6 + PI / 6;
 				break;

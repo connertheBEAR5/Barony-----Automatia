@@ -56,6 +56,10 @@
 #include "ui/Font.hpp"
 #include "ui/MainMenu.hpp"
 #include "ui/Image.hpp"
+#ifdef AUTOMATIA_OPENXR
+#include "vr/vr_network.hpp"
+#include "vr/vr_ui.hpp"
+#endif
 
 #ifdef STEAMWORKS
 //Helper func. //TODO: Bugger.
@@ -9402,9 +9406,9 @@ void doNewGame(bool makeHighscore) {
 										{
 											monster->monsterAllySummonRank = (stats[c]->playerSummon2PERCHR & 0x0000FF00) >> 8;
 										}
-										else if ( monsterStats->getAttribute("SUMMONED_CREATURE") != "" )
+										else if ( const std::string summonedCreature = monsterStats->getAttribute("SUMMONED_CREATURE"); !summonedCreature.empty() )
 										{
-											monster->monsterAllySummonRank = std::stoi(monsterStats->getAttribute("SUMMONED_CREATURE"));
+											monster->monsterAllySummonRank = std::stoi(summonedCreature);
 										}
 										serverUpdateEntitySkill(monster, 46); // update monsterAllyClass
 										serverUpdateEntitySkill(monster, 44); // update monsterAllyPickupItems
@@ -9948,6 +9952,14 @@ void doEndgameOnDisconnect()
 
 	introstage = 1;
 	intro = true;
+	// The menu map becomes a fresh foreground world. Retaining detached dungeon
+	// render state here can leave stale vectors and widget-derived VR captures
+	// alive while createMainMenu() rebuilds the GUI.
+	worldState.clear();
+#ifdef AUTOMATIA_OPENXR
+	AutomatiaVR::resetInterfaceCapture();
+	AutomatiaVR::NetworkHands::clear();
+#endif
 
 	// load menu level
 	int menuMapType = 0;
@@ -10552,6 +10564,14 @@ void doEndgame(bool saveHighscore, bool onServerDisconnect) {
 
 	if ( !onServerDisconnect )
 	{
+		// End the persistent dungeon session before binding mainmenu*.lmp. This
+		// also prevents the death -> main-menu path from retaining stale world
+		// vectors while the root GUI is reconstructed.
+		worldState.clear();
+#ifdef AUTOMATIA_OPENXR
+		AutomatiaVR::resetInterfaceCapture();
+		AutomatiaVR::NetworkHands::clear();
+#endif
 		// load menu level
 		int menuMapType = 0;
 		if ( victory == 3 || victory == 4 || victory == 5 )

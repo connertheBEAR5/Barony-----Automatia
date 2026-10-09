@@ -31,6 +31,7 @@ void actGate(Entity* my)
 
 void Entity::actGate()
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	const bool oldPassable = flags[PASSABLE];
 	if ( multiplayer != CLIENT )
 	{
@@ -172,27 +173,28 @@ void Entity::actGate()
 	bool somebodyinside = false;
 	if ( this->z > gateStartHeight - 6 && this->flags[PASSABLE] )
 	{
-		std::vector<list_t*> entLists;
+		nearbyTileLists.clear();
 		if ( multiplayer == CLIENT )
 		{
-			entLists.push_back(map.entities); // clients use old map.entities method
+			nearbyTileLists.push_back(map.entities); // clients use old map.entities method
 		}
 		else
 		{
-			entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(this, 1);
+			TileEntityList.getEntitiesWithinRadiusAroundEntity(this, 1, nearbyTileLists);
 		}
-		for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end() && !somebodyinside; ++it )
+		for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end() && !somebodyinside; ++it )
 		{
 			list_t* currentList = *it;
 			for ( node = currentList->first; node != nullptr; node = node->next )
 			{
 				Entity* entity = (Entity*)node->element;
-				if ( entity && entity->playableFloor != playableFloor )
+				if ( !entity || entity->playableFloor != playableFloor )
 				{
 					continue;
 				}
-				if ( entity == this || (entity->flags[PASSABLE] && entity->behavior != &actDeathGhost)
-					|| entity->behavior == &actDoorFrame || entity->behavior == &::actGate )
+				const auto entityBehavior = entity->behavior;
+				if ( entity == this || (entity->flags[PASSABLE] && entityBehavior != &actDeathGhost)
+					|| entityBehavior == &actDoorFrame || entityBehavior == &::actGate )
 				{
 					continue;
 				}

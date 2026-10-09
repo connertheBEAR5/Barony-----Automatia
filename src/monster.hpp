@@ -1150,7 +1150,7 @@ int limbAnimateToLimit(Entity* limb, int axis, double rate, double setpoint, boo
 int limbAnimateWithOvershoot(Entity* limb, int axis, double setpointRate, double setpoint, double endpointRate, double endpoint, int dir);
 int limbAngleWithinRange(real_t angle, double rate, double setpoint);
 real_t normaliseAngle2PI(real_t angle);
-void getTargetsAroundEntity(Entity* my, Entity* originalTarget, double distToFind, real_t angleToSearch, int searchType, list_t** list);
+void getTargetsAroundEntity(Entity* my, Entity* originalTarget, double distToFind, real_t angleToSearch, int searchType, list_t** list, int* count = nullptr);
 int numTargetsAroundEntity(Entity* my, double distToFind, real_t angleToSearch, int searchType);
 // change animation speeds for debugging, default value 10.
 extern int monsterGlobalAnimationMultiplier;
@@ -1347,7 +1347,7 @@ bool handleCustomMonsterDialogueChoice(
 // monster custom NPC chatter
 bool handleMonsterChatter(int monsterclicked, bool ringconflict, char namesays[64], Entity* my, Stat* myStats);
 // check qty of a certain creature race alive on a map
-int numMonsterTypeAliveOnMap(Monster creature, Entity*& lastMonster);
+int numMonsterTypeAliveOnMap(Monster creature, Entity*& lastMonster, int stopAfter = 0);
 // get monster strings from language file
 std::string getMonsterLocalizedName(Monster creature, Stat* optionalStats = nullptr);
 std::string getMonsterLocalizedPlural(Monster creature);

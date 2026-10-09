@@ -7,6 +7,7 @@
 #include "Font.hpp"
 
 class Frame;
+class Image;
 
 static inline bool rectContainsPoint(SDL_Rect r, int x, int y) {
 	return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
@@ -150,4 +151,6 @@ private:
 	bool ontop = false;								//!< whether the button is drawn ontop of others
 	int paddingPerTextLine = 0;						//!< extra padding on text lines
 	SDL_Rect scrollParentOffset{ 0,0,0,0 };			//!< scrollParent() increase/decrease amount of scrolling for parent
+	mutable Image* cachedIconImage = nullptr;
+	mutable size_t cachedIconImageGeneration = 0;
 };

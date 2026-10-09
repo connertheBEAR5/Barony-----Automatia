@@ -57,7 +57,7 @@ void initCrystalgolem(Entity* my, Stat* myStats)
 			// boss variants
 
 			// random effects
-			if ( rng.rand() % 8 == 0 && myStats->getAttribute("spawn_no_sleep") == "" )
+			if ( rng.rand() % 8 == 0 && !myStats->hasAttribute("spawn_no_sleep") )
 			{
 				myStats->setEffectActive(EFF_ASLEEP, 1);
 				myStats->EFFECTS_TIMERS[EFF_ASLEEP] = 1800 + rng.rand() % 3600;
@@ -260,11 +260,15 @@ void crystalgolemMoveBodyparts(Entity* my, Stat* myStats, double dist)
 	Entity* leftbody = nullptr;
 	Entity* leftarm = nullptr;
 	int bodypart;
+	const real_t yawCos = cos(my->yaw);
+	const real_t yawSin = sin(my->yaw);
+	const real_t yawQuarterCos = -yawSin;
+	const real_t yawQuarterSin = yawCos;
 
 	// set invisibility //TODO: isInvisible()?
 	if ( multiplayer != CLIENT )
 	{
-		if ( myStats->getEffectActive(EFF_INVISIBLE) )
+		if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[BLOCKSIGHT] = false;
@@ -317,7 +321,7 @@ void crystalgolemMoveBodyparts(Entity* my, Stat* myStats, double dist)
 		}
 
 		// sleeping
-		if ( myStats->getEffectActive(EFF_ASLEEP) )
+		if ( myStats->getEffectActiveUnchecked(EFF_ASLEEP) )
 		{
 			my->z = 1.5;
 		}
@@ -544,7 +548,7 @@ void crystalgolemMoveBodyparts(Entity* my, Stat* myStats, double dist)
 						entity->roll = 0;
 						if ( multiplayer != CLIENT )
 						{
-							if ( myStats->getEffectActive(EFF_PARALYZED) )
+							if ( myStats->getEffectActiveUnchecked(EFF_PARALYZED) )
 							{
 								myStats->clearEffect(EFF_PARALYZED);
 								myStats->EFFECTS_TIMERS[EFF_PARALYZED] = 0;
@@ -654,14 +658,14 @@ void crystalgolemMoveBodyparts(Entity* my, Stat* myStats, double dist)
 		{
 			// torso
 			case 2:
-				entity->x -= .5 * cos(my->yaw);
-				entity->y -= .5 * sin(my->yaw);
+				entity->x -= .5 * yawCos;
+				entity->y -= .5 * yawSin;
 				entity->z += 2.25;
 				break;
 			// right leg
 			case 3:
-				entity->x += 2 * cos(my->yaw + PI / 2) - 1.25 * cos(my->yaw);
-				entity->y += 2 * sin(my->yaw + PI / 2) - 1.25 * sin(my->yaw);
+				entity->x += 2 * yawQuarterCos - 1.25 * yawCos;
+				entity->y += 2 * yawQuarterSin - 1.25 * yawSin;
 				entity->z += 5;
 				if ( my->z >= 1.4 && my->z <= 1.6 )
 				{
@@ -675,8 +679,8 @@ void crystalgolemMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				break;
 			// left leg
 			case 4:
-				entity->x -= 2 * cos(my->yaw + PI / 2) + 1.25 * cos(my->yaw);
-				entity->y -= 2 * sin(my->yaw + PI / 2) + 1.25 * sin(my->yaw);
+				entity->x -= 2 * yawQuarterCos + 1.25 * yawCos;
+				entity->y -= 2 * yawQuarterSin + 1.25 * yawSin;
 				entity->z += 5;
 				if ( my->z >= 1.4 && my->z <= 1.6 )
 				{
@@ -690,8 +694,8 @@ void crystalgolemMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				break;
 			// right arm
 			case 5:
-				entity->x += 3.5 * cos(my->yaw + PI / 2) - 1 * cos(my->yaw);
-				entity->y += 3.5 * sin(my->yaw + PI / 2) - 1 * sin(my->yaw);
+				entity->x += 3.5 * yawQuarterCos - 1 * yawCos;
+				entity->y += 3.5 * yawQuarterSin - 1 * yawSin;
 				entity->z += .1;
 				entity->yaw += MONSTER_WEAPONYAW;
 				if ( my->z >= 1.4 && my->z <= 1.6 )
@@ -701,8 +705,8 @@ void crystalgolemMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				break;
 			// left arm
 			case 6:
-				entity->x -= 3.5 * cos(my->yaw + PI / 2) + 1 * cos(my->yaw);
-				entity->y -= 3.5 * sin(my->yaw + PI / 2) + 1 * sin(my->yaw);
+				entity->x -= 3.5 * yawQuarterCos + 1 * yawCos;
+				entity->y -= 3.5 * yawQuarterSin + 1 * yawSin;
 				entity->z += .1;
 				if ( my->z >= 1.4 && my->z <= 1.6 )
 				{

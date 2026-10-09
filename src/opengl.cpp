@@ -30,6 +30,27 @@
 static real_t getLightAtModifier = 1.0;
 static real_t getLightAtAdder = 0.0;
 
+static void applyOverdrawCameraRotation(
+	view_t* camera,
+	mat4x4_t& model,
+	mat4x4_t& scratch,
+	mat4x4_t& identity)
+{
+	if ( camera->useCustomMatrices )
+	{
+		(void)mul_mat(&scratch, &model, &camera->customOverdrawRotation);
+		model = scratch;
+		return;
+	}
+
+	const float rotx = 0.f; // roll
+	const float roty = 360.0 - camera->ang * 180.0 / PI; // yaw
+	const float rotz = 360.0 - camera->vang * 180.0 / PI; // pitch
+	(void)rotate_mat(&scratch, &model, roty, &identity.y); model = scratch;
+	(void)rotate_mat(&scratch, &model, rotz, &identity.z); model = scratch;
+	(void)rotate_mat(&scratch, &model, rotx, &identity.x); model = scratch;
+}
+
 #ifndef EDITOR
 static ConsoleVariable<bool> cvar_fullBright("/fullbright", false);
 #endif
@@ -223,9 +244,14 @@ mat4x4_t* ortho(mat4x4_t* result, float left, float right, float bot, float top,
 mat4x4_t* frustum(mat4x4_t* result, float left, float right, float bot, float top, float near, float far) {
     *result = mat4x4(0.f);
     result->x.x = 2.f / (right - left);
-    result->x.z = (right + left) / (right - left);
     result->y.y = 2.f / (top - bot);
-    result->y.z = (top + bot) / (top - bot);
+    // mat4x4_t stores OpenGL column vectors.  The asymmetric frustum
+    // offsets therefore belong in column 2 (z.x/z.y), not in row 2 of
+    // columns 0 and 1.  Symmetric desktop projections hid this mistake;
+    // OpenXR supplies asymmetric per-eye FOVs, where the old placement
+    // distorted each eye and made the stereo image impossible to fuse.
+    result->z.x = (right + left) / (right - left);
+    result->z.y = (top + bot) / (top - bot);
     result->z.z = -(far + near) / (far - near);
     result->z.w = -1.f;
     result->w.z = -(2.f * far * near) / (far - near);
@@ -619,37 +645,39 @@ const float rate =
 			* updateScale
 			* (1.f / fpsLimit)
 	);
+	const std::size_t layerArea =
+		static_cast<std::size_t>(map.width)
+		* static_cast<std::size_t>(map.height);
+	const std::size_t paddedLayerArea =
+		static_cast<std::size_t>(map.width + 2)
+		* static_cast<std::size_t>(map.height + 2);
 
 	for ( int layer = 0;
 		layer < MAPLAYERS;
 		++layer )
 	{
+		const std::size_t sourceLayerBase =
+			static_cast<std::size_t>(layer) * layerArea;
+		const std::size_t destinationLayerBase =
+			static_cast<std::size_t>(layer) * paddedLayerArea;
 		for ( int x = 0;
 			x < map.width;
 			++x )
 		{
+			const std::size_t sourceColumnBase =
+				sourceLayerBase
+				+ static_cast<std::size_t>(x)
+					* static_cast<std::size_t>(map.height);
+			const std::size_t destinationColumnBase =
+				destinationLayerBase
+				+ static_cast<std::size_t>(x + 1)
+					* static_cast<std::size_t>(map.height + 2);
+			std::size_t sourceIndex = sourceColumnBase;
+			std::size_t destinationIndex = destinationColumnBase + 1;
 			for ( int y = 0;
 				y < map.height;
-				++y )
+				++y, ++sourceIndex, ++destinationIndex )
 			{
-				const size_t sourceIndex =
-					lightmapIndex3D(
-						x,
-						y,
-						layer,
-						map.width,
-						map.height
-					);
-
-				const size_t destinationIndex =
-					lightmapSmoothedIndex3D(
-						x + 1,
-						y + 1,
-						layer,
-						map.width,
-						map.height
-					);
-
 				auto& destination =
 					lightmapSmoothed[
 						destinationIndex
@@ -658,31 +686,34 @@ const float rate =
 				const auto& source =
 					lightmap[sourceIndex];
 
-				for ( int channel = 0;
-					channel < 3;
-					++channel )
+				const float redDifference = source.x - destination.x;
+				if ( fabsf(redDifference) < epsilon )
 				{
-					auto& destinationChannel =
-						*(&destination.x + channel);
+					destination.x += redDifference;
+				}
+				else
+				{
+					destination.x += redDifference * rate;
+				}
 
-					const auto& sourceChannel =
-						*(&source.x + channel);
+				const float greenDifference = source.y - destination.y;
+				if ( fabsf(greenDifference) < epsilon )
+				{
+					destination.y += greenDifference;
+				}
+				else
+				{
+					destination.y += greenDifference * rate;
+				}
 
-					const float difference =
-						sourceChannel
-						- destinationChannel;
-
-					if ( fabsf(difference)
-						< epsilon )
-					{
-						destinationChannel +=
-							difference;
-					}
-					else
-					{
-						destinationChannel +=
-							difference * rate;
-					}
+				const float blueDifference = source.z - destination.z;
+				if ( fabsf(blueDifference) < epsilon )
+				{
+					destination.z += blueDifference;
+				}
+				else
+				{
+					destination.z += blueDifference * rate;
 				}
 
 				auto& destinationAlpha =
@@ -700,17 +731,9 @@ const float rate =
 			}
 		}
 	}
-}
+	}
 static inline bool testTileOccludes(
-    const map_t& map, int index,
-    PlayableFloorId playableFloor = DEFAULT_PLAYABLE_FLOOR) {
-    if (index < 0 || index > map.width * map.height * MAPLAYERS - MAPLAYERS) {
-        return true;
-    }
-    const Sint32* floorTiles = map.tilesForPlayableFloorRendering(playableFloor);
-    if (!floorTiles) {
-        return true;
-    }
+    const Sint32* floorTiles, int index) {
     const Uint64& t0 = *(Uint64*)&floorTiles[index];
     const Uint32& t1 = *(Uint32*)&floorTiles[index + 2];
     return (t0 & 0xffffffff00000000) // is floor != 0
@@ -764,6 +787,80 @@ static void loadLightmapTexture(
 	auto& smoothedBuffer = lightmapSmoothedForPlayableFloor(
 		which, playableFloor, map.width, map.height);
 	auto* lightmapSmoothed = smoothedBuffer.data();
+	const Sint32* floorTiles = map.tilesForPlayableFloorRendering(playableFloor);
+	static thread_local std::vector<Uint8> occludedTiles;
+	const size_t occlusionRowStride =
+		static_cast<size_t>(map.width + 2);
+	const size_t occlusionTileCount =
+		occlusionRowStride * static_cast<size_t>(map.height + 2);
+	static thread_local const map_t* occlusionMap = nullptr;
+	static thread_local const Sint32* occlusionFloorTiles = nullptr;
+	static thread_local int occlusionWidth = 0;
+	static thread_local int occlusionHeight = 0;
+	static thread_local Uint32 occlusionTick = 0;
+	static thread_local bool occlusionCacheValid = false;
+	const bool reuseOcclusionMask =
+		occlusionCacheValid
+		&& occlusionMap == &map
+		&& occlusionFloorTiles == floorTiles
+		&& occlusionWidth == map.width
+		&& occlusionHeight == map.height
+		&& occlusionTick == ticks;
+	if ( !reuseOcclusionMask )
+	{
+		occludedTiles.resize(occlusionTileCount);
+		// 2 marks the padded border. Interior values remain 0/1 for the base
+		// layer's occlusion state, so upper layers can still sample occluded tiles.
+		std::fill(
+			occludedTiles.begin(),
+			occludedTiles.begin() + occlusionRowStride,
+			2
+		);
+		std::fill(
+			occludedTiles.begin() + occlusionTileCount - occlusionRowStride,
+			occludedTiles.end(),
+			2
+		);
+		if ( floorTiles )
+		{
+			const int tileColumnStride = MAPLAYERS * map.height;
+			for ( int y = 0; y < map.height; ++y )
+			{
+				const size_t occlusionRow =
+					static_cast<size_t>(y + 1) * occlusionRowStride + 1;
+				occludedTiles[occlusionRow - 1] = 2;
+				occludedTiles[occlusionRow + static_cast<size_t>(map.width)] = 2;
+				int tileIndex = y * MAPLAYERS;
+				for ( int x = 0; x < map.width; ++x )
+				{
+					occludedTiles[occlusionRow + static_cast<size_t>(x)] =
+						testTileOccludes(floorTiles, tileIndex) ? 1 : 0;
+					tileIndex += tileColumnStride;
+				}
+			}
+		}
+		else
+		{
+			for ( int y = 0; y < map.height; ++y )
+			{
+				const size_t occlusionRow =
+					static_cast<size_t>(y + 1) * occlusionRowStride + 1;
+				occludedTiles[occlusionRow - 1] = 2;
+				occludedTiles[occlusionRow + static_cast<size_t>(map.width)] = 2;
+				std::fill(
+					occludedTiles.begin() + occlusionRow,
+					occludedTiles.begin() + occlusionRow + static_cast<size_t>(map.width),
+					1
+				);
+			}
+		}
+		occlusionMap = &map;
+		occlusionFloorTiles = floorTiles;
+		occlusionWidth = map.width;
+		occlusionHeight = map.height;
+		occlusionTick = ticks;
+		occlusionCacheValid = true;
+	}
 
 static std::vector<float> pixels;
 
@@ -771,6 +868,16 @@ const size_t pixelCount =
 	static_cast<size_t>(map.width)
 	* static_cast<size_t>(map.height)
 	* static_cast<size_t>(MAPLAYERS);
+	const size_t mapLayerArea =
+		static_cast<size_t>(map.width)
+		* static_cast<size_t>(map.height);
+	const size_t smoothedLayerArea =
+		static_cast<size_t>(map.width + 2)
+		* static_cast<size_t>(map.height + 2);
+	const size_t smoothedColumnStride =
+		static_cast<size_t>(map.height + 2);
+	const size_t pixelRowStride =
+		static_cast<size_t>(map.width) * 4;
 
 pixels.resize(
 	pixelCount * 4
@@ -806,75 +913,61 @@ pixels.resize(
 	const float div = 1.f / 255.f;
         auto writePixel =
 	[&](
-		int x,
-		int y,
-		int layer,
+		size_t pixelIndex,
 		float r,
 		float g,
 		float b,
 		float a
 	)
 	{
-		const size_t pixelIndex =
-			(
-				static_cast<size_t>(layer)
-					* static_cast<size_t>(map.height)
-					* static_cast<size_t>(map.width)
-				+ static_cast<size_t>(y)
-					* static_cast<size_t>(map.width)
-				+ static_cast<size_t>(x)
-			) * 4;
-
 		pixels[pixelIndex + 0] = r;
 		pixels[pixelIndex + 1] = g;
 		pixels[pixelIndex + 2] = b;
 		pixels[pixelIndex + 3] = a;
 	};
+	if ( fullbright )
+	{
+		std::fill(pixels.begin(), pixels.end(), 1.f);
+	}
+	else
+	{
 	for ( int layer = 0;
 		layer < MAPLAYERS;
 		++layer )
 	{
-		for ( int y = 0;
-			y < map.height;
-			++y )
+		const size_t pixelLayerBase =
+			static_cast<size_t>(layer) * mapLayerArea;
+		const size_t smoothedLayerBase =
+			static_cast<size_t>(layer) * smoothedLayerArea;
+		const bool checkNeighbourOcclusion = layer == 0;
+		for ( int x = 0;
+			x < map.width;
+			++x )
 		{
-			for ( int x = 0;
-				x < map.width;
-				++x )
+			const size_t smoothedColumnBase =
+				smoothedLayerBase
+					+ static_cast<size_t>(x + 1) * smoothedColumnStride;
+			const size_t pixelColumnBase =
+				(pixelLayerBase + static_cast<size_t>(x)) * 4;
+			size_t occlusionIndex =
+				occlusionRowStride + static_cast<size_t>(x + 1);
+			size_t pixelIndex = pixelColumnBase;
+			size_t smoothedCenterIndex = smoothedColumnBase + 1;
+			for ( int y = 0;
+				y < map.height;
+				++y,
+				occlusionIndex += occlusionRowStride,
+				pixelIndex += pixelRowStride,
+				++smoothedCenterIndex )
 			{
-				if ( fullbright )
-				{
-                    writePixel(
-                        x,
-                        y,
-                        layer,
-                        1.f,
-                        1.f,
-                        1.f,
-                        1.f
-                    );
-
-					continue;
-				}
-
-                const bool occluded =
-                    layer == 0
-                        ? testTileOccludes(
-                            map,
-                            y * MAPLAYERS
-                                + x
-                                    * MAPLAYERS
-                                    * map.height,
-                            playableFloor
-                        )
-                        : false;
+				const bool occluded =
+					layer == 0
+						&& occludedTiles[occlusionIndex];
 
 				if ( occluded )
 				{
                     writePixel(
-                        x,
-                        y,
-                        layer,
+                        pixelIndex,
                         0.f,
                         0.f,
                         0.f,
@@ -884,45 +977,19 @@ pixels.resize(
 					continue;
 				}
 
-				vec4_t total =
-					lightmapSmoothed[
-						lightmapSmoothedIndex3D(
-							x + 1,
-							y + 1,
-							layer,
-							map.width,
-							map.height
-						)
-					];
+				vec4_t total = lightmapSmoothed[smoothedCenterIndex];
 
 				float count = 1.f;
-				vec4_t temporary;
 
 				auto addNeighbour =
 					[&](
-						int neighbourX,
-						int neighbourY
+						size_t smoothedIndex,
+						Uint8 neighbourOcclusion
 					)
 				{
-                    	if ( neighbourX < 0
-                        || neighbourY < 0
-                        || neighbourX >= map.width
-                        || neighbourY >= map.height )
-                    {
-                        return;
-                    }
-                    const bool neighbourOccluded =
-                        layer == 0
-                            ? testTileOccludes(
-                                map,
-                                neighbourY
-                                    * MAPLAYERS
-                                    + neighbourX
-                                        * MAPLAYERS
-                                        * map.height,
-                                playableFloor
-                            )
-                            : false;
+					const bool neighbourOccluded =
+						neighbourOcclusion == 2
+						|| (checkNeighbourOcclusion && neighbourOcclusion == 1);
 
 					if ( neighbourOccluded )
 					{
@@ -930,30 +997,30 @@ pixels.resize(
 					}
 
 					const auto& neighbour =
-						lightmapSmoothed[
-							lightmapSmoothedIndex3D(
-								neighbourX + 1,
-								neighbourY + 1,
-								layer,
-								map.width,
-								map.height
-							)
-						];
-
-					(void)add_vec4(
-						&temporary,
-						&total,
-						&neighbour
-					);
-
-					total = temporary;
+						lightmapSmoothed[smoothedIndex];
+					total.x += neighbour.x;
+					total.y += neighbour.y;
+					total.z += neighbour.z;
+					total.w += neighbour.w;
 					count += 1.f;
 				};
 
-				addNeighbour(x, y + 1);
-				addNeighbour(x + 1, y);
-				addNeighbour(x, y - 1);
-				addNeighbour(x - 1, y);
+				addNeighbour(
+					smoothedCenterIndex + 1,
+					occludedTiles[occlusionIndex + occlusionRowStride]
+				);
+				addNeighbour(
+					smoothedCenterIndex + smoothedColumnStride,
+					occludedTiles[occlusionIndex + 1]
+				);
+				addNeighbour(
+					smoothedCenterIndex - 1,
+					occludedTiles[occlusionIndex - occlusionRowStride]
+				);
+				addNeighbour(
+					smoothedCenterIndex - smoothedColumnStride,
+					occludedTiles[occlusionIndex - 1]
+				);
 
 				total.x =
 					(total.x / count) * div;
@@ -998,9 +1065,7 @@ if ( layer == 0 && total.w > 0.01f )
 				total.w = 1.f;
 
 writePixel(
-	x,
-	y,
-	layer,
+	pixelIndex,
 	total.x,
 	total.y,
 	total.z,
@@ -1008,6 +1073,7 @@ writePixel(
 );
 			}
 		}
+	}
 	}
 
 	GL_CHECK_ERR(
@@ -1073,10 +1139,27 @@ static void uploadUniforms(Shader& shader, float* proj, float* view, float* mapD
         GL_CHECK_ERR(glUniform1f(shader.uniform("uFogDistance"), fogDistance));
     } else {
         auto fog_distance = *cvar_fogDistance;
-        if ( *cvar_fogFade > 0.01 )
+        const float fogFade = *cvar_fogFade;
+        const float fogRate = *cvar_fogRate;
+        static bool fogAnimationCacheValid = false;
+        static Uint32 fogAnimationCacheTick = 0;
+        static float fogAnimationCacheFade = 0.f;
+        static float fogAnimationCacheRate = 0.f;
+        static float fogAnimationCacheMultiplier = 1.f;
+        if ( !fogAnimationCacheValid
+            || fogAnimationCacheTick != ticks
+            || fogAnimationCacheFade != fogFade
+            || fogAnimationCacheRate != fogRate )
         {
-            fog_distance *= (1.0 - (*cvar_fogFade / 2)) + ((*cvar_fogFade / 2) * sin(*cvar_fogRate * ticks * PI / 180.f));
+            fogAnimationCacheValid = true;
+            fogAnimationCacheTick = ticks;
+            fogAnimationCacheFade = fogFade;
+            fogAnimationCacheRate = fogRate;
+            fogAnimationCacheMultiplier = fogFade > 0.01f
+                ? (1.0f - (fogFade / 2.0f)) + ((fogFade / 2.0f) * sin(fogRate * ticks * PI / 180.f))
+                : 1.0f;
         }
+        fog_distance *= fogAnimationCacheMultiplier;
         GL_CHECK_ERR(glUniform4fv(shader.uniform("uFogColor"), 1, (float*)&*cvar_fogColor));
         GL_CHECK_ERR(glUniform1f(shader.uniform("uFogDistance"), fog_distance));
     }
@@ -1131,7 +1214,10 @@ static ConsoleVariable<Vector4> cvar_color_force_shield("/color_force_shield", V
 static ConsoleVariable<Vector4> cvar_color_reflector_shield("/color_reflector_shield", Vector4{ 0.8, 0.8, 0.0, 0.f });
 #endif
 
+static int renderPlayerForCamera(const view_t* camera);
+
 static void uploadLightUniforms(view_t* camera, Shader& shader, Entity* entity, int mode, bool remap) {
+	const auto entityBehavior = entity->behavior;
 	/*
 	 * The light volume is packed as MAPLAYERS vertical slices in one 2D
 	 * texture. Entity world position supplies map X/Y. Modern derived stacks
@@ -1166,7 +1252,7 @@ static void uploadLightUniforms(view_t* camera, Shader& shader, Entity* entity, 
                 remap.z.z = 1.f / 3.f;
             }
             else if (entity->flags[USERFLAG2]) {
-                if ((entity->behavior != &actMonster /*&& entity->noColorChangeAllyLimb < 0.01*/) 
+                if ((entityBehavior != &actMonster /*&& entity->noColorChangeAllyLimb < 0.01*/)
                     || monsterChangesColorWhenAlly(nullptr, entity)) {
                     // certain allies use G/B/R color map
                     remap = mat4x4_t(0.f);
@@ -1207,47 +1293,61 @@ static void uploadLightUniforms(view_t* camera, Shader& shader, Entity* entity, 
 
 #ifndef EDITOR
             static ConsoleVariable<Vector4> cvar_colortest("/colortest", Vector4{1.f, 1.f, 1.f, 0.f});
+            static bool colorTestSinCacheValid = false;
+            static Uint32 colorTestSinCacheTick = 0;
+            static real_t colorTestSinCache = 0.0;
             if ( cvar_colortest->w > 0.001f )
             {
                 const auto period = TICKS_PER_SECOND * 3; // 3 seconds
-                const auto time = (ticks % period) / (real_t)period; // [0-1]
+                if ( !colorTestSinCacheValid
+                    || colorTestSinCacheTick != ticks )
+                {
+                    const auto time = (ticks % period) / (real_t)period; // [0-1]
+                    colorTestSinCache = sin(2 * PI * time);
+                    colorTestSinCacheTick = ticks;
+                    colorTestSinCacheValid = true;
+                }
 
-                remap.x.x *= (1.0 - 0.5 + 0.5 * sin(2 * PI * time) * cvar_colortest->x);
-                remap.y.y *= (1.0 - 0.5 + 0.5 * sin(2 * PI * time) * cvar_colortest->y);
-                remap.z.z *= (1.0 - 0.5 + 0.5 * sin(2 * PI * time) * cvar_colortest->z);
+                remap.x.x *= (1.0 - 0.5 + 0.5 * colorTestSinCache * cvar_colortest->x);
+                remap.y.y *= (1.0 - 0.5 + 0.5 * colorTestSinCache * cvar_colortest->y);
+                remap.z.z *= (1.0 - 0.5 + 0.5 * colorTestSinCache * cvar_colortest->z);
             }
             static ConsoleVariable<bool> cvar_rainbowTest("/rainbowtest", false);
+            static bool rainbowRemapCacheValid = false;
+            static Uint32 rainbowRemapCacheTick = 0;
+            static mat4x4_t rainbowRemapCache(0.f);
             if (*cvar_rainbowTest) {
-                remap = mat4x4_t(0.f);
-                
-                const auto period = TICKS_PER_SECOND * 3; // 3 seconds
-                const auto time = (ticks % period) / (real_t)period; // [0-1]
-                const auto amp = 360.0;
-                
-                vec4_t hsv;
-                hsv.y = 100.f; // saturation
-                hsv.z = 100.f; // value
-                hsv.w = 0.f;   // unused
-                
-                hsv.x = time * amp;
-                HSVtoRGB(&remap.x, &hsv); // red
-                
-                hsv.x = time * amp + 120;
-                HSVtoRGB(&remap.y, &hsv); // green
-                
-                hsv.x = time * amp + 240;
-                HSVtoRGB(&remap.z, &hsv); // blue
+                if ( !rainbowRemapCacheValid
+                    || rainbowRemapCacheTick != ticks )
+                {
+                    rainbowRemapCache = mat4x4_t(0.f);
+                    const auto period = TICKS_PER_SECOND * 3; // 3 seconds
+                    const auto time = (ticks % period) / (real_t)period; // [0-1]
+                    const auto amp = 360.0;
+
+                    vec4_t hsv;
+                    hsv.y = 100.f; // saturation
+                    hsv.z = 100.f; // value
+                    hsv.w = 0.f;   // unused
+
+                    hsv.x = time * amp;
+                    HSVtoRGB(&rainbowRemapCache.x, &hsv); // red
+
+                    hsv.x = time * amp + 120;
+                    HSVtoRGB(&rainbowRemapCache.y, &hsv); // green
+
+                    hsv.x = time * amp + 240;
+                    HSVtoRGB(&rainbowRemapCache.z, &hsv); // blue
+                    rainbowRemapCacheTick = ticks;
+                    rainbowRemapCacheValid = true;
+                }
+                remap = rainbowRemapCache;
             }
 #endif
             GL_CHECK_ERR(glUniformMatrix4fv(shader.uniform("uColorRemap"), 1, false, (float*)&remap));
         }
 
-        int player = -1;
-        for ( player = 0; player < MAXPLAYERS; ++player ) {
-            if ( &cameras[player] == camera ) {
-                break;
-            }
-        }
+	const int player = renderPlayerForCamera(camera);
 
         bool telepathy =
 #ifdef EDITOR
@@ -1260,8 +1360,8 @@ static void uploadLightUniforms(view_t* camera, Shader& shader, Entity* entity, 
             && stats[player]->mask && stats[player]->mask->type == TOOL_BLINDFOLD_TELEPATHY);
 
         if ( !intro && player >= 0 && player < MAXPLAYERS && players[player] && players[player]->entity
-            && (entity->goldTelepathy > 0 && entity->behavior == &actGoldBag && entity->goldTelepathy & (1 << player)
-                || (entity->colliderTelepathy > 0 && entity->behavior == &actColliderDecoration && entity->colliderTelepathy & (1 << player))) )
+            && (entity->goldTelepathy > 0 && entityBehavior == &actGoldBag && entity->goldTelepathy & (1 << player)
+                || (entity->colliderTelepathy > 0 && entityBehavior == &actColliderDecoration && entity->colliderTelepathy & (1 << player))) )
         {
             telepathy = true;
         }
@@ -1293,7 +1393,7 @@ static void uploadLightUniforms(view_t* camera, Shader& shader, Entity* entity, 
         bool highlightEntity = false;
         bool highlightEntityFromParent = false;
         highlightEntity = entity->bEntityHighlightedForPlayer(player);
-        if (!highlightEntity) {
+        if (!highlightEntity && entity->parent != 0) {
             Entity* parent = uidToEntity(entity->parent);
             if (parent && parent->bEntityHighlightedForPlayer(player)) {
 #ifndef EDITOR
@@ -1400,13 +1500,17 @@ void glBeginCamera(view_t* camera, bool useHDR, map_t& map)
     fog_color.w = 1.f;
 #endif
     
-    int lightmapIndex = 0;
-    int player = -1;
-    for ( int c = 0; c < MAXPLAYERS; ++c ) {
-        if ( camera == &cameras[c] ) {
-            lightmapIndex = c + 1;
-            player = c;
-            break;
+	int lightmapIndex = 0;
+	int player = camera->renderPlayer;
+	if ( player >= 0 && player < MAXPLAYERS )
+	{
+		lightmapIndex = player + 1;
+	}
+	for ( int c = 0; c < MAXPLAYERS; ++c ) {
+		if ( player < 0 && camera == &cameras[c] ) {
+			lightmapIndex = c + 1;
+			player = c;
+			break;
         }
     }
     const PlayableFloorId renderFloor = getCameraPlayableFloor(camera);
@@ -1428,26 +1532,44 @@ void glBeginCamera(view_t* camera, bool useHDR, map_t& map)
         }
 #endif
         GL_CHECK_ERR(glGetIntegerv(GL_VIEWPORT, oldViewport));
-        GL_CHECK_ERR(glViewport(camera->winx, yres - camera->winh - camera->winy, camera->winw, camera->winh));
-        GL_CHECK_ERR(glScissor(camera->winx, yres - camera->winh - camera->winy, camera->winw, camera->winh));
+		const int viewportY = camera->externalRenderTarget
+			? camera->winy
+			: yres - camera->winh - camera->winy;
+		GL_CHECK_ERR(glViewport(camera->winx, viewportY, camera->winw, camera->winh));
+		GL_CHECK_ERR(glScissor(camera->winx, viewportY, camera->winw, camera->winh));
     }
     GL_CHECK_ERR(glEnable(GL_SCISSOR_TEST));
     GL_CHECK_ERR(glEnable(GL_DEPTH_TEST));
     
-    const float aspect = (real_t)camera->winw / (real_t)camera->winh;
-	const float rotx = camera->vang * 180.f / PI; // get x rotation
-	const float roty = (camera->ang - 3.f * PI / 2.f) * 180.f / PI; // get y rotation
-	const float rotz = 0.f; // get z rotation
-    
-    // setup projection + view matrix (shader)
-    mat4x4_t proj, view, view2, identity;
-    vec4_t translate(-camera->x * 32.f, camera->z, -camera->y * 32.f, 0.f);
-    (void)perspective(&proj, fov, aspect, CLIPNEAR, CLIPFAR);
-    (void)perspective(&camera->proj_hud, 60.f, aspect, CLIPNEAR, CLIPFAR);
-    (void)rotate_mat(&view, &view2, rotx, &identity.x); view2 = view;
-    (void)rotate_mat(&view, &view2, roty, &identity.y); view2 = view;
-    (void)rotate_mat(&view, &view2, rotz, &identity.z); view2 = view;
-    (void)translate_mat(&view, &view2, &translate); view2 = view;
+	const float aspect = (real_t)camera->winw / (real_t)camera->winh;
+
+	// setup projection + view matrix (shader)
+	mat4x4_t proj, view, view2, identity;
+	if ( camera->useCustomMatrices )
+	{
+		proj = camera->customProjection;
+		view = camera->customView;
+		// External presentation backends supply the real projection for this
+		// eye.  The first-person viewmodel is rendered through proj_hud, so a
+		// generic symmetric desktop projection makes it drift toward the wrong
+		// side of the headset whenever the eye FOV is asymmetric.  Reuse the
+		// eye projection for VR so the weapon stays attached to the rendered
+		// camera in both eyes.
+		camera->proj_hud = camera->customProjection;
+	}
+	else
+	{
+		const float rotx = camera->vang * 180.f / PI; // get x rotation
+		const float roty = (camera->ang - 3.f * PI / 2.f) * 180.f / PI; // get y rotation
+		const float rotz = 0.f; // get z rotation
+		vec4_t translate(-camera->x * 32.f, camera->z, -camera->y * 32.f, 0.f);
+		(void)perspective(&proj, fov, aspect, CLIPNEAR, CLIPFAR);
+		(void)perspective(&camera->proj_hud, 60.f, aspect, CLIPNEAR, CLIPFAR);
+		(void)rotate_mat(&view, &view2, rotx, &identity.x); view2 = view;
+		(void)rotate_mat(&view, &view2, roty, &identity.y); view2 = view;
+		(void)rotate_mat(&view, &view2, rotz, &identity.z); view2 = view;
+		(void)translate_mat(&view, &view2, &translate); view2 = view;
+	}
     
     // store proj * view
     (void)mul_mat(&camera->projview, &proj, &view);
@@ -1514,16 +1636,25 @@ else
     float fogDistance = *cvar_fogDistance;
     if ( *cvar_fogDistance > 0.f )
     {
+        static const std::array<float, 51> fogPerMultipliers = [] {
+            std::array<float, 51> values{};
+            for ( int per = 0; per <= 50; ++per )
+            {
+                values[per] = static_cast<float>(
+                    0.5 + 0.5 * sin(sqrt(per / 50.0) * PI / 2));
+            }
+            return values;
+        }();
         if ( player >= 0 )
         {
             if ( players[player]->entity )
             {
                 Sint32 PER = std::min(50, std::max(0, statGetPER(stats[player], players[player]->entity)));
-                if ( darkmap )
-                {
-                    PER = std::min(3, PER);
-                }
-                float mult = 0.5 + 0.5 * sin(pow((PER / 50.0), 0.5) * PI / 2);
+				if ( darkmap )
+				{
+					PER = std::min(3, PER);
+				}
+				const float mult = fogPerMultipliers[PER];
                 const float fpsScale = getFPSScale(144.0);
                 if ( mult > fogFadeAmount[player] )
                 {
@@ -1609,7 +1740,7 @@ void glEndCamera(view_t* camera, bool useHDR, map_t& map)
         if (pixels) {
             // functor for crawling through the framebuffer collecting samples
             auto fn = [](GLhalf* pixels, GLhalf* end, const int step) {
-                std::vector<float> v(4);
+                std::array<float, 4> v{};
                 if (step > 0) {
                     for (; pixels < end; pixels += step) {
                         const float p[4] = {
@@ -1628,37 +1759,48 @@ void glEndCamera(view_t* camera, bool useHDR, map_t& map)
             };
             
             // collect samples
-            std::vector<float> v(4);
+            std::array<float, 4> v{};
             int samplesCollected = 0;
+            const int size = camera->winw * camera->winh * 4;
+            const int sampleCount = std::max(1, hdr_samples);
+            const int step = std::max(4, ((size / 4) / sampleCount) * 4);
             if (hdr_multithread) {
-                // spawn jobs to count samples
-                const auto cores = std::thread::hardware_concurrency();
-                std::vector<std::future<std::vector<float>>> jobs;
-                const int size = camera->winw * camera->winh * 4;
-                const int step = ((size / 4) / hdr_samples) * 4;
+                // A small fixed worker cap avoids spawning a large number of
+                // short-lived tasks for the fixed HDR sample budget.
+                static const unsigned int reportedCores = std::thread::hardware_concurrency();
+                const unsigned int cores = std::max(
+                    1u,
+                    std::min(4u, reportedCores)
+                );
+                static thread_local std::vector<std::future<std::array<float, 4>>> jobs;
+                jobs.clear();
                 const int section = ((size / cores) / 4) * 4;
-                auto begin = pixels;
-                for (int c = 0; c < cores; ++c, begin += section) {
-                    jobs.emplace_back(std::async(std::launch::async, fn,
-                        begin, begin + section, step));
-                    samplesCollected += section / step;
-                }
-                
-                // add samples together
-                for (int c = 0; c < cores; ++c) {
-                    auto& job = jobs[c];
-                    if (job.valid()) {
-                        auto r = job.get();
-                        v[0] += r[0];
-                        v[1] += r[1];
-                        v[2] += r[2];
-                        v[3] += r[3];
+                if (cores > 1 && section >= step) {
+                    // spawn jobs to count samples
+                    jobs.reserve(cores);
+                    auto begin = pixels;
+                    for (unsigned int c = 0; c < cores; ++c, begin += section) {
+                        jobs.emplace_back(std::async(std::launch::async, fn,
+                            begin, begin + section, step));
+                        samplesCollected += section / step;
                     }
+
+                    // add samples together
+                    for (auto& job : jobs) {
+                        if (job.valid()) {
+                            auto r = job.get();
+                            v[0] += r[0];
+                            v[1] += r[1];
+                            v[2] += r[2];
+                            v[3] += r[3];
+                        }
+                    }
+                } else {
+                    v = fn(pixels, pixels + size, step);
+                    samplesCollected = size / step;
                 }
             } else {
                 // synchronized sample collection
-                const int size = camera->winw * camera->winh * 4;
-                const int step = ((size / 4) / hdr_samples) * 4;
                 v = fn(pixels, pixels + size, step);
                 samplesCollected = size / step;
             }
@@ -1705,46 +1847,85 @@ static real_t entityRenderZ(const Entity* entity)
     return entity->z;
 }
 
+static int renderPlayerForCamera(const view_t* camera)
+{
+	if ( !camera )
+	{
+		return -1;
+	}
+	if ( camera->renderPlayer >= 0 && camera->renderPlayer < MAXPLAYERS )
+	{
+		return camera->renderPlayer;
+	}
+
+	static thread_local const view_t* cachedCamera = nullptr;
+	static thread_local int cachedPlayer = -1;
+	if ( cachedCamera != camera )
+	{
+		cachedCamera = camera;
+		cachedPlayer = -1;
+		for ( int player = 0; player < MAXPLAYERS; ++player )
+		{
+			if ( &cameras[player] == camera )
+			{
+				cachedPlayer = player;
+				break;
+			}
+		}
+	}
+	return cachedPlayer;
+}
+
+namespace
+{
+struct CustomVoxelDraw
+{
+    voxel_t* model = nullptr;
+    polymodel_t* polyModel = nullptr;
+};
+
+thread_local CustomVoxelDraw customVoxelDraw;
+}
+
 void glDrawVoxel(view_t* camera, Entity* entity, int mode) {
 	if (!camera || !entity) {
 		return;
 	}
+	const auto entityBehavior = entity->behavior;
 
 	// select model
-    voxel_t* model = nullptr;
+    voxel_t* model = customVoxelDraw.model;
     int modelindex = -1;
+    const bool customModel = model && customVoxelDraw.polyModel;
 #ifndef EDITOR
 	static ConsoleVariable<int> cvar_forceModel("/forcemodel", -1, "force all voxel models to use a specific index");
-	modelindex = *cvar_forceModel;
+	if (!customModel) modelindex = *cvar_forceModel;
 #endif
-	if (modelindex < 0) {
+	if (!customModel && modelindex < 0) {
 		modelindex = entity->sprite;
 	}
-	if (modelindex >= 0 && modelindex < nummodels) {
+	if (!customModel && modelindex >= 0 && modelindex < nummodels) {
 		if (models[modelindex] != NULL) {
 			model = models[modelindex];
 		} else {
 			model = models[0];
 		}
-	} else {
+	} else if (!customModel) {
 		model = models[0];
 		modelindex = 0;
 	}
-	if (!model || model == models[0]) {
+	if (!model || (!customModel && model == models[0])) {
 		return; // don't draw green balls
 	}
+	const auto& polyModel = customModel
+		? *customVoxelDraw.polyModel : polymodels[modelindex];
     
     // set GL state
 	if (mode == REALCOLORS) {
         GL_CHECK_ERR(glEnable(GL_BLEND));
 	}
 
-    int player = -1;
-    for ( player = 0; player < MAXPLAYERS; ++player ) {
-        if ( &cameras[player] == camera ) {
-            break;
-        }
-    }
+	const int player = renderPlayerForCamera(camera);
 
     bool telepath =
 #ifdef EDITOR
@@ -1757,8 +1938,8 @@ void glDrawVoxel(view_t* camera, Entity* entity, int mode) {
             && stats[player]->mask && stats[player]->mask->type == TOOL_BLINDFOLD_TELEPATHY));
 
         if ( !intro && player >= 0 && player < MAXPLAYERS && players[player] && players[player]->entity
-            && (entity->goldTelepathy > 0 && entity->behavior == &actGoldBag && entity->goldTelepathy & (1 << player)
-                || (entity->colliderTelepathy > 0 && entity->behavior == &actColliderDecoration && entity->colliderTelepathy & (1 << player))) )
+            && (entity->goldTelepathy > 0 && entityBehavior == &actGoldBag && entity->goldTelepathy & (1 << player)
+                || (entity->colliderTelepathy > 0 && entityBehavior == &actColliderDecoration && entity->colliderTelepathy & (1 << player))) )
         {
             telepath = true;
         }
@@ -1799,12 +1980,7 @@ void glDrawVoxel(view_t* camera, Entity* entity, int mode) {
     if (entity->flags[OVERDRAW]) {
         v = vec4(camera->x * 32, -camera->z, camera->y * 32, 0);
         (void)translate_mat(&m, &t, &v); t = m;
-        rotx = 0; // roll
-        roty = 360.0 - camera->ang * 180.0 / PI; // yaw
-        rotz = 360.0 - camera->vang * 180.0 / PI; // pitch
-        (void)rotate_mat(&m, &t, roty, &i.y); t = m; // yaw
-        (void)rotate_mat(&m, &t, rotz, &i.z); t = m; // pitch
-        (void)rotate_mat(&m, &t, rotx, &i.x); t = m; // roll
+        applyOverdrawCameraRotation(camera, m, t, i);
         GL_CHECK_ERR(glUniformMatrix4fv(shader.uniform("uProj"), 1, false, (float*)&camera->proj_hud));
     }
 
@@ -1812,7 +1988,7 @@ void glDrawVoxel(view_t* camera, Entity* entity, int mode) {
     (void)translate_mat(&m, &t, &v); t = m;
 
 #ifndef EDITOR
-    if ( (modelindex >= PINPOINT_PARTICLE_START && modelindex < PINPOINT_PARTICLE_END) && entity->behavior == &actParticlePinpointTarget )
+    if ( (modelindex >= PINPOINT_PARTICLE_START && modelindex < PINPOINT_PARTICLE_END) && entityBehavior == &actParticlePinpointTarget )
     {
         // billboard
         (void)rotate_mat(&m, &t, entity->flags[OVERDRAW] ? -90.f :
@@ -1878,25 +2054,25 @@ void glDrawVoxel(view_t* camera, Entity* entity, int mode) {
     
     // draw mesh
 #ifdef VERTEX_ARRAYS_ENABLED
-    GL_CHECK_ERR(glBindVertexArray(polymodels[modelindex].vao));
+    GL_CHECK_ERR(glBindVertexArray(polyModel.vao));
 #else
-    GL_CHECK_ERR(glBindBuffer(GL_ARRAY_BUFFER, polymodels[modelindex].vbo));
+    GL_CHECK_ERR(glBindBuffer(GL_ARRAY_BUFFER, polyModel.vbo));
     GL_CHECK_ERR(glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr));
     GL_CHECK_ERR(glEnableVertexAttribArray(0));
     
-    GL_CHECK_ERR(glBindBuffer(GL_ARRAY_BUFFER, polymodels[modelindex].colors));
+    GL_CHECK_ERR(glBindBuffer(GL_ARRAY_BUFFER, polyModel.colors));
     GL_CHECK_ERR(glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 0, nullptr));
     GL_CHECK_ERR(glEnableVertexAttribArray(1));
     
-    GL_CHECK_ERR(glBindBuffer(GL_ARRAY_BUFFER, polymodels[modelindex].normals));
+    GL_CHECK_ERR(glBindBuffer(GL_ARRAY_BUFFER, polyModel.normals));
     GL_CHECK_ERR(glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 0, nullptr));
     GL_CHECK_ERR(glEnableVertexAttribArray(2));
 #endif
     
-    GL_CHECK_ERR(glDrawArrays(GL_TRIANGLES, 0, (int)(3 * polymodels[modelindex].numfaces)));
+    GL_CHECK_ERR(glDrawArrays(GL_TRIANGLES, 0, (int)(3 * polyModel.numfaces)));
     
 #ifdef VERTEX_ARRAYS_ENABLED
-    GL_CHECK_ERR(glBindVertexArray(polymodels[modelindex].vao));
+    GL_CHECK_ERR(glBindVertexArray(polyModel.vao));
 #else
     GL_CHECK_ERR(glDisableVertexAttribArray(0));
     GL_CHECK_ERR(glDisableVertexAttribArray(1));
@@ -1922,6 +2098,15 @@ void glDrawVoxel(view_t* camera, Entity* entity, int mode) {
     if (mode == REALCOLORS) {
         GL_CHECK_ERR(glDisable(GL_BLEND));
     }
+}
+
+void glDrawVoxelCustom(view_t* camera, Entity* entity, int mode,
+    voxel_t* model, polymodel_t* polyModel)
+{
+    const CustomVoxelDraw previous = customVoxelDraw;
+    customVoxelDraw = { model, polyModel };
+    glDrawVoxel(camera, entity, mode);
+    customVoxelDraw = previous;
 }
 
 /*-------------------------------------------------------------------------------
@@ -2088,13 +2273,16 @@ void glDrawWorldDialogueSprite(view_t* camera, void* worldDialogue, int mode)
 		return;
 	}
 
-	// bind texture
-	TempTexture* tex = nullptr;
-	tex = new TempTexture();
-	if (sprite) {
-		tex->load(sprite, false, true);
-        tex->bind();
+	// The dialogue surface is cached by the UI object. Keep its GL texture
+	// alongside that surface so a visible dialogue does not generate/delete a
+	// texture on every camera draw.
+	if ( !dialogue->dialogueTooltipTexture )
+	{
+		dialogue->dialogueTooltipTexture = new TempTexture();
 	}
+	TempTexture& tex = *dialogue->dialogueTooltipTexture;
+	tex.loadIfChanged(sprite, false, true, dialogue->dialogueTooltipRevision);
+	tex.bind();
     
     // depth range
     GL_CHECK_ERR(glDepthRange(0.f, .6f));
@@ -2120,7 +2308,7 @@ void glDrawWorldDialogueSprite(view_t* camera, void* worldDialogue, int mode)
     (void)translate_mat(&m, &t, &v); t = m;
     (void)rotate_mat(&m, &t, -90.f - camera->ang * (180.f / PI), &i.y); t = m;
     (void)rotate_mat(&m, &t, -camera->vang * (180.f / PI), &i.x); t = m;
-    v = vec4(scale * tex->w, scale * tex->h, scale, 0.f);
+    v = vec4(scale * tex.w, scale * tex.h, scale, 0.f);
     (void)scale_mat(&m, &t, &v); t = m;
     
     // limit to top of screen:
@@ -2143,7 +2331,7 @@ void glDrawWorldDialogueSprite(view_t* camera, void* worldDialogue, int mode)
             
             // convert back into worldCoords
             vec4_t worldCoords2 = unproject(&screenCoordinates, &m, &camera->projview, &window);
-            worldCoords2.y -= scale * tex->h * 0.5f;
+            worldCoords2.y -= scale * tex.h * 0.5f;
             m.w = worldCoords2;
         }
     }
@@ -2170,12 +2358,6 @@ void glDrawWorldDialogueSprite(view_t* camera, void* worldDialogue, int mode)
     // draw
     spriteMesh.draw();
 
-    // cleanup
-	if (tex) {
-		delete tex;
-		tex = nullptr;
-	}
-    
     // reset GL state
     GL_CHECK_ERR(glDepthRange(0.f, 1.f));
     GL_CHECK_ERR(glDisable(GL_BLEND));
@@ -2188,20 +2370,17 @@ void glDrawWorldUISprite(view_t* camera, Entity* entity, int mode)
 	if (!camera || !entity || intro) {
 		return;
 	}
-    if (mode != REALCOLORS) {
+	if (mode != REALCOLORS) {
         return;
     }
+	const auto entityBehavior = entity->behavior;
 
-    // find player that this UI sprite is drawing for
-	int player = -1;
-	if ( entity->behavior == &actSpriteWorldTooltip ) {
+	// find player that this UI sprite is drawing for
+	int player = renderPlayerForCamera(camera);
+	Entity* tooltipParent = nullptr;
+	if ( entityBehavior == &actSpriteWorldTooltip ) {
 		if ( entity->worldTooltipIgnoreDrawing != 0 ) {
 			return;
-		}
-		for (player = 0; player < MAXPLAYERS; ++player) {
-			if (&cameras[player] == camera) {
-				break;
-			}
 		}
 		if (player >= 0 && player < MAXPLAYERS) {
             //if ( CalloutMenu[player].calloutMenuIsOpen() )
@@ -2223,32 +2402,62 @@ void glDrawWorldUISprite(view_t* camera, Entity* entity, int mode)
 		} else {
 			return;
 		}
-		if (!uidToEntity(entity->parent)) {
+		tooltipParent = entity->parent != 0
+			? uidToEntity(entity->parent)
+			: nullptr;
+		if (!tooltipParent) {
 			return;
 		}
 	}
 
 	// bind texture
-    TempTexture* tex = nullptr;
+	TempTexture* tex = nullptr;
 	SDL_Surface* sprite = nullptr;
-	if (entity->behavior == &actSpriteWorldTooltip)
+	if (entityBehavior == &actSpriteWorldTooltip)
 	{
-		Entity* parent = uidToEntity(entity->parent);
+		if ( player < 0 || player >= MAXPLAYERS )
+		{
+			return;
+		}
+		auto& worldTooltipItem = players[player]->worldUI.worldTooltipItem;
+		tex = worldTooltipItem.itemWorldTooltipTexture;
+		if ( !tex )
+		{
+			tex = new TempTexture();
+			worldTooltipItem.itemWorldTooltipTexture = tex;
+		}
+		Entity* parent = tooltipParent;
 		if (parent && parent->behavior == &actItem && (multiplayer != CLIENT
             || (multiplayer == CLIENT && (parent->itemReceivedDetailsFromServer != 0 || parent->skill[10] != 0))))
 		{
-			Item* item = newItemFromEntity(uidToEntity(entity->parent), true);
-			if (!item) {
-				return;
+			if ( worldTooltipItem.isItemEntitySameAsCurrent(*parent) )
+			{
+				sprite = worldTooltipItem.itemWorldTooltipSurface;
 			}
-			sprite = players[player]->worldUI.worldTooltipItem.blitItemWorldTooltip(item);
-			free(item);
+			else
+			{
+				Item* item = newItemFromEntity(parent, true);
+				if (!item) {
+					return;
+				}
+				sprite = worldTooltipItem.blitItemWorldTooltip(item);
+				worldTooltipItem.itemWorldTooltipSourceUid = sprite
+					? parent->getUID()
+					: 0;
+				free(item);
+			}
 		}
 
-		tex = new TempTexture();
 		if (sprite) {
-		    tex->load(sprite, false, true);
+		    tex->loadIfChanged(sprite, false, true, worldTooltipItem.itemWorldTooltipRevision);
 		    tex->bind();
+		}
+		else
+		{
+			// Preserve the old zero-sized draw when item details are unavailable,
+			// without allowing a previous tooltip texture to remain visible.
+			tex->w = 0;
+			tex->h = 0;
 		}
 	}
 	else {
@@ -2286,7 +2495,7 @@ void glDrawWorldUISprite(view_t* camera, Entity* entity, int mode)
         scale += (0.05f * ((*MainMenu::cvar_worldtooltip_scale / 100.f) - 1.f));
     }
 
-    const real_t zOffset = (entity->behavior == &actSpriteWorldTooltip 
+    const real_t zOffset = (entityBehavior == &actSpriteWorldTooltip
         && player >= 0 && players[player]->entity) ? players[player]->worldUI.modifiedTooltipDrawHeight : 0.0;
 
     // model matrix
@@ -2320,13 +2529,7 @@ void glDrawWorldUISprite(view_t* camera, Entity* entity, int mode)
     // draw
     spriteMesh.draw();
     
-    // cleanup
-    if (tex) {
-        delete tex;
-        tex = nullptr;
-    }
-    
-    // reset GL state
+	// reset GL state
     GL_CHECK_ERR(glDepthRange(0.f, 1.f));
     GL_CHECK_ERR(glDisable(GL_BLEND));
 #endif
@@ -2338,6 +2541,7 @@ static ConsoleVariable<GLfloat> cvar_dmgSpriteDepthRange("/dmg_sprite_depth_rang
 
 void glDrawSprite(view_t* camera, Entity* entity, int mode)
 {
+    const auto entityBehavior = entity->behavior;
     // bind texture
     SDL_Surface* sprite;
     if (entity->sprite >= 0 && entity->sprite < numsprites) {
@@ -2352,8 +2556,8 @@ void glDrawSprite(view_t* camera, Entity* entity, int mode)
 
     bool transparentDisableDepthBuffer = false;
 #ifndef EDITOR
-    if ( entity->behavior == &actMagicRangefinder || 
-        (entity->behavior == &actSprite && entity->actSpriteUseCustomSurface > 0 && (entity->entityHasString("aoe_indicator"))) )
+    if ( entityBehavior == &actMagicRangefinder ||
+        (entityBehavior == &actSprite && entity->actSpriteUseCustomSurface > 0 && (entity->entityHasString("aoe_indicator"))) )
     {
         sprite = AOEIndicators_t::getSurface(entity->actSpriteUseCustomSurface);
         if ( !sprite )
@@ -2385,7 +2589,7 @@ void glDrawSprite(view_t* camera, Entity* entity, int mode)
     }
     else
     {
-        if ( entity->behavior == &actDamageGib ) {
+        if ( entityBehavior == &actDamageGib ) {
 #ifndef EDITOR
             GL_CHECK_ERR(glDepthRange(0.f, *cvar_dmgSpriteDepthRange));
 #endif // !EDITOR
@@ -2412,18 +2616,13 @@ void glDrawSprite(view_t* camera, Entity* entity, int mode)
     if (entity->flags[OVERDRAW]) {
         v = vec4(camera->x * 32, -camera->z, camera->y * 32, 0);
         (void)translate_mat(&m, &t, &v); t = m;
-        const float rotx = 0; // roll
-        const float roty = 360.0 - camera->ang * 180.0 / PI; // yaw
-        const float rotz = 360.0 - camera->vang * 180.0 / PI; // pitch
-        (void)rotate_mat(&m, &t, roty, &i.y); t = m; // yaw
-        (void)rotate_mat(&m, &t, rotz, &i.z); t = m; // pitch
-        (void)rotate_mat(&m, &t, rotx, &i.x); t = m; // roll
+        applyOverdrawCameraRotation(camera, m, t, i);
         GL_CHECK_ERR(glUniformMatrix4fv(shader.uniform("uProj"), 1, false, (float*)&camera->proj_hud));
     }
     v = vec4(entity->x * 2.f, -entityRenderZ(entity) * 2.f - 1, entity->y * 2.f, 0.f);
     (void)translate_mat(&m, &t, &v); t = m;
 
-    if ( (entity->actSpriteNoBillboard != 0 && entity->behavior == &actSprite) || entity->behavior == &actMagicRangefinder )
+    if ( (entity->actSpriteNoBillboard != 0 && entityBehavior == &actSprite) || entityBehavior == &actMagicRangefinder )
     {
         // dont draw billboard
         const float rotx = entity->roll * 180.0 / PI; // roll
@@ -2461,13 +2660,13 @@ void glDrawSprite(view_t* camera, Entity* entity, int mode)
 #endif
         const GLfloat factor[4] = { 1.f, 1.f, 1.f, 1.f };
         GL_CHECK_ERR(glUniform4fv(shader.uniform("uLightFactor"), 1, factor));
-        if ( entity->actSpriteUseAlpha != 0 && entity->behavior == &actSprite )
+        if ( entity->actSpriteUseAlpha != 0 && entityBehavior == &actSprite )
         {
             // use alpha
             const GLfloat light[4] = { b, b, b, (float)entity->fskill[1]};
             GL_CHECK_ERR(glUniform4fv(shader.uniform("uLightColor"), 1, light));
         }
-        else if ( entity->behavior == &actMagicRangefinder )
+        else if ( entityBehavior == &actMagicRangefinder )
         {
             // use alpha
             const GLfloat light[4] = { b * (float)entity->fskill[1], b * (float)entity->fskill[2], b * (float)entity->fskill[3], (float)entity->fskill[0]};
@@ -2501,7 +2700,7 @@ void glDrawSprite(view_t* camera, Entity* entity, int mode)
     if (mode == REALCOLORS) {
         GL_CHECK_ERR(glDisable(GL_BLEND));
     }
-    if (entity->flags[OVERDRAW] || entity->behavior == &actDamageGib) {
+    if (entity->flags[OVERDRAW] || entityBehavior == &actDamageGib) {
         GL_CHECK_ERR(glDepthRange(0.f, 1.f));
     }
 
@@ -2511,15 +2710,16 @@ void glDrawSprite(view_t* camera, Entity* entity, int mode)
     }
 }
 
-void glDrawSpriteFromImage(view_t* camera, Entity* entity, std::string text, int mode, bool useTextAsImgPath, bool rotate)
+static void glDrawSpriteFromImageImpl(view_t* camera, Entity* entity, const char* text, int mode, bool useTextAsImgPath, bool rotate)
 {
-	if (!camera || !entity || text.empty()) {
+	if (!camera || !entity || !text || !*text) {
 		return;
 	}
+	const auto entityBehavior = entity->behavior;
 
     // set color
 	Uint32 color = makeColor(255, 255, 255, 255);
-    if ( entity->behavior == &actDamageGib ) {
+    if ( entityBehavior == &actDamageGib ) {
 #ifndef EDITOR
         if ( !EnemyHPDamageBarHandler::bDamageGibTypesEnabled )
         {
@@ -2534,7 +2734,7 @@ void glDrawSpriteFromImage(view_t* camera, Entity* entity, std::string text, int
         }
 #endif // !EDITOR
     }
-	else if (entity->behavior == &actSpriteNametag) {
+	else if (entityBehavior == &actSpriteNametag) {
 		color = entity->skill[1];
 	}
 
@@ -2542,11 +2742,24 @@ void glDrawSpriteFromImage(view_t* camera, Entity* entity, std::string text, int
     GLfloat h = 0.0;
     if ( useTextAsImgPath )
     {
-        if ( text.find('*') == std::string::npos )
+        const char* imagePath = text;
+        // Nametags and a few HUD markers resolve image paths for every visible
+        // entity. Reuse the temporary prefix buffer so long names do not
+        // allocate once per sprite draw.
+        static thread_local std::string prefixedPath;
+        if ( std::strchr(text, '*') == nullptr )
         {
-            text.insert(text.begin(), '*');
+            const std::size_t textLength = std::strlen(text);
+            prefixedPath.clear();
+            if ( prefixedPath.capacity() < textLength + 1 )
+            {
+                prefixedPath.reserve(textLength + 1);
+            }
+            prefixedPath.push_back('*');
+            prefixedPath.append(text, textLength);
+            imagePath = prefixedPath.c_str();
         }
-        if ( auto imgGet = Image::get(text.c_str()) )
+        if ( auto imgGet = Image::get(imagePath) )
         {
             // bind texture
             GL_CHECK_ERR(glBindTexture(GL_TEXTURE_2D, imgGet->getTexID()));
@@ -2554,10 +2767,10 @@ void glDrawSpriteFromImage(view_t* camera, Entity* entity, std::string text, int
             h = imgGet->getHeight();
         }
     }
-    else
-    {
+	else
+	{
 	    auto rendered_text = Text::get(
-            text.c_str(), "fonts/pixel_maz.ttf#32#2",
+            text, "fonts/pixel_maz.ttf#32#2",
 		    color, makeColor(0, 0, 0, 255));
 	    auto textureId = rendered_text->getTexID();
 
@@ -2574,15 +2787,15 @@ void glDrawSpriteFromImage(view_t* camera, Entity* entity, std::string text, int
 	if (entity->flags[OVERDRAW]) {
         GL_CHECK_ERR(glDepthRange(0.f, 0.1f));
 	} else {
-		if (entity->behavior == &actDamageGib) {
+		if (entityBehavior == &actDamageGib) {
 #ifndef EDITOR
             GL_CHECK_ERR(glDepthRange(0.f, *cvar_dmgSpriteDepthRange));
 #endif // !EDITOR
 		}
-		else if (entity->behavior != &actSpriteNametag) {
+		else if (entityBehavior != &actSpriteNametag) {
             GL_CHECK_ERR(glDepthRange(0.f, 0.98f));
 		}
-		else if (entity->behavior == &actSpriteNametag) {
+		else if (entityBehavior == &actSpriteNametag) {
             GL_CHECK_ERR(glDepthRange(0.f, 0.52f));
 		}
 	}
@@ -2598,12 +2811,7 @@ void glDrawSpriteFromImage(view_t* camera, Entity* entity, std::string text, int
     if (entity->flags[OVERDRAW]) {
         v = vec4(camera->x * 32, -camera->z, camera->y * 32, 0);
         (void)translate_mat(&m, &t, &v); t = m;
-        const float rotx = 0; // roll
-        const float roty = 360.0 - camera->ang * 180.0 / PI; // yaw
-        const float rotz = 360.0 - camera->vang * 180.0 / PI; // pitch
-        (void)rotate_mat(&m, &t, roty, &i.y); t = m; // yaw
-        (void)rotate_mat(&m, &t, rotz, &i.z); t = m; // pitch
-        (void)rotate_mat(&m, &t, rotx, &i.x); t = m; // roll
+        applyOverdrawCameraRotation(camera, m, t, i);
     }
 
     v = vec4(entity->x * 2.f, -entityRenderZ(entity) * 2.f - 1, entity->y * 2.f, 0.f);
@@ -2658,6 +2866,16 @@ void glDrawSpriteFromImage(view_t* camera, Entity* entity, std::string text, int
     if (mode == REALCOLORS) {
         GL_CHECK_ERR(glDisable(GL_BLEND));
     }
+}
+
+void glDrawSpriteFromImage(view_t* camera, Entity* entity, const std::string& text, int mode, bool useTextAsImgPath, bool rotate)
+{
+	glDrawSpriteFromImageImpl(camera, entity, text.c_str(), mode, useTextAsImgPath, rotate);
+}
+
+void glDrawSpriteFromImage(view_t* camera, Entity* entity, const char* text, int mode, bool useTextAsImgPath, bool rotate)
+{
+	glDrawSpriteFromImageImpl(camera, entity, text, mode, useTextAsImgPath, rotate);
 }
 
 /*-------------------------------------------------------------------------------
@@ -2803,24 +3021,22 @@ static int findHighestOccupiedSkyLayer(
         return highestOccupiedLayer;
     }
 
-    for (int x = 0; x < map.width; ++x)
+    // Search from the highest possible layer so the first occupied tile is
+    // already the answer and avoids scanning lower layers unnecessarily.
+    for (int z = MAPLAYERS - 1; z >= FIRST_EXTRA_LAYER; --z)
     {
-        for (int y = 0; y < map.height; ++y)
+        for (int x = 0; x < map.width; ++x)
         {
-            for (int z = FIRST_EXTRA_LAYER; z < MAPLAYERS; ++z)
+            const int xBase = x * map.height * MAPLAYERS;
+            for (int y = 0; y < map.height; ++y)
             {
-                const int index =
-                    z
-                    + y * MAPLAYERS
-                    + x * map.height * MAPLAYERS;
-
-                const int tile = floorTiles[index];
+                const int tileBase = xBase + y * MAPLAYERS;
+                const int tile = floorTiles[tileBase + z];
 
                 if (tile != 0
                     && tile != TRANSPARENT_TILE)
                 {
-                    highestOccupiedLayer =
-                        std::max(highestOccupiedLayer, z);
+                    return z;
                 }
             }
         }
@@ -2925,11 +3141,13 @@ void glDrawWorld(view_t* camera, int mode)
         illusionVisualRevisions[renderFloor] = illusionRevision;
     }
 #endif
-    if (chunkCacheForFloor(renderFloor).empty())
+    auto& chunks = chunkCacheForFloor(renderFloor);
+    if (chunks.empty())
     {
         createChunks(renderFloor);
     }
-    auto& chunks = chunkCacheForFloor(renderFloor);
+    const Sint32* renderFloorTiles =
+        map.tilesForPlayableFloorRendering(renderFloor);
 #ifndef EDITOR
     static ConsoleVariable<bool> cvar_skipDrawWorld("/skipdrawworld", false);
     if (*cvar_skipDrawWorld) {
@@ -2950,6 +3168,7 @@ void glDrawWorld(view_t* camera, int mode)
             map
         );
     }
+    const Uint32* rendererVisibleLayers = rendererVisibilityLayers(*camera);
     // upload uniforms for dither shader
     if (mode == REALCOLORS) {
         worldDitheredShader.bind();
@@ -2973,7 +3192,24 @@ void glDrawWorld(view_t* camera, int mode)
     const bool ditheringDisabled = ticks - ditherDisabledTime < TICKS_PER_SECOND;
     
     // update chunk dithering & mark chunks for rebuilding
-    std::set<std::pair<int, Chunk*>> chunksToBuild;
+    static thread_local std::vector<std::pair<int, Chunk*>> chunksToBuild;
+    static thread_local std::vector<Uint32> chunkBuildMarks;
+    static thread_local Uint32 chunkBuildGeneration = 0;
+    chunksToBuild.clear();
+    if (chunksToBuild.capacity() < chunks.size())
+    {
+        chunksToBuild.reserve(chunks.size());
+    }
+    if ( chunkBuildMarks.size() < chunks.size() )
+    {
+        chunkBuildMarks.resize(chunks.size(), 0);
+    }
+    ++chunkBuildGeneration;
+    if ( chunkBuildGeneration == 0 )
+    {
+        std::fill(chunkBuildMarks.begin(), chunkBuildMarks.end(), 0);
+        chunkBuildGeneration = 1;
+    }
     for (int index = 0; index < chunks.size(); ++index) {
         auto& chunk = chunks[index];
         auto& dither = chunk.dithering[camera];
@@ -2986,8 +3222,9 @@ void glDrawWorld(view_t* camera, int mode)
                                 y + x * map.height
                             ]
                             || rendererColumnHasVisibleGeometry(
-                                *camera,
+                                rendererVisibleLayers,
                                 map,
+                                renderFloorTiles,
                                 x,
                                 y
                             )
@@ -3011,7 +3248,8 @@ void glDrawWorld(view_t* camera, int mode)
         }
         if (dither.value) {
             if (chunk.isDirty(map)) {
-                chunksToBuild.emplace(0, &chunk);
+                chunkBuildMarks[index] = chunkBuildGeneration;
+                chunksToBuild.emplace_back(index, &chunk);
             }
         }
     }
@@ -3020,8 +3258,8 @@ void glDrawWorld(view_t* camera, int mode)
     const int dim = 4; // size of chunk in tiles
     const int yoff = 1;
     const int xoff = (map.height / dim) + ((map.height % dim) ? 1 : 0);
-    for (auto it = chunksToBuild.begin(); it != chunksToBuild.end();) {
-        const int index = it->first;
+    for (size_t it = 0; it < chunksToBuild.size();) {
+        const int index = chunksToBuild[it].first;
         bool foundDirtyNeighbor = false; // call the police
         for (int x = -xoff; x <= xoff; x += xoff) {
             for (int y = -yoff; y <= yoff; y += yoff) {
@@ -3033,12 +3271,14 @@ void glDrawWorld(view_t* camera, int mode)
                     continue;
                 }
                 auto& neighbor = chunks[off];
-                if (chunksToBuild.emplace(off, &neighbor).second) {
+                if (chunkBuildMarks[off] != chunkBuildGeneration) {
+                    chunkBuildMarks[off] = chunkBuildGeneration;
+                    chunksToBuild.emplace_back(off, &neighbor);
                     if (neighbor.isDirty(map)) {
                         // if this neighbor chunk needs rebuilding,
                         // it's possible _its_ neighbors need rebuilding too.
                         // therefore, restart the search for adjacent chunks.
-                        it = chunksToBuild.begin();
+                        it = 0;
                         foundDirtyNeighbor = true;
                     }
                 }
@@ -3047,6 +3287,13 @@ void glDrawWorld(view_t* camera, int mode)
         if (!foundDirtyNeighbor) {
             ++it;
         }
+    }
+    if (chunksToBuild.size() > 1)
+    {
+        std::sort(chunksToBuild.begin(), chunksToBuild.end(),
+            [](const auto& lhs, const auto& rhs) {
+                return lhs.first < rhs.first;
+            });
     }
     
 #ifdef EDITOR
@@ -3257,12 +3504,22 @@ static inline void makeTexCoords(float x, float y, float tile) {
 
 void Chunk::build(const map_t& map, bool ceiling, int startX, int startY, int w, int h,
     PlayableFloorId playableFloor) {
-    std::vector<float> positions;
-    std::vector<float> texcoords;
-    std::vector<float> colors;
-    std::vector<float> lightLayers;
+    // Chunk uploads are synchronous, so retain the temporary vertex storage
+    // between rebuilds instead of allocating four buffers for every dirty
+    // chunk.  thread_local keeps this safe if editor/render work ever moves
+    // to a separate thread.
+    static thread_local std::vector<float> positions;
+    static thread_local std::vector<float> texcoords;
+    static thread_local std::vector<float> colors;
+    static thread_local std::vector<float> lightLayers;
+    static thread_local std::vector<Uint8> solidTileStencil;
+    positions.clear();
+    texcoords.clear();
+    colors.clear();
+    lightLayers.clear();
     const Sint32* mapTiles = map.tilesForPlayableFloorRendering(playableFloor);
     this->playableFloor = playableFloor;
+    dirtyCacheValid = false;
     
     positions.reserve(1200);
     texcoords.reserve(800);
@@ -3294,7 +3551,7 @@ void Chunk::build(const map_t& map, bool ceiling, int startX, int startY, int w,
         return;
     }
 
-    const auto tileVisuallySolid = [&](const int tileX, const int tileY,
+    const auto readTileVisuallySolid = [&](const int tileX, const int tileY,
         const int tileZ) -> bool
     {
         if (tileX < 0 || tileY < 0 || tileZ < 0
@@ -3321,33 +3578,83 @@ void Chunk::build(const map_t& map, bool ceiling, int startX, int startY, int w,
 #endif
         return true;
     };
+
+    // Face generation asks about each tile's four neighbors repeatedly. Cache
+    // solidity for the chunk plus a one-tile border so those repeated queries
+    // perform no duplicate bounds, tile, or illusion-overlay work.
+    const int solidStencilStartX = startX - 1;
+    const int solidStencilStartY = startY - 1;
+    const int solidStencilWidth = this->w + 2;
+    const int solidStencilHeight = this->h + 2;
+    solidTileStencil.resize(
+        static_cast<std::size_t>(solidStencilWidth)
+        * static_cast<std::size_t>(solidStencilHeight)
+        * MAPLAYERS);
+    for ( int tileX = solidStencilStartX;
+        tileX < solidStencilStartX + solidStencilWidth;
+        ++tileX )
+    {
+        for ( int tileY = solidStencilStartY;
+            tileY < solidStencilStartY + solidStencilHeight;
+            ++tileY )
+        {
+            const std::size_t stencilBase =
+                (static_cast<std::size_t>(tileX - solidStencilStartX)
+                    * static_cast<std::size_t>(solidStencilHeight)
+                    + static_cast<std::size_t>(tileY - solidStencilStartY))
+                * MAPLAYERS;
+            for ( int tileZ = 0; tileZ < MAPLAYERS; ++tileZ )
+            {
+                solidTileStencil[stencilBase + tileZ] =
+                    readTileVisuallySolid(tileX, tileY, tileZ) ? 1 : 0;
+            }
+        }
+    }
+    const auto tileVisuallySolid = [&](const int tileX, const int tileY,
+        const int tileZ) -> bool
+    {
+        if ( tileX < solidStencilStartX
+            || tileY < solidStencilStartY
+            || tileX >= solidStencilStartX + solidStencilWidth
+            || tileY >= solidStencilStartY + solidStencilHeight
+            || tileZ < 0 || tileZ >= MAPLAYERS )
+        {
+            return false;
+        }
+        const std::size_t stencilIndex =
+            (static_cast<std::size_t>(tileX - solidStencilStartX)
+                * static_cast<std::size_t>(solidStencilHeight)
+                + static_cast<std::size_t>(tileY - solidStencilStartY))
+            * MAPLAYERS + static_cast<std::size_t>(tileZ);
+        return solidTileStencil[stencilIndex] != 0;
+    };
     
     for (int x = startX; x < endX; ++x) {
         for (int y = startY; y < endY; ++y) {
 
             bool hasUpperStructure = false;
+			const int tileColumnBase = y * MAPLAYERS + x * map.height * MAPLAYERS;
 
-            for (int checkZ = FIRST_EXTRA_LAYER;
-                checkZ < MAPLAYERS;
-                ++checkZ)
-            {
-                const int checkIndex =
-                    checkZ
-                    + y * MAPLAYERS
-                    + x * map.height * MAPLAYERS;
+			if ( ceiling )
+			{
+				for (int checkZ = FIRST_EXTRA_LAYER;
+					checkZ < MAPLAYERS;
+					++checkZ)
+				{
+					const int checkIndex = tileColumnBase + checkZ;
 
-                if (mapTiles[checkIndex] != 0
-                    && mapTiles[checkIndex] != TRANSPARENT_TILE)
-                {
-                    hasUpperStructure = true;
-                    break;
-                }
+					if (mapTiles[checkIndex] != 0
+						&& mapTiles[checkIndex] != TRANSPARENT_TILE)
+					{
+						hasUpperStructure = true;
+						break;
+					}
+				}
             }
 
             for (int z = 0; z < MAPLAYERS; ++z) {
-                const size_t firstVertexForLayer =
-	            positions.size() / 3;
-                const int index = z + y * MAPLAYERS + x * map.height * MAPLAYERS;
+                const size_t firstPositionForLayer = positions.size();
+                const int index = tileColumnBase + z;
                 const bool validMapLayer = z >= 0 && z < MAPLAYERS;
 
                 const bool generatedCeiling =
@@ -3361,24 +3668,25 @@ void Chunk::build(const map_t& map, bool ceiling, int startX, int startY, int w,
                 if (validMapLayer)
                 {
                     assert(index2 < sizeOfTiles);
-                    this->tiles[index2] = mapTiles[index];
+					const Sint32 tileValue = mapTiles[index];
+					this->tiles[index2] = tileValue;
                     ++index2;
 
                     if (solidMapTile)
                     {
                     // select texture
                     float tile = mapceilingtile;
-                    if (mapTiles[index] >= 0 && mapTiles[index] < numtiles) {
-                        if (mapTiles[index] >= 22 && mapTiles[index] < 30) {
+                    if (tileValue >= 0 && tileValue < numtiles) {
+                        if (tileValue >= 22 && tileValue < 30) {
                             // water special case
-                            tile = 267 + mapTiles[index] - 22;
+                            tile = 267 + tileValue - 22;
                         }
-                        else if (mapTiles[index] >= 64 && mapTiles[index] < 72) {
+                        else if (tileValue >= 64 && tileValue < 72) {
                             // lava special case
-                            tile = 285 + mapTiles[index] - 64;
+                            tile = 285 + tileValue - 64;
                         }
                         else {
-                            tile = mapTiles[index];
+                            tile = tileValue;
                         }
                     }
                     
@@ -3832,13 +4140,12 @@ void Chunk::build(const map_t& map, bool ceiling, int startX, int startY, int w,
                             positions.insert(positions.end(), {x * 32.f + 0.f, 16.f + 32.f * abs(z - 2), y * 32.f + 32.f});
                         }
                     }
-                }
+            }
             const size_t vertexCountAfterLayer =
-	positions.size() / 3;
+	positions.size();
 
 const size_t verticesAdded =
-	vertexCountAfterLayer
-	- firstVertexForLayer;
+	(vertexCountAfterLayer - firstPositionForLayer) / 3;
 
 lightLayers.insert(
 	lightLayers.end(),
@@ -4041,24 +4348,44 @@ GL_CHECK_ERR(
 }
 
 bool Chunk::isDirty(const map_t& map) {
-    if (tiles.empty()) {
-        return true;
+#ifndef EDITOR
+    if ( dirtyCacheValid && dirtyCacheTick == ticks )
+    {
+        return dirtyCacheValue;
     }
-    const Sint32* mapTiles = map.tilesForPlayableFloorRendering(playableFloor);
-    if (!mapTiles) {
-        return true;
+#endif
+
+    bool dirty = tiles.empty();
+    const Sint32* mapTiles = dirty
+        ? nullptr
+        : map.tilesForPlayableFloorRendering(playableFloor);
+    if ( !dirty && !mapTiles )
+    {
+        dirty = true;
     }
-    for (int u = 0; u < w; ++u) {
-        const int off0 = u * h * MAPLAYERS;
-        const int off1 = (u + x) * map.height * MAPLAYERS + y * MAPLAYERS;
-        const int size = MAPLAYERS * h;
-        assert(off0 + size <= w * h * MAPLAYERS);
-        assert(off1 + size <= map.width * map.height * MAPLAYERS);
-        if (memcmp(&tiles[off0], &mapTiles[off1], size * sizeof(Sint32))) {
-            return true;
+    if ( !dirty )
+    {
+        for ( int u = 0; u < w; ++u )
+        {
+            const int off0 = u * h * MAPLAYERS;
+            const int off1 = (u + x) * map.height * MAPLAYERS + y * MAPLAYERS;
+            const int size = MAPLAYERS * h;
+            assert(off0 + size <= w * h * MAPLAYERS);
+            assert(off1 + size <= map.width * map.height * MAPLAYERS);
+            if ( memcmp(&tiles[off0], &mapTiles[off1], size * sizeof(Sint32)) )
+            {
+                dirty = true;
+                break;
+            }
         }
     }
-    return false;
+
+#ifndef EDITOR
+    dirtyCacheTick = ticks;
+    dirtyCacheValue = dirty;
+    dirtyCacheValid = true;
+#endif
+    return dirty;
 }
 
 void clearChunks() {
@@ -4073,7 +4400,10 @@ void createChunks(PlayableFloorId playableFloor) {
     constexpr int chunkSize = 4;
     auto& chunks = chunkCacheForFloor(playableFloor);
     chunks.clear();
-    chunks.reserve((map.width / chunkSize + 1) * (map.height / chunkSize + 1));
+    const int chunksWide = (map.width + chunkSize - 1) / chunkSize;
+    const int chunksHigh = (map.height + chunkSize - 1) / chunkSize;
+    chunks.reserve(static_cast<std::size_t>(chunksWide)
+        * static_cast<std::size_t>(chunksHigh));
     for (int x = 0; x < map.width; x += chunkSize) {
         for (int y = 0; y < map.height; y += chunkSize) {
             chunks.emplace_back();

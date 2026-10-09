@@ -24,6 +24,8 @@
 #include "../ui/Image.hpp"
 #include "../colors.hpp"
 #include "consolecommand.hpp"
+#include <array>
+#include <string_view>
 
 /*-------------------------------------------------------------------------------
 
@@ -41,6 +43,7 @@ SDL_Rect minimaps[MAXPLAYERS];
 
 static TempTexture* minimapTextures[MAXPLAYERS] = { nullptr };
 static SDL_Surface* minimapSurfaces[MAXPLAYERS] = { nullptr };
+static SDL_Surface* minimapWorkSurfaces[MAXPLAYERS] = { nullptr };
 
 static Mesh circle_mesh;
 static Mesh triangle_mesh = {
@@ -75,16 +78,48 @@ static const char f_glsl[] =
     "FragColor = uColor;"
     "}";
 
+static Image* getCachedMinimapSkullImage()
+{
+	static Image* image = nullptr;
+	static std::size_t imageGeneration = 0;
+	const std::size_t cacheGeneration = Image::cacheGeneration();
+	if ( imageGeneration != cacheGeneration || !image )
+	{
+		image = Image::get("*images/ui/HUD/death_skull.png");
+		imageGeneration = Image::cacheGeneration();
+	}
+	return image;
+}
+
+static Image* getCachedMinimapBountySkullImage()
+{
+	static Image* image = nullptr;
+	static std::size_t imageGeneration = 0;
+	const std::size_t cacheGeneration = Image::cacheGeneration();
+	if ( imageGeneration != cacheGeneration || !image )
+	{
+		image = Image::get("*images/ui/HUD/death_skull1.png");
+		imageGeneration = Image::cacheGeneration();
+	}
+	return image;
+}
+
 void cleanupMinimapTextures() {
 	for (int c = 0; c < MAXPLAYERS; ++c) {
+		SDL_Surface* previousSurface = minimapSurfaces[c];
+		SDL_Surface* workSurface = minimapWorkSurfaces[c];
 		if (minimapTextures[c]) {
 			delete minimapTextures[c];
 			minimapTextures[c] = nullptr;
 		}
-		if (minimapSurfaces[c]) {
-			SDL_FreeSurface(minimapSurfaces[c]);
-			minimapSurfaces[c] = nullptr;
+		if (previousSurface) {
+			SDL_FreeSurface(previousSurface);
 		}
+		if (workSurface && workSurface != previousSurface) {
+			SDL_FreeSurface(workSurface);
+		}
+		minimapSurfaces[c] = nullptr;
+		minimapWorkSurfaces[c] = nullptr;
 	}
     circle_mesh.destroy();
     triangle_mesh.destroy();
@@ -97,20 +132,54 @@ inline real_t getMinimapZoom()
 	return minimapObjectZoom + 50;
 }
 
-std::map<int, MinimapHighlight_t> minimapHighlights;
+std::unordered_map<int, MinimapHighlight_t> minimapHighlights;
 
-static std::string normalizeQuestMarkerMapName(std::string name)
+static std::string_view normalizeQuestMarkerMapName(std::string_view name)
 {
-    std::replace(name.begin(), name.end(), '\\', '/');
-    const size_t slash = name.find_last_of('/');
-    if ( slash != std::string::npos ) { name = name.substr(slash + 1); }
-    std::transform(name.begin(), name.end(), name.begin(),
-        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if ( name.length() < 4 || name.substr(name.length() - 4) != ".lmp" )
-    {
-        name += ".lmp";
-    }
+    const size_t slash = name.find_last_of("/\\");
+    if ( slash != std::string_view::npos ) { name.remove_prefix(slash + 1); }
     return name;
+}
+
+static bool questMarkerMapNamesEqual(std::string_view lhs, std::string_view rhs)
+{
+    lhs = normalizeQuestMarkerMapName(lhs);
+    rhs = normalizeQuestMarkerMapName(rhs);
+
+    const auto hasLmpExtension = [](std::string_view name) {
+        if ( name.size() < 4 )
+        {
+            return false;
+        }
+        const size_t extensionStart = name.size() - 4;
+        return name[extensionStart] == '.'
+            && std::tolower(static_cast<unsigned char>(name[extensionStart + 1])) == 'l'
+            && std::tolower(static_cast<unsigned char>(name[extensionStart + 2])) == 'm'
+            && std::tolower(static_cast<unsigned char>(name[extensionStart + 3])) == 'p';
+    };
+    const auto canonicalLength = [&hasLmpExtension](std::string_view name) {
+        return name.size() + (hasLmpExtension(name) ? 0 : 4);
+    };
+    const size_t lhsLength = canonicalLength(lhs);
+    const size_t rhsLength = canonicalLength(rhs);
+    if ( lhsLength != rhsLength )
+    {
+        return false;
+    }
+
+    static constexpr std::string_view extension = ".lmp";
+    const auto canonicalCharacter = [](std::string_view name, size_t index) {
+        return index < name.size() ? name[index] : extension[index - name.size()];
+    };
+    for ( size_t i = 0; i < lhsLength; ++i )
+    {
+        if ( std::tolower(static_cast<unsigned char>(canonicalCharacter(lhs, i)))
+            != std::tolower(static_cast<unsigned char>(canonicalCharacter(rhs, i))) )
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
@@ -123,13 +192,6 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 		if ( CustomHelpers::isLevelPartOfSet(
 			currentlevel, secretlevel, gameplayCustomManager.minimapDisableFloors) ) {
 			return;
-		}
-	}
-
-	int numplayers = 0;
-	for ( int i = 0; i < MAXPLAYERS; ++i ) {
-		if ( players[i]->isLocalPlayer() ) {
-			++numplayers;
 		}
 	}
 
@@ -146,32 +208,60 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
         minimap_shader.bindAttribLocation("iPosition", 0);
         minimap_shader.link();
     }
+	mat4x4 minimapProjection(1.f);
+	(void)ortho(&minimapProjection, 0, Frame::virtualScreenX, 0, Frame::virtualScreenY, -1.f, 1.f);
+	minimap_shader.bind();
+	GL_CHECK_ERR(glUniformMatrix4fv(minimap_shader.uniform("uProj"), 1, GL_FALSE, (float*)&minimapProjection));
 
-	// create a new minimap image
-	SDL_Surface* minimapSurface = SDL_CreateRGBSurface(0, mapGCD, mapGCD, 32,
-		0xff000000, 0x00ff0000, 0x0000ff00, 0x000000ff);
+	// Reuse a per-player work surface. The previous frame's surface is kept
+	// separately for the existing change-detection comparison.
+	SDL_Surface*& minimapWorkSurface = minimapWorkSurfaces[player];
+	if ( minimapWorkSurface
+		&& (minimapWorkSurface->w != mapGCD || minimapWorkSurface->h != mapGCD) )
+	{
+		SDL_FreeSurface(minimapWorkSurface);
+		minimapWorkSurface = nullptr;
+	}
+	if ( !minimapWorkSurface )
+	{
+		minimapWorkSurface = SDL_CreateRGBSurface(0, mapGCD, mapGCD, 32,
+			0xff000000, 0x00ff0000, 0x0000ff00, 0x000000ff);
+	}
+	SDL_Surface* minimapSurface = minimapWorkSurface;
 	assert(minimapSurface);
 	SDL_LockSurface(minimapSurface);
 
-	std::vector<Entity*> entityPointsOfInterest;
-	std::unordered_set<int> customWalls;
+	static thread_local std::vector<Entity*> entityPointsOfInterest;
+	static thread_local std::unordered_set<int> customWalls;
+	entityPointsOfInterest.clear();
+	customWalls.clear();
+	if ( entityPointsOfInterest.capacity() == 0 )
+	{
+		entityPointsOfInterest.reserve(128);
+	}
+	if ( customWalls.bucket_count() == 0 )
+	{
+		customWalls.reserve(128);
+	}
 	// get special points of interest (exits, items, revealed monsters, etc)
 	for ( node_t* node = map.entities->first; node != NULL; node = node->next )
 	{
 		Entity* entity = (Entity*)node->element;
+		const auto entityBehavior = entity->behavior;
+		const int entityShowOnMapDuration = entity->getEntityShowOnMapDuration();
 		if ( entity->flags[SPRITE] )
 		{
-			if ( entity->getEntityShowOnMapDuration() == 0 )
+			if ( entityShowOnMapDuration == 0 )
 			{
 				continue;
 			}
 		}
 		if ( entity->sprite == 161 || (entity->sprite >= 254 && entity->sprite < 258)
-			|| entity->behavior == &actCustomPortal )   // ladder or portal models
+			|| entityBehavior == &actCustomPortal )   // ladder or portal models
 		{
 			entityPointsOfInterest.push_back(entity);
 		}
-		else if ( entity->behavior == &actColliderDecoration && entity->isColliderShownAsWallOnMinimap() )
+		else if ( entityBehavior == &actColliderDecoration && entity->isColliderShownAsWallOnMinimap() )
 		{
 			if ( entity->x >= 0 && entity->y >= 0 && entity->x < map.width << 4 && entity->y < map.height << 4 )
 			{
@@ -184,14 +274,14 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 		{
 			if ( entity->skill[28] > 0 ) // mechanism
 			{
-				if ( entity->behavior == &actCustomPortal
-					|| entity->behavior == &actTextSource
-					|| entity->behavior == &actFloorDecoration )
+				if ( entityBehavior == &actCustomPortal
+					|| entityBehavior == &actTextSource
+					|| entityBehavior == &actFloorDecoration )
 				{
 					continue;
 				}
 			}
-			if ( entity->behavior == &actMonster )
+			if ( entityBehavior == &actMonster )
 			{
 				if ( entity->monsterAllyIndex < 0 )
 				{
@@ -199,9 +289,10 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 				}
 				else
 				{
+					const Uint32 entityUid = entity->getUID();
 					for ( int i = 0; i < MAXPLAYERS; ++i )
 					{
-						if ( achievementObserver.playerAchievements[i].bountyTargets.find(entity->getUID())
+						if ( achievementObserver.playerAchievements[i].bountyTargets.find(entityUid)
 							!= achievementObserver.playerAchievements[i].bountyTargets.end() )
 						{
 							entityPointsOfInterest.push_back(entity);
@@ -218,26 +309,26 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 			{
 				entityPointsOfInterest.push_back(entity);
 			}
-			else if ( entity->behavior == &actWorkbench || entity->behavior == &actCauldron
-				|| entity->behavior == &actMailbox )
+			else if ( entityBehavior == &actWorkbench || entityBehavior == &actCauldron
+				|| entityBehavior == &actMailbox )
 			{
 				entityPointsOfInterest.push_back(entity);
 			}
-			else if ( entity->behavior == &actItem && entity->sprite >= items[TOOL_PLAYER_LOOT_BAG].index &&
+			else if ( entityBehavior == &actItem && entity->sprite >= items[TOOL_PLAYER_LOOT_BAG].index &&
 				entity->sprite < (items[TOOL_PLAYER_LOOT_BAG].index + items[TOOL_PLAYER_LOOT_BAG].variations) )
 			{
 				entityPointsOfInterest.push_back(entity);
 			}
-			else if ( entity->behavior == &actItem && entity->itemShowOnMap == 1 )
+			else if ( entityBehavior == &actItem && entity->itemShowOnMap == 1 )
 			{
 				entityPointsOfInterest.push_back(entity);
 			}
-			else if ( entity->getEntityShowOnMapDuration() > 0 )
+			else if ( entityShowOnMapDuration > 0 )
 			{
 				entityPointsOfInterest.push_back(entity);
 			}
 		}
-		if ( entity->getEntityShowOnMapDuration() > 0 && lastMapTick != ticks )
+		if ( entityShowOnMapDuration > 0 && lastMapTick != ticks )
 		{
 			// only decrease the entities' shown duration when the global game timer passes a tick
 			// (drawMinimap doesn't follow game tick intervals)
@@ -249,122 +340,155 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 	const int xmax = map.width - xmin;
 	const int ymin = ((int)map.height - mapGCD) / 2;
 	const int ymax = map.height - ymin;
+	const real_t minimapZoom = getMinimapZoom() / 100.0;
+	const bool minimapPulse = (ticks % 40 - ticks % 20) != 0;
+	const Uint8 backgroundAlpha = 255 * ((100 - minimapTransparencyBackground) / 100.f);
+	const Uint8 foregroundAlpha = 255 * ((100 - minimapTransparencyForeground) / 100.f);
+	const bool hasMinimapHighlights = !minimapHighlights.empty();
+	const int tileColumnStride = MAPLAYERS * map.height;
 	bool checkedDaedalusEvent = false;
-	for ( int x = xmin; x < xmax; ++x ) {
+	Uint8* minimapPixels = static_cast<Uint8*>(minimapSurface->pixels);
+	static thread_local Uint32 minimapPixelCacheTick[MAXPLAYERS] = {};
+	static thread_local SDL_Surface* minimapPixelCacheSurface[MAXPLAYERS] = {};
+	static thread_local int minimapPixelCacheBackgroundAlpha[MAXPLAYERS] = {};
+	static thread_local int minimapPixelCacheForegroundAlpha[MAXPLAYERS] = {};
+	const bool reuseMinimapPixels =
+		minimapPixelCacheTick[player] == ticks
+		&& minimapPixelCacheSurface[player] == minimapSurface
+		&& minimapPixelCacheBackgroundAlpha[player] == backgroundAlpha
+		&& minimapPixelCacheForegroundAlpha[player] == foregroundAlpha;
+	if ( !reuseMinimapPixels )
+	{
 		for ( int y = ymin; y < ymax; ++y ) {
-			Uint32 color = 0;
-			Uint8 backgroundAlpha = 255 * ((100 - minimapTransparencyBackground) / 100.f);
-			Uint8 foregroundAlpha = 255 * ((100 - minimapTransparencyForeground) / 100.f);
-			auto foundCustomWall = customWalls.find(x + y * 10000);
-			int mapkey = x + y * 10000;
-			if ( x < 0 || y < 0 || x >= map.width || y >= map.height )
-			{
-				// out-of-bounds
-				color = makeColor(0, 64, 64, backgroundAlpha);
-			}
-			else
-			{
-				auto find = minimapHighlights.find(mapkey);
-				if ( find != minimapHighlights.end() )
+			Uint32* minimapRow = reinterpret_cast<Uint32*>(minimapPixels + (y - ymin) * minimapSurface->pitch);
+			const bool rowInBounds = y >= 0 && y < map.height;
+			const int rowTileOffset = y * MAPLAYERS;
+			int tileOffset = rowTileOffset + xmin * tileColumnStride;
+			int mapkey = xmin + y * 10000;
+			Sint8* minimapMapRow = rowInBounds ? minimap[y] : nullptr;
+			for ( int x = xmin; x < xmax; ++x, ++mapkey ) {
+				Uint32 color = 0;
+				if ( x < 0 || !rowInBounds || x >= map.width )
 				{
-					if ( find->second.ticks <= ticks )
+					// out-of-bounds
+					color = makeColor(0, 64, 64, backgroundAlpha);
+				}
+				else
+				{
+					auto foundCustomWall = customWalls.empty()
+						? customWalls.end() : customWalls.find(mapkey);
+					auto find = hasMinimapHighlights
+						? minimapHighlights.find(mapkey) : minimapHighlights.end();
+					if ( find != minimapHighlights.end() )
 					{
-						if ( map.tiles[OBSTACLELAYER + y * MAPLAYERS + x * MAPLAYERS * map.height] )
+						if ( find->second.ticks <= ticks )
 						{
-							if ( !minimap[y][x] )
+							if ( map.tiles[OBSTACLELAYER + tileOffset] )
 							{
-								minimap[y][x] = 4;
-							}
-						}
-						else if ( map.tiles[y * MAPLAYERS + x * MAPLAYERS * map.height] )
-						{
-							if ( !minimap[y][x] )
-							{
-								minimap[y][x] = 3;
-								if ( !checkedDaedalusEvent )
+								if ( !minimapMapRow[x] )
 								{
-									for ( auto ent : entityPointsOfInterest )
+									minimapMapRow[x] = 4;
+								}
+							}
+							else if ( map.tiles[tileOffset] )
+							{
+								if ( !minimapMapRow[x] )
+								{
+									minimapMapRow[x] = 3;
+									if ( !checkedDaedalusEvent )
 									{
-										if ( ent->behavior == &actLadder || ent->behavior == &actPortal )
+										for ( auto ent : entityPointsOfInterest )
 										{
-											if ( static_cast<int>(ent->x / 16) == x && static_cast<int>(ent->y / 16) == y )
+											if ( ent->behavior == &actLadder || ent->behavior == &actPortal )
 											{
-												Compendium_t::Events_t::eventUpdateWorld(clientnum, Compendium_t::CPDM_DAED_EXIT_REVEALS, "daedalus", 1);
-												checkedDaedalusEvent = true;
-												break;
-											}
+												if ( static_cast<int>(ent->x / 16) == x && static_cast<int>(ent->y / 16) == y )
+												{
+													Compendium_t::Events_t::eventUpdateWorld(clientnum, Compendium_t::CPDM_DAED_EXIT_REVEALS, "daedalus", 1);
+													checkedDaedalusEvent = true;
+													break;
+												}
+												}
 										}
 									}
 								}
 							}
 						}
 					}
-				}
-				Sint8 mapIndex = minimap[y][x];
-				if ( foundCustomWall != customWalls.end() )
-				{
-					if ( mapIndex == 1 ) { mapIndex = 2; } // force walkable to wall
-					else if ( mapIndex == 3 ) { mapIndex = 4; } // force undiscovered walkable to wall
-				}
-
-				if ( mapIndex == 0 )
-				{
-					// unknown / no floor
-					color = makeColor(0, 64, 64, backgroundAlpha);
-				}
-				else if ( mapIndex == 1 )
-				{
-					// walkable space
-					color = makeColor(0, 128, 128, foregroundAlpha);
-				}
-				else if ( mapIndex == 2 )
-				{
-					// wall
-					color = makeColor(0, 255, 255, foregroundAlpha);
-				}
-				else if ( mapIndex == 3 )
-				{
-					// mapped but undiscovered walkable ground
-					color = makeColor(64, 64, 64, foregroundAlpha);
-				}
-				else if ( mapIndex == 4 )
-				{
-					// mapped but undiscovered wall
-					color = makeColor(128, 128, 128, foregroundAlpha);
-				}
-
-
-				if ( find != minimapHighlights.end() )
-				{
-					real_t percent = 100.0;
-					if ( find->second.ticks > ticks )
+					Sint8 mapIndex = minimapMapRow[x];
+					if ( foundCustomWall != customWalls.end() )
 					{
-						percent = 0.0;
+						if ( mapIndex == 1 ) { mapIndex = 2; } // force walkable to wall
+						else if ( mapIndex == 3 ) { mapIndex = 4; } // force undiscovered walkable to wall
 					}
-					else if ( (ticks - find->second.ticks) > TICKS_PER_SECOND )
+
+					if ( mapIndex == 0 )
 					{
-						percent = std::max(0.0, percent - 4 * ((ticks - find->second.ticks) - TICKS_PER_SECOND));
-						if ( percent < 0.01 )
+						// unknown / no floor
+						color = makeColor(0, 64, 64, backgroundAlpha);
+					}
+					else if ( mapIndex == 1 )
+					{
+						// walkable space
+						color = makeColor(0, 128, 128, foregroundAlpha);
+					}
+					else if ( mapIndex == 2 )
+					{
+						// wall
+						color = makeColor(0, 255, 255, foregroundAlpha);
+					}
+					else if ( mapIndex == 3 )
+					{
+						// mapped but undiscovered walkable ground
+						color = makeColor(64, 64, 64, foregroundAlpha);
+					}
+					else if ( mapIndex == 4 )
+					{
+						// mapped but undiscovered wall
+						color = makeColor(128, 128, 128, foregroundAlpha);
+					}
+
+
+					if ( find != minimapHighlights.end() )
+					{
+						real_t percent = 100.0;
+						if ( find->second.ticks > ticks )
 						{
-							minimapHighlights.erase(mapkey);
+							percent = 0.0;
+						}
+						else if ( (ticks - find->second.ticks) > TICKS_PER_SECOND )
+						{
+							percent = std::max(0.0, percent - 4 * ((ticks - find->second.ticks) - TICKS_PER_SECOND));
+							if ( percent < 0.01 )
+							{
+								minimapHighlights.erase(mapkey);
+								find = minimapHighlights.end();
+							}
+						}
+						percent /= 100.0;
+						if ( percent > 0.0 )
+						{
+							Uint8 r, g, b, a;
+							int r2, g2, b2, a2;
+							getColor(color, &r, &g, &b, &a);
+							r2 = std::min(255, std::max(0, (int)(r + 255.0 * percent)));
+							g2 = std::min(255, std::max(0, (int)(g - 128.0 * percent)));
+							b2 = std::min(255, std::max(0, (int)(b + 255.0 * percent)));
+							a2 = std::min(255, std::max(64, (int)(a - 64 * percent)));
+							color = makeColor(r2, g2, b2, a2);
 						}
 					}
-					percent /= 100.0;
-					if ( percent > 0.0 )
-					{
-						Uint8 r, g, b, a;
-						int r2, g2, b2, a2;
-						getColor(color, &r, &g, &b, &a);
-						r2 = std::min(255, std::max(0, (int)(r + 255.0 * percent)));
-						g2 = std::min(255, std::max(0, (int)(g - 128.0 * percent)));
-						b2 = std::min(255, std::max(0, (int)(b + 255.0 * percent)));
-						a2 = std::min(255, std::max(64, (int)(a - 64 * percent)));
-						color = makeColor(r2, g2, b2, a2);
-					}
 				}
+				// Minimap surfaces are created as 32-bit surfaces above. Writing the
+				// row directly avoids repeating the generic pixel-format dispatch for
+				// every map cell.
+				minimapRow[x - xmin] = color;
+				tileOffset += tileColumnStride;
 			}
-			putPixel(minimapSurface, x - xmin, y - ymin, color);
 		}
+		minimapPixelCacheTick[player] = ticks;
+		minimapPixelCacheSurface[player] = minimapSurface;
+		minimapPixelCacheBackgroundAlpha[player] = backgroundAlpha;
+		minimapPixelCacheForegroundAlpha[player] = foregroundAlpha;
 	}
 
 	// upload minimap image to an OpenGL texture, if it is different
@@ -375,25 +499,23 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 	auto m2 = minimapSurfaces[player];
 	const auto size1 = m1->w * m1->h * m1->format->BytesPerPixel;
 	const auto size2 = m2 ? (m2->w * m2->h * m2->format->BytesPerPixel) : 0;
-	if ( size1 != size2 || memcmp(m1, m2, size2) ) {
+	if ( size1 != size2 || !m2 || memcmp(m1->pixels, m2->pixels, size2) ) {
 		if ( !minimapTextures[player] ) {
 			minimapTextures[player] = new TempTexture();
 		}
 		minimapTextures[player]->load(minimapSurface, false, true);
 		if ( minimapSurfaces[player] ) {
 			SDL_UnlockSurface(minimapSurfaces[player]);
-			SDL_FreeSurface(minimapSurfaces[player]);
 		}
 		SDL_UnlockSurface(minimapSurface);
 		minimapSurfaces[player] = minimapSurface;
+		minimapWorkSurfaces[player] = m2;
 	}
 	else {
 		if ( minimapSurfaces[player] ) {
 			SDL_UnlockSurface(minimapSurfaces[player]);
 		}
 		SDL_UnlockSurface(minimapSurface);
-		SDL_FreeSurface(minimapSurface);
-		minimapSurface = nullptr;
 	}
     
     auto tex = minimapTextures[player];
@@ -412,12 +534,7 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
         circle_mesh.init();
 	}
 
-	auto drawCircleMesh = [](real_t x, real_t y, real_t size, SDL_Rect rect, Uint32 color) {
-		const int mapGCD = std::max(map.width, map.height);
-		const int xmin = ((int)map.width - mapGCD) / 2;
-		const int ymin = ((int)map.height - mapGCD) / 2;
-		const real_t unitX = (real_t)rect.w / (real_t)mapGCD;
-		const real_t unitY = (real_t)rect.h / (real_t)mapGCD;
+	auto drawCircleMesh = [xmin, ymin, unitX, unitY, minimapZoom](real_t x, real_t y, real_t size, SDL_Rect rect, Uint32 color) {
 		x = (x - xmin) * unitX + rect.x;
 		y = (y - ymin) * unitY + rect.y;
         
@@ -434,17 +551,12 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 		vec4_t v;
 		mat4x4 m;
 
-		// projection matrix
-		mat4x4 proj(1.f);
-		(void)ortho(&proj, 0, Frame::virtualScreenX, 0, Frame::virtualScreenY, -1.f, 1.f);
-		GL_CHECK_ERR(glUniformMatrix4fv(shader.uniform("uProj"), 1, GL_FALSE, (float*)&proj));
-
 		// view matrix
 		mat4x4 view(1.f);
 		v = { (float)x, (float)(Frame::virtualScreenY - y), 0.f, 0.f };
 		(void)translate_mat(&m, &view, &v); view = m;
-		v = { (float)(unitX * (getMinimapZoom() / 100.0) * size),
-			 (float)(unitY * (getMinimapZoom() / 100.0) * size), 0.f, 0.f };
+		v = { (float)(unitX * minimapZoom * size),
+				 (float)(unitY * minimapZoom * size), 0.f, 0.f };
 		(void)scale_mat(&m, &view, &v); view = m;
 		GL_CHECK_ERR(glUniformMatrix4fv(shader.uniform("uView"), 1, GL_FALSE, (float*)&view));
 
@@ -452,11 +564,40 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 		circle_mesh.draw(GL_TRIANGLE_FAN);
 	};
 	{
-		std::vector<CustomDialogueQuestJournalEntry> questEntries;
-		if ( getCustomDialogueQuestJournalEntries(player, questEntries) )
+		static thread_local std::vector<CustomDialogueQuestJournalEntry>
+			questEntriesCache[MAXPLAYERS];
+		static thread_local Uint32 questEntriesCacheTick[MAXPLAYERS] = {};
+		static thread_local const list_t* questEntriesCacheEntities[MAXPLAYERS] = {};
+		static thread_local bool questEntriesCacheAvailable[MAXPLAYERS] = {};
+
+		const bool questEntriesCacheValid =
+			questEntriesCacheTick[player] == ticks
+			&& questEntriesCacheEntities[player] == map.entities;
+		if ( !questEntriesCacheValid )
 		{
-			const std::string currentMap = normalizeQuestMarkerMapName(
-				map.filename[0] != '\0' ? map.filename : map.name);
+			auto& questEntries = questEntriesCache[player];
+			questEntries.clear();
+			if ( questEntries.capacity() == 0 )
+			{
+				questEntries.reserve(16);
+			}
+			questEntriesCacheAvailable[player] =
+				getCustomDialogueQuestJournalEntries(
+					player,
+					questEntries
+				);
+			questEntriesCacheTick[player] = ticks;
+			questEntriesCacheEntities[player] = map.entities;
+		}
+
+		if ( questEntriesCacheAvailable[player] )
+		{
+			const auto& questEntries =
+				questEntriesCache[player];
+			const std::string_view currentMapSource = map.filename[0] != '\0'
+				? std::string_view(map.filename)
+				: std::string_view(map.name);
+			const std::string_view currentMap = normalizeQuestMarkerMapName(currentMapSource);
 			const Sint32 currentPlayableFloor =
 				players[player] && players[player]->entity
 					? players[player]->entity->playableFloor
@@ -468,7 +609,7 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 					continue;
 				}
 				if ( entry.hasOriginMarker
-					&& normalizeQuestMarkerMapName(entry.originMap) == currentMap
+					&& questMarkerMapNamesEqual(entry.originMap, currentMap)
 					&& (entry.originWholeColumn
 						|| entry.originPlayableFloor == currentPlayableFloor)
 					&& entry.originX >= 0 && entry.originY >= 0
@@ -481,7 +622,7 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 				{
 					if ( !objective.visible || objective.completed
 						|| !objective.hasMapMarker
-						|| normalizeQuestMarkerMapName(objective.markerMap) != currentMap
+						|| !questMarkerMapNamesEqual(objective.markerMap, currentMap)
 						|| (!objective.markerWholeColumn
 							&& objective.markerPlayableFloor != currentPlayableFloor)
 						|| objective.markerX < 0 || objective.markerY < 0
@@ -503,21 +644,21 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 	}
 
 
-	std::vector<std::pair<Uint32, std::pair<real_t, real_t>>> deathboxSkulls;
+	static thread_local std::vector<std::pair<Uint32, std::pair<real_t, real_t>>> deathboxSkulls;
+	deathboxSkulls.clear();
+	if ( deathboxSkulls.capacity() == 0 )
+	{
+		deathboxSkulls.reserve(16);
+	}
 
-	auto drawSkull = [](real_t x, real_t y, real_t size, SDL_Rect rect, Uint32 color) {
-		const int mapGCD = std::max(map.width, map.height);
-		const int xmin = ((int)map.width - mapGCD) / 2;
-		const int ymin = ((int)map.height - mapGCD) / 2;
-		const real_t unitX = (real_t)rect.w / (real_t)mapGCD;
-		const real_t unitY = (real_t)rect.h / (real_t)mapGCD;
+	auto drawSkull = [xmin, ymin, unitX, unitY, minimapZoom](real_t x, real_t y, real_t size, SDL_Rect rect, Uint32 color) {
 		x = (x - xmin) * unitX + rect.x;
 		y = (y - ymin) * unitY + rect.y;
 
-		auto imgGet = Image::get("*images/ui/HUD/death_skull.png");
+		auto imgGet = getCachedMinimapSkullImage();
 
-		const real_t sx = unitX * (getMinimapZoom() / 100.0) * size;
-		const real_t sy = unitY * (getMinimapZoom() / 100.0) * size;
+		const real_t sx = unitX * minimapZoom * size;
+		const real_t sy = unitY * minimapZoom * size;
 
         const SDL_Rect src{
             0,
@@ -535,19 +676,14 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
         imgGet->drawColor(&src, dest, viewport, color);
 	};
 
-	auto drawBountySkull = [](real_t x, real_t y, real_t size, SDL_Rect rect, Uint32 color) {
-		const int mapGCD = std::max(map.width, map.height);
-		const int xmin = ((int)map.width - mapGCD) / 2;
-		const int ymin = ((int)map.height - mapGCD) / 2;
-		const real_t unitX = (real_t)rect.w / (real_t)mapGCD;
-		const real_t unitY = (real_t)rect.h / (real_t)mapGCD;
+	auto drawBountySkull = [xmin, ymin, unitX, unitY, minimapZoom](real_t x, real_t y, real_t size, SDL_Rect rect, Uint32 color) {
 		x = (x - xmin) * unitX + rect.x;
 		y = (y - ymin) * unitY + rect.y;
 
-		auto imgGet = Image::get("*images/ui/HUD/death_skull1.png");
+		auto imgGet = getCachedMinimapBountySkullImage();
 
-		const real_t sx = unitX * (getMinimapZoom() / 100.0) * size;
-		const real_t sy = unitY * (getMinimapZoom() / 100.0) * size;
+		const real_t sx = unitX * minimapZoom * size;
+		const real_t sy = unitY * minimapZoom * size;
 
 		const SDL_Rect src{
 			0,
@@ -566,20 +702,33 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 	};
 
 	static ConsoleVariable<float> cvar_skullbountyscale("/minimap_skullbountyscale", 1.5);
+	std::array<int, MAXPLAYERS> localMapPlayers{};
+	int localMapPlayerCount = 0;
+	if ( drawingSharedMap )
+	{
+		for ( int i = 0; i < MAXPLAYERS; ++i )
+		{
+			if ( !players[i]->isLocalPlayer() || client_disconnected[i] ) { continue; }
+			localMapPlayers[localMapPlayerCount++] = i;
+		}
+	}
 
 	// draw special points of interest (exits, items, revealed monsters, etc)
 	for ( auto entity : entityPointsOfInterest )
 	{
+		const Uint32 entityUid = entity->getUID();
+		const auto entityBehavior = entity->behavior;
+		const int entityShowOnMapDuration = entity->getEntityShowOnMapDuration();
 		if ( entity->sprite == 161 || (entity->sprite >= 254 && entity->sprite < 258)
-			|| entity->behavior == &actCustomPortal )   // ladder or portal models
+			|| entityBehavior == &actCustomPortal )   // ladder or portal models
 		{
 			if ( entity->x >= 0 && entity->y >= 0 && entity->x < map.width << 4 && entity->y < map.height << 4 )
 			{
 				int x = floor(entity->x / 16);
 				int y = floor(entity->y / 16);
-				if ( minimap[y][x] || (entity->getEntityShowOnMapDuration() > 0 && !(entity->behavior == &actCustomPortal)) )
+				if ( minimap[y][x] || (entityShowOnMapDuration > 0 && !(entityBehavior == &actCustomPortal)) )
 				{
-					if ( ticks % 40 - ticks % 20 )
+					if ( minimapPulse )
 					{
 						// exit
 						drawCircleMesh((real_t)x + 0.5, (real_t)y + 0.5, (real_t)1.0, rect, makeColor(255, 0, 0, 255));
@@ -589,7 +738,7 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 		}
 		else
 		{
-			if ( entity->behavior == &actMonster )
+			if ( entityBehavior == &actMonster )
 			{
 				for ( int i = 0; i < MAXPLAYERS; ++i )
 				{
@@ -611,7 +760,7 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 					}
 					if ( hat )
 					{
-						if ( achievementObserver.playerAchievements[i].bountyTargets.find(entity->getUID())
+						if ( achievementObserver.playerAchievements[i].bountyTargets.find(entityUid)
 							!= achievementObserver.playerAchievements[i].bountyTargets.end() )
 						{
 							int x = floor(entity->x / 16);
@@ -637,20 +786,26 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 					}
 				}
 			}
-			if ( (entity->behavior == &actMonster && entity->monsterAllyIndex < 0)
+			if ( (entityBehavior == &actMonster && entity->monsterAllyIndex < 0)
 				|| (entity->isDamageableCollider() && entity->colliderHideMonster != 0) )
 			{
 				bool warningEffect = false;
+				Stat* entityStats = entity->getStats();
+				const bool entityShadowTagged = entityStats
+					&& entityStats->getEffectActiveUnchecked(EFF_SHADOW_TAGGED);
+				const int entityShowOnMapDuration = entity->getEntityShowOnMapDuration();
 				{
 					if ( drawingSharedMap )
 					{
-						for ( int i = 0; i < MAXPLAYERS; ++i )
+						for ( int localPlayerIndex = 0;
+							localPlayerIndex < localMapPlayerCount;
+							++localPlayerIndex )
 						{
-							if ( !players[i]->isLocalPlayer() || client_disconnected[i] ) { continue; }
+							const int i = localMapPlayers[localPlayerIndex];
 
-							if ( (players[i] && players[i]->entity
-								&& players[i]->entity->creatureShadowTaggedThisUid == entity->getUID())
-								|| (entity->getStats() && entity->getStats()->getEffectActive(EFF_SHADOW_TAGGED)) )
+								if ( (players[i] && players[i]->entity
+									&& players[i]->entity->creatureShadowTaggedThisUid == entityUid)
+								|| entityShadowTagged )
 							{
 								warningEffect = true;
 								int x = std::min<int>(std::max<int>(0, entity->x / 16), map.width - 1);
@@ -664,8 +819,8 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 					{
 						const int i = player;
 						if ( (players[i] && players[i]->entity
-							&& players[i]->entity->creatureShadowTaggedThisUid == entity->getUID())
-							|| (entity->getStats() && entity->getStats()->getEffectActive(EFF_SHADOW_TAGGED)) )
+							&& players[i]->entity->creatureShadowTaggedThisUid == entityUid)
+							|| entityShadowTagged )
 						{
 							warningEffect = true;
 							int x = std::min<int>(std::max<int>(0, entity->x / 16), map.width - 1);
@@ -678,12 +833,14 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 					{
 						if ( drawingSharedMap )
 						{
-							for ( int i = 0; i < MAXPLAYERS; ++i )
+							for ( int localPlayerIndex = 0;
+								localPlayerIndex < localMapPlayerCount;
+								++localPlayerIndex )
 							{
-								if ( !players[i]->isLocalPlayer() || client_disconnected[i] ) { continue; }
+								const int i = localMapPlayers[localPlayerIndex];
 
 								if ( (stats[i]->ring && stats[i]->ring->type == RING_WARNING)
-									|| (entity->getEntityShowOnMapDuration() > 0) )
+									|| (entityShowOnMapDuration > 0) )
 								{
 									int beatitude = 0;
 									if ( stats[i]->ring && stats[i]->ring->type == RING_WARNING )
@@ -697,29 +854,36 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 									}
 
 									bool doEffect = false;
-									if ( entity->getEntityShowOnMapDuration() > 0 )
+									if ( entityShowOnMapDuration > 0 )
 									{
 										doEffect = true;
 									}
-									else if ( stats[i]->ring && players[i] && players[i]->entity
-										&& entityDist(players[i]->entity, entity) < 16.0 * std::max(3, (11 + 5 * beatitude)) )
-									{
-										doEffect = true;
+					else if ( stats[i]->ring && players[i] && players[i]->entity )
+					{
+						const real_t warningRadius = 16.0 * std::max(3, (11 + 5 * beatitude));
+						const real_t deltaX = entity->x - players[i]->entity->x;
+						const real_t deltaY = entity->y - players[i]->entity->y;
+						if ( players[i]->entity->playableFloor == entity->playableFloor
+							&& deltaX * deltaX + deltaY * deltaY < warningRadius * warningRadius )
+						{
+							doEffect = true;
+						}
 									}
-									if ( doEffect )
-									{
-										int x = std::min<int>(std::max<int>(0, entity->x / 16), map.width - 1);
-										int y = std::min<int>(std::max<int>(0, entity->y / 16), map.height - 1);
-										if ( entity->getEntityShowOnMapSource() == Entity::SHOW_MAP_SCRY )
+					if ( doEffect )
+					{
+						int x = std::min<int>(std::max<int>(0, entity->x / 16), map.width - 1);
+						int y = std::min<int>(std::max<int>(0, entity->y / 16), map.height - 1);
+						const auto showOnMapSource = entity->getEntityShowOnMapSource();
+						if ( showOnMapSource == Entity::SHOW_MAP_SCRY )
 										{
-											if ( ticks % 40 - ticks % 20 )
+											if ( minimapPulse )
 											{
 												drawCircleMesh((real_t)x + 0.5, (real_t)y + 0.5, (real_t)1.0, rect, makeColor(200, 200, 255, 255));
 											}
 										}
 										else
 										{
-											if ( entity->getEntityShowOnMapSource() == Entity::SHOW_MAP_PINPOINT )
+							if ( showOnMapSource == Entity::SHOW_MAP_PINPOINT )
 											{
 												drawCircleMesh((real_t)x + 0.5, (real_t)y + 0.5, (real_t)1.0, rect, makeColor(240, 228, 66, 255));
 											}
@@ -738,7 +902,7 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 						{
 							const int i = player;
 							if ( (stats[i]->ring && stats[i]->ring->type == RING_WARNING)
-									|| (entity->getEntityShowOnMapDuration() > 0) )
+									|| (entityShowOnMapDuration > 0) )
 							{
 								int beatitude = 0;
 								if ( stats[i]->ring && stats[i]->ring->type == RING_WARNING )
@@ -752,29 +916,36 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 								}
 
 								bool doEffect = false;
-								if ( entity->getEntityShowOnMapDuration() > 0 )
+								if ( entityShowOnMapDuration > 0 )
 								{
 									doEffect = true;
 								}
-								else if ( stats[i]->ring && players[i] && players[i]->entity
-									&& entityDist(players[i]->entity, entity) < 16.0 * std::max(3, (11 + 5 * beatitude)) )
+								else if ( stats[i]->ring && players[i] && players[i]->entity )
 								{
-									doEffect = true;
+									const real_t warningRadius = 16.0 * std::max(3, (11 + 5 * beatitude));
+									const real_t deltaX = entity->x - players[i]->entity->x;
+									const real_t deltaY = entity->y - players[i]->entity->y;
+									if ( players[i]->entity->playableFloor == entity->playableFloor
+										&& deltaX * deltaX + deltaY * deltaY < warningRadius * warningRadius )
+									{
+										doEffect = true;
+									}
 								}
 								if ( doEffect )
 								{
 									int x = std::min<int>(std::max<int>(0, entity->x / 16), map.width - 1);
 									int y = std::min<int>(std::max<int>(0, entity->y / 16), map.height - 1);
-									if ( entity->getEntityShowOnMapSource() == Entity::SHOW_MAP_SCRY )
+									const auto showOnMapSource = entity->getEntityShowOnMapSource();
+									if ( showOnMapSource == Entity::SHOW_MAP_SCRY )
 									{
-										if ( ticks % 40 - ticks % 20 )
+									if ( minimapPulse )
 										{
 											drawCircleMesh((real_t)x + 0.5, (real_t)y + 0.5, (real_t)1.0, rect, makeColor(200, 200, 255, 255));
 										}
 									}
 									else
 									{
-										if ( entity->getEntityShowOnMapSource() == Entity::SHOW_MAP_PINPOINT )
+										if ( showOnMapSource == Entity::SHOW_MAP_PINPOINT )
 										{
 											drawCircleMesh((real_t)x + 0.5, (real_t)y + 0.5, (real_t)1.0, rect, makeColor(240, 228, 66, 255));
 										}
@@ -792,18 +963,22 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 					{
 						if ( drawingSharedMap )
 						{
-							for ( int i = 0; i < MAXPLAYERS; ++i )
+							for ( int localPlayerIndex = 0;
+								localPlayerIndex < localMapPlayerCount;
+								++localPlayerIndex )
 							{
-								if ( !players[i]->isLocalPlayer() || client_disconnected[i] ) { continue; }
+								const int i = localMapPlayers[localPlayerIndex];
 
 								if ( stats[i]->shoes != NULL )
 								{
 									if ( stats[i]->shoes->type == ARTIFACT_BOOTS
-										&& entity->behavior == &actMonster )
+										&& entityBehavior == &actMonster )
 									{
 										if ( (abs(entity->vel_x) > 0.1 || abs(entity->vel_y) > 0.1)
 											&& players[i] && players[i]->entity
-											&& entityDist(players[i]->entity, entity) < 16.0 * 20 )
+											&& players[i]->entity->playableFloor == entity->playableFloor
+											&& (entity->x - players[i]->entity->x) * (entity->x - players[i]->entity->x)
+												+ (entity->y - players[i]->entity->y) * (entity->y - players[i]->entity->y) < (16.0 * 20) * (16.0 * 20) )
 										{
 											entity->setEntityShowOnMap(Entity::SHOW_MAP_DEFAULT, std::max(entity->getEntityShowOnMapDuration(), TICKS_PER_SECOND * 5));
 											int x = std::min<int>(std::max<int>(0, entity->x / 16), map.width - 1);
@@ -822,11 +997,13 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 							if ( stats[i]->shoes != NULL )
 							{
 								if ( stats[i]->shoes->type == ARTIFACT_BOOTS 
-									&& entity->behavior == &actMonster )
+									&& entityBehavior == &actMonster )
 								{
 									if ( (abs(entity->vel_x) > 0.1 || abs(entity->vel_y) > 0.1)
 										&& players[i] && players[i]->entity
-										&& entityDist(players[i]->entity, entity) < 16.0 * 20 )
+										&& players[i]->entity->playableFloor == entity->playableFloor
+										&& (entity->x - players[i]->entity->x) * (entity->x - players[i]->entity->x)
+											+ (entity->y - players[i]->entity->y) * (entity->y - players[i]->entity->y) < (16.0 * 20) * (16.0 * 20) )
 									{
 										entity->setEntityShowOnMap(Entity::SHOW_MAP_DEFAULT, std::max(entity->getEntityShowOnMapDuration(), TICKS_PER_SECOND * 5));
 										int x = std::min<int>(std::max<int>(0, entity->x / 16), map.width - 1);
@@ -850,8 +1027,8 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 					drawCircleMesh((real_t)x + 0.5, (real_t)y + 0.5, (real_t)1.0, rect, makeColor(191, 63, 0, 255));
 				}
 			}
-			else if ( entity->behavior == &actWorkbench || entity->behavior == &actCauldron
-				|| entity->behavior == &actMailbox )
+			else if ( entityBehavior == &actWorkbench || entityBehavior == &actCauldron
+				|| entityBehavior == &actMailbox )
 			{
 				int x = std::min<int>(std::max<int>(0, entity->x / 16), map.width - 1);
 				int y = std::min<int>(std::max<int>(0, entity->y / 16), map.height - 1);
@@ -861,7 +1038,7 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 					drawCircleMesh((real_t)x + 0.5, (real_t)y + 0.5, (real_t)1.0, rect, makeColor(140, 220, 255, 255));
 				}
 			}
-			else if ( entity->behavior == &actItem && entity->sprite >= items[TOOL_PLAYER_LOOT_BAG].index &&
+			else if ( entityBehavior == &actItem && entity->sprite >= items[TOOL_PLAYER_LOOT_BAG].index &&
 				entity->sprite < (items[TOOL_PLAYER_LOOT_BAG].index + items[TOOL_PLAYER_LOOT_BAG].variations) )
 			{
 				real_t skullx = std::min<real_t>(std::max(0.0, entity->x / 16), map.width - 1);
@@ -881,37 +1058,38 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 						false
 					);
 
-				deathboxSkulls.push_back(std::make_pair(color, std::make_pair(skullx, skully)));
+				deathboxSkulls.emplace_back(color, std::make_pair(skullx, skully));
 			}
-			else if ( entity->behavior == &actItem && entity->itemShowOnMap == 1 )
+			else if ( entityBehavior == &actItem && entity->itemShowOnMap == 1 )
 			{
 				int x = std::min<int>(std::max<int>(0, entity->x / 16), map.width - 1);
 				int y = std::min<int>(std::max<int>(0, entity->y / 16), map.height - 1);
-				if ( ticks % 40 - ticks % 20 )
+				if ( minimapPulse )
 				{
 					// item
 					drawCircleMesh((real_t)x + 0.5, (real_t)y + 0.5, (real_t)1.0, rect, makeColor(240, 228, 66, 255));
 				}
 			}
-			else if ( entity->getEntityShowOnMapDuration() > 0 )
+			else if ( entityShowOnMapDuration > 0 )
 			{
 				int x = std::min<int>(std::max<int>(0, entity->x / 16), map.width - 1);
 				int y = std::min<int>(std::max<int>(0, entity->y / 16), map.height - 1);
-				if ( entity->getEntityShowOnMapSource() == Entity::SHOW_MAP_DETECT_MONSTER )
+				const auto showOnMapSource = entity->getEntityShowOnMapSource();
+				if ( showOnMapSource == Entity::SHOW_MAP_DETECT_MONSTER )
 				{
 					drawCircleMesh((real_t)x + 0.5, (real_t)y + 0.5, (real_t)1.0, rect, makeColor(191, 127, 191, 255));
 				}
-				else if ( entity->getEntityShowOnMapSource() == Entity::SHOW_MAP_PINPOINT )
+				else if ( showOnMapSource == Entity::SHOW_MAP_PINPOINT )
 				{
 					drawCircleMesh((real_t)x + 0.5, (real_t)y + 0.5, (real_t)1.0, rect, makeColor(240, 228, 66, 255));
 				}
-				else if ( (ticks % 40 - ticks % 20) )
+				else if ( minimapPulse )
 				{
-					if ( entity->getEntityShowOnMapSource() == Entity::SHOW_MAP_SCRY )
+					if ( showOnMapSource == Entity::SHOW_MAP_SCRY )
 					{
 						drawCircleMesh((real_t)x + 0.5, (real_t)y + 0.5, (real_t)1.0, rect, makeColor(200, 200, 255, 255));
 					}
-					else if ( entity->getEntityShowOnMapSource() == Entity::SHOW_MAP_DONATION )
+					else if ( showOnMapSource == Entity::SHOW_MAP_DONATION )
 					{
 						drawCircleMesh((real_t)x + 0.5, (real_t)y + 0.5, (real_t)1.0, rect, makeColor(240, 228, 66, 255));
 					}
@@ -955,7 +1133,7 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 		const int DEATH_PING_TIME = TICKS_PER_SECOND * 9.5;
 		for ( std::vector<MinimapPing>::iterator it = minimapPings[player].begin(); it != minimapPings[player].end();)
 		{
-			MinimapPing ping = *it;
+			const MinimapPing& ping = *it;
 
 			int aliveTime = ticks - ping.tickStart;
 			if ( (aliveTime < TICKS_PER_SECOND * DEFAULT_PING_TIME && ping.pingType == MinimapPing::PING_DEFAULT)
@@ -1032,6 +1210,7 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 	}
 
 	bool blinkPlayers[MAXPLAYERS] = { false };
+	Entity* localPlayerEntity = Player::getPlayerInteractEntity(clientnum);
 	{
 		struct CalloutPing_t
 		{
@@ -1060,15 +1239,15 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 		{
 			return lhs.creationTick < rhs.creationTick;
 		};
-		std::priority_queue<CalloutPing_t, std::vector<CalloutPing_t>, decltype(compFunc)> priorityQueue(compFunc);
+		using CalloutPriorityQueue = std::priority_queue<CalloutPing_t, std::vector<CalloutPing_t>, decltype(compFunc)>;
+		static thread_local CalloutPriorityQueue priorityQueue(compFunc);
 		for ( int i = 0; i < MAXPLAYERS; ++i )
 		{
 			blinkPlayers[i] = false;
 			for ( auto& callout : CalloutMenu[i].callouts )
 			{
-				Entity* localEntity = Player::getPlayerInteractEntity(clientnum);
-				if ( localEntity
-					&& callout.second.playableFloor != localEntity->playableFloor )
+				if ( localPlayerEntity
+					&& callout.second.playableFloor != localPlayerEntity->playableFloor )
 				{
 					continue;
 				}
@@ -1083,10 +1262,10 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 						break;
 					}
 				}
-				priorityQueue.push(CalloutPing_t(callout.second.x / 16.0, callout.second.y / 16.0, 
+				priorityQueue.emplace(callout.second.x / 16.0, callout.second.y / 16.0,
 					callout.second.creationTick, i, targetPlayer,
 					callout.second.ticks,
-					callout.second.kParticleLifetime, selfCallout));
+					callout.second.kParticleLifetime, selfCallout);
 			}
 		}
 		while ( !priorityQueue.empty() )
@@ -1130,19 +1309,12 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 		}
 	}
 
-	auto drawTriangle = [](real_t x, real_t y, real_t ang, real_t size, SDL_Rect rect, Uint32 color, bool outlineOnly) {
-		const int mapGCD = std::max(map.width, map.height);
-		const int xmin = ((int)map.width - mapGCD) / 2;
-		const int ymin = ((int)map.height - mapGCD) / 2;
-		const real_t unitX = (real_t)rect.w / (real_t)mapGCD;
-		const real_t unitY = (real_t)rect.h / (real_t)mapGCD;
-		const real_t zoom = getMinimapZoom() / 100.0 * size;
+	auto drawTriangle = [xmin, ymin, unitX, unitY, minimapZoom](real_t x, real_t y, real_t ang, real_t size, SDL_Rect rect, Uint32 color, bool outlineOnly) {
+		const real_t zoom = minimapZoom * size;
 		x = (x - xmin) * unitX + rect.x;
 		y = (y - ymin) * unitY + rect.y;
 
-		// bind shader
 		auto& shader = minimap_shader;
-		shader.bind();
 
 		// upload color
 		Uint8 r, g, b, a;
@@ -1152,11 +1324,6 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 
 		vec4_t v;
 		mat4x4 m;
-
-		// projection matrix
-		mat4x4 proj(1.f);
-		(void)ortho(&proj, 0, Frame::virtualScreenX, 0, Frame::virtualScreenY, -1.f, 1.f);
-		GL_CHECK_ERR(glUniformMatrix4fv(shader.uniform("uProj"), 1, GL_FALSE, (float*)&proj));
 
 		// view matrix
 		mat4x4 view(1.f);
@@ -1179,23 +1346,31 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 		}
 	};
 
+	static ConsoleVariable<bool> cvar_brightTriangles("/minimap_bright_triangles", false);
+	static ConsoleVariable<bool> cvar_outlineTriangles("/minimap_outline_triangles", false);
+	if ( !triangle_mesh.isInitialized() )
+	{
+		triangle_mesh.init();
+	}
+
 	// draw minotaur, players, and allies
 	for ( int c = 0; c < 2; ++c )
 	{
 		for ( node_t* node = map.creatures->first; node != nullptr; node = node->next )
 		{
 			Entity* entity = (Entity*)node->element;
+			const auto entityBehavior = entity->behavior;
 			int drawMonsterAlly = -1;
 			int foundplayer = -1;
-			if ( c == 1 && entity->behavior != &actPlayer )
+			if ( c == 1 && entityBehavior != &actPlayer )
 			{
 				continue; // render nothing but players on second pass
 			}
-			else if ( c == 0 && entity->behavior == &actPlayer )
+			else if ( c == 0 && entityBehavior == &actPlayer )
 			{
 				continue; // render anything *but* players on first pass
 			}
-			else if ( entity->behavior == &actPlayer )
+			else if ( entityBehavior == &actPlayer )
 			{
 				foundplayer = entity->skill[2];
 				if ( blinkPlayers[foundplayer] )
@@ -1203,7 +1378,7 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 					continue; // skip this one since it's blinking from a callout
 				}
 			}
-			else if ( entity->behavior == &actMonster )
+			else if ( entityBehavior == &actMonster )
 			{
 				if ( entity->monsterAllyIndex >= 0 )
 				{
@@ -1212,6 +1387,7 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 			}
 			if ( drawMonsterAlly >= 0 || foundplayer >= 0 || entity->sprite == 239)
 			{
+				const Uint32 entityUid = entity->getUID();
 				Uint32 color = 0;
 				Uint32 color_edge = 0;
 				if ( foundplayer >= 0 ) {
@@ -1223,7 +1399,7 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 						for ( int i = 0; i < MAXPLAYERS; ++i )
 						{
 							if ( players[i] && players[i]->entity
-								&& players[i]->entity->creatureShadowTaggedThisUid == entity->getUID() )
+								&& players[i]->entity->creatureShadowTaggedThisUid == entityUid )
 							{
 								foundShadowTaggedEntity = true;
 								break;
@@ -1233,7 +1409,7 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 					else
 					{
 						if ( players[player] && players[player]->entity
-							&& players[player]->entity->creatureShadowTaggedThisUid == entity->getUID() )
+							&& players[player]->entity->creatureShadowTaggedThisUid == entityUid )
 						{
 							foundShadowTaggedEntity = true;
 						}
@@ -1270,7 +1446,7 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 						for ( int i = 0; i < MAXPLAYERS; ++i )
 						{
 							if ( players[i] && players[i]->entity
-								&& players[i]->entity->creatureShadowTaggedThisUid == entity->getUID() )
+								&& players[i]->entity->creatureShadowTaggedThisUid == entityUid )
 							{
 								foundShadowTaggedEntity = true;
 								break;
@@ -1280,7 +1456,7 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 					else
 					{
 						if ( players[player] && players[player]->entity
-							&& players[player]->entity->creatureShadowTaggedThisUid == entity->getUID() )
+							&& players[player]->entity->creatureShadowTaggedThisUid == entityUid )
 						{
 							foundShadowTaggedEntity = true;
 						}
@@ -1296,13 +1472,6 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 						color = playerColor(drawMonsterAlly, colorblind_lobby, true);
 					}
 				}
-
-				static ConsoleVariable<bool> cvar_brightTriangles("/minimap_bright_triangles", false);
-				static ConsoleVariable<bool> cvar_outlineTriangles("/minimap_outline_triangles", false);
-                
-                if (!triangle_mesh.isInitialized()) {
-                    triangle_mesh.init();
-                }
 
 				const real_t size = entity->sprite == 239 ? 2.0 : 1.0;
 				const real_t x = entity->x / 16.0;
@@ -1334,10 +1503,6 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 			continue; // skip this one since it's blinking from a callout
 		}
 		Uint32 color = playerColor(i, colorblind_lobby, false);
-		if ( !triangle_mesh.isInitialized() ) {
-			triangle_mesh.init();
-		}
-
 		const real_t size = entity->sprite == 239 ? 2.0 : 1.0;
 		const real_t x = entity->x / 16.0;
 		const real_t y = entity->y / 16.0;
@@ -1432,14 +1597,21 @@ void shrineDaedalusRevealMap(Entity& my)
 	minimapHighlights.clear();
 
 	real_t tangent = atan2(exitEntity->y - my.y, exitEntity->x - my.x);
+	const real_t tangentCos = cos(tangent);
+	const real_t tangentSin = sin(tangent);
+	const real_t tangentPlusHalfPiCos = -tangentSin;
+	const real_t tangentPlusHalfPiSin = tangentCos;
+	const real_t tangentMinusHalfPiCos = tangentSin;
+	const real_t tangentMinusHalfPiSin = -tangentCos;
+	const real_t revealStep = *cvar_shrine_reveal_steps;
 
 	if ( Entity* lightball = newEntity(1482, 1, map.entities, nullptr) )
 	{
 		lightball->x = my.x;
 		lightball->y = my.y;
 		lightball->z = -2;
-		lightball->vel_x = 0.33 * *cvar_shrine_reveal_steps * cos(tangent);
-		lightball->vel_y = 0.33 * *cvar_shrine_reveal_steps * sin(tangent);
+		lightball->vel_x = 0.33 * revealStep * tangentCos;
+		lightball->vel_y = 0.33 * revealStep * tangentSin;
 		lightball->yaw = tangent;
 		lightball->parent = my.getUID();
 		lightball->behavior = &actMagiclightMoving;
@@ -1459,30 +1631,31 @@ void shrineDaedalusRevealMap(Entity& my)
 	}
 
 	real_t dist = entityDist(&my, exitEntity);
-	std::set<int> visited;
+	std::unordered_set<int> visited;
 	real_t d = 0.0;
-	std::vector<int> checkCoords;
+	std::array<int, 3> checkCoords{};
 	Uint32 tickOffset = ticks;
 	while ( d < dist )
 	{
-		checkCoords.clear();
+		size_t checkCoordCount = 0;
 
 		{
-			real_t tx = (my.x + d * cos(tangent)) / 16.0;
-			real_t ty = (my.y + d * sin(tangent)) / 16.0;
-			checkCoords.push_back(static_cast<int>(tx) + 10000 * static_cast<int>(ty));
+			real_t baseX = my.x + d * tangentCos;
+			real_t baseY = my.y + d * tangentSin;
+			checkCoords[checkCoordCount++] = static_cast<int>(baseX / 16.0) + 10000 * static_cast<int>(baseY / 16.0);
 
-			tx = (my.x + d * cos(tangent) + (16.0 * cos(tangent + PI / 2))) / 16.0;
-			ty = (my.y + d * sin(tangent) + (16.0 * sin(tangent + PI / 2))) / 16.0;
-			checkCoords.push_back(static_cast<int>(tx) + 10000 * static_cast<int>(ty));
+			baseX += 16.0 * tangentPlusHalfPiCos;
+			baseY += 16.0 * tangentPlusHalfPiSin;
+			checkCoords[checkCoordCount++] = static_cast<int>(baseX / 16.0) + 10000 * static_cast<int>(baseY / 16.0);
 
-			tx = (my.x + d * cos(tangent) + (16.0 * cos(tangent - PI / 2))) / 16.0;
-			ty = (my.y + d * sin(tangent) + (16.0 * sin(tangent - PI / 2))) / 16.0;
-			checkCoords.push_back(static_cast<int>(tx) + 10000 * static_cast<int>(ty));
+			baseX = my.x + d * tangentCos + 16.0 * tangentMinusHalfPiCos;
+			baseY = my.y + d * tangentSin + 16.0 * tangentMinusHalfPiSin;
+			checkCoords[checkCoordCount++] = static_cast<int>(baseX / 16.0) + 10000 * static_cast<int>(baseY / 16.0);
 		}
 
-		for ( auto coord : checkCoords )
+		for ( size_t i = 0; i < checkCoordCount; ++i )
 		{
+			const int coord = checkCoords[i];
 			int x = coord % 10000;
 			int y = coord / 10000;
 			if ( x >= 0 && y >= 0 && x < map.width && y < map.height )
@@ -1495,7 +1668,7 @@ void shrineDaedalusRevealMap(Entity& my)
 			}
 		}
 
-		d += *cvar_shrine_reveal_steps;
+		d += revealStep;
 		tickOffset += TICKS_PER_SECOND / 25;
 	}
 

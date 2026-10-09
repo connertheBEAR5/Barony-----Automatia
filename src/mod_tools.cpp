@@ -7263,7 +7263,7 @@ bool charIsWordSeparator(char c)
 }
 
 void ItemTooltips_t::getWordIndexesItemDetails(void* field, std::string& str, std::string& highlightValues, std::string& positiveValues, std::string& negativeValues,
-	std::map<int, Uint32>& highlightIndexes, std::map<int, Uint32>& positiveIndexes, std::map<int, Uint32>& negativeIndexes, ItemTooltip_t& tooltip)
+	std::vector<int>& highlightIndexes, std::vector<int>& positiveIndexes, std::vector<int>& negativeIndexes, ItemTooltip_t& tooltip)
 {
 	positiveIndexes.clear();
 	negativeIndexes.clear();
@@ -7303,43 +7303,55 @@ void ItemTooltips_t::getWordIndexesItemDetails(void* field, std::string& str, st
 			{
 				if ( positiveValues[c] == str[c] )
 				{
-					positiveIndexes[wordIndex + numLines * Field::TEXT_HIGHLIGHT_WORDS_PER_LINE] = 0;
+					const int highlightIndex = wordIndex + numLines * Field::TEXT_HIGHLIGHT_WORDS_PER_LINE;
+					if ( positiveIndexes.empty() || positiveIndexes.back() != highlightIndex )
+					{
+						positiveIndexes.push_back(highlightIndex);
+					}
 				}
 			}
 			if ( c < negativeValues.size() )
 			{
 				if ( negativeValues[c] == str[c] )
 				{
-					negativeIndexes[wordIndex + numLines * Field::TEXT_HIGHLIGHT_WORDS_PER_LINE] = 0;
+					const int highlightIndex = wordIndex + numLines * Field::TEXT_HIGHLIGHT_WORDS_PER_LINE;
+					if ( negativeIndexes.empty() || negativeIndexes.back() != highlightIndex )
+					{
+						negativeIndexes.push_back(highlightIndex);
+					}
 				}
 			}
 			if ( c < highlightValues.size() )
 			{
 				if ( highlightValues[c] == str[c] )
 				{
-					highlightIndexes[wordIndex + numLines * Field::TEXT_HIGHLIGHT_WORDS_PER_LINE] = 0;
+					const int highlightIndex = wordIndex + numLines * Field::TEXT_HIGHLIGHT_WORDS_PER_LINE;
+					if ( highlightIndexes.empty() || highlightIndexes.back() != highlightIndex )
+					{
+						highlightIndexes.push_back(highlightIndex);
+					}
 				}
 			}
 		}
 	}
 
-	for ( auto& p : positiveIndexes )
+	for ( const int wordIndex : positiveIndexes )
 	{
 		Uint32 color = tooltip.positiveTextColor;
-		((Field*)field)->addWordToHighlight(p.first, color);
-		//messagePlayer(0, "Positives: %d", p.first);
+		((Field*)field)->addWordToHighlight(wordIndex, color);
+		//messagePlayer(0, "Positives: %d", wordIndex);
 	}
-	for ( auto& n : negativeIndexes )
+	for ( const int wordIndex : negativeIndexes )
 	{
 		Uint32 color = tooltip.negativeTextColor;
-		((Field*)field)->addWordToHighlight(n.first, color);
-		//messagePlayer(0, "Negatives: %d", n.first);
+		((Field*)field)->addWordToHighlight(wordIndex, color);
+		//messagePlayer(0, "Negatives: %d", wordIndex);
 	}
-	for ( auto& h : highlightIndexes )
+	for ( const int wordIndex : highlightIndexes )
 	{
 		Uint32 color = tooltip.statusEffectTextColor;
-		((Field*)field)->addWordToHighlight(h.first, color);
-		//messagePlayer(0, "Highlights: %d", h.first);
+		((Field*)field)->addWordToHighlight(wordIndex, color);
+		//messagePlayer(0, "Highlights: %d", wordIndex);
 	}
 }
 
@@ -12879,11 +12891,13 @@ int EquipmentModelOffsets_t::maskHasAdjustmentForExpandedHelm(int monster, int h
 	if ( int resultMonsterSprite = modelOffsetExists(monster, maskSprite, monsterSprite) )
 	{
 		auto& maskOffset = getModelOffset(resultMonsterSprite, maskSprite);
-		if ( maskOffset.adjustToExpandedHelm.find(helmSprite) != maskOffset.adjustToExpandedHelm.end() )
+		auto adjustment = maskOffset.adjustToExpandedHelm.find(helmSprite);
+		if ( adjustment != maskOffset.adjustToExpandedHelm.end() )
 		{
 			return resultMonsterSprite;
 		}
-		else if ( maskOffset.adjustToExpandedHelm.find(-1) != maskOffset.adjustToExpandedHelm.end() )
+		adjustment = maskOffset.adjustToExpandedHelm.find(-1);
+		if ( adjustment != maskOffset.adjustToExpandedHelm.end() )
 		{
 			return resultMonsterSprite;
 		}
@@ -12897,13 +12911,15 @@ EquipmentModelOffsets_t::ModelOffset_t::AdditionalOffset_t EquipmentModelOffsets
 	if ( int resultMonsterSprite = modelOffsetExists(monster, helmSprite, 0) )
 	{
 		auto& helmOffset = getModelOffset(resultMonsterSprite, helmSprite);
-		if ( helmOffset.adjustToOversizeMask.find(maskSprite) != helmOffset.adjustToOversizeMask.end() )
+		auto adjustment = helmOffset.adjustToOversizeMask.find(maskSprite);
+		if ( adjustment != helmOffset.adjustToOversizeMask.end() )
 		{
-			return helmOffset.adjustToOversizeMask[maskSprite];
+			return adjustment->second;
 		}
-		else if ( helmOffset.adjustToOversizeMask.find(-1) != helmOffset.adjustToOversizeMask.end() )
+		adjustment = helmOffset.adjustToOversizeMask.find(-1);
+		if ( adjustment != helmOffset.adjustToOversizeMask.end() )
 		{
-			return helmOffset.adjustToOversizeMask[-1];
+			return adjustment->second;
 		}
 	}
 	return EquipmentModelOffsets_t::ModelOffset_t::AdditionalOffset_t();
@@ -12915,13 +12931,15 @@ EquipmentModelOffsets_t::ModelOffset_t::AdditionalOffset_t EquipmentModelOffsets
 	if ( int resultMonsterSprite = modelOffsetExists(monster, maskSprite, 0) )
 	{
 		auto& maskOffset = getModelOffset(resultMonsterSprite, maskSprite);
-		if ( maskOffset.adjustToExpandedHelm.find(helmSprite) != maskOffset.adjustToExpandedHelm.end() )
+		auto adjustment = maskOffset.adjustToExpandedHelm.find(helmSprite);
+		if ( adjustment != maskOffset.adjustToExpandedHelm.end() )
 		{
-			return maskOffset.adjustToExpandedHelm[helmSprite];
+			return adjustment->second;
 		}
-		else if ( maskOffset.adjustToExpandedHelm.find(-1) != maskOffset.adjustToExpandedHelm.end() )
+		adjustment = maskOffset.adjustToExpandedHelm.find(-1);
+		if ( adjustment != maskOffset.adjustToExpandedHelm.end() )
 		{
-			return maskOffset.adjustToExpandedHelm[-1];
+			return adjustment->second;
 		}
 	}
 	return EquipmentModelOffsets_t::ModelOffset_t::AdditionalOffset_t();

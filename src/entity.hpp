@@ -45,6 +45,12 @@ static const int NUMENTITYFSKILLS = 30;
 extern ConsoleVariable<int> cvar_entity_bodypart_sync_tick;
 struct spell_t;
 
+#ifndef EDITOR
+class Entity;
+void actMonster(Entity* my);
+void actPlayer(Entity* my);
+#endif
+
 // entity class
 class Entity
 {
@@ -270,7 +276,8 @@ public:
 	}
 	int structuralLightmapLayer() const
 	{
-		const bool usesAuthoredStackLighting = structuralMapLayer() > 0
+		const int authoredLayer = structuralMapLayer();
+		const bool usesAuthoredStackLighting = authoredLayer > 0
 			|| (map.hasAuthoredPlayableFloorStack()
 				&& map.playableFloorUsesAuthoredLayerStack(playableFloor));
 		if ( usesAuthoredStackLighting )
@@ -284,7 +291,7 @@ public:
 			 */
 			const int localLayerDelta = static_cast<int>(z / 16.0);
 			return clampLightmapLayer(
-				structuralMapLayer() - localLayerDelta);
+				authoredLayer - localLayerDelta);
 		}
 
 		// Preserve existing source/CPU light-height lookup for legacy one-floor
@@ -318,6 +325,10 @@ public:
 	real_t scalex, scaley, scalez; // stretches/squashes the entity visually
 	Sint32 sizex, sizey;           // entity bounding box size
 	Sint32 sprite;                 // the entity's sprite index
+	mutable bool monsterTypeCacheValid = false;
+	mutable Sint32 monsterTypeCacheSprite = 0;
+	mutable bool monsterTypeCacheSpriteFlag = false;
+	mutable Monster monsterTypeCache = NOTHING;
 
 	// network stuff
 	Uint32 lastupdate;                   // last time since the entity was updated
@@ -1019,7 +1030,12 @@ public:
 	Sint32 getCHR();
 
 	int entityLight(); //NOTE: Name change conflicted with light_t *light
-	int entityLightAfterReductions(Stat& myStats, Entity* observer);
+	int entityLightAfterReductions(
+		Stat& myStats,
+		Entity* observer,
+		Stat* observerStatsOverride = nullptr,
+		const Entity* resolvedObserverNoisemaker = nullptr
+	);
 
 	void handleEffects(Stat* myStats);
 	static int getHungerTickRate(Stat* myStats, bool isPlayer, bool checkItemsEffects);
@@ -1031,7 +1047,38 @@ public:
 	// training, this may apply a negative delta and emits the normal SKIL sync.
 	bool applySkillDelta(int skill, int delta, bool notify = false);
 
+#ifndef EDITOR
+	Stat* getStats() const
+	{
+		const auto entityBehavior = this->behavior;
+		if ( entityBehavior == &actMonster ) // monsters
+		{
+			if ( multiplayer == CLIENT && clientStats )
+			{
+				return clientStats;
+			}
+			if ( this->children.first != nullptr )
+			{
+				if ( this->children.first->next != nullptr )
+				{
+					return (Stat*)this->children.first->next->element;
+				}
+			}
+		}
+		else if ( entityBehavior == &actPlayer ) // players
+		{
+			return stats[this->skill[2]];
+		}
+		else if ( entityBehavior == &actPlayerLimb ) // player bodyparts
+		{
+			return stats[this->skill[2]];
+		}
+
+		return nullptr;
+	}
+#else
 	Stat* getStats() const;
+#endif
 
 	void setHP(int amount);
 	void modHP(int amount); //Adds amount to HP.
@@ -1054,12 +1101,13 @@ public:
 	Sint32 getRangedAttack(int atkFromQuivers);
 	Sint32 getThrownAttack();
 	bool isBlind();
+	void getWaterAndLavaWalking(bool& waterWalking, bool& lavaWalking, const Stat* stats = nullptr) const;
 	bool isWaterWalking() const;
 	bool isLavaWalking() const;
 	
-	bool isInvisible() const;
+	bool isInvisible(Stat* suppliedStats = nullptr) const;
 
-	bool isMobile();
+	bool isMobile(Stat* suppliedStats = nullptr);
 
 	void attack(int pose, int charge, Entity* target);
 
@@ -1094,7 +1142,7 @@ public:
 	 */
 	//bool goatmanWantsItem(const Item& item, Item*& shouldWield, node_t*& replaceInventoryItem) const;
 
-	bool shouldMonsterEquipThisWeapon(const Item& itemToEquip) const;//TODO: Look @ proficiencies.
+	bool shouldMonsterEquipThisWeapon(const Item& itemToEquip, const Stat* suppliedStats = nullptr) const;//TODO: Look @ proficiencies.
 	Item** shouldMonsterEquipThisArmor(const Item& item) const;
 	int shouldMonsterDefend(Stat& myStats, const Entity& target, const Stat& targetStats, int targetDist, bool hasrangedweapon);
 	bool monsterConsumeFoodEntity(Entity* food, Stat* myStats);
@@ -1102,10 +1150,12 @@ public:
 	bool monsterAllyEquipmentInClass(const Item& item) const;
 	bool monsterIsTinkeringCreation();
 	void monsterHandleKnockbackVelocity(real_t monsterFacingTangent, real_t weightratio);
-	int monsterGetDexterityForMovement();
+	int monsterGetDexterityForMovement(Stat* stats = nullptr);
 	void monsterGenerateQuiverItem(Stat* myStats, bool lesserMonster = false);
-	int getMonsterEffectiveDistanceOfRangedWeapon(Item* weapon);
-	bool isFollowerFreeToPathToPlayer(Stat* myStats);
+	int getMonsterEffectiveDistanceOfRangedWeapon(
+		Item* weapon,
+		const Stat* suppliedStats = nullptr);
+	bool isFollowerFreeToPathToPlayer(Stat* myStats, const Entity* suppliedTarget = nullptr);
 	void removeLightField(); // Removes light field from entity, sets this->light to nullptr.
 
 	//--- Mechanism functions ---
@@ -1141,9 +1191,9 @@ public:
 	void doorHandleDamageMagic(int damage, Entity &magicProjectile, Entity *caster, bool messages = true, bool doSound = true);
 	void colliderHandleDamageMagic(int damage, Entity &magicProjectile, Entity *caster, bool messages = true, bool doSound = true);
 
-	bool checkEnemy(Entity* your);
-	bool checkFriend(Entity* your);
-	bool friendlyFireProtection(Entity* your);
+	bool checkEnemy(Entity* your, Stat* suppliedMyStats = nullptr, Stat* suppliedYourStats = nullptr);
+	bool checkFriend(Entity* your, Stat* suppliedMyStats = nullptr, Stat* suppliedYourStats = nullptr);
+	bool friendlyFireProtection(Entity* your, Stat* suppliedYourStats = nullptr);
 	void alertAlliesOnBeingHit(Entity* attacker, std::unordered_set<Entity*>* skipEntitiesToAlert = nullptr);
 
 	//Act functions.
@@ -1191,14 +1241,15 @@ public:
 		return myStats->type;
 	}
 
-	bool inline skillCapstoneUnlockedEntity(int proficiency) const
+	bool inline skillCapstoneUnlockedEntity(int proficiency, Stat* suppliedStats = nullptr) const
 	{
-		if ( !getStats() )
+		Stat* entityStats = suppliedStats ? suppliedStats : getStats();
+		if ( !entityStats )
 		{
 			return false;
 		}
 
-		return (getStats()->getModifiedProficiency(proficiency) >= CAPSTONE_UNLOCK_LEVEL[proficiency]);
+		return (entityStats->getModifiedProficiency(proficiency) >= CAPSTONE_UNLOCK_LEVEL[proficiency]);
 	}
 
 	/*
@@ -1224,9 +1275,12 @@ public:
 	// reflection is set 1, 2 or 3 depending on the item slot. reflection of 3 does not degrade.
 	int getReflection() const;
 	// monster attack pose, return the animation to use based on weapon.
-	int getAttackPose() const;
+	int getAttackPose(const Stat* suppliedStats = nullptr) const;
 	// if monster holding ranged weapon.
-	bool hasRangedWeapon(bool ignoreMonsterNPCType = false) const;
+	bool hasRangedWeapon(
+		bool ignoreMonsterNPCType = false,
+		const Stat* suppliedStats = nullptr
+	) const;
 	// weapon arm animation attacks
 	void handleWeaponArmAttack(Entity* weaponarm);
 	// handle walking movement for arms and legs
@@ -1323,7 +1377,7 @@ public:
 			return;
 		}
 
-		if ( myStats->getEffectActive(EFF_FEAR) )
+		if ( myStats->getEffectActiveUnchecked(EFF_FEAR) )
 		{
 			return; // don't change weapons while feared.
 		}
@@ -1435,7 +1489,7 @@ public:
 	void addToCreatureList(list_t* list);
 	void addToWorldUIList(list_t *list);
 	std::vector<Entity*> bodyparts;
-	std::set<Uint32> collisionIgnoreTargets;
+	std::unordered_set<Uint32> collisionIgnoreTargets;
 
 	bool collisionProjectileMiss(Entity* parent, Entity* projectile);
 
@@ -1447,11 +1501,11 @@ public:
 	void lichFireSetNextAttack(Stat& myStats);
 	void lichIceSetNextAttack(Stat& myStats);
 
-	int getEntityInspirationFromAllies();
-	int getFollowerBonusDamageResist();
-	int getEntityBonusTrapResist();
+	int getEntityInspirationFromAllies(const Stat* suppliedStats = nullptr);
+	int getFollowerBonusDamageResist(const Stat* suppliedStats = nullptr);
+	int getEntityBonusTrapResist(const Stat* suppliedStats = nullptr);
 	bool onEntityTrapHitSacredPath(Entity* trap);
-	int getFollowerBonusHPRegen();
+	int getFollowerBonusHPRegen(const Stat* suppliedStats = nullptr);
 	static int getHPRestoreOnLevelUp(Entity* entity, Stat* myStats, int baseHP, bool statCheckOnly = false);
 	static int getMPRestoreOnLevelUp(Entity* entity, Stat* myStats, int baseMP, bool statCheckOnly = false);
 	void monsterMoveBackwardsAndPath(bool trySidesFirst = false); // monster tries to move backwards in a cross shaped area if stuck against an entity.
@@ -1473,7 +1527,7 @@ public:
 	void handleNPCInteractDialogue(Stat& myStats, AllyNPCChatter event); // monster text for interactions.
 	void playerStatIncrease(int playerClass, int chosenStats[3]);
 	bool isBossMonster(); // return true if boss map (hell boss, boss etc or shopkeeper/shadow/other boss
-	bool isSmiteWeakMonster();
+	bool isSmiteWeakMonster(Stat* suppliedStats = nullptr);
 	void handleKnockbackDamage(Stat& myStats, Entity* knockedInto); // handle knockback damage from getting hit into other things.
 	void setHelmetLimbOffsetWithMask(Entity* helm, Entity* mask);
 	bool entityCheckIfTriggeredBomb(bool triggerBomb);
@@ -1516,7 +1570,7 @@ public:
 	void setBugbearStrafeDir(bool forceDirection);
 	void processEntityWind();
 	bool windEffectsEntity(Entity* entity);
-	real_t monsterGetWeightRatio();
+	real_t monsterGetWeightRatio(Stat* stats = nullptr);
 	bool spellEffectPreserveItem(Item* item);
 	bool mistFormDodge(bool checkEffectActiveOnly, Entity* attacker);
 	bool defyFleshProc(Entity* attacker);
@@ -1526,8 +1580,9 @@ public:
 	real_t getHealingSpellPotionModifierFromEffects(bool processLevelup);
 	void attractItem(Entity& itemEntity);
 	void creatureHandleLiftZ();
-	bool monsterIsTargetable(bool targetInertMimics = false) const;
-	bool monsterCanTradeWith(int player) const;
+	bool monsterIsTargetable(bool targetInertMimics = false, Stat* suppliedStats = nullptr,
+		Monster suppliedMonsterType = NOTHING) const;
+	bool monsterCanTradeWith(int /*player*/) const { return false; }
 	bool degradeAmuletProc(Stat* myStats, ItemType type);
 	bool myconidReboundOnHit(Entity* attacker);
 	void playerShakeGrowthHelmet();
@@ -1551,7 +1606,17 @@ extern bool monsterally[NUMMONSTERS][NUMMONSTERS];
 
 int AC(Stat* stat);
 
+#ifndef EDITOR
+inline Entity* uidToEntity(Sint32 uidnum)
+{
+	auto it = map.entities_map.find(uidnum);
+	return it != map.entities_map.end()
+		? static_cast<Entity*>(it->second->element)
+		: nullptr;
+}
+#else
 Entity* uidToEntity(Sint32 uidnum);
+#endif
 list_t* checkTileForEntity(int x, int y); // Legacy floor-Z0 lookup.
 list_t* checkTileForEntity(int x, int y, PlayableFloorId playableFloor);
 /*
@@ -1688,7 +1753,7 @@ static const int SPRITE_BOOT_RIGHT_OFFSET = 0;
 static const int SPRITE_BOOT_LEFT_OFFSET = 2;
 
 int setGloveSprite(Stat * myStats, Entity* ent, int spriteOffset);
-bool isLevitating(Stat * myStats);
+bool isLevitating(Stat * myStats, const Entity* owner = nullptr);
 int getWeaponSkill(const Item* weapon);
 int getStatForProficiency(int skill);
 void setSpriteAttributes(Entity* entityToSet, Entity* entityToCopy, Entity* entityStatToCopy);

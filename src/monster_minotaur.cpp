@@ -299,11 +299,15 @@ void minotaurMoveBodyparts(Entity* my, Stat* myStats, double dist)
 	Entity* head = NULL;
 	Entity* chest = NULL;
 	int bodypart;
+	const real_t yawCos = cos(my->yaw);
+	const real_t yawSin = sin(my->yaw);
+	const real_t yawQuarterCos = -yawSin;
+	const real_t yawQuarterSin = yawCos;
 
 	// set invisibility //TODO: isInvisible()?
 	if ( multiplayer != CLIENT )
 	{
-		if ( myStats->getEffectActive(EFF_INVISIBLE) )
+		if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[BLOCKSIGHT] = false;
@@ -583,14 +587,14 @@ void minotaurMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				break;
 			// right leg
 			case 4:
-				entity->x += 2.5 * cos(my->yaw + PI / 2) - .5 * cos(my->yaw);
-				entity->y += 2.5 * sin(my->yaw + PI / 2) - .5 * sin(my->yaw);
+				entity->x += 2.5 * yawQuarterCos - .5 * yawCos;
+				entity->y += 2.5 * yawQuarterSin - .5 * yawSin;
 				entity->z += 2.5;
 				break;
 			// left leg
 			case 5:
-				entity->x -= 2.5 * cos(my->yaw + PI / 2) + .5 * cos(my->yaw);
-				entity->y -= 2.5 * sin(my->yaw + PI / 2) + .5 * sin(my->yaw);
+				entity->x -= 2.5 * yawQuarterCos + .5 * yawCos;
+				entity->y -= 2.5 * yawQuarterSin + .5 * yawSin;
 				entity->z += 2.5;
 				break;
 			// right arm
@@ -823,6 +827,7 @@ void actMinotaurTimer(Entity* my)
 
 void actMinotaurCeilingBuster(Entity* my)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	double x, y;
 
 	// levitate particles
@@ -925,8 +930,8 @@ void actMinotaurCeilingBuster(Entity* my)
 					}
 				}
 				node_t* node, *nextnode;
-				std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2);
-				for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+				TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2, nearbyTileLists);
+				for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 				{
 					list_t* currentList = *it;
 					for ( node = currentList->first; node != nullptr; node = nextnode )

@@ -247,7 +247,7 @@ struct MinimapHighlight_t
 {
 	Uint32 ticks = 0;
 };
-extern std::map<int, MinimapHighlight_t> minimapHighlights;
+extern std::unordered_map<int, MinimapHighlight_t> minimapHighlights;
 void handleDamageIndicatorTicks();
 void drawStatus(const int player);
 void drawStatusNew(const int player);
@@ -2043,7 +2043,10 @@ enum ItemContextMenuPrompts {
 };
 
 std::vector<ItemContextMenuPrompts> getContextMenuOptionsForItem(const int player, Item* item);
+void getContextMenuOptionsForItem(const int player, Item* item, std::vector<ItemContextMenuPrompts>& options);
 std::vector<ItemContextMenuPrompts> getContextTooltipOptionsForItem(const int player, Item* item, int useDropdownMenu, bool hotbarItem);
+void getContextTooltipOptionsForItem(const int player, Item* item, int useDropdownMenu, bool hotbarItem,
+	std::vector<ItemContextMenuPrompts>& options);
 const char* getContextMenuLangEntry(const int player, const ItemContextMenuPrompts prompt, Item& item);
-std::string getContextMenuOptionBindingName(const int player, const ItemContextMenuPrompts prompt);
+const char* getContextMenuOptionBindingName(const int player, const ItemContextMenuPrompts prompt);
 void cleanupMinimapTextures();

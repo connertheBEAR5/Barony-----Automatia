@@ -112,6 +112,9 @@ public:
 	//! @return the hash for the name
 	static size_t hash(const char* name);
 
+	//! generation of the current image cache contents
+	static size_t cacheGeneration();
+
 	//! dump engine's image cache
 	static void dumpCache();
 	

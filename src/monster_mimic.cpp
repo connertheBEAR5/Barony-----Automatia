@@ -455,6 +455,8 @@ void mimicAnimate(Entity* my, Stat* myStats, double dist)
 	{
 		monsterType = MINIMIMIC;
 	}
+	const real_t mimicYawCos = cos(my->yaw);
+	const real_t mimicYawSin = sin(my->yaw);
 
 	my->focalx = limbs[monsterType][0][0];
 	my->focaly = limbs[monsterType][0][1];
@@ -478,7 +480,7 @@ void mimicAnimate(Entity* my, Stat* myStats, double dist)
 
 		if ( myStats->type == MIMIC )
 		{
-			if ( myStats && myStats->getEffectActive(EFF_MIMIC_VOID) )
+			if ( myStats && myStats->getEffectActiveUnchecked(EFF_MIMIC_VOID) )
 			{
 				my->sprite = 1792;
 			}
@@ -503,6 +505,7 @@ void mimicAnimate(Entity* my, Stat* myStats, double dist)
 		&& my->monsterAttack == 0
 		&& !aggressiveMove
 		&& dist <= MINIMIMIC_CALM_IDLE_MOVEMENT_EPSILON;
+	const bool inertMimic = my->isInertMimic();
 
 	//Move bodyparts
 	for ( bodypart = 0, node = my->children.first; node != nullptr; node = node->next, ++bodypart )
@@ -754,7 +757,7 @@ void mimicAnimate(Entity* my, Stat* myStats, double dist)
 					}
 				}
 			}
-			else if ( my->monsterAttack == 0 && !my->isInertMimic() )
+			else if ( my->monsterAttack == 0 && !inertMimic )
 			{
 				// A stationary Mini Mimic rests instead of shuffling/hopping in place.
 				bWalkCycle = !calmMiniMimicIdle;
@@ -762,7 +765,7 @@ void mimicAnimate(Entity* my, Stat* myStats, double dist)
 
 			bounceFromRoll = 0.0;
 
-			bool resetAnimation = (my->isInertMimic() && my->monsterAttack == 0) 
+			bool resetAnimation = (inertMimic && my->monsterAttack == 0)
 				|| (my->monsterSpecialState == MIMIC_STATUS_IMMOBILE)
 				|| calmMiniMimicIdle;
 			if ( !resetAnimation )
@@ -1138,8 +1141,8 @@ void mimicAnimate(Entity* my, Stat* myStats, double dist)
 		switch ( bodypart )
 		{
 			case MIMIC_TRUNK:
-				entity->x += limbs[monsterType][3][0] * cos(my->yaw);
-				entity->y += limbs[monsterType][3][1] * sin(my->yaw);
+				entity->x += limbs[monsterType][3][0] * mimicYawCos;
+				entity->y += limbs[monsterType][3][1] * mimicYawSin;
 				entity->z += limbs[monsterType][3][2];
 				entity->focalx = limbs[monsterType][1][0];
 				entity->focaly = limbs[monsterType][1][1];
@@ -1157,8 +1160,8 @@ void mimicAnimate(Entity* my, Stat* myStats, double dist)
 				//entity->z += sin(PI * entity->fskill[0] / 3) * limbs[monsterType][7][2];
 				break;
 			case MIMIC_LID:
-				entity->x += limbs[monsterType][4][0] * cos(my->yaw);
-				entity->y += limbs[monsterType][4][1] * sin(my->yaw);
+				entity->x += limbs[monsterType][4][0] * mimicYawCos;
+				entity->y += limbs[monsterType][4][1] * mimicYawSin;
 				entity->z += limbs[monsterType][4][2];
 				entity->focalx = limbs[monsterType][2][0];
 				entity->focaly = limbs[monsterType][2][1];
@@ -1225,7 +1228,7 @@ bool Entity::disturbMimic(Entity* touched, bool takenDamage, bool doMessage)
 		}
 	}
 
-	if ( myStats && myStats->getEffectActive(EFF_MIMIC_LOCKED) )
+	if ( myStats && myStats->getEffectActiveUnchecked(EFF_MIMIC_LOCKED) )
 	{
 		if ( myStats->EFFECTS_TIMERS[EFF_MIMIC_LOCKED] == -1 )
 		{
@@ -1238,7 +1241,7 @@ bool Entity::disturbMimic(Entity* touched, bool takenDamage, bool doMessage)
 		}
 	}
 
-	if ( myStats && !myStats->getEffectActive(EFF_MIMIC_LOCKED) )
+	if ( myStats && !myStats->getEffectActiveUnchecked(EFF_MIMIC_LOCKED) )
 	{
 		if ( monsterSpecialState == MIMIC_INERT )
 		{
@@ -1278,7 +1281,7 @@ bool Entity::disturbMimic(Entity* touched, bool takenDamage, bool doMessage)
 			{
 				if ( doMessage )
 				{
-					if ( myStats && myStats->getEffectActive(EFF_MIMIC_VOID) )
+					if ( myStats && myStats->getEffectActiveUnchecked(EFF_MIMIC_VOID) )
 					{
 						messagePlayerColor(touched->skill[2], MESSAGE_INTERACTION,
 							makeColorRGB(255, 0, 0), Language::get(6559));
@@ -1293,7 +1296,7 @@ bool Entity::disturbMimic(Entity* touched, bool takenDamage, bool doMessage)
 		}
 	}
 
-	if ( myStats && !myStats->getEffectActive(EFF_MIMIC_LOCKED) )
+	if ( myStats && !myStats->getEffectActiveUnchecked(EFF_MIMIC_LOCKED) )
 	{
 		attack(MONSTER_POSE_MIMIC_DISTURBED, 0, nullptr);
 		playSoundEntity(this, 21, 64);

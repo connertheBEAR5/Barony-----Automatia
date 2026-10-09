@@ -516,7 +516,7 @@ void Entity::addToCreatureList(list_t *list)
 	return;
 }
 
-bool Entity::isInvisible() const
+bool Entity::isInvisible(Stat* /*suppliedStats*/) const
 {
 	//Dummy function.
 	return false;

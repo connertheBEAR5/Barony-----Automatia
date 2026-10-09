@@ -493,8 +493,8 @@ struct ParticleTimerEffect_t
 	};
 	std::map<Uint32, Effect_t> effectMap;
 };
-extern std::map<Uint32, std::map<Uint32, ParticleEmitterHit_t>> particleTimerEmitterHitEntities;
-extern std::map<Uint32, ParticleTimerEffect_t> particleTimerEffects;
+extern std::unordered_map<Uint32, std::map<Uint32, ParticleEmitterHit_t>> particleTimerEmitterHitEntities;
+extern std::unordered_map<Uint32, ParticleTimerEffect_t> particleTimerEffects;
 ParticleEmitterHit_t* getParticleEmitterHitProps(Uint32 emitterUid, Entity* hitentity);
 
 bool addSpell(int spell, int player, bool ignoreSkill = false); //Adds a spell to the client's spell list. Note: Do not use this to add custom spells.
@@ -1336,7 +1336,7 @@ struct AOEIndicators_t
 	};
 	static std::map<int, std::map<std::tuple<Uint8, Uint8, Uint8, Uint8, real_t, real_t, int>, SDL_Surface*>> surfaceCache;
 	static void cleanup();
-	static std::map<Uint32, Indicator_t> indicators;
+	static std::unordered_map<Uint32, Indicator_t> indicators;
 
 	static TempTexture* getTexture(Uint32 uid)
 	{

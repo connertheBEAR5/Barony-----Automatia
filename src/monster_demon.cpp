@@ -274,11 +274,15 @@ void demonMoveBodyparts(Entity* my, Stat* myStats, double dist)
 	Entity* entity = nullptr;
 	Entity* rightbody = nullptr;
 	int bodypart;
+	const real_t yawCos = cos(my->yaw);
+	const real_t yawSin = sin(my->yaw);
+	const real_t yawQuarterCos = -yawSin;
+	const real_t yawQuarterSin = yawCos;
 
 	// set invisibility //TODO: isInvisible()?
 	if ( multiplayer != CLIENT )
 	{
-		if ( myStats->getEffectActive(EFF_INVISIBLE) )
+		if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[BLOCKSIGHT] = false;
@@ -565,26 +569,26 @@ void demonMoveBodyparts(Entity* my, Stat* myStats, double dist)
 		{
 			// torso
 			case 2:
-				entity->x -= .5 * cos(my->yaw);
-				entity->y -= .5 * sin(my->yaw);
+				entity->x -= .5 * yawCos;
+				entity->y -= .5 * yawSin;
 				entity->z += 5;
 				break;
 			// right leg
 			case 3:
-				entity->x += 2.25 * cos(my->yaw + PI / 2) - 1.25 * cos(my->yaw);
-				entity->y += 2.25 * sin(my->yaw + PI / 2) - 1.25 * sin(my->yaw);
+				entity->x += 2.25 * yawQuarterCos - 1.25 * yawCos;
+				entity->y += 2.25 * yawQuarterSin - 1.25 * yawSin;
 				entity->z += 7.5;
 				break;
 			// left leg
 			case 4:
-				entity->x -= 2.25 * cos(my->yaw + PI / 2) + 1.25 * cos(my->yaw);
-				entity->y -= 2.25 * sin(my->yaw + PI / 2) + 1.25 * sin(my->yaw);
+				entity->x -= 2.25 * yawQuarterCos + 1.25 * yawCos;
+				entity->y -= 2.25 * yawQuarterSin + 1.25 * yawSin;
 				entity->z += 7.5;
 				break;
 			// right arm
 			case 5:
-				entity->x += (limbs[DEMON][7][0]) * cos(my->yaw + PI / 2) - (limbs[DEMON][7][1]) * cos(my->yaw);
-				entity->y += (limbs[DEMON][7][0]) * sin(my->yaw + PI / 2) - (limbs[DEMON][7][1]) * sin(my->yaw);
+				entity->x += (limbs[DEMON][7][0]) * yawQuarterCos - (limbs[DEMON][7][1]) * yawCos;
+				entity->y += (limbs[DEMON][7][0]) * yawQuarterSin - (limbs[DEMON][7][1]) * yawSin;
 				entity->z += 2.75 + limbs[DEMON][7][2];
 				entity->yaw += MONSTER_WEAPONYAW;
 				entity->focalx = limbs[DEMON][4][0];
@@ -593,8 +597,8 @@ void demonMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				break;
 			// left arm
 			case 6:
-				entity->x -= (limbs[DEMON][7][0]) * cos(my->yaw + PI / 2) + (limbs[DEMON][7][1]) * cos(my->yaw);
-				entity->y -= (limbs[DEMON][7][0]) * sin(my->yaw + PI / 2) + (limbs[DEMON][7][1]) * sin(my->yaw);
+				entity->x -= (limbs[DEMON][7][0]) * yawQuarterCos + (limbs[DEMON][7][1]) * yawCos;
+				entity->y -= (limbs[DEMON][7][0]) * yawQuarterSin + (limbs[DEMON][7][1]) * yawSin;
 				entity->z += 2.75 + limbs[DEMON][7][2];
 				entity->focalx = limbs[DEMON][5][0];
 				entity->focaly = limbs[DEMON][5][1];

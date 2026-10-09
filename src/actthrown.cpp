@@ -142,19 +142,40 @@ void onThrownLandingParticle(Entity* my)
 
 void actThrown(Entity* my)
 {
+	static ConsoleVariable<bool> cvarVrProjectileCollisionDebug(
+		"/vr_projectile_collision_debug", false,
+		"log the first collider/tile reached by each thrown item");
 	Item* item = nullptr;
 	Category cat = GEM;
 	ItemType type = WOODEN_SHIELD;
-	std::string itemname = "";
+	static thread_local std::vector<list_t*> nearbyTileLists;
 
-	item = newItemFromEntity(my, true);
-	if ( item )
+	const int runtimeItemType = my ? my->skill[10] : -1;
+	const bool standardRuntimeItem = runtimeItemType >= 0 && runtimeItemType < NUMITEMS;
+	bool itemAvailable = standardRuntimeItem;
+	if ( standardRuntimeItem )
 	{
-		cat = itemCategory(item);
-		type = item->type;
-		free(item);
-		item = nullptr;
+		type = static_cast<ItemType>(runtimeItemType);
+		cat = items[runtimeItemType].category;
 	}
+	else
+	{
+		item = newItemFromEntity(my, true);
+		if ( item )
+		{
+			itemAvailable = true;
+			cat = itemCategory(item);
+			type = item->type;
+			free(item);
+			item = nullptr;
+		}
+	}
+	const bool throwableTinkerTool = (type >= TOOL_BOMB && type <= TOOL_TELEPORT_BOMB)
+		|| type == TOOL_DECOY
+		|| type == TOOL_SENTRYBOT
+		|| type == TOOL_SPELLBOT
+		|| type == TOOL_GYROBOT
+		|| type == TOOL_DUMMYBOT;
 
 	my->removeLightField();
 
@@ -175,7 +196,8 @@ void actThrown(Entity* my)
 					for ( node = map.creatures->first; node != nullptr; node = node->next ) //Since searching for players and monsters, don't search full map.entities.
 					{
 						Entity* entity = (Entity*)node->element;
-						if ( entity->behavior == &actPlayer || entity->behavior == &actMonster )
+						const auto entityBehavior = entity->behavior;
+						if ( entityBehavior == &actPlayer || entityBehavior == &actMonster )
 						{
 							if ( entityInsideEntity(my, entity) )
 							{
@@ -192,7 +214,8 @@ void actThrown(Entity* my)
 				for ( node = map.creatures->first; node != nullptr; node = node->next ) //Monsters and players? Creature list, not entity list.
 				{
 					Entity* entity = (Entity*)node->element;
-					if ( entity->behavior == &actPlayer || entity->behavior == &actMonster )
+					const auto entityBehavior = entity->behavior;
+					if ( entityBehavior == &actPlayer || entityBehavior == &actMonster )
 					{
 						if ( entityInsideEntity(my, entity) )
 						{
@@ -203,7 +226,8 @@ void actThrown(Entity* my)
 				}
 			}
 
-			if ( my->parent && cat == THROWN && uidToEntity(my->parent) && uidToEntity(my->parent)->behavior != &actPlayer )
+			Entity* thrownParent = my->parent ? uidToEntity(my->parent) : nullptr;
+			if ( cat == THROWN && thrownParent && thrownParent->behavior != &actPlayer )
 			{
 				my->createWorldUITooltip();
 			}
@@ -226,9 +250,8 @@ void actThrown(Entity* my)
 				fx->ditheringDisabled = true;
 				real_t dir = atan2(my->vel_y, my->vel_x);
 				//dir += local_rng.rand() % 2 == 0 ? PI / 32 : -PI / 32;
-				real_t spd = sqrt(my->vel_x * my->vel_x + my->vel_y * my->vel_y);
-				fx->vel_x = spd * 0.05 * cos(dir);
-				fx->vel_y = spd * 0.05 * sin(dir);
+				fx->vel_x = my->vel_x * 0.05;
+				fx->vel_y = my->vel_y * 0.05;
 				fx->flags[BRIGHT] = true;
 				fx->pitch = PI / 2;
 				fx->roll = 0.0;
@@ -244,9 +267,8 @@ void actThrown(Entity* my)
 				fx->ditheringDisabled = true;
 				real_t dir = atan2(my->vel_y, my->vel_x);
 				//dir += local_rng.rand() % 2 == 0 ? PI / 32 : -PI / 32;
-				real_t spd = sqrt(my->vel_x * my->vel_x + my->vel_y * my->vel_y);
-				fx->vel_x = spd * 0.05 * cos(dir);
-				fx->vel_y = spd * 0.05 * sin(dir);
+				fx->vel_x = my->vel_x * 0.05;
+				fx->vel_y = my->vel_y * 0.05;
 				fx->lightBonus = vec4{ 0.25f, 0.25f, 0.25f, 0.f };
 				fx->pitch = PI / 2;
 				fx->roll = 0.0;
@@ -261,9 +283,8 @@ void actThrown(Entity* my)
 				fx->ditheringDisabled = true;
 				real_t dir = atan2(my->vel_y, my->vel_x);
 				//dir += local_rng.rand() % 2 == 0 ? PI / 32 : -PI / 32;
-				real_t spd = sqrt(my->vel_x * my->vel_x + my->vel_y * my->vel_y);
-				fx->vel_x = spd * 0.05 * cos(dir);
-				fx->vel_y = spd * 0.05 * sin(dir);
+				fx->vel_x = my->vel_x * 0.05;
+				fx->vel_y = my->vel_y * 0.05;
 				fx->lightBonus = vec4{ 0.25f, 0.25f, 0.25f, 0.f };
 				fx->pitch = PI / 2;
 				fx->roll = 0.0;
@@ -281,14 +302,9 @@ void actThrown(Entity* my)
 					fx->focalz = 0.25;
 					fx->vel_z = 0.04;
 					fx->fskill[0] = 0.04;
-					real_t dir = atan2(my->vel_y, my->vel_x);
-					if ( local_rng.rand() % 2 )
-					{
-						dir += PI;
-					}
-					real_t spd = sqrt(my->vel_x * my->vel_x + my->vel_y * my->vel_y);
-					fx->vel_x = spd * 0.05 * cos(dir + PI / 2);
-					fx->vel_y = spd * 0.05 * sin(dir + PI / 2);
+					const real_t perpendicularSign = local_rng.rand() % 2 ? -1.0 : 1.0;
+					fx->vel_x = -my->vel_y * 0.05 * perpendicularSign;
+					fx->vel_y = my->vel_x * 0.05 * perpendicularSign;
 				}
 			}
 			my->light = addLight(my->x / 16, my->y / 16, "jewel_yellow");
@@ -299,11 +315,13 @@ void actThrown(Entity* my)
 		// select appropriate model
 		my->skill[2] = -8;
 		my->flags[INVISIBLE] = false;
-		item = newItemFromEntity(my, true);
-		if ( item )
+		if ( itemAvailable )
 		{
-			my->sprite = itemModel(item);
-			if ( item->type == BOOMERANG )
+			my->sprite = itemModelFromEntity(my);
+		}
+		if ( itemAvailable )
+		{
+			if ( type == BOOMERANG )
 			{
 				my->sprite = BOOMERANG_PARTICLE;
 				if ( my->ticks > 0 && my->ticks % 7 == 0 )
@@ -311,12 +329,10 @@ void actThrown(Entity* my)
 					playSoundEntityLocal(my, 434 + local_rng.rand() % 10, 64);
 				}
 			}
-			else if ( item->type == BOLAS )
+			else if ( type == BOLAS )
 			{
 				my->sprite = BOLAS_PARTICLE;
 			}
-			free(item);
-			item = nullptr;
 		}
 	}
 
@@ -345,6 +361,7 @@ void actThrown(Entity* my)
 	}
 
 	Entity* parent = uidToEntity(my->parent);
+	const Uint32 parentUid = parent ? parent->getUID() : 0;
 	bool specialMonster = false;
 	if ( parent && parent->getRace() == LICH_ICE )
 	{
@@ -441,7 +458,7 @@ void actThrown(Entity* my)
 				}
 			}
 		}
-		else if ( itemIsThrowableTinkerTool(item) )
+		else if ( throwableTinkerTool )
 		{
 			if ( type >= TOOL_BOMB && type <= TOOL_TELEPORT_BOMB )
 			{
@@ -470,16 +487,15 @@ void actThrown(Entity* my)
 		{
 			if ( my->ticks % 5 == 0 )
 			{
-				spawnGreasePuddleSpawner(my->parent == 0 ? nullptr : uidToEntity(my->parent), my->x, my->y, 30 * TICKS_PER_SECOND);
+				spawnGreasePuddleSpawner(parent, my->x, my->y, 30 * TICKS_PER_SECOND);
 			}
 			if ( Entity* fx = spawnMagicParticleCustom(my, 245, 1.0, 1.0) )
 			{
 				fx->ditheringDisabled = true;
 				real_t dir = atan2(my->vel_y, my->vel_x);
 				//dir += local_rng.rand() % 2 == 0 ? PI / 32 : -PI / 32;
-				real_t spd = sqrt(my->vel_x * my->vel_x + my->vel_y * my->vel_y);
-				fx->vel_x = spd * 0.05 * cos(dir);
-				fx->vel_y = spd * 0.05 * sin(dir);
+				fx->vel_x = my->vel_x * 0.05;
+				fx->vel_y = my->vel_y * 0.05;
 				fx->flags[BRIGHT] = true;
 				fx->pitch = PI / 2;
 				fx->roll = 0.0;
@@ -493,7 +509,7 @@ void actThrown(Entity* my)
 			if ( my->ticks == 1 )
 			{
 				Uint32 lifetime = TICKS_PER_SECOND * 3;
-				Entity* spellTimer = createParticleTimer(my->parent == 0 ? nullptr : uidToEntity(my->parent), lifetime + TICKS_PER_SECOND, -1);
+				Entity* spellTimer = createParticleTimer(parent, lifetime + TICKS_PER_SECOND, -1);
 				spellTimer->particleTimerCountdownAction = PARTICLE_TIMER_ACTION_SPORES_TRAIL;
 				spellTimer->particleTimerCountdownSprite = 248;
 				spellTimer->yaw = 0.0;
@@ -503,17 +519,17 @@ void actThrown(Entity* my)
 				spellTimer->particleTimerVariable2 = SPELL_MYCELIUM_SPORES;
 				spellTimer->particleTimerVariable4 = my->getUID();
 
-				my->thrownProjectileParticleTimerUID = spellTimer->getUID();
-				particleTimerEffects.emplace(std::pair<Uint32, ParticleTimerEffect_t>(spellTimer->getUID(), ParticleTimerEffect_t()));
+				const Uint32 spellTimerUid = spellTimer->getUID();
+				my->thrownProjectileParticleTimerUID = spellTimerUid;
+				particleTimerEffects.emplace(std::pair<Uint32, ParticleTimerEffect_t>(spellTimerUid, ParticleTimerEffect_t()));
 			}
 			if ( Entity* fx = spawnMagicParticleCustom(my, 1886, 1.0, 1.0) )
 			{
 				fx->ditheringDisabled = true;
 				real_t dir = atan2(my->vel_y, my->vel_x);
 				//dir += local_rng.rand() % 2 == 0 ? PI / 32 : -PI / 32;
-				real_t spd = sqrt(my->vel_x * my->vel_x + my->vel_y * my->vel_y);
-				fx->vel_x = spd * 0.05 * cos(dir);
-				fx->vel_y = spd * 0.05 * sin(dir);
+				fx->vel_x = my->vel_x * 0.05;
+				fx->vel_y = my->vel_y * 0.05;
 				fx->lightBonus = vec4{ 0.25f, 0.25f, 0.25f, 0.f };
 				fx->roll = 0.0;
 				fx->yaw = dir;
@@ -528,9 +544,8 @@ void actThrown(Entity* my)
 				fx->ditheringDisabled = true;
 				real_t dir = atan2(my->vel_y, my->vel_x);
 				//dir += local_rng.rand() % 2 == 0 ? PI / 32 : -PI / 32;
-				real_t spd = sqrt(my->vel_x * my->vel_x + my->vel_y * my->vel_y);
-				fx->vel_x = spd * 0.05 * cos(dir);
-				fx->vel_y = spd * 0.05 * sin(dir);
+				fx->vel_x = my->vel_x * 0.05;
+				fx->vel_y = my->vel_y * 0.05;
 				fx->lightBonus = vec4{ 0.25f, 0.25f, 0.25f, 0.f };
 				fx->roll = 0.0;
 				fx->yaw = dir;
@@ -547,14 +562,9 @@ void actThrown(Entity* my)
 					fx->focalz = 0.25;
 					fx->vel_z = 0.04;
 					fx->fskill[0] = 0.04;
-					real_t dir = atan2(my->vel_y, my->vel_x);
-					if ( local_rng.rand() % 2 )
-					{
-						dir += PI;
-					}
-					real_t spd = sqrt(my->vel_x * my->vel_x + my->vel_y * my->vel_y);
-					fx->vel_x = spd * 0.05 * cos(dir + PI / 2);
-					fx->vel_y = spd * 0.05 * sin(dir + PI / 2);
+					const real_t perpendicularSign = local_rng.rand() % 2 ? -1.0 : 1.0;
+					fx->vel_x = -my->vel_y * 0.05 * perpendicularSign;
+					fx->vel_y = my->vel_x * 0.05 * perpendicularSign;
 				}
 			}
 			my->light = addLight(my->x / 16, my->y / 16, "jewel_yellow");
@@ -566,7 +576,7 @@ void actThrown(Entity* my)
 		{
 			if ( my->sprite == items[GREASE_BALL].index )
 			{
-				spawnGreasePuddleSpawner(my->parent == 0 ? nullptr : uidToEntity(my->parent), my->x, my->y, 30 * TICKS_PER_SECOND);
+				spawnGreasePuddleSpawner(parent, my->x, my->y, 30 * TICKS_PER_SECOND);
 			}
 			if ( my->sprite == items[DUST_BALL].index )
 			{
@@ -580,6 +590,7 @@ void actThrown(Entity* my)
 			if ( floorTile )
 			{
 				item = newItemFromEntity(my);
+				const Category landingItemCategory = item ? itemCategory(item) : GEM;
 				bool tinkeringItemCanBePlaced = true;
 				if ( item && item->isTinkeringItemWithThrownLimit() )
 				{
@@ -616,7 +627,7 @@ void actThrown(Entity* my)
 					list_RemoveNode(my->mynode);
 					return;
 				}
-				else if ( itemCategory(item) == POTION )
+				else if ( landingItemCategory == POTION )
 				{
 					switch ( item->type )
 					{
@@ -657,7 +668,7 @@ void actThrown(Entity* my)
 					list_RemoveNode(my->mynode);
 					return;
 				}
-				else if ( itemCategory(item) == GEM && (item->beatitude < 0 || local_rng.rand() % 5 == 0)
+				else if ( landingItemCategory == GEM && (item->beatitude < 0 || local_rng.rand() % 5 == 0)
 					&& item->type != GEM_JEWEL )
 				{
 					// cursed gem, explode
@@ -668,9 +679,8 @@ void actThrown(Entity* my)
 					list_RemoveNode(my->mynode);
 					return;
 				}
-				else if ( item->type == BOOMERANG && uidToEntity(my->parent) )
+				else if ( item->type == BOOMERANG && parent )
 				{
-					Entity* parent = uidToEntity(my->parent);
 					Entity* spellEntity = createParticleSapCenter(parent, my, 0, my->sprite, -1);
 					if ( spellEntity )
 					{
@@ -769,7 +779,7 @@ void actThrown(Entity* my)
 					{
 						entity->parent = my->parent;
 					}
-					if ( itemCategory(item) == THROWN )
+					if ( landingItemCategory == THROWN )
 					{
 						//Hack to make monsters stop catching your shurikens and chakrams.
 						entity->parent = my->parent;
@@ -777,9 +787,9 @@ void actThrown(Entity* my)
 						{
 							if ( Stat* parentStats = parent->getStats() )
 							{
-								if ( parentStats->getEffectActive(EFF_RETURN_ITEM) )
+								if ( parentStats->getEffectActiveUnchecked(EFF_RETURN_ITEM) )
 								{
-									entity->itemReturnUID = parent->getUID();
+									entity->itemReturnUID = parentUid;
 								}
 							}
 						}
@@ -889,7 +899,8 @@ void actThrown(Entity* my)
 						item = itemPickup(i, item2);
 						if ( item )
 						{
-							if ( parent && (parent->getRace() == GOATMAN || parent->getRace() == INSECTOID) )
+							const Monster parentRace = parent ? parent->getRace() : NOTHING;
+							if ( parentRace == GOATMAN || parentRace == INSECTOID )
 							{
 								steamAchievementClient(i, "BARONY_ACH_ALL_IN_REFLEXES");
 							}
@@ -921,7 +932,6 @@ void actThrown(Entity* my)
 		if ( my->sprite == BOOMERANG_PARTICLE ) // boomerang
 		{
 			item = newItemFromEntity(my);
-			Entity* parent = uidToEntity(my->parent);
 			if ( parent && item )
 			{
 				Entity* spellEntity = createParticleSapCenter(parent, my, 0, my->sprite, -1);
@@ -945,7 +955,7 @@ void actThrown(Entity* my)
 			{
 				if ( Stat* parentStats = parent->getStats() )
 				{
-					if ( parentStats->getEffectActive(EFF_RETURN_ITEM) )
+					if ( parentStats->getEffectActiveUnchecked(EFF_RETURN_ITEM) )
 					{
 						if ( Item* item = newItemFromEntity(my, true) )
 						{
@@ -971,7 +981,7 @@ void actThrown(Entity* my)
 							entity->skill[13] = item->count;
 							entity->skill[14] = item->appearance;
 							entity->skill[15] = item->identified;
-							entity->itemReturnUID = parent->getUID();
+							entity->itemReturnUID = parentUid;
 
 							free(item);
 						}
@@ -999,11 +1009,11 @@ void actThrown(Entity* my)
 	real_t result = 0.0;
 	bool halfSpeedCheck = false;
 	static ConsoleVariable<bool> cvar_thrown_clip("/thrown_clip_test", true);
-	real_t speed = sqrt(THROWN_VELX * THROWN_VELX + THROWN_VELY * THROWN_VELY);
-	if ( speed > 4.0 ) // can clip through thin gates
+	const real_t speedSquared = THROWN_VELX * THROWN_VELX + THROWN_VELY * THROWN_VELY;
+	if ( speedSquared > 4.0 * 4.0 ) // can clip through thin gates
 	{
-		auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1);
-		for ( auto it : entLists )
+		TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1, nearbyTileLists);
+		for ( auto it : nearbyTileLists )
 		{
 			if ( !*cvar_thrown_clip && (svFlags & SV_FLAG_CHEATS) )
 			{
@@ -1012,9 +1022,13 @@ void actThrown(Entity* my)
 			for ( node_t* node = it->first; node != nullptr; node = node->next )
 			{
 				Entity* entity = (Entity*)node->element;
-				if ( entity->behavior == &actGate || entity->behavior == &actDoor || entity->behavior == &actIronDoor )
+				const auto entityBehavior = entity->behavior;
+				if ( entityBehavior == &actGate || entityBehavior == &actDoor || entityBehavior == &actIronDoor )
 				{
-					if ( entityDist(my, entity) <= speed )
+					const real_t deltaX = my->x - entity->x;
+					const real_t deltaY = my->y - entity->y;
+					if ( entity->playableFloor == my->playableFloor
+						&& deltaX * deltaX + deltaY * deltaY <= speedSquared )
 					{
 						halfSpeedCheck = true;
 						break;
@@ -1031,7 +1045,8 @@ void actThrown(Entity* my)
 	if ( !halfSpeedCheck )
 	{
 		result = clipMove(&my->x, &my->y, THROWN_VELX, THROWN_VELY, my);
-		hitSomething = result != sqrt(THROWN_VELX * THROWN_VELX + THROWN_VELY * THROWN_VELY);
+		const real_t velocitySquared = THROWN_VELX * THROWN_VELX + THROWN_VELY * THROWN_VELY;
+		hitSomething = result < 0.0 || result * result != velocitySquared;
 	}
 	else
 	{
@@ -1039,22 +1054,44 @@ void actThrown(Entity* my)
 		real_t vel_y = THROWN_VELY / 2.0;
 		real_t dist = clipMove(&my->x, &my->y, vel_x, vel_y, my);
 		result = dist;
-		hitSomething = dist != sqrt(vel_x * vel_x + vel_y * vel_y);
+		const real_t velocitySquared = vel_x * vel_x + vel_y * vel_y;
+		hitSomething = dist < 0.0 || dist * dist != velocitySquared;
 		if ( !hitSomething )
 		{
 			dist = clipMove(&my->x, &my->y, vel_x, vel_y, my);
 			result += dist;
-			hitSomething = dist != sqrt(vel_x * vel_x + vel_y * vel_y);
+			hitSomething = dist < 0.0 || dist * dist != velocitySquared;
 		}
 	}
 	if ( processXYCollision && hitSomething )
 	{
+		Entity* projectileParent = uidToEntity(my->parent);
+		const bool vrPlayerProjectileImpact = automatiaVRModeRequested
+			&& projectileParent && projectileParent->behavior == &actPlayer;
+		if ( *cvarVrProjectileCollisionDebug || vrPlayerProjectileImpact )
+		{
+			const real_t parentDistance = projectileParent
+				? std::sqrt(std::pow(my->x - projectileParent->x, 2.0)
+					+ std::pow(my->y - projectileParent->y, 2.0))
+				: -1.0;
+			printlog("[AUTOMATIA VR COLLISION] thrown=%u parent=%u age=%u hit_entity=%u hit_parent=%u sprite=%d overdraw=%d passable=%d tile=(%d,%d) pos=(%.2f,%.2f,%.2f) parent_distance=%.2f ignored=%zu",
+				my->getUID(), my->parent, my->ticks,
+				hit.entity ? hit.entity->getUID() : 0,
+				hit.entity ? hit.entity->parent : 0,
+				hit.entity ? hit.entity->sprite : -1,
+				hit.entity ? hit.entity->flags[OVERDRAW] : 0,
+				hit.entity ? hit.entity->flags[PASSABLE] : 0,
+				hit.mapx, hit.mapy, my->x, my->y, my->z, parentDistance,
+				my->collisionIgnoreTargets.size());
+		}
+		std::string itemname;
 		item = newItemFromEntity(my);
 		if ( !item )
 		{
 			return;
 		}
-		if ( itemCategory(item) == THROWN 
+		cat = itemCategory(item);
+		if ( cat == THROWN
 			&& (item->type == STEEL_CHAKRAM || item->type == CRYSTAL_SHURIKEN) )
 		{
 			real_t bouncePenalty = 0.85;
@@ -1077,7 +1114,6 @@ void actThrown(Entity* my)
 
 		if ( item->type == BOOMERANG )
 		{
-			Entity* parent = uidToEntity(my->parent);
 			if ( parent )
 			{
 				Entity* spellEntity = createParticleSapCenter(parent, my, 0, my->sprite, -1);
@@ -1095,11 +1131,10 @@ void actThrown(Entity* my)
 			}
 		}
 
-		cat = itemCategory(item);
 		itemname = item->getName();
 		item->count = 1;
 
-		if ( itemCategory(item) == THROWN || itemCategory(item) == GEM || itemCategory(item) == POTION )
+		if ( cat == THROWN || cat == GEM || cat == POTION )
 		{
 			my->entityCheckIfTriggeredBomb(true);
 			if ( !hit.entity )
@@ -1117,19 +1152,21 @@ void actThrown(Entity* my)
 			tryHitEntity = false;
 			if ( hit.entity != nullptr )
 			{
-				if ( hit.entity->behavior == &actMonster && hit.entity->getStats() )
+				if ( hit.entity->behavior == &actMonster )
 				{
-					Entity* parent = uidToEntity(my->parent);
-					if ( parent && parent->behavior == &actPlayer )
+					if ( Stat* hitEntityStats = hit.entity->getStats() )
 					{
-						if ( entityWantsJewel(item->status, *hit.entity, *hit.entity->getStats(), false) )
+						if ( parent && parent->behavior == &actPlayer )
 						{
-							if ( jewelItemRecruit(parent, hit.entity, item->status, nullptr) )
+							if ( entityWantsJewel(item->status, *hit.entity, *hitEntityStats, false) )
 							{
-								free(item);
-								my->removeLightField();
-								list_RemoveNode(my->mynode);
-								return;
+								if ( jewelItemRecruit(parent, hit.entity, item->status, nullptr) )
+								{
+									free(item);
+									my->removeLightField();
+									list_RemoveNode(my->mynode);
+									return;
+								}
 							}
 						}
 					}
@@ -1139,10 +1176,10 @@ void actThrown(Entity* my)
 
 		if ( my->sprite == items[GREASE_BALL].index )
 		{
-			spawnGreasePuddleSpawner(my->parent == 0 ? nullptr : uidToEntity(my->parent), my->x, my->y, 30 * TICKS_PER_SECOND);
+			spawnGreasePuddleSpawner(parent, my->x, my->y, 30 * TICKS_PER_SECOND);
 			if ( hit.entity != nullptr && tryHitEntity )
 			{
-				spawnGreasePuddleSpawner(my->parent == 0 ? nullptr : uidToEntity(my->parent), hit.entity->x, hit.entity->y, 30 * TICKS_PER_SECOND);
+				spawnGreasePuddleSpawner(parent, hit.entity->x, hit.entity->y, 30 * TICKS_PER_SECOND);
 			}
 		}
 		if ( my->sprite == items[DUST_BALL].index )
@@ -1156,25 +1193,27 @@ void actThrown(Entity* my)
 
 		if ( hit.entity != nullptr && tryHitEntity )
 		{
-			Entity* parent = uidToEntity(my->parent);
 			Stat* parentStats = nullptr;
 			if ( parent )
 			{
 				parentStats = parent->getStats();
 			}
 			Stat* hitstats = hit.entity->getStats();
+			const auto hitEntityBehavior = hit.entity->behavior;
+			const auto parentBehavior = parent ? parent->behavior : nullptr;
+			auto postEffectHitEntityBehavior = hitEntityBehavior;
 			bool friendlyHit = false;
 			if ( !(svFlags & SV_FLAG_FRIENDLYFIRE) )
 			{
 				// test for friendly fire
-				if ( parent && parent->checkFriend(hit.entity) && parent->friendlyFireProtection(hit.entity) )
+				if ( parent && parent->checkFriend(hit.entity, parentStats, hitstats) && parent->friendlyFireProtection(hit.entity, hitstats) )
 				{
 					friendlyHit = true;
 				}
 			}
 			if ( item->type >= TOOL_BOMB && item->type <= TOOL_TELEPORT_BOMB )
 			{
-				if ( hit.entity->behavior == &actChest || hit.entity->isInertMimic() )
+				if ( hitEntityBehavior == &actChest || hit.entity->isInertMimic() )
 				{
 					item->applyBomb(parent, item->type, Item::ItemBombPlacement::BOMB_CHEST, Item::ItemBombFacingDirection::BOMB_UP, my, hit.entity);
 					free(item);
@@ -1182,7 +1221,7 @@ void actThrown(Entity* my)
 					list_RemoveNode(my->mynode);
 					return;
 				}
-				else if ( hit.entity->behavior == &actDoor || hit.entity->behavior == &actIronDoor )
+				else if ( hitEntityBehavior == &actDoor || hitEntityBehavior == &actIronDoor )
 				{
 					item->applyBomb(parent, item->type, Item::ItemBombPlacement::BOMB_DOOR, Item::ItemBombFacingDirection::BOMB_UP, my, hit.entity);
 					free(item);
@@ -1190,7 +1229,7 @@ void actThrown(Entity* my)
 					list_RemoveNode(my->mynode);
 					return;
 				}
-				else if ( hit.entity->isDamageableCollider() && hit.entity->isColliderDamageableByMagic()
+				else if ( hit.entity->isColliderDamageableByMagic()
 					&& hit.entity->isColliderAttachableToBombs() )
 				{
 					item->applyBomb(parent, item->type, Item::ItemBombPlacement::BOMB_COLLIDER, Item::ItemBombFacingDirection::BOMB_UP, my, hit.entity);
@@ -1200,16 +1239,16 @@ void actThrown(Entity* my)
 					return;
 				}
 			}
-			else if ( (hit.entity->behavior == &actMonster && !hit.entity->isInertMimic())
-				|| hit.entity->behavior == &actPlayer )
+			else if ( (hitEntityBehavior == &actMonster && !hit.entity->isInertMimic())
+				|| hitEntityBehavior == &actPlayer )
 			{
 				int oldHP = 0;
-				oldHP = hit.entity->getHP();
+				oldHP = hitstats ? hitstats->HP : 0;
 				int damage = (BASE_THROWN_DAMAGE + item->weaponGetAttack(parentStats));
 				bool thrownTypeWeapon = false;
 				if ( parentStats )
 				{
-					if ( itemCategory(item) == POTION )
+					if ( cat == POTION )
 					{
 						int skillLVL = parentStats->getModifiedProficiency(PRO_ALCHEMY) / 20;
 						//int dex = parent->getDEX() / 4;
@@ -1219,7 +1258,7 @@ void actThrown(Entity* my)
 					}
 					else
 					{
-						if ( itemCategory(item) == THROWN 
+						if ( cat == THROWN
 							&& !(item->type == DUST_BALL
 							|| item->type == SLOP_BALL
 							|| item->type == GREASE_BALL) )
@@ -1238,7 +1277,7 @@ void actThrown(Entity* my)
 							}
 
 							int numBlessings = 0;
-							real_t targetACEffectiveness = Entity::getACEffectiveness(hit.entity, hitstats, hit.entity->behavior == &actPlayer, parent, parentStats, numBlessings);
+							real_t targetACEffectiveness = Entity::getACEffectiveness(hit.entity, hitstats, hitEntityBehavior == &actPlayer, parent, parentStats, numBlessings);
 							int attackAfterReductions = static_cast<int>(std::max(0.0, ((damage * targetACEffectiveness - enemyAC))) + (1.0 - targetACEffectiveness) * damage);
 							damage = attackAfterReductions;
 
@@ -1251,14 +1290,14 @@ void actThrown(Entity* my)
 							{
 								damage += my->thrownProjectileCharge / 5;
 							}
-							damage -= (AC(hit.entity->getStats()) * .5);
+							damage -= (AC(hitstats) * .5);
 						}
 
-						if ( hitstats && hitstats->getEffectActive(EFF_GUARD_BODY) )
+						if ( hitstats && hitstats->getEffectActiveUnchecked(EFF_GUARD_BODY) )
 						{
 							thaumSpellArmorProc(hit.entity, *hitstats, false, parent, EFF_GUARD_BODY);
 						}
-						if ( hitstats && hitstats->getEffectActive(EFF_DIVINE_GUARD) )
+						if ( hitstats && hitstats->getEffectActiveUnchecked(EFF_DIVINE_GUARD) )
 						{
 							thaumSpellArmorProc(hit.entity, *hitstats, false, parent, EFF_DIVINE_GUARD);
 						}
@@ -1278,7 +1317,7 @@ void actThrown(Entity* my)
 					case CRYSTAL_SHURIKEN:
 					case BOOMERANG:
 					{
-						if ( damage <= 0 && hit.entity->behavior == &actPlayer )
+						if ( damage <= 0 && hitEntityBehavior == &actPlayer )
 						{
 							damage += item->weaponGetAttack(parentStats);
 						}
@@ -1295,7 +1334,7 @@ void actThrown(Entity* my)
 				}
 				damage = std::max(0, damage);
 				//messagePlayer(0, "damage: %d", damage);
-				if ( parent && parent->behavior == &actPlayer && parent->checkFriend(hit.entity) && itemCategory(item) == POTION )
+				if ( parent && parentBehavior == &actPlayer && parent->checkFriend(hit.entity, parentStats, hitstats) && cat == POTION )
 				{
 					if ( !item->doesPotionHarmAlliesOnThrown() )
 					{
@@ -1305,10 +1344,9 @@ void actThrown(Entity* my)
 				}
 
 				bool envenomWeapon = false;
-				if ( parent )
+				if ( parent && parentStats )
 				{
-					Stat* parentStats = parent->getStats();
-					if ( parentStats && parentStats->getEffectActive(EFF_ENVENOM_WEAPON) && hitstats )
+					if ( parentStats->getEffectActiveUnchecked(EFF_ENVENOM_WEAPON) && hitstats )
 					{
 						if ( local_rng.rand() % 2 == 0 )
 						{
@@ -1322,21 +1360,22 @@ void actThrown(Entity* my)
 								Entity* gib = spawnGib(hit.entity, 211);
 								serverSpawnGibForClient(gib);
 							}
-							if ( !hitstats->getEffectActive(EFF_POISONED) )
+							if ( !hitstats->getEffectActiveUnchecked(EFF_POISONED) )
 							{
 								envenomWeapon = true;
 								hitstats->setEffectActive(EFF_POISONED, 1);
 
 								int duration = 160 * envenomDamage;
-								hitstats->EFFECTS_TIMERS[EFF_POISONED] = std::max(200, duration - hit.entity->getCON() * 20);
-								hitstats->poisonKiller = parent->getUID();
-								if ( hit.entity->isEntityPlayer() )
-								{
-									messagePlayerMonsterEvent(hit.entity->isEntityPlayer(), makeColorRGB(255, 0, 0), *parentStats, Language::get(6531), Language::get(6532), MSG_COMBAT);
-									serverUpdateEffects(hit.entity->isEntityPlayer());
-								}
+									hitstats->EFFECTS_TIMERS[EFF_POISONED] = std::max(200, duration - statGetCON(hitstats, hit.entity) * 20);
+									hitstats->poisonKiller = parentUid;
+									const int hitPlayer = hit.entity->isEntityPlayer();
+									if ( hitPlayer )
+									{
+										messagePlayerMonsterEvent(hitPlayer, makeColorRGB(255, 0, 0), *parentStats, Language::get(6531), Language::get(6532), MSG_COMBAT);
+										serverUpdateEffects(hitPlayer);
+									}
 
-								if ( parent->behavior == &actPlayer )
+								if ( parentBehavior == &actPlayer )
 								{
 									players[parent->skill[2]]->mechanics.updateSustainedSpellEvent(SPELL_ENVENOM_WEAPON, 50.0, 1.0, hit.entity);
 								}
@@ -1356,7 +1395,7 @@ void actThrown(Entity* my)
 						Sint32 damageTaken = oldHP - hitstats->HP;
 						if ( damageTaken > 0 )
 						{
-							if ( hitstats->getEffectActive(EFF_DEFY_FLESH) )
+							if ( hitstats->getEffectActiveUnchecked(EFF_DEFY_FLESH) )
 							{
 								hit.entity->defyFleshProc(parent);
 							}
@@ -1364,11 +1403,11 @@ void actThrown(Entity* my)
 						}
 					}
 
-					if ( hit.entity->behavior == &actPlayer )
+					if ( hitEntityBehavior == &actPlayer )
 					{
 						Compendium_t::Events_t::eventUpdateCodex(hit.entity->skill[2], Compendium_t::CPDM_HP_MOST_DMG_LOST_ONE_HIT, "hp", oldHP - hitstats->HP);
 					}
-					if ( parent && parent->behavior == &actPlayer )
+					if ( parent && parentBehavior == &actPlayer )
 					{
 						Compendium_t::Events_t::eventUpdate(parent->skill[2], 
 							Compendium_t::CPDM_DMG_MAX, item->type, damage);
@@ -1389,7 +1428,7 @@ void actThrown(Entity* my)
 					}
 				}
 
-				if ( parent && parent->behavior == &actPlayer )
+				if ( parent && parentBehavior == &actPlayer )
 				{
 					Compendium_t::Events_t::eventUpdate(parent->skill[2],
 						Compendium_t::CPDM_THROWN_HITS, item->type, 1);
@@ -1407,15 +1446,15 @@ void actThrown(Entity* my)
 				Entity* polymorphedTarget = nullptr;
 				bool disableAlertBlindStatus = false;
 				bool ignorePotion = false;
-				bool wasPotion = itemCategory(item) == POTION;
+				bool wasPotion = cat == POTION;
 				ItemType itemType = item->type;
-				bool wasConfused = (hitstats && hitstats->getEffectActive(EFF_CONFUSED));
-				Uint32 prevTarget = hit.entity->behavior == &actMonster ? hit.entity->monsterTarget : 0;
+				bool wasConfused = (hitstats && hitstats->getEffectActiveUnchecked(EFF_CONFUSED));
+				Uint32 prevTarget = hitEntityBehavior == &actMonster ? hit.entity->monsterTarget : 0;
 				bool healingPotion = false;
 
 				if ( hitstats )
 				{
-					int postDmgHP = hit.entity->getHP();
+					int postDmgHP = hitstats->HP;
 					if ( hitstats->type == LICH || hitstats->type == SHOPKEEPER || hitstats->type == DEVIL
 						|| hitstats->type == MINOTAUR || hitstats->type == LICH_FIRE || hitstats->type == LICH_ICE )
 					{
@@ -1453,7 +1492,7 @@ void actThrown(Entity* my)
 
 						if ( ignorePotion )
 						{
-							if ( parent && parent->behavior == &actPlayer && itemCategory(item) == POTION )
+							if ( parent && parentBehavior == &actPlayer && cat == POTION )
 							{
 								Uint32 color = makeColorRGB(255, 0, 0);
 								messagePlayerMonsterEvent(parent->skill[2], color, *hitstats, Language::get(4320), Language::get(4321), MSG_COMBAT);
@@ -1462,7 +1501,7 @@ void actThrown(Entity* my)
 					}
 					else
 					{
-						if ( parent && parent->behavior == &actPlayer && parent->checkFriend(hit.entity) && itemCategory(item) == POTION )
+						if ( parent && parentBehavior == &actPlayer && parent->checkFriend(hit.entity, parentStats, hitstats) && cat == POTION )
 						{
 							if ( damage != 0 && friendlyHit )
 							{
@@ -1472,9 +1511,9 @@ void actThrown(Entity* my)
 
 						if ( hitstats->mask && hitstats->mask->type == MASK_HAZARD_GOGGLES )
 						{
-							if ( !(hit.entity->behavior == &actPlayer && hit.entity->effectShapeshift != NOTHING) )
+							if ( !(hitEntityBehavior == &actPlayer && hit.entity->effectShapeshift != NOTHING) )
 							{
-								if ( itemCategory(item) == POTION && item->doesPotionHarmAlliesOnThrown() )
+								if ( cat == POTION && item->doesPotionHarmAlliesOnThrown() )
 								{
 									ignorePotion = true;
 									goggleProtection = true;
@@ -1484,7 +1523,7 @@ void actThrown(Entity* my)
 					}
 					if ( !ignorePotion )   // this makes it impossible to bork the end boss :)
 					{
-						if ( local_rng.rand() % 4 == 0 && parent != NULL && itemCategory(item) == POTION && item->type != POTION_EMPTY )
+						if ( local_rng.rand() % 4 == 0 && parent != NULL && cat == POTION && item->type != POTION_EMPTY )
 						{
 							parent->increaseSkill(PRO_ALCHEMY);
 						}
@@ -1497,10 +1536,10 @@ void actThrown(Entity* my)
 								break;
 							case POTION_BOOZE:
 								item_PotionBooze(item, hit.entity, parent);
-								if ( parentStats && parentStats->getEffectActive(EFF_DRUNK) )
+								if ( parentStats && parentStats->getEffectActiveUnchecked(EFF_DRUNK) )
 								{
 									steamAchievementEntity(parent, "BARONY_ACH_CHEERS");
-									if ( hit.entity->behavior == &actMonster && parent && parent->behavior == &actPlayer )
+									if ( hitEntityBehavior == &actMonster && parent && parentBehavior == &actPlayer )
 									{
 										if ( parentStats->type == GOATMAN
 											&& (hitstats->type == HUMAN || hitstats->type == GOBLIN
@@ -1528,7 +1567,7 @@ void actThrown(Entity* my)
 													serverUpdateEntitySkill(hit.entity, 42); // update monsterAllyIndex for clients.
 												}
 
-												if ( hit.entity->monsterTarget == parent->getUID() )
+										if ( hit.entity->monsterTarget == parentUid )
 												{
 													hit.entity->monsterReleaseAttackTarget();
 												}
@@ -1578,13 +1617,13 @@ void actThrown(Entity* my)
 							case POTION_EXTRAHEALING:
 							{
 								item_PotionExtraHealing(item, hit.entity, parent);
-								if ( parent && parent->behavior == &actPlayer )
+								if ( parent && parentBehavior == &actPlayer )
 								{
-									if ( parent->checkFriend(hit.entity) )
+								if ( parent->checkFriend(hit.entity, parentStats, hitstats) )
 									{
 										steamAchievementClient(parent->skill[2], "BARONY_ACH_THANK_ME_LATER");
 									}
-									int heal = std::max(hit.entity->getHP() - postDmgHP, 0);
+									int heal = std::max(hitstats->HP - postDmgHP, 0);
 									if ( heal > 0 )
 									{
 										serverUpdatePlayerGameplayStats(parent->skill[2], STATISTICS_HEAL_BOT, heal);
@@ -1597,13 +1636,13 @@ void actThrown(Entity* my)
 							case POTION_HEALING:
 							{
 								item_PotionHealing(item, hit.entity, parent);
-								if ( parent && parent->behavior == &actPlayer )
+								if ( parent && parentBehavior == &actPlayer )
 								{
-									if ( parent->checkFriend(hit.entity) )
+								if ( parent->checkFriend(hit.entity, parentStats, hitstats) )
 									{
 										steamAchievementClient(parent->skill[2], "BARONY_ACH_THANK_ME_LATER");
 									}
-									int heal = std::max(hit.entity->getHP() - postDmgHP, 0);
+									int heal = std::max(hitstats->HP - postDmgHP, 0);
 									if ( heal > 0 )
 									{
 										serverUpdatePlayerGameplayStats(parent->skill[2], STATISTICS_HEAL_BOT, heal);
@@ -1665,16 +1704,16 @@ void actThrown(Entity* my)
 							case DUST_BALL:
 								if ( hit.entity->setEffect(EFF_DUSTED, true, 5 * TICKS_PER_SECOND + 10, true) )
 								{
-									if ( hit.entity->behavior == &actPlayer )
+									if ( hitEntityBehavior == &actPlayer )
 									{
 										messagePlayerColor(hit.entity->skill[2], MESSAGE_STATUS, makeColorRGB(255, 0, 0), Language::get(6752));
 									}
-									if ( parent && parent->behavior == &actPlayer )
+									if ( parent && parentBehavior == &actPlayer )
 									{
 										Uint32 color = makeColorRGB(0, 255, 0);
 										messagePlayerMonsterEvent(parent->skill[2], color, *hitstats, Language::get(6762), Language::get(6761), MSG_COMBAT);
 									}
-									if ( hit.entity->behavior == &actMonster )
+									if ( hitEntityBehavior == &actMonster )
 									{
 										disableAlertBlindStatus = true; // don't aggro target.
 									}
@@ -1685,15 +1724,15 @@ void actThrown(Entity* my)
 								bool wasBlind = false;
 								if ( hitstats )
 								{
-									wasBlind = hitstats->getEffectActive(EFF_BLIND) > 0;
+									wasBlind = hitstats->getEffectActiveUnchecked(EFF_BLIND) > 0;
 								}
 								if ( hit.entity->setEffect(EFF_BLIND, true, 5 * TICKS_PER_SECOND, false) )
 								{
-									if ( hit.entity->behavior == &actPlayer )
+									if ( hitEntityBehavior == &actPlayer )
 									{
 										messagePlayerColor(hit.entity->skill[2], MESSAGE_STATUS, makeColorRGB(255, 0, 0), Language::get(6990));
 									}
-									if ( parent && parent->behavior == &actPlayer )
+									if ( parent && parentBehavior == &actPlayer )
 									{
 										Uint32 color = makeColorRGB(0, 255, 0);
 										messagePlayerMonsterEvent(parent->skill[2], color, *hitstats, Language::get(3878), Language::get(3879), MSG_COMBAT);
@@ -1703,7 +1742,7 @@ void actThrown(Entity* my)
 											achievementObserver.awardAchievementIfActive(parent->skill[2], parent, AchievementObserver::BARONY_ACH_FOOD_FIGHT);
 										}
 									}
-									if ( hit.entity->behavior == &actMonster )
+									if ( hitEntityBehavior == &actMonster )
 									{
 										disableAlertBlindStatus = true; // don't aggro target.
 									}
@@ -1720,7 +1759,7 @@ void actThrown(Entity* my)
 									duration -= statGetSTR(hitstats, hit.entity) * 5;
 									duration -= statGetDEX(hitstats, hit.entity) * 5;
 									duration = std::max(1 * TICKS_PER_SECOND, duration);
-									if ( parent->behavior == &actPlayer )
+									if ( parentBehavior == &actPlayer )
 									{
 										real_t charge = my->thrownProjectileCharge / 15.0; // 0-1
 										duration *= (0.25 + 1.25 * charge); // 0.25-1.5
@@ -1730,11 +1769,11 @@ void actThrown(Entity* my)
 								{
 									achievementObserver.addEntityAchievementTimer(hit.entity, AchievementObserver::BARONY_ACH_THATS_A_WRAP, duration, true, 0);
 
-									if ( hit.entity->behavior == &actPlayer )
+									if ( hitEntityBehavior == &actPlayer )
 									{
 										messagePlayerColor(hit.entity->skill[2], MESSAGE_STATUS, makeColorRGB(255, 0, 0), Language::get(6763));
 									}
-									if ( parent && parent->behavior == &actPlayer )
+									if ( parent && parentBehavior == &actPlayer )
 									{
 										Uint32 color = makeColorRGB(0, 255, 0);
 										messagePlayerMonsterEvent(parent->skill[2], color, *hitstats, Language::get(6764), Language::get(6765), MSG_COMBAT);
@@ -1743,7 +1782,7 @@ void actThrown(Entity* my)
 								}
 								else
 								{
-									if ( parent && parent->behavior == &actPlayer )
+									if ( parent && parentBehavior == &actPlayer )
 									{
 										Uint32 color = makeColorRGB(255, 0, 0);
 										messagePlayerMonsterEvent(parent->skill[2], color, *hitstats, Language::get(6766), Language::get(6767), MSG_COMBAT);
@@ -1754,9 +1793,9 @@ void actThrown(Entity* my)
 							case TOOL_DUCK:
 							{
 								// set disoriented and start a cooldown on being distracted.
-								if ( hit.entity->behavior == &actMonster && hitstats
-									&& !hitstats->getEffectActive(EFF_DISORIENTED)
-									&& !hitstats->getEffectActive(EFF_DISTRACTED_COOLDOWN) )
+								if ( hitEntityBehavior == &actMonster && hitstats
+									&& !hitstats->getEffectActiveUnchecked(EFF_DISORIENTED)
+									&& !hitstats->getEffectActiveUnchecked(EFF_DISTRACTED_COOLDOWN) )
 								{
 									if ( hit.entity->monsterReleaseAttackTarget() )
 									{
@@ -1774,8 +1813,10 @@ void actThrown(Entity* my)
 											hit.entity->setEffect(EFF_DISTRACTED_COOLDOWN, true, TICKS_PER_SECOND * 3, false);
 										}
 									}
-									spawnFloatingSpriteMisc(134, hit.entity->x + (-4 + local_rng.rand() % 9) + cos(hit.entity->yaw) * 2,
-										hit.entity->y + (-4 + local_rng.rand() % 9) + sin(hit.entity->yaw) * 2, hit.entity->z + local_rng.rand() % 4);
+								const real_t hitEntityYawCos = cos(hit.entity->yaw);
+								const real_t hitEntityYawSin = sin(hit.entity->yaw);
+								spawnFloatingSpriteMisc(134, hit.entity->x + (-4 + local_rng.rand() % 9) + hitEntityYawCos * 2,
+									hit.entity->y + (-4 + local_rng.rand() % 9) + hitEntityYawSin * 2, hit.entity->z + local_rng.rand() % 4);
 								}
 								usedpotion = true;
 								break;
@@ -1786,22 +1827,22 @@ void actThrown(Entity* my)
 								playSoundEntity(hit.entity, 28, 64);
 								Uint32 color = makeColorRGB(0, 255, 0);
 								friendlyHit = false;
-								if ( parent && parent->behavior == &actPlayer )
+								if ( parent && parentBehavior == &actPlayer )
 								{
 									messagePlayerMonsterEvent(parent->skill[2], color, *hitstats, Language::get(3875), Language::get(3876), MSG_COMBAT);
 								}
-								if ( hit.entity->behavior == &actMonster )
+								if ( hitEntityBehavior == &actMonster )
 								{
 									if ( hit.entity->setEffect(EFF_BLIND, true, 250, false) )
 									{
-										if ( parent && parent->behavior == &actPlayer )
+										if ( parent && parentBehavior == &actPlayer )
 										{
 											messagePlayerMonsterEvent(parent->skill[2], color, *hitstats, Language::get(3878), Language::get(3879), MSG_COMBAT);
 										}
 										disableAlertBlindStatus = true; // don't aggro target.
 									}
 								}
-								else if ( hit.entity->behavior == &actPlayer )
+							else if ( hitEntityBehavior == &actPlayer )
 								{
 									Uint32 color = makeColorRGB(255, 0, 0);
 									messagePlayerColor(hit.entity->skill[2], MESSAGE_COMBAT, color, Language::get(3877));
@@ -1813,7 +1854,7 @@ void actThrown(Entity* my)
 									{
 										if ( hitstats->mask && hitstats->mask->type == MASK_HAZARD_GOGGLES )
 										{
-											if ( !(hit.entity->behavior == &actPlayer && hit.entity->effectShapeshift != NOTHING) )
+											if ( !(hitEntityBehavior == &actPlayer && hit.entity->effectShapeshift != NOTHING) )
 											{
 												messagePlayerColor(hit.entity->skill[2], MESSAGE_STATUS, makeColorRGB(0, 255, 0), Language::get(6088));
 											}
@@ -1828,12 +1869,12 @@ void actThrown(Entity* my)
 								usedpotion = true;
 								break;
 							}
-							case POTION_POLYMORPH:
-							{
-								Uint32 color = makeColorRGB(0, 255, 0);
-								if ( hit.entity->behavior == &actMonster )
-								{
-									if ( parent && parent->behavior == &actPlayer )
+			case POTION_POLYMORPH:
+			{
+				Uint32 color = makeColorRGB(0, 255, 0);
+				if ( hitEntityBehavior == &actMonster )
+				{
+					if ( parent && parentBehavior == &actPlayer )
 									{
 										if ( !strcmp(hitstats->name, "") )
 										{
@@ -1845,7 +1886,7 @@ void actThrown(Entity* my)
 										}
 									}
 								}
-								else if ( hit.entity->behavior == &actPlayer )
+							else if ( hitEntityBehavior == &actPlayer )
 								{
 									Uint32 color = makeColorRGB(255, 0, 0);
 									messagePlayerColor(hit.entity->skill[2], MESSAGE_COMBAT, color, Language::get(588), itemname.c_str()); // hit by a flying
@@ -1870,6 +1911,7 @@ void actThrown(Entity* my)
 								break;
 						}
 					}
+					postEffectHitEntityBehavior = hit.entity->behavior;
 					if ( THROWN_BOUNCES >= 3 && hitstats->HP <= 0 )
 					{
 						if ( parent && parent->checkEnemy(hit.entity) )
@@ -1879,7 +1921,7 @@ void actThrown(Entity* my)
 					}
 					else if ( cat == POTION && hitstats->HP <= 0 )
 					{
-						if ( parent && parent->behavior == &actPlayer )
+						if ( parent && parentBehavior == &actPlayer )
 						{
 							if ( hitstats->type == LICH || hitstats->type == LICH_ICE || hitstats->type == LICH_FIRE )
 							{
@@ -1893,7 +1935,7 @@ void actThrown(Entity* my)
 					}
 					if ( itemType == BOOMERANG )
 					{
-						if ( parent && parent->behavior == &actPlayer && hit.entity->behavior == &actMonster )
+						if ( parent && parentBehavior == &actPlayer && postEffectHitEntityBehavior == &actMonster )
 						{
 							achievementObserver.addEntityAchievementTimer(parent, AchievementObserver::BARONY_ACH_IF_YOU_LOVE_SOMETHING, 6 * TICKS_PER_SECOND, true, 0);
 						}
@@ -1917,7 +1959,7 @@ void actThrown(Entity* my)
 
 				if ( friendlyHit && !usedpotion )
 				{
-					if ( item && itemCategory(item) != POTION && item->type != BOOMERANG
+					if ( item && cat != POTION && item->type != BOOMERANG
 						&& item->type != GREASE_BALL && item->type != DUST_BALL 
 						&& item->type != SLOP_BALL )
 					{
@@ -1947,7 +1989,7 @@ void actThrown(Entity* my)
 						{
 							entity->parent = my->parent;
 						}
-						if ( itemCategory(item) == THROWN )
+						if ( cat == THROWN )
 						{
 							//Hack to make monsters stop catching your shurikens and chakrams.
 							entity->parent = my->parent;
@@ -1955,9 +1997,9 @@ void actThrown(Entity* my)
 							{
 								if ( Stat* parentStats = parent->getStats() )
 								{
-									if ( parentStats->getEffectActive(EFF_RETURN_ITEM) )
+									if ( parentStats->getEffectActiveUnchecked(EFF_RETURN_ITEM) )
 									{
-										entity->itemReturnUID = parent->getUID();
+									entity->itemReturnUID = parentUid;
 									}
 								}
 							}
@@ -1974,7 +2016,7 @@ void actThrown(Entity* my)
 					Entity* gib = spawnGib(hit.entity);
 					serverSpawnGibForClient(gib);
 					playSoundEntity(hit.entity, 28, 64);
-					if ( hit.entity->behavior == &actPlayer )
+					if ( postEffectHitEntityBehavior == &actPlayer )
 					{
 						if ( players[hit.entity->skill[2]]->isLocalPlayer() )
 						{
@@ -2005,30 +2047,30 @@ void actThrown(Entity* my)
 							doSkillIncrease = false; // no skill for killing/hurting other turrets.
 						}
 					}
-					else if ( hit.entity->behavior == &actMonster
+					else if ( postEffectHitEntityBehavior == &actMonster
 						&& (hit.entity->monsterAllyGetPlayerLeader() || (hitstats && achievementObserver.checkUidIsFromPlayer(hitstats->leader_uid) >= 0))
-						&& parent && parent->behavior == &actPlayer )
+						&& parent && parentBehavior == &actPlayer )
 					{
 						doSkillIncrease = false; // no level up on allies
 					}
-					if ( hit.entity->behavior == &actPlayer && parent && parent->behavior == &actPlayer )
+					if ( postEffectHitEntityBehavior == &actPlayer && parent && parentBehavior == &actPlayer )
 					{
 						doSkillIncrease = false; // no skill for killing/hurting players
 					}
 
-					if ( doSkillIncrease && parent && parent->behavior == &actPlayer )
+					if ( doSkillIncrease && parent && parentBehavior == &actPlayer )
 					{
-						if ( parent->isInvisible() && parent->checkEnemy(hit.entity) )
+						if ( parent->isInvisible(parentStats) && parent->checkEnemy(hit.entity) )
 						{
 							players[parent->skill[2]]->mechanics.updateSustainedSpellEvent(SPELL_INVISIBILITY, 10.0, 1.0, hit.entity);
 						}
 					}
 
 					int chance = 5;
-					if ( doSkillIncrease && (local_rng.rand() % chance == 0) && parent && parent->getStats() )
+					if ( doSkillIncrease && (local_rng.rand() % chance == 0) && parentStats )
 					{
 						if ( hitstats->type != DUMMYBOT 
-							|| (hitstats->type == DUMMYBOT && parent->getStats()->getProficiency(PRO_RANGED) < SKILL_LEVEL_BASIC) )
+							|| (hitstats->type == DUMMYBOT && parentStats->getProficiency(PRO_RANGED) < SKILL_LEVEL_BASIC) )
 						{
 							parent->increaseSkill(PRO_RANGED);
 						}
@@ -2043,7 +2085,7 @@ void actThrown(Entity* my)
 					{
 						playSoundEntity(hit.entity, 66, 64); //*tink*
 					}
-					if ( hit.entity->behavior == &actPlayer )
+					if ( postEffectHitEntityBehavior == &actPlayer )
 					{
 						if ( players[hit.entity->skill[2]]->isLocalPlayer() )
 						{
@@ -2068,7 +2110,7 @@ void actThrown(Entity* my)
 					parent->awardXP(hit.entity, true, true);
 					spawnBloodVialOnMonsterDeath(hit.entity, hitstats, parent);
 
-					if ( parent->behavior == &actPlayer )
+					if ( parentBehavior == &actPlayer )
 					{
 						if ( cat == THROWN )
 						{
@@ -2090,17 +2132,17 @@ void actThrown(Entity* my)
 
 				bool doAlert = true;
 				// fix for confuse potion aggro'ing monsters on impact.
-				if ( !wasConfused && hitstats && hitstats->getEffectActive(EFF_CONFUSED) && hit.entity->behavior == &actMonster && parent )
+				if ( !wasConfused && hitstats && hitstats->getEffectActiveUnchecked(EFF_CONFUSED) && postEffectHitEntityBehavior == &actMonster && parent )
 				{
 					doAlert = false;
-					if ( hit.entity->monsterTarget == parent->getUID() || prevTarget == parent->getUID() )
+					if ( hit.entity->monsterTarget == parentUid || prevTarget == parentUid )
 					{
 						hit.entity->monsterReleaseAttackTarget();
 					}
 				}
 
 				// alert the monster
-				if ( hit.entity->behavior == &actMonster && hitstats && parent != nullptr && doAlert )
+				if ( postEffectHitEntityBehavior == &actMonster && hitstats && parent != nullptr && doAlert )
 				{
 					bool alertTarget = hit.entity->monsterAlertBeforeHit(parent);
 					bool targetHealed = false;
@@ -2108,7 +2150,7 @@ void actThrown(Entity* my)
 					if ( disableAlertBlindStatus )
 					{
 						alertTarget = false;
-						if ( hitstats->getEffectActive(EFF_BLIND) || hitstats->getEffectActive(EFF_DUSTED) )
+						if ( hitstats->getEffectActiveUnchecked(EFF_BLIND) || hitstats->getEffectActiveUnchecked(EFF_DUSTED) )
 						{
 							hit.entity->monsterReleaseAttackTarget();
 						}
@@ -2116,11 +2158,11 @@ void actThrown(Entity* my)
 
 					if ( alertTarget && hit.entity->monsterState != MONSTER_STATE_ATTACK && (hitstats->type < LICH || hitstats->type >= SHOPKEEPER) )
 					{
-						if ( polymorphedTarget && hitstats->leader_uid == parent->getUID() )
+						if ( polymorphedTarget && hitstats->leader_uid == parentUid )
 						{
 							// don't aggro your leader if they hit you with polymorph
 						}
-						else if ( (hitstats->leader_uid == parent->getUID() || hit.entity->checkFriend(parent))
+						else if ( (hitstats->leader_uid == parentUid || hit.entity->checkFriend(parent, hitstats, parentStats))
 							&& (hit.entity->getHP() - oldHP) >= 0 )
 						{
 							// don't aggro your leader or allies if they healed you
@@ -2133,9 +2175,9 @@ void actThrown(Entity* my)
 					}
 
 					bool alertAllies = true;
-					if ( parent->behavior == &actPlayer || parent->monsterAllyIndex != -1 )
+					if ( parentBehavior == &actPlayer || parent->monsterAllyIndex != -1 )
 					{
-						if ( hit.entity->behavior == &actPlayer || (hit.entity->behavior == &actMonster && hit.entity->monsterAllyIndex != -1) )
+						if ( postEffectHitEntityBehavior == &actPlayer || (postEffectHitEntityBehavior == &actMonster && hit.entity->monsterAllyIndex != -1) )
 						{
 							// if a player ally + hit another ally or player, don't alert other allies.
 							alertAllies = false;
@@ -2150,14 +2192,14 @@ void actThrown(Entity* my)
 					}
 					hit.entity->updateEntityOnHit(parent, alertTarget);
 					Uint32 color = makeColorRGB(0, 255, 0);
-					if ( parent->behavior == &actPlayer && !skipMessage )
+					if ( parentBehavior == &actPlayer && !skipMessage )
 					{
 						if ( !strcmp(hitstats->name, "") )
 						{
 							if ( hitstats->HP <= 0 )
 							{
 								// HP <= 0
-								if ( parent && parent->behavior == &actPlayer )
+								if ( parent && parentBehavior == &actPlayer )
 								{
 									messagePlayerMonsterEvent(parent->skill[2], color, *hitstats, Language::get(692), Language::get(697), MSG_COMBAT);
 								}
@@ -2176,7 +2218,7 @@ void actThrown(Entity* my)
 							if ( hitstats->HP <= 0 )
 							{
 								// HP <= 0
-								if ( parent && parent->behavior == &actPlayer )
+								if ( parent && parentBehavior == &actPlayer )
 								{
 									messagePlayerMonsterEvent(parent->skill[2], color, *hitstats, Language::get(692), Language::get(697), MSG_COMBAT);
 								}
@@ -2199,7 +2241,7 @@ void actThrown(Entity* my)
 						}
 					}
 				}
-				if ( hit.entity->behavior == &actPlayer && !skipMessage )
+				if ( postEffectHitEntityBehavior == &actPlayer && !skipMessage )
 				{
 					Uint32 color = makeColorRGB(255, 0, 0);
 					messagePlayerColor(hit.entity->skill[2], MESSAGE_COMBAT, color, Language::get(588), itemname.c_str()); // hit by a flying
@@ -2212,7 +2254,7 @@ void actThrown(Entity* my)
 						messagePlayerColor(hit.entity->skill[2], MESSAGE_STATUS, makeColorRGB(0, 255, 0), Language::get(6088));
 					}
 				}
-				if ( parent && parent->behavior == &actPlayer && envenomWeapon && hitstats && hitstats->HP > 0 )
+				if ( parent && parentBehavior == &actPlayer && envenomWeapon && hitstats && hitstats->HP > 0 )
 				{
 					Uint32 color = makeColorRGB(0, 255, 0);
 					messagePlayerMonsterEvent(parent->skill[2], color, *hitstats, Language::get(6533), Language::get(6534), MSG_COMBAT);
@@ -2224,7 +2266,7 @@ void actThrown(Entity* my)
 				{
 					case POTION_FIRESTORM:
 						spawnMagicTower(parent, my->x, my->y, SPELL_FIREBALL, hit.entity);
-						if ( hit.entity->behavior == &actBoulder )
+						if ( postEffectHitEntityBehavior == &actBoulder )
 						{
 							if ( hit.entity->sprite == 989 || hit.entity->sprite == 990 )
 							{
@@ -2244,7 +2286,7 @@ void actThrown(Entity* my)
 						spawnMagicTower(parent, my->x, my->y, SPELL_LIGHTNING, hit.entity);
 						break;
 					default:
-						if ( hit.entity->behavior == &actChest || hit.entity->isInertMimic() )
+						if ( postEffectHitEntityBehavior == &actChest || hit.entity->isInertMimic() )
 						{
 							if ( cat == THROWN )
 							{
@@ -2253,7 +2295,7 @@ void actThrown(Entity* my)
 
 							if ( parent )
 							{
-								if ( parent->behavior == &actPlayer )
+								if ( parentBehavior == &actPlayer )
 								{
 									messagePlayer(parent->skill[2], MESSAGE_COMBAT_BASIC, Language::get(667));
 									if ( cat == THROWN )
@@ -2261,7 +2303,7 @@ void actThrown(Entity* my)
 										messagePlayer(parent->skill[2], MESSAGE_COMBAT_BASIC, Language::get(447));
 									}
 								}
-								if ( hit.entity->behavior == &actMonster )
+								if ( postEffectHitEntityBehavior == &actMonster )
 								{
 									if ( hitstats )
 									{
@@ -2290,9 +2332,9 @@ void actThrown(Entity* my)
 							}
 							if ( hit.entity->isColliderWeakToSkill(PRO_RANGED) && cat == THROWN )
 							{
-								if ( parent && parent->getStats() )
+								if ( parentStats )
 								{
-									axe = 2 * (parent->getStats()->getModifiedProficiency(PRO_RANGED) / 20);
+									axe = 2 * (parentStats->getModifiedProficiency(PRO_RANGED) / 20);
 								}
 								axe = std::min(axe, 9);
 							}
@@ -2315,7 +2357,7 @@ void actThrown(Entity* my)
 
 							if ( entityHP > 0 )
 							{
-								if ( parent && parent->behavior == &actPlayer )
+								if ( parent && parentBehavior == &actPlayer )
 								{
 									messagePlayer(parent->skill[2], MESSAGE_COMBAT_BASIC, Language::get(hit.entity->getColliderOnHitLangEntry()),
 										Language::get(hit.entity->getColliderLangName()));
@@ -2325,8 +2367,8 @@ void actThrown(Entity* my)
 							{
 								entityHP = 0;
 
-								hit.entity->colliderKillerUid = parent ? parent->getUID() : 0;
-								if ( parent && parent->behavior == &actPlayer )
+								hit.entity->colliderKillerUid = parentUid;
+								if ( parent && parentBehavior == &actPlayer )
 								{
 									if ( hit.entity->getColliderOnBreakLangEntry() != 0 )
 									{
@@ -2467,8 +2509,8 @@ void actThrown(Entity* my)
 				return;
 			}
 		}
-		else if ( itemCategory(item) == THROWN && (item->type == STEEL_CHAKRAM 
-			|| item->type == CRYSTAL_SHURIKEN || (item->type == BOOMERANG && uidToEntity(my->parent))) 
+		else if ( cat == THROWN && (item->type == STEEL_CHAKRAM
+			|| item->type == CRYSTAL_SHURIKEN || (item->type == BOOMERANG && parent))
 				&& hit.entity == NULL )
 		{
 			// chakram, shurikens bounce off walls until entity or floor is hit.
@@ -2482,7 +2524,7 @@ void actThrown(Entity* my)
 				return;
 			}
 		}
-		else if ( item->type == BOOMERANG && hit.entity && uidToEntity(my->parent) )
+		else if ( item->type == BOOMERANG && hit.entity && parent )
 		{
 			// boomerang always return to owner.
 			free(item);
@@ -2509,7 +2551,7 @@ void actThrown(Entity* my)
 		else
 		{
 			bool dropItem = true;
-			if ( itemCategory(item) == GEM )
+			if ( cat == GEM )
 			{
 				if ( (hit.entity && local_rng.rand() % 2 == 0) || item->beatitude < 0 || local_rng.rand() % 5 == 0 )
 				{
@@ -2528,17 +2570,20 @@ void actThrown(Entity* my)
 			}
 			else if ( item && item->type == BOLAS )
 			{
-				if ( hit.entity && !hit.entity->isInertMimic() && hit.entity->getStats() )
+				if ( hit.entity && !hit.entity->isInertMimic() )
 				{
-					dropItem = false;
-					int duration = 3 * TICKS_PER_SECOND;
-					if ( hit.entity->getStats()->getEffectActive(EFF_ROOTED) )
+					if ( Stat* hitEntityStats = hit.entity->getStats() )
 					{
-						duration = hit.entity->getStats()->EFFECTS_TIMERS[EFF_ROOTED];
+						dropItem = false;
+						int duration = 3 * TICKS_PER_SECOND;
+						if ( hitEntityStats->getEffectActiveUnchecked(EFF_ROOTED) )
+						{
+							duration = hitEntityStats->EFFECTS_TIMERS[EFF_ROOTED];
+						}
+						item->ownerUid = parent ? parent->getUID() : 0;
+						createParticleBolas(hit.entity, 1917, duration, item);
+						serverSpawnMiscParticles(hit.entity, PARTICLE_EFFECT_BOLAS, 1917, 0, duration, 0);
 					}
-					item->ownerUid = parent ? parent->getUID() : 0;
-					createParticleBolas(hit.entity, 1917, duration, item);
-					serverSpawnMiscParticles(hit.entity, PARTICLE_EFFECT_BOLAS, 1917, 0, duration, 0);
 				}
 			}
 			if ( dropItem )
@@ -2569,7 +2614,7 @@ void actThrown(Entity* my)
 				{
 					entity->parent = my->parent;
 				}
-				if ( itemCategory(item) == THROWN )
+			if ( cat == THROWN )
 				{
 					//Hack to make monsters stop catching your shurikens and chakrams.
 					entity->parent = my->parent;
@@ -2577,9 +2622,9 @@ void actThrown(Entity* my)
 					{
 						if ( Stat* parentStats = parent->getStats() )
 						{
-							if ( parentStats->getEffectActive(EFF_RETURN_ITEM) )
+							if ( parentStats->getEffectActiveUnchecked(EFF_RETURN_ITEM) )
 							{
-								entity->itemReturnUID = parent->getUID();
+									entity->itemReturnUID = parentUid;
 							}
 						}
 					}

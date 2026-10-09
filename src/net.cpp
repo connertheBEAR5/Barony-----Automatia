@@ -52,6 +52,9 @@
 #include "ui/LoadingScreen.hpp"
 #include "ui/GameUI.hpp"
 #include "interface/ui.hpp"
+#ifdef AUTOMATIA_OPENXR
+#include "vr/vr_network.hpp"
+#endif
 #ifdef USE_PLAYFAB
 #include "playfab.hpp"
 #endif
@@ -5662,10 +5665,12 @@ void serverUpdateEntityStatFlag(Entity* entity, int flag)
 	{
 		return;
 	}
-	if ( !entity->getStats() )
+	Stat* entityStats = entity->getStats();
+	if ( !entityStats )
 	{
 		return;
 	}
+	const Uint32 entityUid = entity->getUID();
 	for ( c = 1; c < MAXPLAYERS; c++ )
 	{
         if ( !serverPlayerCanReceiveEntityUpdates(c, entity) )
@@ -5673,9 +5678,9 @@ void serverUpdateEntityStatFlag(Entity* entity, int flag)
 			continue;
 		}
 		strcpy((char*)net_packet->data, "ENSF");
-		SDLNet_Write32(entity->getUID(), &net_packet->data[4]);
+		SDLNet_Write32(entityUid, &net_packet->data[4]);
 		net_packet->data[8] = flag;
-		SDLNet_Write32(entity->getStats()->MISC_FLAGS[flag], &net_packet->data[9]);
+		SDLNet_Write32(entityStats->MISC_FLAGS[flag], &net_packet->data[9]);
 		net_packet->address.host = net_clients[c - 1].host;
 		net_packet->address.port = net_clients[c - 1].port;
 		net_packet->len = 13;
@@ -5909,7 +5914,8 @@ void serverUpdateEffects(int player)
 		net_packet->data[4 + numBytes + i] = 0;
 	}
 
-	std::vector<std::pair<Uint8, Uint8>> effectStrengths;
+	std::pair<Uint8, Uint8> effectStrengths[NUMEFFECTS];
+	int effectStrengthCount = 0;
 	for (j = 0; j < NUMEFFECTS; j++)
 	{
 		Uint8 effectValue = stats[player]->getEffectActive(j);
@@ -5919,7 +5925,7 @@ void serverUpdateEffects(int player)
 			if ( effectValue > 1 )
 			{
 				// effect index, then value
-				effectStrengths.push_back(std::make_pair(static_cast<Uint8>(j & 0xFF), effectValue));
+				effectStrengths[effectStrengthCount++] = std::make_pair(static_cast<Uint8>(j & 0xFF), effectValue);
 			}
 		}
 		if ( stats[player]->EFFECTS_TIMERS[j] < TICKS_PER_SECOND * 5 && stats[player]->EFFECTS_TIMERS[j] > 0 )
@@ -5929,17 +5935,17 @@ void serverUpdateEffects(int player)
 		}
 	}
 	
-	net_packet->data[4 + numBytes * 2] = (Uint8)effectStrengths.size();
+	net_packet->data[4 + numBytes * 2] = static_cast<Uint8>(effectStrengthCount);
 	net_packet->len = 4 + numBytes * 2 + 1;
-	for ( auto& pair : effectStrengths )
+	for ( int i = 0; i < effectStrengthCount; ++i )
 	{
 		if ( net_packet->len + 1 >= NET_PACKET_SIZE )
 		{
 			// no more room
 			break;
 		}
-		net_packet->data[net_packet->len + 0] = pair.first;
-		net_packet->data[net_packet->len + 1] = pair.second;
+		net_packet->data[net_packet->len + 0] = effectStrengths[i].first;
+		net_packet->data[net_packet->len + 1] = effectStrengths[i].second;
 		net_packet->len += 2;
 	}
 
@@ -8260,6 +8266,16 @@ static void changeLevel()
 }
 
 static std::unordered_map<Uint32, void(*)()> clientPacketHandlers = {
+#ifdef AUTOMATIA_OPENXR
+	{'VRHP', [](){
+		if (!AutomatiaVR::NetworkHands::receive(
+			net_packet ? net_packet->data : nullptr,
+			net_packet ? static_cast<std::size_t>(net_packet->len) : 0))
+		{
+			printlog("[AUTOMATIA VR NET] Client rejected malformed VRHP hand pose.");
+		}
+	}},
+#endif
 #ifdef SAM_FRAMEWORK_ENABLED
 	{'SAMF', [](){
 		if (!net_packet || net_packet->len < 5)
@@ -12021,9 +12037,9 @@ static std::unordered_map<Uint32, void(*)()> clientPacketHandlers = {
 		Entity *entity = uidToEntity((int)SDLNet_Read32(&net_packet->data[4]));
 		if ( entity )
 		{
-			if ( entity->getStats() )
+			if ( Stat* entityStats = entity->getStats() )
 			{
-				entity->getStats()->MISC_FLAGS[net_packet->data[8]] = SDLNet_Read32(&net_packet->data[9]);
+				entityStats->MISC_FLAGS[net_packet->data[8]] = SDLNet_Read32(&net_packet->data[9]);
 			}
 		}
 	}},
@@ -14537,7 +14553,8 @@ static std::unordered_map<Uint32, void(*)()> clientPacketHandlers = {
 	{'DASH', [](){
 		if ( players[clientnum] && players[clientnum]->entity && stats[clientnum] )
 		{
-			real_t vel = sqrt(pow(players[clientnum]->entity->vel_y, 2) + pow(players[clientnum]->entity->vel_x, 2));
+			real_t vel = sqrt(players[clientnum]->entity->vel_y * players[clientnum]->entity->vel_y
+				+ players[clientnum]->entity->vel_x * players[clientnum]->entity->vel_x);
 			players[clientnum]->entity->monsterKnockbackVelocity = std::min(2.25, std::max(1.0, vel));
 			players[clientnum]->entity->monsterKnockbackTangentDir = atan2(players[clientnum]->entity->vel_y, players[clientnum]->entity->vel_x);
 			if ( vel < 0.01 )
@@ -14557,7 +14574,8 @@ static std::unordered_map<Uint32, void(*)()> clientPacketHandlers = {
 	{ 'KINE', []() {
 	if ( players[clientnum] && players[clientnum]->entity && stats[clientnum] )
 	{
-		real_t vel = sqrt(pow(players[clientnum]->entity->vel_y, 2) + pow(players[clientnum]->entity->vel_x, 2));
+		real_t vel = sqrt(players[clientnum]->entity->vel_y * players[clientnum]->entity->vel_y
+			+ players[clientnum]->entity->vel_x * players[clientnum]->entity->vel_x);
 		players[clientnum]->entity->monsterKnockbackVelocity = std::min(2.25, std::max(1.0, vel));
 
 		real_t dir = (SDLNet_Read32(&net_packet->data[4]) / 256.0);
@@ -15790,6 +15808,33 @@ void clientHandleMessages(Uint32 framerateBreakInterval)
 -------------------------------------------------------------------------------*/
 
 static std::unordered_map<Uint32, void(*)()> serverPacketHandlers = {
+#ifdef AUTOMATIA_OPENXR
+	{'VRHP', [](){
+		if (!net_packet || net_packet->len != AutomatiaVR::NetworkHands::kPacketBytes)
+		{
+			printlog("[AUTOMATIA VR NET] Server rejected malformed VRHP hand pose.");
+			return;
+		}
+		const int player = decodeGameplayPacketPlayerIndex(net_packet->data[4]);
+		if (player <= 0 || !currentPacketSenderMatchesPlayer(player)
+			|| !AutomatiaVR::NetworkHands::receive(net_packet->data,
+				static_cast<std::size_t>(net_packet->len), player))
+		{
+			printlog("[AUTOMATIA VR NET] Server rejected unauthenticated VRHP hand pose.");
+			return;
+		}
+		// Preserve the authenticated slot and relay only to current peers. This
+		// visual packet never controls combat, collision or inventory state.
+		net_packet->data[4] = static_cast<Uint8>(player);
+		for (int recipient = 1; recipient < MAXPLAYERS; ++recipient)
+		{
+			if (recipient == player || client_disconnected[recipient]) continue;
+			net_packet->address.host = net_clients[recipient - 1].host;
+			net_packet->address.port = net_clients[recipient - 1].port;
+			sendPacketSafe(net_sock, -1, net_packet, recipient - 1);
+		}
+	}},
+#endif
 #ifdef SAM_FRAMEWORK_ENABLED
 	{'SAMF', [](){
 		if (!net_packet || net_packet->len != 5)
@@ -17005,11 +17050,11 @@ static std::unordered_map<Uint32, void(*)()> serverPacketHandlers = {
 		// calculate distance
 		dx -= players[player]->entity->x;
 		dy -= players[player]->entity->y;
-		auto dist = sqrt( dx * dx + dy * dy );
+		const auto distanceSquared = dx * dx + dy * dy;
 
 		// move player with collision detection
 		real_t result = clipMove(&players[player]->entity->x, &players[player]->entity->y, dx, dy, players[player]->entity);
-		if ( result < dist - .025 )
+		if ( result < 0.0 || (result + .025) * (result + .025) < distanceSquared )
 		{
 			// player encountered obstacle on path
 			// stop updating position on server side and send client corrected position
@@ -17114,11 +17159,11 @@ static std::unordered_map<Uint32, void(*)()> serverPacketHandlers = {
 		// calculate distance
 		dx -= players[player]->ghost.my->x;
 		dy -= players[player]->ghost.my->y;
-		auto dist = sqrt(dx * dx + dy * dy);
+		const auto distanceSquared = dx * dx + dy * dy;
 
 		// move player with collision detection
 		real_t result = clipMove(&players[player]->ghost.my->x, &players[player]->ghost.my->y, dx, dy, players[player]->ghost.my);
-		if ( result < dist - .025 )
+		if ( result < 0.0 || (result + .025) * (result + .025) < distanceSquared )
 		{
 			// player encountered obstacle on path
 			// stop updating position on server side and send client corrected position
@@ -17418,8 +17463,9 @@ static std::unordered_map<Uint32, void(*)()> serverPacketHandlers = {
 			}
 			Entity* playerEntity = players[player]
 				? players[player]->entity : nullptr;
-			if (resolvedPortal && playerEntity
-				&& entityDist(resolvedPortal, playerEntity) <= TOUCHRANGE)
+			const bool resolvedPortalInRange = resolvedPortal && playerEntity
+				&& entityDistSquared(resolvedPortal, playerEntity) <= TOUCHRANGE * TOUCHRANGE;
+			if (resolvedPortalInRange)
 			{
 				printlog(
 					"[Client Activity] Safely resolved player %d local UID %u to authoritative custom exit UID %u by map position.",
@@ -17432,9 +17478,7 @@ static std::unordered_map<Uint32, void(*)()> serverPacketHandlers = {
 					"[Client Activity] Rejected player %d custom-exit hint for local UID %u at (%.2f,%.2f) (server portals=%zu, fixture match=%s, server range=%s).",
 					player, uid, hintX, hintY, serverPortalCount,
 					resolvedPortal ? "yes" : "no",
-					resolvedPortal && playerEntity
-						&& entityDist(resolvedPortal, playerEntity) <= TOUCHRANGE
-						? "yes" : "no");
+					resolvedPortalInRange ? "yes" : "no");
 				entity = nullptr;
 			}
 		}

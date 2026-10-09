@@ -14,6 +14,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import math
 import re
 import shutil
 import struct
@@ -51,6 +52,8 @@ DLL_COMPONENTS = {
     "vorbisfile.dll": ("libvorbis", "libvorbis", "BSD-3-Clause", "libvorbis"),
     "vorbisenc.dll": ("libvorbis", "libvorbis", "BSD-3-Clause", "libvorbis"),
     "fmt.dll": ("fmt", "fmt", "MIT", "fmt"),
+    "openxr_loader.dll": ("OpenXR loader", "openxr-loader", "Apache-2.0 OR MIT", "OpenXR"),
+    "jsoncpp.dll": ("JsonCpp", "jsoncpp", "MIT", "JsonCpp"),
 }
 
 # PE import names are compared case-insensitively on Windows, but the staged
@@ -75,6 +78,8 @@ CANONICAL_DLL_NAMES = {
     "vorbisfile.dll": "vorbisfile.dll",
     "vorbisenc.dll": "vorbisenc.dll",
     "fmt.dll": "fmt.dll",
+    "openxr_loader.dll": "openxr_loader.dll",
+    "jsoncpp.dll": "jsoncpp.dll",
 }
 
 SYSTEM_DLLS = {
@@ -232,6 +237,108 @@ def copy_file(source: Path, destination: Path) -> None:
         fail(f"Required input is missing: {source}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, destination)
+
+
+def validate_vr_hand_items(path: Path, assets_root: Path | None = None) -> dict[str, Any]:
+    """Validate the PHYSFS-visible VR pose data before it enters a package."""
+    if not path.is_file():
+        fail(f"Required VR hand-item pose configuration is missing: {path}")
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        fail(f"Invalid VR hand-item pose JSON in {path}: {exc}")
+    if not isinstance(document, dict) or document.get("version") != 3:
+        fail(f"Unsupported or missing VR hand-item pose schema version in {path}")
+    vector_fields = ("position_meters", "rotation_degrees", "focal",
+                     "model_forward", "model_up", "grip_point")
+
+    def is_finite_number(value: Any) -> bool:
+        return (isinstance(value, (int, float))
+                and not isinstance(value, bool) and math.isfinite(value))
+
+    def validate_transform(transform: Any, label: str) -> None:
+        if not isinstance(transform, dict):
+            fail(f"VR hand-item transform {label} is not an object in {path}")
+        for field in vector_fields:
+            if field not in transform:
+                continue
+            vector = transform[field]
+            if (not isinstance(vector, list) or len(vector) != 3
+                    or any(not is_finite_number(value) for value in vector)):
+                fail(f"VR hand-item {label}.{field} must contain three finite numbers: {path}")
+            if field == "grip_point" and any(value < 0 or value > 1 for value in vector):
+                fail(f"VR hand-item {label}.grip_point must be normalized: {path}")
+        if "scale" in transform:
+            scale = transform["scale"]
+            if (not is_finite_number(scale)
+                    or scale < 0.05 or scale > 4.0):
+                fail(f"VR hand-item {label}.scale must be between 0.05 and 4.0: {path}")
+        for hand in ("left", "right"):
+            if hand in transform:
+                validate_transform(transform[hand], f"{label}.{hand}")
+
+    defaults = document.get("defaults")
+    if not isinstance(defaults, dict) or not isinstance(defaults.get("equipped_item"), dict):
+        fail(f"VR hand-item pose data has no equipped_item defaults: {path}")
+    for name, transform in defaults.items():
+        validate_transform(transform, f"defaults.{name}")
+    grip = defaults["equipped_item"].get("grip_point")
+    if (not isinstance(grip, list) or len(grip) != 3
+            or any(not is_finite_number(value) or value < 0 or value > 1
+                   for value in grip)):
+        fail(f"VR hand-item default grip_point must contain three normalized numbers: {path}")
+    models = document.get("models")
+    if not isinstance(models, dict):
+        fail(f"VR hand-item pose data has no models table: {path}")
+    for table_name in ("categories", "models", "items"):
+        table = document.get(table_name, {})
+        if not isinstance(table, dict):
+            fail(f"VR hand-item {table_name} table is not an object: {path}")
+        for key, transform in table.items():
+            if not key.isdigit():
+                fail(f"Invalid VR hand-item {table_name} key {key!r} in {path}")
+            validate_transform(transform, f"{table_name}.{key}")
+    profiles = document.get("interaction_profiles", {})
+    if not isinstance(profiles, dict):
+        fail(f"VR hand-item interaction_profiles table is not an object: {path}")
+    for profile_name, profile in profiles.items():
+        if not isinstance(profile, dict):
+            fail(f"VR hand-item profile {profile_name!r} is not an object: {path}")
+        profile_defaults = profile.get("defaults", {})
+        if not isinstance(profile_defaults, dict):
+            fail(f"VR hand-item profile {profile_name!r} defaults is not an object: {path}")
+        for name, transform in profile_defaults.items():
+            validate_transform(transform, f"interaction_profiles.{profile_name}.defaults.{name}")
+        for table_name in ("categories", "models", "items"):
+            table = profile.get(table_name, {})
+            if not isinstance(table, dict):
+                fail(f"VR hand-item profile {profile_name!r} {table_name} is not an object: {path}")
+            for key, transform in table.items():
+                if not key.isdigit():
+                    fail(f"Invalid VR hand-item profile {profile_name!r} {table_name} key {key!r}: {path}")
+                validate_transform(transform,
+                                   f"interaction_profiles.{profile_name}.{table_name}.{key}")
+
+    if assets_root is not None:
+        model_list_path = assets_root / "models" / "models.txt"
+        if not model_list_path.is_file():
+            fail(f"Cannot validate VR model overrides without {model_list_path}")
+        model_paths = model_list_path.read_text(encoding="utf-8").splitlines()
+        configured_model_ids = set(models)
+        for profile in profiles.values():
+            configured_model_ids.update(profile.get("models", {}))
+        for model_id in configured_model_ids:
+            index = int(model_id)
+            if index >= len(model_paths) or not model_paths[index].strip():
+                fail(f"VR hand-item model override {model_id} is absent from {model_list_path}")
+            model_path = assets_root / model_paths[index].strip()
+            if not model_path.is_file():
+                fail(f"VR hand-item model override {model_id} references missing {model_path}")
+
+    for model_id, transform in models.items():
+        if not model_id.isdigit() or not isinstance(transform, dict):
+            fail(f"Invalid VR hand-item model override {model_id!r} in {path}")
+    return document
 
 
 def openal_binary_root(root: Path) -> Path:
@@ -498,6 +605,8 @@ def stage_package(args: argparse.Namespace) -> None:
     args.assets_root = args.assets_root.resolve()
     args.openal_source_archive = args.openal_source_archive.resolve()
     args.vc_redist = args.vc_redist.resolve()
+    if args.vr_hand_items is not None:
+        args.vr_hand_items = args.vr_hand_items.resolve()
     executable = args.build_dir / "barony.exe"
     if not executable.is_file():
         fail(f"Release barony.exe not found: {executable}")
@@ -520,14 +629,35 @@ def stage_package(args: argparse.Namespace) -> None:
     if not (stage / "OpenAL32.dll").is_file():
         fail("OpenAL32.dll was not discovered in the executable dependency closure")
     staged_dlls = sorted(stage.glob("*.dll"), key=lambda item: item.name.lower())
+    has_openxr = any(path.name.lower() == "openxr_loader.dll" for path in staged_dlls)
+    if has_openxr and args.vr_hand_items is None:
+        fail("OpenXR is present but --vr-hand-items was not supplied")
+    runtime_data_files: list[dict[str, Any]] = []
+    if args.vr_hand_items is not None:
+        validate_vr_hand_items(args.vr_hand_items, args.assets_root)
+        destination = stage / "vr_hand_items.json"
+        copy_file(args.vr_hand_items, destination)
+        runtime_data_files.append({
+            "filename": destination.name,
+            "sha256": sha256(destination),
+            "schema_version": 3,
+        })
     manifest = stage_licenses_and_manifest(args, stage, staged_dlls, pe_tree)
     manifest["assets_copied"] = copied_assets
+    manifest["runtime_data_files"] = runtime_data_files
     if args.include_editor:
         manifest["executables"].append({"filename": "editor.exe", "sha256": sha256(stage / "editor.exe")})
     write_notices(stage, manifest)
     (stage / "THIRD_PARTY_MANIFEST.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     validate_package(args.output_dir)
+    for executable in executables:
+        source = args.build_dir / executable.name
+        staged = stage / executable.name
+        if sha256(source) != sha256(staged):
+            fail(
+                "Staged executable does not match the completed build output: "
+                f"{source} -> {staged}. Rebuild the executable and stage again.")
     print(f"Windows release staged and validated: {args.output_dir}")
     print("Bundled DLLs: " + ", ".join(dll.name for dll in staged_dlls))
 
@@ -558,6 +688,18 @@ def validate_package(stage: Path) -> None:
         fail("FMOD DLL is present in the package")
     if "openal32.dll" not in package_dlls:
         fail("OpenAL32.dll is missing from the package")
+    runtime_data_files = manifest.get("runtime_data_files", [])
+    if not isinstance(runtime_data_files, list):
+        fail("Manifest runtime_data_files must be a list")
+    if "openxr_loader.dll" in package_dlls:
+        pose_entries = [entry for entry in runtime_data_files
+                        if entry.get("filename") == "vr_hand_items.json"]
+        if len(pose_entries) != 1:
+            fail("OpenXR package is missing its audited vr_hand_items.json manifest entry")
+        pose_path = stage / "vr_hand_items.json"
+        validate_vr_hand_items(pose_path, stage)
+        if sha256(pose_path) != pose_entries[0].get("sha256"):
+            fail("Checksum validation failed: vr_hand_items.json")
     if not (stage / "third_party_source" / Path(manifest["openal_source_archive"]["filename"]).name).is_file():
         fail("OpenAL corresponding source archive is missing")
     if not (stage / "prerequisites" / "VC_redist.x64.exe").is_file():
@@ -632,6 +774,8 @@ def parse_args() -> argparse.Namespace:
         help="Human-readable patch summary recorded in notices")
     parser.add_argument("--assets-root", type=Path, help="Authorized Barony asset source; executables and DLLs are never copied")
     parser.add_argument("--vc-redist", type=Path, help="Official VC_redist.x64.exe from the installed VS Redist/MSVC directory")
+    parser.add_argument("--vr-hand-items", type=Path,
+                        help="OpenXR held-item pose JSON to stage, audit, and package")
     parser.add_argument("--compiler", default="MSVC x64", help="Compiler provenance string")
     parser.add_argument("--windows-sdk", default="Windows SDK", help="Windows SDK provenance string")
     parser.add_argument("--include-editor", action="store_true", help="Stage editor.exe and validate its dependency closure")

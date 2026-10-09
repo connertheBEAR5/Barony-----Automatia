@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <shlobj.h>
 #include <tlhelp32.h>
 
 #include <algorithm>
@@ -7,6 +8,7 @@
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -51,6 +53,23 @@ std::string wideToUtf8(const std::wstring& value) {
 	WideCharToMultiByte(CP_UTF8, 0, value.data(),
 		static_cast<int>(value.size()), result.data(), length, nullptr, nullptr);
 	return result;
+}
+
+fs::path shortcutLogPath() {
+	wchar_t executablePath[MAX_PATH]{};
+	const DWORD length = GetModuleFileNameW(nullptr, executablePath, MAX_PATH);
+	if (length == 0 || length >= MAX_PATH) {
+		return L"barony_automatia_steam_shortcut.log";
+	}
+	return fs::path(std::wstring(executablePath, length)).parent_path()
+		/ L"barony_automatia_steam_shortcut.log";
+}
+
+void logShortcutOperation(const std::wstring& message) {
+	std::ofstream log(shortcutLogPath(), std::ios::app);
+	if (log) {
+		log << wideToUtf8(message) << '\n';
+	}
 }
 
 bool readCString(const std::vector<std::uint8_t>& data, std::size_t& offset,
@@ -160,6 +179,283 @@ std::wstring normalizedPath(const std::string& value) {
 	return result;
 }
 
+std::wstring readRegistryValue(HKEY root, const wchar_t* subKey,
+	const wchar_t* valueName, REGSAM view) {
+	HKEY key = nullptr;
+	if (RegOpenKeyExW(root, subKey, 0, KEY_QUERY_VALUE | view, &key) != ERROR_SUCCESS) {
+		return {};
+	}
+	DWORD type = 0;
+	DWORD byteCount = 0;
+	std::wstring result;
+	if (RegQueryValueExW(key, valueName, nullptr, &type, nullptr, &byteCount)
+		== ERROR_SUCCESS) {
+		if (type == REG_SZ || type == REG_EXPAND_SZ) {
+			std::vector<wchar_t> buffer(byteCount / sizeof(wchar_t) + 1, L'\0');
+			if (RegQueryValueExW(key, valueName, nullptr, &type,
+				reinterpret_cast<LPBYTE>(buffer.data()), &byteCount) == ERROR_SUCCESS) {
+				result.assign(buffer.data());
+				if (type == REG_EXPAND_SZ && !result.empty()) {
+					const DWORD expandedLength = ExpandEnvironmentStringsW(
+						result.c_str(), nullptr, 0);
+					if (expandedLength > 0) {
+						std::vector<wchar_t> expanded(expandedLength, L'\0');
+						if (ExpandEnvironmentStringsW(result.c_str(), expanded.data(),
+							expandedLength) != 0) {
+							result.assign(expanded.data());
+						}
+					}
+				}
+			}
+		} else if (type == REG_DWORD || type == REG_QWORD) {
+			std::vector<std::uint8_t> buffer(byteCount);
+			if (RegQueryValueExW(key, valueName, nullptr, &type, buffer.data(),
+				&byteCount) == ERROR_SUCCESS) {
+				std::uint64_t number = 0;
+				for (std::size_t i = 0; i < byteCount && i < sizeof(number); ++i) {
+					number |= static_cast<std::uint64_t>(buffer[i]) << (i * 8);
+				}
+				result = std::to_wstring(number);
+			}
+		}
+	}
+	RegCloseKey(key);
+	return result;
+}
+
+bool writeRegistryValue(const wchar_t* subKey, const wchar_t* valueName,
+	const std::wstring& value) {
+	HKEY key = nullptr;
+	if (RegCreateKeyExW(HKEY_CURRENT_USER, subKey, 0, nullptr, 0,
+		KEY_SET_VALUE | KEY_QUERY_VALUE | KEY_WOW64_64KEY, nullptr, &key,
+		nullptr) != ERROR_SUCCESS) {
+		return false;
+	}
+	const DWORD bytes = static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t));
+	const LONG result = RegSetValueExW(key, valueName, 0, REG_SZ,
+		reinterpret_cast<const BYTE*>(value.c_str()), bytes);
+	RegCloseKey(key);
+	return result == ERROR_SUCCESS;
+}
+
+void addUniquePath(std::vector<fs::path>& paths, const fs::path& candidate) {
+	if (candidate.empty()) {
+		return;
+	}
+	std::error_code error;
+	fs::path normalized = fs::absolute(candidate, error);
+	if (error) {
+		error.clear();
+		normalized = candidate;
+	}
+	normalized = normalized.lexically_normal();
+	const std::wstring key = normalizedPath(wideToUtf8(normalized.wstring()));
+	for (const fs::path& existing : paths) {
+		if (normalizedPath(wideToUtf8(existing.wstring())) == key) {
+			return;
+		}
+	}
+	paths.push_back(std::move(normalized));
+}
+
+void addSteamRegistryCandidates(std::vector<fs::path>& roots) {
+	const REGSAM views[] = { KEY_WOW64_64KEY, KEY_WOW64_32KEY };
+	for (const REGSAM view : views) {
+		for (const HKEY hive : { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE }) {
+			for (const wchar_t* valueName : { L"SteamPath", L"InstallPath", L"SteamExe" }) {
+				std::wstring value = readRegistryValue(hive,
+					L"Software\\Valve\\Steam", valueName, view);
+				if (value.empty()) {
+					continue;
+				}
+				fs::path path(value);
+				if (_wcsicmp(valueName, L"SteamExe") == 0) {
+					path = path.parent_path();
+				}
+				addUniquePath(roots, path);
+			}
+			for (const wchar_t* uninstallKey : { L"Steam App 2", L"Steam" }) {
+				const std::wstring value = readRegistryValue(hive,
+					(std::wstring(L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\")
+						+ uninstallKey).c_str(), L"InstallLocation", view);
+				if (!value.empty()) {
+					addUniquePath(roots, fs::path(value));
+				}
+			}
+		}
+	}
+}
+
+void addEnvironmentSteamCandidates(std::vector<fs::path>& roots) {
+	for (const wchar_t* variable : { L"ProgramFiles(x86)", L"ProgramW6432",
+		L"ProgramFiles", L"LocalAppData", L"AppData" }) {
+		const DWORD required = GetEnvironmentVariableW(variable, nullptr, 0);
+		if (required == 0) {
+			continue;
+		}
+		std::vector<wchar_t> buffer(required, L'\0');
+		if (GetEnvironmentVariableW(variable, buffer.data(), required) != 0) {
+			addUniquePath(roots, fs::path(buffer.data()) / L"Steam");
+		}
+	}
+}
+
+void addRunningSteamCandidates(std::vector<fs::path>& roots) {
+	const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (snapshot == INVALID_HANDLE_VALUE) {
+		return;
+	}
+	PROCESSENTRY32W process{};
+	process.dwSize = sizeof(process);
+	if (Process32FirstW(snapshot, &process)) {
+		do {
+			if (_wcsicmp(process.szExeFile, L"steam.exe") != 0) {
+				continue;
+			}
+			const HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,
+				FALSE, process.th32ProcessID);
+			if (handle == nullptr) {
+				continue;
+			}
+			std::vector<wchar_t> buffer(32768, L'\0');
+			DWORD length = static_cast<DWORD>(buffer.size());
+			if (QueryFullProcessImageNameW(handle, 0, buffer.data(), &length) != 0) {
+				addUniquePath(roots, fs::path(std::wstring(buffer.data(), length)).parent_path());
+			}
+			CloseHandle(handle);
+		} while (Process32NextW(snapshot, &process));
+	}
+	CloseHandle(snapshot);
+}
+
+bool equalAsciiIgnoreCase(const std::string& left, const char* right) {
+	if (left.size() != std::char_traits<char>::length(right)) {
+		return false;
+	}
+	for (std::size_t i = 0; i < left.size(); ++i) {
+		if (static_cast<char>(std::tolower(static_cast<unsigned char>(left[i])))
+			!= static_cast<char>(std::tolower(static_cast<unsigned char>(right[i])))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+std::vector<std::wstring> libraryPaths(const fs::path& libraryFile) {
+	std::ifstream file(libraryFile, std::ios::binary);
+	if (!file) {
+		return {};
+	}
+	const std::string text((std::istreambuf_iterator<char>(file)),
+		std::istreambuf_iterator<char>());
+	std::vector<std::string> tokens;
+	for (std::size_t i = 0; i < text.size();) {
+		if (text[i] != '"') {
+			++i;
+			continue;
+		}
+		++i;
+		std::string token;
+		bool closed = false;
+		while (i < text.size()) {
+			const char character = text[i++];
+			if (character == '"') {
+				closed = true;
+				break;
+			}
+			if (character == '\\' && i < text.size()) {
+				token.push_back(text[i++]);
+			} else {
+				token.push_back(character);
+			}
+		}
+		if (!closed) {
+			return {};
+		}
+		tokens.push_back(std::move(token));
+	}
+	std::vector<std::wstring> result;
+	for (std::size_t i = 0; i + 1 < tokens.size(); ++i) {
+		if (equalAsciiIgnoreCase(tokens[i], "path")) {
+			result.push_back(utf8ToWide(tokens[++i]));
+		}
+	}
+	return result;
+}
+
+struct SteamInstall {
+	fs::path steamRoot;
+	fs::path vanillaDirectory;
+};
+
+bool findBaronyInRoot(const fs::path& steamRoot, SteamInstall& result) {
+	const fs::path primary = steamRoot / L"steamapps" / L"common" / L"Barony";
+	std::error_code error;
+	if (fs::is_regular_file(primary / L"barony.exe", error)) {
+		result = { steamRoot, primary };
+		return true;
+	}
+	const fs::path libraryFile = steamRoot / L"steamapps" / L"libraryfolders.vdf";
+	for (const std::wstring& libraryPath : libraryPaths(libraryFile)) {
+		const fs::path library(libraryPath);
+		const fs::path candidate = library / L"steamapps" / L"common" / L"Barony";
+		error.clear();
+		if (fs::is_regular_file(candidate / L"barony.exe", error)) {
+			result = { steamRoot, candidate };
+			return true;
+		}
+	}
+	return false;
+}
+
+bool locateSteamInstall(SteamInstall& result) {
+	std::vector<fs::path> roots;
+	addRunningSteamCandidates(roots);
+	addSteamRegistryCandidates(roots);
+	addEnvironmentSteamCandidates(roots);
+	for (const fs::path& root : roots) {
+		if (findBaronyInRoot(root, result)) {
+			return true;
+		}
+	}
+
+	// Portable Steam copies and machines with damaged/unregistered Steam
+	// installations have no reliable automatic root. Ask only in that case;
+	// the selected folder must still be the client root so Steam userdata and
+	// shortcuts remain addressable.
+	BROWSEINFOW browse{};
+	browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+	browse.lpszTitle = L"Select the Steam installation folder containing steam.exe";
+	PIDLIST_ABSOLUTE item = SHBrowseForFolderW(&browse);
+	if (item == nullptr) {
+		return false;
+	}
+	wchar_t selected[MAX_PATH]{};
+	const bool selectedPath = SHGetPathFromIDListW(item, selected) != FALSE;
+	CoTaskMemFree(item);
+	if (!selectedPath) {
+		return false;
+	}
+	const fs::path selectedRoot(selected);
+	std::error_code error;
+	if (!fs::is_regular_file(selectedRoot / L"steam.exe", error)
+		|| !fs::is_directory(selectedRoot / L"userdata", error)) {
+		return false;
+	}
+	return findBaronyInRoot(selectedRoot, result);
+}
+
+std::wstring activeSteamUser() {
+	for (const REGSAM view : { KEY_WOW64_64KEY, KEY_WOW64_32KEY }) {
+		const std::wstring value = readRegistryValue(HKEY_CURRENT_USER,
+			L"Software\\Valve\\Steam", L"ActiveUser", view);
+		if (!value.empty() && value != L"0") {
+			return value;
+		}
+	}
+	return {};
+}
+
 const Entry* findEntry(const std::vector<Entry>& entries, const char* key) {
 	for (const Entry& entry : entries) {
 		if (equalKey(entry.key, key)) {
@@ -225,14 +521,15 @@ std::uint32_t shortcutAppId(const std::wstring& appName, const std::wstring& exe
 }
 
 std::vector<Entry> newShortcut(const std::wstring& appName, const std::wstring& exe,
-	const std::wstring& startDir, std::uint32_t appId, const std::wstring& iconPath) {
+	const std::wstring& startDir, const std::wstring& launchOptions,
+	std::uint32_t appId, const std::wstring& iconPath) {
 	std::vector<Entry> result;
 	setString(result, "AppName", wideToUtf8(appName));
 	setString(result, "exe", "\"" + wideToUtf8(exe) + "\"");
 	setString(result, "StartDir", "\"" + wideToUtf8(startDir) + "\"");
 	setString(result, "icon", wideToUtf8(iconPath));
 	setString(result, "ShortcutPath", "");
-	setString(result, "LaunchOptions", "");
+	setString(result, "LaunchOptions", wideToUtf8(launchOptions));
 	addNumber(result, "appid", appId);
 	addNumber(result, "IsHidden", 0);
 	addNumber(result, "AllowDesktopConfig", 1);
@@ -248,11 +545,23 @@ std::vector<Entry> newShortcut(const std::wstring& appName, const std::wstring& 
 	return result;
 }
 
+bool copyArtworkFile(const fs::path& source, const fs::path& destination);
+
 bool copyArtwork(const fs::path& shortcutsPath, std::uint32_t appId,
-	const fs::path& artworkDirectory) {
-	const fs::path portraitSource = artworkDirectory / L"barony_automatia_portrait.png";
-	const fs::path heroSource = artworkDirectory / L"barony_automatia_hero.png";
-	const fs::path iconSource = artworkDirectory / L"barony_automatia_icon.png";
+	const fs::path& artworkDirectory, const std::wstring& appName) {
+	// Normal Automatia keeps its authored portrait/hero/icon set. VR and the
+	// editor intentionally use a distinct function badge for all of Steam's
+	// grid slots so the three non-Steam entries are identifiable at a glance.
+	const bool vr = appName == L"Barony Automatia VR";
+	const bool editor = appName == L"Barony Automatia Editor";
+	const fs::path variantBadge = artworkDirectory /
+		(vr ? L"barony_automatia_vr_badge.png" : L"barony_automatia_editor_badge.png");
+	const fs::path portraitSource = (vr || editor)
+		? variantBadge : artworkDirectory / L"barony_automatia_portrait.png";
+	const fs::path heroSource = (vr || editor)
+		? variantBadge : artworkDirectory / L"barony_automatia_hero.png";
+	const fs::path iconSource = (vr || editor)
+		? variantBadge : artworkDirectory / L"barony_automatia_icon.png";
 	std::error_code error;
 	if (!fs::is_regular_file(portraitSource, error)
 		|| !fs::is_regular_file(heroSource, error)
@@ -269,10 +578,10 @@ bool copyArtwork(const fs::path& shortcutsPath, std::uint32_t appId,
 		const fs::path heroDestination = grid / (appIdText + L"_hero.png");
 		const fs::path iconDestination = grid / (appIdText + L"_icon.png");
 		const fs::path logoDestination = grid / (appIdText + L"_logo.png");
-		return CopyFileW(portraitSource.c_str(), portraitDestination.c_str(), FALSE) != 0
-			&& CopyFileW(heroSource.c_str(), heroDestination.c_str(), FALSE) != 0
-			&& CopyFileW(iconSource.c_str(), iconDestination.c_str(), FALSE) != 0
-			&& CopyFileW(iconSource.c_str(), logoDestination.c_str(), FALSE) != 0;
+		return copyArtworkFile(portraitSource, portraitDestination)
+			&& copyArtworkFile(heroSource, heroDestination)
+			&& copyArtworkFile(iconSource, iconDestination)
+			&& copyArtworkFile(iconSource, logoDestination);
 	};
 	// Steam's shortcut record stores this as a 32-bit value. Steam clients have
 	// used both the signed and unsigned text forms when looking up grid images,
@@ -284,6 +593,23 @@ bool copyArtwork(const fs::path& shortcutsPath, std::uint32_t appId,
 fs::path findShortcutsFile(const fs::path& steamRoot) {
 	const fs::path userdata = steamRoot / L"userdata";
 	std::error_code error;
+
+	// Steam records the account currently signed into this Windows profile as
+	// the account ID used for its userdata directory. Prefer it so a
+	// multi-account machine never receives Automatia shortcuts in whichever
+	// profile happened to modify localconfig.vdf most recently.
+	const std::wstring activeUser = activeSteamUser();
+	if (!activeUser.empty()) {
+		const fs::path activeConfig = userdata / activeUser / L"config";
+		if (fs::is_directory(activeConfig, error)) {
+			const fs::path activeShortcuts = activeConfig / L"shortcuts.vdf";
+			logShortcutOperation(L"Using Steam ActiveUser profile "
+				+ activeUser + L".");
+			return activeShortcuts;
+		}
+		error.clear();
+	}
+
 	fs::path best;
 	fs::file_time_type bestTime{};
 	bool haveBestTime = false;
@@ -388,7 +714,7 @@ bool backupIfNeeded(const fs::path& path) {
 
 bool addShortcut(const fs::path& shortcutsPath, const std::wstring& appName,
 	const std::wstring& exe, const std::wstring& startDir,
-	const fs::path& artworkDirectory) {
+	const fs::path& artworkDirectory, const std::wstring& launchOptions) {
 	std::vector<std::uint8_t> data;
 	std::vector<Entry> root;
 	if (fs::exists(shortcutsPath)) {
@@ -397,7 +723,10 @@ bool addShortcut(const fs::path& shortcutsPath, const std::wstring& appName,
 		}
 		std::size_t offset = 0;
 		if (!data.empty() && !readMap(data, offset, root)) {
-			root.clear();
+			// Never replace a profile's shortcuts file when its binary VDF cannot
+			// be parsed. Steam owns this file, and retaining the original is safer
+			// than attempting to recover it from a partial interpretation.
+			return false;
 		}
 	}
 	if (!backupIfNeeded(shortcutsPath)) {
@@ -419,7 +748,6 @@ bool addShortcut(const fs::path& shortcutsPath, const std::wstring& appName,
 		shortcuts = &root.back();
 	}
 
-	const std::wstring wantedExe = normalizedPath(wideToUtf8(exe));
 	const std::uint32_t appId = shortcutAppId(appName, exe);
 	const fs::path gridIcon = shortcutsPath.parent_path() / L"grid"
 		/ (std::to_wstring(static_cast<std::int32_t>(appId)) + L"_icon.png");
@@ -430,9 +758,9 @@ bool addShortcut(const fs::path& shortcutsPath, const std::wstring& appName,
 			continue;
 		}
 		const Entry* name = findEntry(shortcut.children, "AppName");
-		const Entry* target = findEntry(shortcut.children, "exe");
-		if ((name && utf8ToWide(name->stringValue) == appName)
-			|| (target && normalizedPath(target->stringValue) == wantedExe)) {
+		// Shortcut names are the stable identity. Normal and VR intentionally
+		// share barony.exe but must remain separate Steam Library entries.
+		if (name && utf8ToWide(name->stringValue) == appName) {
 			existing = &shortcut;
 			break;
 		}
@@ -449,13 +777,15 @@ bool addShortcut(const fs::path& shortcutsPath, const std::wstring& appName,
 			}
 		}
 		shortcut.key = std::to_string(nextIndex);
-		shortcut.children = newShortcut(appName, exe, startDir, appId, gridIconPath);
+		shortcut.children = newShortcut(
+			appName, exe, startDir, launchOptions, appId, gridIconPath);
 		shortcuts->children.push_back(std::move(shortcut));
 	} else {
 		setString(existing->children, "AppName", wideToUtf8(appName));
 		setString(existing->children, "exe", "\"" + wideToUtf8(exe) + "\"");
 		setString(existing->children, "StartDir", "\"" + wideToUtf8(startDir) + "\"");
 		setString(existing->children, "icon", wideToUtf8(gridIconPath));
+		setString(existing->children, "LaunchOptions", wideToUtf8(launchOptions));
 		setNumber(existing->children, "appid", appId);
 	}
 
@@ -464,7 +794,7 @@ bool addShortcut(const fs::path& shortcutsPath, const std::wstring& appName,
 	if (!writeFile(shortcutsPath, output)) {
 		return false;
 	}
-	if (!copyArtwork(shortcutsPath, appId, artworkDirectory)) {
+	if (!copyArtwork(shortcutsPath, appId, artworkDirectory, appName)) {
 		MessageBoxW(nullptr,
 			L"The Automatia Steam shortcut was added, but its artwork could not be copied. "
 			L"You can set custom artwork in Steam.",
@@ -487,7 +817,6 @@ bool removeShortcut(const fs::path& shortcutsPath, const std::wstring& appName,
 	if (!readMap(data, offset, root)) {
 		return false;
 	}
-	const std::wstring wantedExe = normalizedPath(wideToUtf8(exe));
 	bool changed = false;
 	for (Entry& entry : root) {
 		if (entry.type != 0x00 || !equalKey(entry.key, "shortcuts")) {
@@ -500,9 +829,7 @@ bool removeShortcut(const fs::path& shortcutsPath, const std::wstring& appName,
 					return false;
 				}
 				const Entry* name = findEntry(shortcut.children, "AppName");
-				const Entry* target = findEntry(shortcut.children, "exe");
-				return (name && utf8ToWide(name->stringValue) == appName)
-					|| (target && normalizedPath(target->stringValue) == wantedExe);
+				return name && utf8ToWide(name->stringValue) == appName;
 			}), entry.children.end());
 		changed = changed || oldSize != entry.children.size();
 	}
@@ -514,7 +841,22 @@ bool removeShortcut(const fs::path& shortcutsPath, const std::wstring& appName,
 	return writeFile(shortcutsPath, output);
 }
 
+bool copyArtworkFile(const fs::path& source, const fs::path& destination) {
+	const fs::path temporary = destination.wstring() + L".automatia-tmp";
+	DeleteFileW(temporary.c_str());
+	if (!CopyFileW(source.c_str(), temporary.c_str(), FALSE)) {
+		return false;
+	}
+	if (MoveFileExW(temporary.c_str(), destination.c_str(),
+		MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0) {
+		DeleteFileW(temporary.c_str());
+		return false;
+	}
+	return true;
+}
+
 int fail(const std::wstring& message) {
+	logShortcutOperation(L"ERROR: " + message);
 	MessageBoxW(nullptr, message.c_str(), L"Barony Automatia Steam shortcut",
 		MB_OK | MB_ICONERROR);
 	return 1;
@@ -523,23 +865,68 @@ int fail(const std::wstring& message) {
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-	const bool adding = argc == 7 && wcscmp(argv[1], L"--add") == 0;
+	logShortcutOperation(L"Starting Steam shortcut operation.");
+	const bool locating = argc == 2 && wcscmp(argv[1], L"--locate") == 0;
+	const bool checkingStopped = argc == 2 && wcscmp(argv[1], L"--check-stopped") == 0;
+	const bool adding = (argc == 7 || argc == 8) && wcscmp(argv[1], L"--add") == 0;
 	const bool removing = argc == 6 && wcscmp(argv[1], L"--remove") == 0;
+	if (checkingStopped) {
+		if (steamIsRunning()) {
+			return fail(L"Please exit Steam completely, then choose Retry in the Automatia installer.");
+		}
+		logShortcutOperation(L"Steam is not running.");
+		return 0;
+	}
+	if (locating) {
+		SteamInstall install;
+		if (!locateSteamInstall(install)) {
+			return fail(L"Steam is installed, but a Steam library containing Barony.exe could not be located. "
+				L"Install Barony through Steam, or start Steam once so its library can be discovered.");
+		}
+		if (!writeRegistryValue(L"Software\\Automatia\\Barony Steam Install",
+			L"SteamRoot", install.steamRoot.wstring())
+			|| !writeRegistryValue(L"Software\\Automatia\\Barony Steam Install",
+				L"VanillaInstallDir", install.vanillaDirectory.wstring())) {
+			return fail(L"Barony was located, but the installer could not save its Steam path. "
+				L"Run the installer for the same Windows user that owns the Steam installation.");
+		}
+		logShortcutOperation(L"Located Steam root: " + install.steamRoot.wstring());
+		logShortcutOperation(L"Located vanilla Barony: " + install.vanillaDirectory.wstring());
+		return 0;
+	}
 	if (!adding && !removing) {
-		return fail(L"Usage: --add <Steam folder> <name> <exe> <start folder> <artwork folder> or --remove <Steam folder> <name> <exe> <start folder>");
+		return fail(L"Usage: --locate, --check-stopped, --add <Steam folder> <name> <exe> <start folder> <artwork folder> [launch options], or --remove <Steam folder> <name> <exe> <start folder>");
 	}
 	if (steamIsRunning()) {
 		return fail(L"Please exit Steam completely, then run the Automatia installer again.");
 	}
-	const fs::path shortcutsPath = findShortcutsFile(argv[2]);
+	logShortcutOperation(L"Steam is not running; shortcut file can be updated safely.");
+	fs::path steamRoot = argv[2];
+	fs::path shortcutsPath = findShortcutsFile(steamRoot);
+	if (shortcutsPath.empty()) {
+		SteamInstall install;
+		if (locateSteamInstall(install)) {
+			steamRoot = install.steamRoot;
+			shortcutsPath = findShortcutsFile(steamRoot);
+		}
+	}
 	if (shortcutsPath.empty()) {
 		return fail(L"Could not locate a Steam user profile for the Automatia shortcut.");
 	}
+	logShortcutOperation(L"Selected Steam root: " + steamRoot.wstring());
+	logShortcutOperation(L"Selected Steam shortcut file: " + shortcutsPath.wstring());
 	const bool success = adding
-		? addShortcut(shortcutsPath, argv[3], argv[4], argv[5], argv[6])
+		? addShortcut(
+			shortcutsPath,
+			argv[3],
+			argv[4],
+			argv[5],
+			argv[6],
+			argc == 8 ? argv[7] : L"")
 		: removeShortcut(shortcutsPath, argv[3], argv[4]);
 	if (!success) {
 		return fail(L"Steam's shortcut file could not be updated.");
 	}
+	logShortcutOperation(L"Steam shortcut operation completed successfully.");
 	return 0;
 }

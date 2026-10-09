@@ -140,7 +140,7 @@ void castSpellInit(Uint32 caster_uid, spell_t* spell, bool usingSpellbook, bool 
 				return;
 			}
 			if ( spell->ID == SPELL_VAMPIRIC_AURA && player >= 0 && client_classes[player] == CLASS_ACCURSED &&
-				stats[player]->getEffectActive(EFF_VAMPIRICAURA) && players[player]->entity->playerVampireCurse == 1 )
+				stats[player]->getEffectActiveUnchecked(EFF_VAMPIRICAURA) && players[player]->entity->playerVampireCurse == 1 )
 			{
 				if ( multiplayer == CLIENT )
 				{
@@ -182,7 +182,7 @@ void castSpellInit(Uint32 caster_uid, spell_t* spell, bool usingSpellbook, bool 
 	}
 
 	// Entity cannot cast Spells while Paralyzed or Asleep
-	if ( stat->getEffectActive(EFF_PARALYZED) || stat->getEffectActive(EFF_ASLEEP) )
+	if ( stat->getEffectActiveUnchecked(EFF_PARALYZED) || stat->getEffectActiveUnchecked(EFF_ASLEEP) )
 	{
 		return;
 	}
@@ -224,14 +224,14 @@ void castSpellInit(Uint32 caster_uid, spell_t* spell, bool usingSpellbook, bool 
 			}
 		}
 
-		if ( stats[player]->type == SALAMANDER && stats[player]->getEffectActive(EFF_SALAMANDER_HEART) == 2 )
+		if ( stat->type == SALAMANDER && stat->getEffectActiveUnchecked(EFF_SALAMANDER_HEART) == 2 )
 		{
 			magiccost = 0;
 		}
 
 		if ( spell->ID == SPELL_MUSHROOM || spell->ID == SPELL_SHRUB )
 		{
-			if ( stats[player]->getEffectActive(EFF_GROWTH) <= (Uint8)1 )
+			if ( stat->getEffectActiveUnchecked(EFF_GROWTH) <= (Uint8)1 )
 			{
 				if ( players[player]->isLocalPlayer() )
 				{
@@ -461,7 +461,8 @@ enum SpellTarget_t
 	TARGET_ENEMY = 2,
 	TARGET_FRIEND = 4
 };
-Entity* getSpellTarget(node_t* node, int radius, Entity* caster, bool targetCaster, SpellTarget_t target)
+Entity* getSpellTarget(node_t* node, int radius, Entity* caster, bool targetCaster, SpellTarget_t target,
+	Stat* suppliedCasterStats)
 {
 	if ( !node )
 	{
@@ -476,22 +477,45 @@ Entity* getSpellTarget(node_t* node, int radius, Entity* caster, bool targetCast
 	{
 		return nullptr;
 	}
-	if ( entity->behavior != &actPlayer && entity->behavior != &actMonster )
+	const auto entityBehavior = entity->behavior;
+	if ( entityBehavior != &actPlayer && entityBehavior != &actMonster )
+	{
+		return nullptr;
+	}
+	if ( radius >= 0.0 )
+	{
+		if ( !caster || entity->playableFloor != caster->playableFloor )
+		{
+			return nullptr;
+		}
+		const real_t deltaX = entity->x - caster->x;
+		const real_t deltaY = entity->y - caster->y;
+		if ( !(deltaX * deltaX + deltaY * deltaY <= radius * radius) )
+		{
+			return nullptr;
+		}
+	}
+
+	Stat* entityStats = entity->getStats();
+	Stat* casterStats = suppliedCasterStats;
+	if ( !entity->monsterIsTargetable(false, entityStats) )
 	{
 		return nullptr;
 	}
 
-	if ( !entity->monsterIsTargetable() )
+	if ( radius < 0.0 || caster )
 	{
-		return nullptr;
-	}
-
-	if ( entityDist(entity, caster) <= radius 
-		&& ((target & TARGET_ENEMY && entity->checkEnemy(caster)
-			|| (target & TARGET_NEUTRAL && !entity->checkEnemy(caster))
-			|| (target & TARGET_FRIEND && entity->checkFriend(caster)))) )
-	{
-		return entity->getStats() ? entity : nullptr;
+		bool enemy = false;
+		if ( target & (TARGET_ENEMY | TARGET_NEUTRAL) )
+		{
+			enemy = entity->checkEnemy(caster, entityStats, casterStats);
+		}
+		if ( (target & TARGET_ENEMY && enemy)
+			|| (target & TARGET_NEUTRAL && !enemy)
+			|| (target & TARGET_FRIEND && entity->checkFriend(caster, entityStats, casterStats)) )
+		{
+			return entityStats ? entity : nullptr;
+		}
 	}
 	return nullptr;
 }
@@ -554,6 +578,7 @@ int getEffectiveSpellcastingAbility(Entity* caster, Stat* stat, spell_t* spell) 
 
 Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool trap, bool usingSpellbook, CastSpellProps_t* castSpellProps, bool usingFoci)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	Entity* caster = uidToEntity(caster_uid);
 
 	if (!caster || !spell)
@@ -567,7 +592,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 	{
 		return nullptr;
 	}
-	const Stat* casterStats = caster->getStats();
+	Stat* casterStats = caster->getStats();
 	if ( usingSpellbook && casterStats && casterStats->shield
 		&& casterStats->shield->type == MAGIC_GRIMOIRE
 		&& !automatianModeEnabled() )
@@ -660,7 +685,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 		}
 	} magicGrimoireSpellCopyGuard;
 
-	Stat* stat = caster->getStats();
+	Stat* stat = casterStats;
 
 	int player = -1;
 	for (int i = 0; i < MAXPLAYERS; ++i)
@@ -839,7 +864,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				{
 					magiccost = std::max(1, magiccost / 2);
 				}
-				if ( stat->type == SALAMANDER && stat->getEffectActive(EFF_SALAMANDER_HEART) == 2 )
+				if ( stat->type == SALAMANDER && stat->getEffectActiveUnchecked(EFF_SALAMANDER_HEART) == 2 )
 				{
 					magiccost = 0;
 				}
@@ -919,7 +944,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 			int extramagic = local_rng.rand() % (300 / (spellcastingAbility + 1)); //Use up extra mana. More mana used the lower your spellcasting skill.
 			extramagic = std::min<real_t>(extramagic, stat->MP / 10); //To make sure it doesn't draw, say, 5000 mana. Cause dammit, if you roll a 1 here...you're doomed.
 
-			if ( stat->type == SALAMANDER && stat->getEffectActive(EFF_SALAMANDER_HEART) == 2 )
+			if ( stat->type == SALAMANDER && stat->getEffectActiveUnchecked(EFF_SALAMANDER_HEART) == 2 )
 			{
 				extramagic = 0;
 			}
@@ -1028,7 +1053,11 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 	bool levitating = false;
 	if (!trap)
 	{
-		levitating = isLevitating(stat);
+		const Entity* levitationOwner =
+			(caster->behavior == &actPlayer || caster->behavior == &actMonster)
+				? caster
+				: nullptr;
+		levitating = isLevitating(stat, levitationOwner);
 	}
 
 	//Water walking boots
@@ -1329,8 +1358,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 						if ( !creature->isBossMonster() )
 						{
 							//Abort if invalid creature (boss, shopkeep, etc).
-							real_t dist = entityDist(caster, creature);
-							if ( dist > STRIKERANGE * 3 )
+							if ( entityDistSquared(caster, creature) > (STRIKERANGE * 3) * (STRIKERANGE * 3) )
 							{
 								// lose track of invis target.
 								creature->monsterReleaseAttackTarget();
@@ -1496,9 +1524,9 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 			if ( caster->behavior == &actPlayer )
 			{
 				spellEffectPolymorph(caster, caster, true, TICKS_PER_SECOND * 60 * 2); // 2 minutes.
-				if ( caster->getStats() )
+				if ( Stat* casterStats = caster->getStats() )
 				{
-					if ( caster->getStats()->getEffectActive(EFF_POLYMORPH) )
+					if ( casterStats->getEffectActiveUnchecked(EFF_POLYMORPH) )
 					{
 						magicOnSpellCastEvent(caster, caster, nullptr, spell->ID, spell_t::SPELL_LEVEL_EVENT_EFFECT | spellEventFlags, 1, allowedSkillup);
 					}
@@ -1531,7 +1559,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				{
 					Entity* creature = (Entity*)node3->element;
 					if ( creature && creature != caster && creature->behavior == &actMonster 
-						&& !caster->checkFriend(creature) && entityDist(caster, creature) < TOUCHRANGE * 2 )
+						&& !caster->checkFriend(creature) && entityDistSquared(caster, creature) < (TOUCHRANGE * 2) * (TOUCHRANGE * 2) )
 					{
 						// check LOS
 						Entity* ohit = hit.entity;
@@ -1583,7 +1611,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				{
 					Entity* creature = (Entity*)node3->element;
 					if ( creature && creature != caster
-						&& !caster->checkFriend(creature) && entityDist(caster, creature) < TOUCHRANGE * 2 )
+						&& !caster->checkFriend(creature) && entityDistSquared(caster, creature) < (TOUCHRANGE * 2) * (TOUCHRANGE * 2) )
 					{
 						// check LOS
 						Entity* ohit = hit.entity;
@@ -1772,11 +1800,12 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					radius = std::max(4, radius);
 					spell_magicMap(i, radius, caster->x / 16, caster->y / 16);
 
-					if ( caster->isEntityPlayer() >= 0 )
+					const int casterPlayer = caster->isEntityPlayer();
+					if ( casterPlayer >= 0 )
 					{
 						int pingx = caster->x / 16;
 						int pingy = caster->y / 16;
-						sendMinimapPing(caster->isEntityPlayer(), pingx, pingy, 0, true);
+						sendMinimapPing(casterPlayer, pingx, pingy, 0, true);
 					}
 					if ( Entity* fx = createRadiusMagic(spell->ID, caster,
 						caster->x, caster->y, 16, 2 * TICKS_PER_SECOND, caster) )
@@ -1807,7 +1836,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 			{
 				if ( Stat* casterStats = caster->getStats() )
 				{
-					Uint8 effectStrength = casterStats->getEffectActive(EFF_MAGICIANS_ARMOR);
+					Uint8 effectStrength = casterStats->getEffectActiveUnchecked(EFF_MAGICIANS_ARMOR);
 					if ( true /*effectStrength == 0*/ )
 					{
 						int instances = getSpellDamageFromID(spell->ID, caster, nullptr, caster, usingSpellbook ? spellBookBonusPercent / 100.0 : 0.0);
@@ -1866,7 +1895,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 
 				for ( node_t* node = map.creatures->first; node /*&& false*/; node = node->next )
 				{
-					if ( Entity* entity = getSpellTarget(node, HEAL_RADIUS, caster, false, TARGET_FRIEND) )
+					if ( Entity* entity = getSpellTarget(node, HEAL_RADIUS, caster, false, TARGET_FRIEND, casterStats) )
 					{
 						//Uint8 effectStrength = casterStats->getEffectActive(EFF_BLESS_FOOD);
 						//if ( effectStrength == 0 )
@@ -1904,7 +1933,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 			{
 				if ( Stat* casterStats = caster->getStats() )
 				{
-					Uint8 effectStrength = casterStats->getEffectActive(EFF_MAGIC_WELL);
+					Uint8 effectStrength = casterStats->getEffectActiveUnchecked(EFF_MAGIC_WELL);
 					if ( effectStrength == 0 )
 					{
 						if ( caster->setEffect(EFF_MAGIC_WELL, (Uint8)1, 30 * TICKS_PER_SECOND, false) )
@@ -1929,7 +1958,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 			{
 				if ( Stat* casterStats = caster->getStats() )
 				{
-					Uint8 effectStrength = casterStats->getEffectActive(EFF_CRITICAL_SPELL);
+					Uint8 effectStrength = casterStats->getEffectActiveUnchecked(EFF_CRITICAL_SPELL);
 					if ( effectStrength == 0 )
 					{
 						if ( caster->setEffect(EFF_CRITICAL_SPELL, (Uint8)1, 30 * TICKS_PER_SECOND, false) )
@@ -1954,7 +1983,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 			{
 				if ( Stat* casterStats = caster->getStats() )
 				{
-					Uint8 effectStrength = casterStats->getEffectActive(EFF_ABSORB_MAGIC);
+					Uint8 effectStrength = casterStats->getEffectActiveUnchecked(EFF_ABSORB_MAGIC);
 					if ( effectStrength == 0 )
 					{
 						if ( caster->setEffect(EFF_ABSORB_MAGIC, (Uint8)1, element->duration, false) )
@@ -2134,7 +2163,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 			{
 				if ( Stat* casterStats = caster->getStats() )
 				{
-					if ( !casterStats->getEffectActive(EFF_DELAY_PAIN) )
+					if ( !casterStats->getEffectActiveUnchecked(EFF_DELAY_PAIN) )
 					{
 						if ( caster->setEffect(EFF_DELAY_PAIN, (Uint8)1, element->duration, false) )
 						{
@@ -2153,11 +2182,11 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 			}
 			for ( node_t* node = map.creatures->first; node && false; node = node->next )
 			{
-				if ( Entity* entity = getSpellTarget(node, HEAL_RADIUS, caster, false, TARGET_FRIEND) )
+				if ( Entity* entity = getSpellTarget(node, HEAL_RADIUS, caster, false, TARGET_FRIEND, casterStats) )
 				{
 					if ( entity->getStats() )
 					{
-						if ( !entity->getStats()->getEffectActive(EFF_DELAY_PAIN) )
+						if ( !entity->getStats()->getEffectActiveUnchecked(EFF_DELAY_PAIN) )
 						{
 							entity->setEffect(EFF_DELAY_PAIN, (Uint8)1, element->duration, false);
 							messagePlayerColor(entity->isEntityPlayer(),
@@ -2279,7 +2308,6 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 		{
 			if ( caster )
 			{
-				std::vector<Entity*> traps;
 				bool found = false;
 				bool foundExisting = false;
 				for ( node_t* node = map.entities->first; node; node = node->next )
@@ -2290,14 +2318,14 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 							|| ent->behavior == &actMagicTrap || ent->behavior == &actMagicTrapCeiling
 							|| ent->behavior == &actSummonTrap || ent->behavior == &actSpearTrap )
 						{
-							if ( entityDist(caster, ent) >= TOUCHRANGE * 8 )
+							if ( entityDistSquared(caster, ent) >= (TOUCHRANGE * 8) * (TOUCHRANGE * 8) )
 							{
 								continue;
 							}
 
 							bool skip = false;
-							std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(ent, 1);
-							for ( auto it : entLists )
+							TileEntityList.getEntitiesWithinRadiusAroundEntity(ent, 1, nearbyTileLists);
+							for ( auto it : nearbyTileLists )
 							{
 								node_t* node;
 								for ( node = it->first; node != nullptr; node = node->next )
@@ -2369,7 +2397,6 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 		{
 			if ( caster )
 			{
-				std::vector<Entity*> treasures;
 				int found = 0;
 				bool foundExisting = false;
 				std::set<int> mapTilesWithPinpoints;
@@ -2396,7 +2423,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 									continue;
 								}
 							}
-							if ( entityDist(caster, ent) >= TOUCHRANGE * 8 )
+							if ( entityDistSquared(caster, ent) >= (TOUCHRANGE * 8) * (TOUCHRANGE * 8) )
 							{
 								continue;
 							}
@@ -2420,8 +2447,8 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 							int y = ent->y / 16;
 
 							bool skip = false;
-							std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(ent, 1);
-							for ( auto it : entLists )
+						TileEntityList.getEntitiesWithinRadiusAroundEntity(ent, 1, nearbyTileLists);
+						for ( auto it : nearbyTileLists )
 							{
 								node_t* node;
 								for ( node = it->first; node != nullptr; node = node->next )
@@ -2505,7 +2532,8 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 
 				if ( players[caster->skill[2]]->mechanics.donationRevealedOnFloor == 0 )
 				{
-					std::vector<Entity*> breakables;
+					static thread_local std::vector<Entity*> breakables;
+					breakables.clear();
 					for ( node_t* node = map.entities->first; node; node = node->next )
 					{
 						if ( Entity* entity = (Entity*)node->element )
@@ -2514,7 +2542,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 							{
 								if ( entity->colliderHideMonster == 0 && entity->colliderContainedEntity == 0 )
 								{
-									if ( entityDist(caster, entity) < 10000.0 )
+							if ( entityDistSquared(caster, entity) < 10000.0 * 10000.0 )
 									{
 										int mapx = entity->x / 16;
 										int mapy = entity->y / 16;
@@ -2532,7 +2560,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 						}
 					}
 
-					std::vector<std::pair<int, std::pair<int, int>>> donations =
+					static const std::vector<std::pair<int, std::pair<int, int>>> donations =
 					{
 						{0, { GEM_ROCK, 20 }},
 						{1, { POTION_JUICE, 1 }},
@@ -2565,7 +2593,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					strength = std::min(100, strength);
 					int minTier = std::max(0, std::min(12, strength * 12 / 100));
 					int maxTier = std::max(0, (strength * 12 / 100)) + 4;
-					std::vector<unsigned int> chances;
+					static thread_local std::vector<unsigned int> chances;
 					chances.resize(donations.size());
 					bool anyChances = false;
 					for ( int i = 0; i < chances.size(); ++i )
@@ -2693,10 +2721,9 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 			bool foundExisting = false;
 			if ( caster && caster->behavior == &actPlayer )
 			{
-				std::vector<Entity*> allies;
 				for ( node_t* node = map.creatures->first; node; node = node->next )
 				{
-					if ( Entity* entity = getSpellTarget(node, 10000, caster, false, TARGET_FRIEND) )
+					if ( Entity* entity = getSpellTarget(node, 10000, caster, false, TARGET_FRIEND, casterStats) )
 					{
 						if ( !entity->monsterAllyGetPlayerLeader() && entity->behavior != &actPlayer )
 						{
@@ -2708,8 +2735,8 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 									if ( stats->leader_uid == 0 || (stats->leader_uid && achievementObserver.checkUidIsFromPlayer(stats->leader_uid) < 0) )
 									{
 										bool skip = false;
-										std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(entity, 1);
-										for ( auto it : entLists )
+										TileEntityList.getEntitiesWithinRadiusAroundEntity(entity, 1, nearbyTileLists);
+										for ( auto it : nearbyTileLists )
 										{
 											node_t* node;
 											for ( node = it->first; node != nullptr; node = node->next )
@@ -2775,10 +2802,9 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 			bool found = false;
 			if ( caster && caster->behavior == &actPlayer )
 			{
-				std::vector<Entity*> allies;
 				for ( node_t* node = map.creatures->first; node; node = node->next )
 				{
-					if ( Entity* entity = getSpellTarget(node, 10000, caster, false, TARGET_FRIEND) )
+					if ( Entity* entity = getSpellTarget(node, 10000, caster, false, TARGET_FRIEND, casterStats) )
 					{
 						if ( !entity->monsterAllyGetPlayerLeader() && entity->behavior != &actPlayer )
 						{
@@ -2834,19 +2860,21 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				{
 					if ( Entity* target = uidToEntity(castSpellProps->targetUID) )
 					{
-						if ( target->getStats() )
+						if ( Stat* targetStats = target->getStats() )
 						{
 							spawnMagicEffectParticles(target->x, target->y, target->z, 2341);
 
 							foundTarget = true;
-							std::vector<Entity*> allies;
-							std::vector<Entity*> alliesGood;
+							static thread_local std::vector<Entity*> allies;
+							static thread_local std::vector<Entity*> alliesGood;
+							allies.clear();
+							alliesGood.clear();
 							bool foundAlly = false;
 							if ( target->setEffect(EFF_SEEK_CREATURE, true, element->duration, false) )
 							{
 								for ( node_t* node = map.creatures->first; node; node = node->next )
 								{
-									if ( Entity* entity = getSpellTarget(node, 10000, target, false, TARGET_FRIEND) )
+									if ( Entity* entity = getSpellTarget(node, 10000, target, false, TARGET_FRIEND, targetStats) )
 									{
 										if ( !entity->monsterAllyGetPlayerLeader() && entity->behavior != &actPlayer && entity != caster )
 										{
@@ -2894,7 +2922,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 								if ( !foundAlly )
 								{
 									messagePlayerMonsterEvent(caster->isEntityPlayer(), makeColorRGB(255, 255, 255),
-										*target->getStats(), Language::get(6630), Language::get(6631), MSG_COMBAT);
+										*targetStats, Language::get(6630), Language::get(6631), MSG_COMBAT);
 									target->setEffect(EFF_SEEK_CREATURE, false, 0, false);
 									playSoundEntity(caster, 163, 128);
 
@@ -2903,10 +2931,10 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 								else
 								{
 									messagePlayerMonsterEvent(caster->isEntityPlayer(), makeColorRGB(0, 255, 0),
-										*target->getStats(), Language::get(6633), Language::get(6634), MSG_COMBAT);
+										*targetStats, Language::get(6633), Language::get(6634), MSG_COMBAT);
 									playSoundEntity(caster, 167, 128);
 
-									magicOnEntityHit(caster, caster, target, target->getStats(), 0, 0, 0, spell ? spell->ID : SPELL_NONE, usingSpellbook ? SPELLBOOK_SEEK_ALLY : 0);
+									magicOnEntityHit(caster, caster, target, targetStats, 0, 0, 0, spell ? spell->ID : SPELL_NONE, usingSpellbook ? SPELLBOOK_SEEK_ALLY : 0);
 
 									/*serverSpawnMiscParticles(target, PARTICLE_EFFECT_CONTROL, 2341);
 									for ( int i = 0; i < 4; ++i )
@@ -2932,7 +2960,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 							else
 							{
 								messagePlayerMonsterEvent(caster->isEntityPlayer(), makeColorRGB(255, 0, 0),
-									*target->getStats(), Language::get(2905), Language::get(2906), MSG_COMBAT);
+									*targetStats, Language::get(2905), Language::get(2906), MSG_COMBAT);
 								playSoundEntity(caster, 163, 128);
 							}
 						}
@@ -2959,18 +2987,19 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				{
 					if ( Entity* target = uidToEntity(castSpellProps->targetUID) )
 					{
-						if ( target->getStats() )
+						if ( Stat* targetStats = target->getStats() )
 						{
 							spawnMagicEffectParticles(target->x, target->y, target->z, 2341);
 							playSoundEntity(target, 167, 128);
 							foundTarget = true;
-							std::vector<Entity*> enemies;
+							static thread_local std::vector<Entity*> enemies;
+							enemies.clear();
 							bool foundEnemy = false;
 							if ( target->setEffect(EFF_SEEK_CREATURE, true, 10 * TICKS_PER_SECOND, false) )
 							{
 								for ( node_t* node = map.creatures->first; node; node = node->next )
 								{
-									if ( Entity* entity = getSpellTarget(node, 10000, target, false, TARGET_ENEMY) )
+									if ( Entity* entity = getSpellTarget(node, 10000, target, false, TARGET_ENEMY, targetStats) )
 									{
 										if ( !entity->monsterAllyGetPlayerLeader() && entity->behavior != &actPlayer && entity != caster )
 										{
@@ -2997,13 +3026,13 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 								if ( !foundEnemy )
 								{
 									messagePlayerMonsterEvent(caster->isEntityPlayer(), makeColorRGB(255, 255, 255),
-										*target->getStats(), Language::get(6635), Language::get(6636), MSG_COMBAT);
+										*targetStats, Language::get(6635), Language::get(6636), MSG_COMBAT);
 									target->setEffect(EFF_SEEK_CREATURE, false, 0, false);
 								}
 								else
 								{
 									messagePlayerMonsterEvent(caster->isEntityPlayer(), makeColorRGB(0, 255, 0),
-										*target->getStats(), Language::get(6638), Language::get(6639), MSG_COMBAT);
+										*targetStats, Language::get(6638), Language::get(6639), MSG_COMBAT);
 
 									//createParticleSpellPinpointTarget(target, caster->getUID(), 1778, 2 * TICKS_PER_SECOND, spell->ID);
 									//serverSpawnMiscParticles(target, PARTICLE_EFFECT_PINPOINT, 1778, caster->getUID(), 2 * TICKS_PER_SECOND, spell->ID);
@@ -3016,7 +3045,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 							else
 							{
 								messagePlayerMonsterEvent(caster->isEntityPlayer(), makeColorRGB(255, 0, 0),
-									*target->getStats(), Language::get(2905), Language::get(2906), MSG_COMBAT);
+									*targetStats, Language::get(2905), Language::get(2906), MSG_COMBAT);
 							}
 						}
 					}
@@ -3076,7 +3105,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 							int strength = getSpellDamageFromID(SPELL_MAXIMISE, caster, nullptr, caster, usingSpellbook ? spellBookBonusPercent / 100.0 : 0.0);
 							int maxStrength = getSpellDamageSecondaryFromID(SPELL_MAXIMISE, caster, nullptr, caster, usingSpellbook ? spellBookBonusPercent / 100.0 : 0.0);
 
-							Uint8 prevStrength = targetStats->getEffectActive(EFF_MAXIMISE) & 0xF;
+							Uint8 prevStrength = targetStats->getEffectActiveUnchecked(EFF_MAXIMISE) & 0xF;
 							strength += prevStrength;
 							strength = std::min(maxStrength, strength);
 
@@ -3091,7 +3120,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 
 							if ( target->setEffect(EFF_MAXIMISE, effectStrength, element->duration, true, true, true) )
 							{
-								if ( targetStats->getEffectActive(EFF_MINIMISE) )
+								if ( targetStats->getEffectActiveUnchecked(EFF_MINIMISE) )
 								{
 									target->setEffect(EFF_MINIMISE, false, 0, true);
 								}
@@ -3166,7 +3195,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 							int strength = getSpellDamageFromID(SPELL_MINIMISE, caster, nullptr, caster, usingSpellbook ? spellBookBonusPercent / 100.0 : 0.0);
 							int maxStrength = getSpellDamageSecondaryFromID(SPELL_MINIMISE, caster, nullptr, caster, usingSpellbook ? spellBookBonusPercent / 100.0 : 0.0);
 
-							Uint8 prevStrength = targetStats->getEffectActive(EFF_MINIMISE) & 0xF;
+							Uint8 prevStrength = targetStats->getEffectActiveUnchecked(EFF_MINIMISE) & 0xF;
 							strength += prevStrength;
 							strength = std::min(maxStrength, strength);
 
@@ -3181,7 +3210,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 
 							if ( target->setEffect(EFF_MINIMISE, effectStrength, element->duration, true, true, true) )
 							{
-								if ( targetStats->getEffectActive(EFF_MAXIMISE) )
+								if ( targetStats->getEffectActiveUnchecked(EFF_MAXIMISE) )
 								{
 									target->setEffect(EFF_MAXIMISE, false, 0, true);
 								}
@@ -3298,7 +3327,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 							Uint8 effectStrength = std::min(strength, maxStrength);
 							if ( target->setEffect(EFF_COWARDICE, effectStrength, element->duration, true, true, true) )
 							{
-								if ( targetStats->getEffectActive(EFF_COURAGE) )
+								if ( targetStats->getEffectActiveUnchecked(EFF_COURAGE) )
 								{
 									target->setEffect(EFF_COURAGE, false, 0, false);
 								}
@@ -3354,7 +3383,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 
 							if ( target->setEffect(EFF_COURAGE, effectStrength, element->duration, true, true, true) )
 							{
-								if ( targetStats->getEffectActive(EFF_COWARDICE) )
+								if ( targetStats->getEffectActiveUnchecked(EFF_COWARDICE) )
 								{
 									target->setEffect(EFF_COWARDICE, false, 0, false);
 								}
@@ -3424,11 +3453,11 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 
 								for ( node_t* node = map.creatures->first; node; node = node->next )
 								{
-									if ( Entity* entity = getSpellTarget(node, 10000, caster, false, TARGET_ENEMY) )
+									if ( Entity* entity = getSpellTarget(node, 10000, caster, false, TARGET_ENEMY, casterStats) )
 									{
 										if ( entity != target )
 										{
-											if ( entityDist(entity, target) < 16.0 * 4 )
+										if ( entityDistSquared(entity, target) < (16.0 * 4) * (16.0 * 4) )
 											{
 												Entity* entityTarget = uidToEntity(entity->monsterTarget);
 												if ( !entityTarget || entityTarget == caster ||
@@ -3591,7 +3620,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 								if ( follower && follower != monster )
 								{
 									Stat* followerStats = follower->getStats();
-									if ( followerStats && followerStats->type == MOTH_SMALL && followerStats->getAttribute("fire_sprite") != "" )
+									if ( followerStats && followerStats->type == MOTH_SMALL && followerStats->hasAttribute("fire_sprite") )
 									{
 										follower->setMP(0);
 										follower->setHP(0);
@@ -4068,6 +4097,10 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 
 					real_t tangent = atan2(castSpellProps->target_y - castSpellProps->caster_y,
 						castSpellProps->target_x - castSpellProps->caster_x);
+					const real_t tangentCos = cos(tangent);
+					const real_t tangentSin = sin(tangent);
+					const real_t tangentQuarterCos = -tangentSin;
+					const real_t tangentQuarterSin = tangentCos;
 
 					int lifetime = spell->life_time;
 					Entity* spellTimer = createParticleTimer(caster, lifetime + 10, -1);
@@ -4102,10 +4135,10 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 						auto& data = effLocations[index];
 						effect.sfx = data.sfx;
 						effect.yaw = tangent + data.yawOffset;
-						effect.x = spellTimer->x + (data.dist) * cos(tangent);
-						effect.y = spellTimer->y + (data.dist) * sin(tangent);
-						effect.x += data.xOffset * cos(tangent + PI / 2);
-						effect.y += data.xOffset * sin(tangent + PI / 2);
+						effect.x = spellTimer->x + (data.dist) * tangentCos;
+						effect.y = spellTimer->y + (data.dist) * tangentSin;
+						effect.x += data.xOffset * tangentQuarterCos;
+						effect.y += data.xOffset * tangentQuarterSin;
 						lifetime_tick += std::max(1.0, TICKS_PER_SECOND * data.seconds);
 						if ( index + 1 >= effLocations.size() )
 						{
@@ -4130,6 +4163,10 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 
 					real_t tangent = atan2(castSpellProps->target_y - castSpellProps->caster_y,
 						castSpellProps->target_x - castSpellProps->caster_x);
+					const real_t tangentCos = cos(tangent);
+					const real_t tangentSin = sin(tangent);
+					const real_t tangentQuarterCos = -tangentSin;
+					const real_t tangentQuarterSin = tangentCos;
 
 					int lifetime = spell->life_time;
 					Entity* spellTimer = createParticleTimer(caster, lifetime + 10, -1);
@@ -4147,7 +4184,12 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					int lifetime_tick = 0;
 					auto& timerEffects = particleTimerEffects[spellTimer->getUID()];
 
-					std::vector<ParticleTimerEffect_t::EffectLocations_t> effLocations;
+							static thread_local std::vector<ParticleTimerEffect_t::EffectLocations_t> effLocations;
+							effLocations.clear();
+							if ( effLocations.capacity() < 8 )
+							{
+								effLocations.reserve(8);
+							}
 					int roll = local_rng.rand() % 8;
 					int numSprites = 8;
 					for ( int i = 0; i < numSprites; ++i )
@@ -4167,8 +4209,10 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					}
 
 					int index = -1;
-					real_t dist = sqrt(pow(castSpellProps->target_x - castSpellProps->caster_x, 2)
-						+ pow(castSpellProps->target_y - castSpellProps->caster_y, 2));
+				real_t dist = sqrt((castSpellProps->target_x - castSpellProps->caster_x)
+					* (castSpellProps->target_x - castSpellProps->caster_x)
+					+ (castSpellProps->target_y - castSpellProps->caster_y)
+					* (castSpellProps->target_y - castSpellProps->caster_y));
 					dist = std::min(getSpellPropertyFromID(spell_t::SPELLPROP_MODIFIED_DISTANCE, spell->ID, caster, nullptr, caster) + 16.0, dist + 16.0);
 					real_t minDist = 20.0;
 					while ( lifetime_tick <= lifetime )
@@ -4179,10 +4223,10 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 						auto& data = effLocations[index];
 						effect.sfx = data.sfx;
 						effect.yaw = tangent + data.yawOffset;
-						effect.x = castSpellProps->caster_x + std::max(minDist, dist * (data.dist)) * cos(tangent);
-						effect.y = castSpellProps->caster_y + std::max(minDist, dist * (data.dist)) * sin(tangent);
-						effect.x += data.xOffset * cos(tangent + PI / 2);
-						effect.y += data.xOffset * sin(tangent + PI / 2);
+						effect.x = castSpellProps->caster_x + std::max(minDist, dist * (data.dist)) * tangentCos;
+						effect.y = castSpellProps->caster_y + std::max(minDist, dist * (data.dist)) * tangentSin;
+						effect.x += data.xOffset * tangentQuarterCos;
+						effect.y += data.xOffset * tangentQuarterSin;
 						lifetime_tick += std::max(1.0, TICKS_PER_SECOND * data.seconds);
 						if ( index + 1 >= effLocations.size() )
 						{
@@ -4225,10 +4269,12 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 
 					if ( caster->behavior == &actMonster )
 					{
-						spellTimer->x = castSpellProps->caster_x + 8.0 * cos(tangent);
-						spellTimer->y = castSpellProps->caster_y + 8.0 * sin(tangent);
-						spellTimer->vel_x = 3.0 * cos(spellTimer->yaw);
-						spellTimer->vel_y = 3.0 * sin(spellTimer->yaw);
+						const real_t tangentCos = cos(tangent);
+						const real_t tangentSin = sin(tangent);
+						spellTimer->x = castSpellProps->caster_x + 8.0 * tangentCos;
+						spellTimer->y = castSpellProps->caster_y + 8.0 * tangentSin;
+						spellTimer->vel_x = 3.0 * tangentCos;
+						spellTimer->vel_y = 3.0 * tangentSin;
 					}
 					spellTimer->particleTimerDuration = std::min(spellTimer->particleTimerDuration, 0xFFF);
 					Sint32 val = (1 << 31);
@@ -4270,7 +4316,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 			if ( caster && caster->behavior == &actPlayer )
 			{
 				int duration = element->duration;
-				node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+				node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 				spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 				channeled_spell = (spell_t*)(spellnode->element);
 				channeled_spell->magic_effects_node = spellnode;
@@ -4337,7 +4383,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					}
 
 					int duration = element->duration;
-					node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+					node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 					spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 					channeled_spell = (spell_t*)(spellnode->element);
 					channeled_spell->magic_effects_node = spellnode;
@@ -4371,7 +4417,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					{
 						if ( Stat* casterStats = caster->getStats() )
 						{
-							if ( casterStats->getEffectActive(EFF_GROWTH) <= (Uint8)1 )
+									if ( casterStats->getEffectActiveUnchecked(EFF_GROWTH) <= (Uint8)1 )
 							{
 								hasGrowth = false;
 								playSoundEntity(caster, 163, 128);
@@ -4405,7 +4451,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 								steamStatisticUpdateClient(caster->skill[2], STEAM_STAT_COLONIST, STEAM_STAT_INT, 1);
 								if ( Stat* casterStats = caster->getStats() )
 								{
-									if ( Uint8 effectStrength = casterStats->getEffectActive(EFF_GROWTH) )
+									if ( Uint8 effectStrength = casterStats->getEffectActiveUnchecked(EFF_GROWTH) )
 									{
 										breakable->colliderDropVariable = std::max(1, effectStrength - 1);
 										casterStats->setEffectValueUnsafe(EFF_GROWTH, effectStrength - 1);
@@ -4435,7 +4481,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					{
 						if ( Stat* casterStats = caster->getStats() )
 						{
-							if ( casterStats->getEffectActive(EFF_GROWTH) <= (Uint8)1 )
+							if ( casterStats->getEffectActiveUnchecked(EFF_GROWTH) <= (Uint8)1 )
 							{
 								hasGrowth = false;
 								playSoundEntity(caster, 163, 128);
@@ -4472,7 +4518,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 								steamStatisticUpdateClient(caster->skill[2], STEAM_STAT_COLONIST, STEAM_STAT_INT, 1);
 								if ( Stat* casterStats = caster->getStats() )
 								{
-									if ( Uint8 effectStrength = casterStats->getEffectActive(EFF_GROWTH) )
+									if ( Uint8 effectStrength = casterStats->getEffectActiveUnchecked(EFF_GROWTH) )
 									{
 										breakable->colliderDropVariable = std::max(1, effectStrength - 1);
 										casterStats->setEffectValueUnsafe(EFF_GROWTH, effectStrength - 1);
@@ -4531,10 +4577,13 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 
 							}
 						}
-						else if ( target->behavior == &actMonster && target->getStats() && target->getStats()->type == MIMIC )
+						else if ( target->behavior == &actMonster )
 						{
-							found = true;
-							bool prevEffect = target->getStats()->getEffectActive(EFF_MIMIC_VOID);
+							Stat* targetStats = target->getStats();
+							if ( targetStats && targetStats->type == MIMIC )
+							{
+								found = true;
+								bool prevEffect = targetStats->getEffectActiveUnchecked(EFF_MIMIC_VOID);
 							target->setEffect(EFF_MIMIC_VOID, true, TICKS_PER_SECOND * 30, false);
 							if ( target->isInertMimic() )
 							{
@@ -4552,8 +4601,9 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 
 							if ( !prevEffect )
 							{
-								magicOnEntityHit(caster, caster, target, target->getStats(), 0, 0, 0, spell ? spell->ID : SPELL_NONE, usingSpellbook ? SPELLBOOK_VOID_CHEST : 0);
+								magicOnEntityHit(caster, caster, target, targetStats, 0, 0, 0, spell ? spell->ID : SPELL_NONE, usingSpellbook ? SPELLBOOK_VOID_CHEST : 0);
 							}
+						}
 						}
 					}
 				}
@@ -4567,7 +4617,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 		}
 		BARONY_SPELL_BRANCH ( spell->ID == SPELL_COMMAND )
 		{
-			if ( caster && caster->behavior == &actPlayer && caster->getStats() )
+			if ( caster && caster->behavior == &actPlayer && casterStats )
 			{
 				bool found = false;
 				bool effect = false;
@@ -4581,11 +4631,11 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 						{
 							int player = caster->skill[2];
 							int duration = element->duration;
-							Uint8 previousEffect = targetStats->getEffectActive(EFF_COMMAND);
+							Uint8 previousEffect = targetStats->getEffectActiveUnchecked(EFF_COMMAND);
 
 							int difficulty = getCharmMonsterDifficulty(*target, *targetStats);
-							int casterAbility = caster->getCHR() +
-								std::max(caster->getStats()->getModifiedProficiency(PRO_MYSTICISM), caster->getStats()->getModifiedProficiency(PRO_LEADERSHIP));
+							int casterAbility = statGetCHR(casterStats, caster) +
+								std::max(casterStats->getModifiedProficiency(PRO_MYSTICISM), casterStats->getModifiedProficiency(PRO_LEADERSHIP));
 							if ( target->behavior == &actPlayer )
 							{
 								difficulty = 666;
@@ -5546,8 +5596,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 								real_t pushbackMultiplier = 0.6;
 								if ( caster )
 								{
-									real_t dist = entityDist(caster, target);
-									if ( dist < TOUCHRANGE )
+									if ( entityDistSquared(caster, target) < TOUCHRANGE * TOUCHRANGE )
 									{
 										pushbackMultiplier += 0.5;
 									}
@@ -5719,23 +5768,25 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 						{
 							bool doEffect = true;
 
-							std::vector<Item**> slots;
-							slots.push_back(&targetStats->weapon);
+							Item** slots[10];
+							std::size_t slotCount = 0;
+							slots[slotCount++] = &targetStats->weapon;
 							if ( spell->ID == SPELL_STRIP )
 							{
-								slots.push_back(&targetStats->shield);
-								slots.push_back(&targetStats->helmet);
-								slots.push_back(&targetStats->breastplate);
-								slots.push_back(&targetStats->gloves);
-								slots.push_back(&targetStats->shoes);
-								slots.push_back(&targetStats->cloak);
-								slots.push_back(&targetStats->amulet);
-								slots.push_back(&targetStats->ring);
-								slots.push_back(&targetStats->mask);
+								slots[slotCount++] = &targetStats->shield;
+								slots[slotCount++] = &targetStats->helmet;
+								slots[slotCount++] = &targetStats->breastplate;
+								slots[slotCount++] = &targetStats->gloves;
+								slots[slotCount++] = &targetStats->shoes;
+								slots[slotCount++] = &targetStats->cloak;
+								slots[slotCount++] = &targetStats->amulet;
+								slots[slotCount++] = &targetStats->ring;
+								slots[slotCount++] = &targetStats->mask;
 							}
 
-							for ( auto slot : slots )
+							for ( std::size_t slotIndex = 0; slotIndex < slotCount; ++slotIndex )
 							{
+								Item** slot = slots[slotIndex];
 								if ( !(*slot) )
 								{
 									continue;
@@ -5843,11 +5894,12 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					}
 					return lhs_dist > rhs_dist;
 				};
-				std::vector<std::pair<std::pair<Sint32, real_t>, Entity*>> enemies;
+				static thread_local std::vector<std::pair<std::pair<Sint32, real_t>, Entity*>> enemies;
+				enemies.clear();
 				bool found = false;
 				for ( node_t* node = map.creatures->first; node; node = node->next )
 				{
-					if ( Entity* entity = getSpellTarget(node, 10000, caster, false, TARGET_ENEMY) )
+					if ( Entity* entity = getSpellTarget(node, 10000, caster, false, TARGET_ENEMY, casterStats) )
 					{
 						if ( entity->behavior == actMonster )
 						{
@@ -5868,7 +5920,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					auto entity = enemies[pick].second;
 					if ( Stat* stats = entity->getStats() )
 					{
-						if ( stats->getEffectActive(EFF_DETECT_ENEMY) )
+							if ( stats->getEffectActiveUnchecked(EFF_DETECT_ENEMY) )
 						{
 							enemies.erase(enemies.begin() + pick);
 							continue;
@@ -5936,24 +5988,25 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					{
 						return lhs.first.second > rhs.first.second;
 					};
-				std::vector<std::pair<std::pair<Sint32, real_t>, Entity*>> enemies;
+				static thread_local std::vector<std::pair<std::pair<Sint32, real_t>, Entity*>> enemies;
+				enemies.clear();
 				bool found = false;
 				for ( node_t* node = map.creatures->first; node; node = node->next )
 				{
-					if ( Entity* entity = getSpellTarget(node, 10000, caster, false, TARGET_ENEMY) )
+					if ( Entity* entity = getSpellTarget(node, 10000, caster, false, TARGET_ENEMY, casterStats) )
 					{
 						if ( Stat* stats = entity->getStats() )
 						{
-							if ( spell->ID == SPELL_PINPOINT )
-							{
-								enemies.push_back(std::make_pair(std::make_pair(stats->HP, -entityDist(caster, entity)), entity));
+						if ( spell->ID == SPELL_PINPOINT )
+						{
+								enemies.push_back(std::make_pair(std::make_pair(stats->HP, -entityDistSquared(caster, entity)), entity));
 							}
 							else if ( spell->ID == SPELL_PENANCE )
 							{
-								Uint8 effectStrength = stats->getEffectActive(EFF_PENANCE);
+								Uint8 effectStrength = stats->getEffectActiveUnchecked(EFF_PENANCE);
 								if ( effectStrength == 0 )
 								{
-									enemies.push_back(std::make_pair(std::make_pair(stats->HP, -entityDist(caster, entity)), entity));
+									enemies.push_back(std::make_pair(std::make_pair(stats->HP, -entityDistSquared(caster, entity)), entity));
 								}
 							}
 						}
@@ -5971,7 +6024,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					{
 						if ( Stat* stats = entity->getStats() )
 						{
-							if ( stats->getEffectActive(EFF_PINPOINT) )
+							if ( stats->getEffectActiveUnchecked(EFF_PINPOINT) )
 							{
 								enemies.erase(enemies.begin() + pick);
 								continue;
@@ -6086,12 +6139,12 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				{
 					int searchx = static_cast<int>(caster->x + 32 * cos(caster->yaw)) >> 4;
 					int searchy = static_cast<int>(caster->y + 32 * sin(caster->yaw)) >> 4;
-					std::vector<list_t*> itemsOnGround = TileEntityList.getEntitiesWithinRadius(searchx, searchy, 2, caster->playableFloor);
+					TileEntityList.getEntitiesWithinRadius(searchx, searchy, 2, caster->playableFloor, nearbyTileLists);
 					int totalMetal = 0;
 					int totalMagic = 0;
 					int numItems = 0;
 					std::set<std::pair<int, int>> effectCoordinates;
-					for ( auto it = itemsOnGround.begin(); it != itemsOnGround.end(); ++it )
+					for ( auto it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 					{
 						list_t* currentList = *it;
 						node_t* itemNode;
@@ -6100,7 +6153,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 						{
 							nextItemNode = itemNode->next;
 							Entity* itemEntity = (Entity*)itemNode->element;
-							if ( itemEntity && !itemEntity->flags[INVISIBLE] && itemEntity->behavior == &actItem && entityDist(itemEntity, caster) < TOUCHRANGE )
+							if ( itemEntity && !itemEntity->flags[INVISIBLE] && itemEntity->behavior == &actItem && entityDistSquared(itemEntity, caster) < TOUCHRANGE * TOUCHRANGE )
 							{
 								Item* toSalvage = newItemFromEntity(itemEntity);
 								if ( toSalvage && GenericGUI[i].isItemSalvageable(toSalvage, i) )
@@ -6231,15 +6284,19 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 							continue;
 						}
 
-						if ( entityDist(entity, caster) <= HEAL_RADIUS && entity->checkFriend(caster) )
-						{
-							entity->setEffect(EFF_TROLLS_BLOOD, true, amount, true);
-							playSoundEntity(entity, 168, 128);
-							spawnMagicEffectParticles(entity->x, entity->y, entity->z, 169);
-							if ( entity->behavior == &actPlayer )
+						const real_t deltaX = entity->x - caster->x;
+						const real_t deltaY = entity->y - caster->y;
+						if ( entity->playableFloor == caster->playableFloor
+							&& deltaX * deltaX + deltaY * deltaY <= HEAL_RADIUS * HEAL_RADIUS
+							&& entity->checkFriend(caster, nullptr, casterStats) )
 							{
-								messagePlayerColor(entity->skill[2], MESSAGE_HINT, color, Language::get(3490));
-							}
+								entity->setEffect(EFF_TROLLS_BLOOD, true, amount, true);
+								playSoundEntity(entity, 168, 128);
+								spawnMagicEffectParticles(entity->x, entity->y, entity->z, 169);
+								if ( entity->behavior == &actPlayer )
+								{
+									messagePlayerColor(entity->skill[2], MESSAGE_HINT, color, Language::get(3490));
+								}
 						}
 					}
 
@@ -6271,19 +6328,20 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 						}
 						else
 						{
-							amount *= getSpellDamageSecondaryFromID(spell->ID, caster, caster->getStats(), caster, usingSpellbook ? spellBookBonusPercent / 100.0 : 0.0) / 100.0;
+							amount *= getSpellDamageSecondaryFromID(spell->ID, caster, casterStats, caster, usingSpellbook ? spellBookBonusPercent / 100.0 : 0.0) / 100.0;
 						}
 					}
 					else
 					{
-						amount *= getSpellDamageSecondaryFromID(spell->ID, caster, caster->getStats(), caster, usingSpellbook ? spellBookBonusPercent / 100.0 : 0.0) / 100.0;
+						amount *= getSpellDamageSecondaryFromID(spell->ID, caster, casterStats, caster, usingSpellbook ? spellBookBonusPercent / 100.0 : 0.0) / 100.0;
 					}
 
 					Entity* target = spell->ID == SPELL_HEAL_MINOR ? caster : uidToEntity(castSpellProps->targetUID);
-					if ( target && target->getStats() )
+					Stat* targetStats = target ? target->getStats() : nullptr;
+					if ( targetStats )
 					{
-						auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(target, 1);
-						for ( auto it : entLists )
+						TileEntityList.getEntitiesWithinRadiusAroundEntity(target, 1, nearbyTileLists);
+						for ( auto it : nearbyTileLists )
 						{
 							node_t* node;
 							for ( node = it->first; node != nullptr; node = node->next )
@@ -6321,20 +6379,21 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 							}
 							else
 							{
-								messagePlayerMonsterEvent(caster->isEntityPlayer(), makeColorRGB(0, 255, 0), *target->getStats(),
+								messagePlayerMonsterEvent(caster->isEntityPlayer(), makeColorRGB(0, 255, 0), *targetStats,
 									Language::get(6928), Language::get(6929), MSG_COMBAT);
-								if ( target->isEntityPlayer() >= 0 )
+								const int targetPlayer = target->isEntityPlayer();
+								if ( targetPlayer >= 0 )
 								{
-									messagePlayerColor(target->isEntityPlayer(), MESSAGE_HINT, makeColorRGB(0, 255, 0), Language::get(6932));
+									messagePlayerColor(targetPlayer, MESSAGE_HINT, makeColorRGB(0, 255, 0), Language::get(6932));
 								}
 							}
 
 							playSoundEntity(caster, 168, 128);
 							spawnMagicEffectParticles(caster->x, caster->y, caster->z, 169);
 
-							if ( caster->getStats() )
+							if ( casterStats )
 							{
-								caster->setEffect(EFF_HEALING_WORD, true, std::max(amount + 5, caster->getStats()->EFFECTS_TIMERS[EFF_HEALING_WORD]), false);
+								caster->setEffect(EFF_HEALING_WORD, true, std::max(amount + 5, casterStats->EFFECTS_TIMERS[EFF_HEALING_WORD]), false);
 							}
 						}
 					}
@@ -6350,7 +6409,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					//Duration for flutter.
 					int duration = element->duration;
 
-					if ( caster->getStats() && !caster->getStats()->getEffectActive(EFF_FLUTTER) )
+					if ( Stat* casterStats = caster->getStats(); casterStats && !casterStats->getEffectActiveUnchecked(EFF_FLUTTER) )
 					{
 						achievementObserver.playerAchievements[i].flutterShyCoordinates = std::make_pair(caster->x, caster->y);
 					}
@@ -6374,7 +6433,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				int duration = element->duration;
 				if ( caster->behavior == &actPlayer )
 				{
-					node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+					node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 					spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 					channeled_spell = (spell_t*)(spellnode->element);
 					channeled_spell->magic_effects_node = spellnode;
@@ -6402,7 +6461,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				int duration = element->duration;
 				if ( caster->behavior == &actPlayer )
 				{
-					node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+					node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 					spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 					channeled_spell = (spell_t*)(spellnode->element);
 					channeled_spell->magic_effects_node = spellnode;
@@ -6430,7 +6489,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				int duration = element->duration;
 				if ( caster->behavior == &actPlayer )
 				{
-					node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+					node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 					spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 					channeled_spell = (spell_t*)(spellnode->element);
 					channeled_spell->magic_effects_node = spellnode;
@@ -6466,9 +6525,9 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					playSoundEntity(caster, 164, 128);
 					spawnMagicEffectParticles(caster->x, caster->y, caster->z, 2207);
 				}
-				else if ( caster->behavior == &actPlayer && caster->getStats() )
+				else if ( caster->behavior == &actPlayer && stat )
 				{
-					node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+					node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 					spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 					channeled_spell = (spell_t*)(spellnode->element);
 					channeled_spell->magic_effects_node = spellnode;
@@ -6502,9 +6561,9 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					playSoundEntity(caster, 166, 128);
 					spawnMagicEffectParticles(caster->x, caster->y, caster->z, 2204);
 				}
-				else if ( caster->behavior == &actPlayer && caster->getStats() )
+				else if ( caster->behavior == &actPlayer && stat )
 				{
-					node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+					node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 					spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 					channeled_spell = (spell_t*)(spellnode->element);
 					channeled_spell->magic_effects_node = spellnode;
@@ -6525,7 +6584,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 						playSoundEntity(caster, 167, 128);
 						spawnMagicEffectParticles(caster->x, caster->y, caster->z, 982);
 
-						for ( node_t* node = caster->getStats()->magic_effects.first; node; node = node->next )
+						for ( node_t* node = stat->magic_effects.first; node; node = node->next )
 						{
 							if ( spell_t* spell = (spell_t*)node->element )
 							{
@@ -6549,9 +6608,9 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					playSoundEntity(caster, 166, 128);
 					spawnMagicEffectParticles(caster->x, caster->y, caster->z, 2204);
 				}
-				else if ( caster->behavior == &actPlayer && caster->getStats() )
+				else if ( caster->behavior == &actPlayer && stat )
 				{
-					node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+					node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 					spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 					channeled_spell = (spell_t*)(spellnode->element);
 					channeled_spell->magic_effects_node = spellnode;
@@ -6572,7 +6631,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 						playSoundEntity(caster, 167, 128);
 						spawnMagicEffectParticles(caster->x, caster->y, caster->z, 982);
 
-						for ( node_t* node = caster->getStats()->magic_effects.first; node; node = node->next )
+						for ( node_t* node = stat->magic_effects.first; node; node = node->next )
 						{
 							if ( spell_t* spell = (spell_t*)node->element )
 							{
@@ -6596,9 +6655,9 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					playSoundEntity(caster, 166, 128);
 					spawnMagicEffectParticles(caster->x, caster->y, caster->z, 2204);
 				}
-				else if ( caster->behavior == &actPlayer && caster->getStats() )
+				else if ( caster->behavior == &actPlayer && stat )
 				{
-					node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+					node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 					spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 					channeled_spell = (spell_t*)(spellnode->element);
 					channeled_spell->magic_effects_node = spellnode;
@@ -6619,7 +6678,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 						playSoundEntity(caster, 167, 128);
 						spawnMagicEffectParticles(caster->x, caster->y, caster->z, 982);
 
-						for ( node_t* node = caster->getStats()->magic_effects.first; node; node = node->next )
+						for ( node_t* node = stat->magic_effects.first; node; node = node->next )
 						{
 							if ( spell_t* spell = (spell_t*)node->element )
 							{
@@ -6639,9 +6698,9 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 			{
 				const real_t resourceBonus = usingSpellbook ? spellBookBonusPercent / 100.0 : 0.0;
 				const real_t resourceCapBonus = usingMagicGrimoire ? resourceBonus * 2.0 : resourceBonus;
-				int charges = getSpellDamageFromID(SPELL_OVERCHARGE, caster, caster->getStats(), caster, resourceBonus);
+				int charges = getSpellDamageFromID(SPELL_OVERCHARGE, caster, stat, caster, resourceBonus);
 				charges = std::min(charges,
-					getSpellEffectDurationSecondaryFromID(SPELL_OVERCHARGE, caster, caster->getStats(), caster, resourceCapBonus));
+					getSpellEffectDurationSecondaryFromID(SPELL_OVERCHARGE, caster, stat, caster, resourceCapBonus));
 
 				//if ( caster->setEffect(EFF_OVERCHARGE, (Uint8)charges, element->duration, false, true, true) )
 				{
@@ -6677,7 +6736,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				int duration = element->duration;
 				if ( caster->behavior == &actPlayer )
 				{
-					node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+					node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 					spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 					channeled_spell = (spell_t*)(spellnode->element);
 					channeled_spell->magic_effects_node = spellnode;
@@ -6705,7 +6764,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				int duration = element->duration;
 				if ( caster->behavior == &actPlayer )
 				{
-					node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+					node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 					spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 					channeled_spell = (spell_t*)(spellnode->element);
 					channeled_spell->magic_effects_node = spellnode;
@@ -6734,7 +6793,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				int duration = element->duration;
 				if ( caster->behavior == &actPlayer )
 				{
-					node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+					node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 					spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 					channeled_spell = (spell_t*)(spellnode->element);
 					channeled_spell->magic_effects_node = spellnode;
@@ -6763,7 +6822,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				int duration = element->duration;
 				if ( caster->behavior == &actPlayer )
 				{
-					node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+					node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 					spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 					channeled_spell = (spell_t*)(spellnode->element);
 					channeled_spell->magic_effects_node = spellnode;
@@ -6791,7 +6850,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				int duration = element->duration;
 				if ( caster->behavior == &actPlayer )
 				{
-					node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+					node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 					spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 					channeled_spell = (spell_t*)(spellnode->element);
 					channeled_spell->magic_effects_node = spellnode;
@@ -6819,7 +6878,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				int duration = element->duration;
 				if ( caster->behavior == &actPlayer )
 				{
-					node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+					node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 					spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 					channeled_spell = (spell_t*)(spellnode->element);
 					channeled_spell->magic_effects_node = spellnode;
@@ -6847,7 +6906,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				int duration = element->duration;
 				if ( caster->behavior == &actPlayer )
 				{
-					node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+					node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 					spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 					channeled_spell = (spell_t*)(spellnode->element);
 					channeled_spell->magic_effects_node = spellnode;
@@ -6875,7 +6934,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				int duration = element->duration;
 				if ( caster->behavior == &actPlayer )
 				{
-					node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+					node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 					spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 					channeled_spell = (spell_t*)(spellnode->element);
 					channeled_spell->magic_effects_node = spellnode;
@@ -6904,7 +6963,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				int duration = element->duration;
 				if ( caster->behavior == &actPlayer )
 				{
-					node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+					node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 					spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 					channeled_spell = (spell_t*)(spellnode->element);
 					channeled_spell->magic_effects_node = spellnode;
@@ -6932,7 +6991,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				int duration = element->duration;
 				if ( caster->behavior == &actPlayer )
 				{
-					node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+					node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 					spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 					channeled_spell = (spell_t*)(spellnode->element);
 					channeled_spell->magic_effects_node = spellnode;
@@ -6980,7 +7039,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				int duration = element->duration;
 				if ( caster->behavior == &actPlayer )
 				{
-					node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+					node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 					spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 					channeled_spell = (spell_t*)(spellnode->element);
 					channeled_spell->magic_effects_node = spellnode;
@@ -7036,7 +7095,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					}
 					else
 					{
-						real_t vel = sqrt(pow(caster->vel_y, 2) + pow(caster->vel_x, 2));
+					real_t vel = sqrt(caster->vel_y * caster->vel_y + caster->vel_x * caster->vel_x);
 						real_t maxVelocity = 0.25;
 						int percentModifier = getSpellDamageSecondaryFromID(spell->ID, caster, nullptr, caster, usingSpellbook ? spellBookBonusPercent / 100.0 : 0.0);
 						maxVelocity += (2.25 - 0.25) * (std::min(100, percentModifier) / 100.0);
@@ -7068,7 +7127,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					int duration = element->duration;
 					duration += ((spellBookBonusPercent * 2 / 100.f) * duration); // 100-200%
 					
-					if ( stats[i]->getEffectActive(EFF_SLOW) )
+					if ( stats[i]->getEffectActiveUnchecked(EFF_SLOW) )
 					{
 						caster->setEffect(EFF_SLOW, false, 0, true);
 					}
@@ -7086,15 +7145,19 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 							continue;
 						}
 
-						if ( entityDist(entity, caster) <= HEAL_RADIUS && entity->checkFriend(caster) )
-						{
-							entity->setEffect(EFF_FAST, StatusEffectOwnerEncoding::encodeOwnerNibbleFromPlayer(i), duration, false, true, true);
-							playSoundEntity(entity, 178, 128);
-							spawnMagicEffectParticles(entity->x, entity->y, entity->z, 174);
-							if ( entity->behavior == &actPlayer )
+						const real_t deltaX = entity->x - caster->x;
+						const real_t deltaY = entity->y - caster->y;
+						if ( entity->playableFloor == caster->playableFloor
+							&& deltaX * deltaX + deltaY * deltaY <= HEAL_RADIUS * HEAL_RADIUS
+							&& entity->checkFriend(caster) )
 							{
-								messagePlayerColor(entity->skill[2], MESSAGE_STATUS, uint32ColorGreen, Language::get(768));
-							}
+								entity->setEffect(EFF_FAST, StatusEffectOwnerEncoding::encodeOwnerNibbleFromPlayer(i), duration, false, true, true);
+								playSoundEntity(entity, 178, 128);
+								spawnMagicEffectParticles(entity->x, entity->y, entity->z, 174);
+								if ( entity->behavior == &actPlayer )
+								{
+									messagePlayerColor(entity->skill[2], MESSAGE_STATUS, uint32ColorGreen, Language::get(768));
+								}
 						}
 					}
 
@@ -7104,7 +7167,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 			}
 			if ( caster->behavior == &actMonster )
 			{
-				if ( caster->getStats()->getEffectActive(EFF_SLOW) )
+				if ( stat->getEffectActiveUnchecked(EFF_SLOW) )
 				{
 					caster->setEffect(EFF_SLOW, false, 0, true);
 				}
@@ -7181,23 +7244,27 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 							{
 								continue;
 							}
-							if ( entity->behavior != &actPlayer && entity->behavior != &actMonster )
-							{
-								continue;
-							}
+						if ( entity->behavior != &actPlayer && entity->behavior != &actMonster )
+						{
+							continue;
+						}
 
-							if ( entityDist(entity, caster) <= HEAL_RADIUS && entity->checkFriend(caster) )
+						const real_t deltaX = entity->x - caster->x;
+						const real_t deltaY = entity->y - caster->y;
+						if ( entity->playableFloor == caster->playableFloor
+							&& deltaX * deltaX + deltaY * deltaY <= HEAL_RADIUS * HEAL_RADIUS
+							&& entity->checkFriend(caster) )
 							{
-								oldHP = entity->getHP();
-								spell_changeHealth(entity, amount);
-								int heal = std::max(entity->getHP() - oldHP, 0);
-								totalHeal += heal;
-								if ( heal > 0 )
-								{
-									spawnDamageGib(entity, -heal, DamageGib::DMG_HEAL, DamageGibDisplayType::DMG_GIB_NUMBER, true);
-								}
-								playSoundEntity(entity, 168, 128);
-								spawnMagicEffectParticles(entity->x, entity->y, entity->z, 169);
+									oldHP = entity->getHP();
+									spell_changeHealth(entity, amount);
+									int heal = std::max(entity->getHP() - oldHP, 0);
+									totalHeal += heal;
+									if ( heal > 0 )
+									{
+										spawnDamageGib(entity, -heal, DamageGib::DMG_HEAL, DamageGibDisplayType::DMG_GIB_NUMBER, true);
+									}
+									playSoundEntity(entity, 168, 128);
+									spawnMagicEffectParticles(entity->x, entity->y, entity->z, 169);
 							}
 						}
 					}
@@ -7309,19 +7376,20 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 			{
 				if ( spell->ID == SPELL_REVERT_FORM )
 				{
-					if ( stats[caster->skill[2]]->getEffectActive(EFF_SHAPESHIFT) )
+					if ( stats[caster->skill[2]]->getEffectActiveUnchecked(EFF_SHAPESHIFT) )
 					{
 						int previousShapeshift = caster->effectShapeshift;
 						caster->setEffect(EFF_SHAPESHIFT, false, 0, true);
 						caster->effectShapeshift = 0;
 						serverUpdateEntitySkill(caster, 53);
-						if ( previousShapeshift == CREATURE_IMP && !isLevitating(stats[caster->skill[2]]) )
+						if ( previousShapeshift == CREATURE_IMP
+							&& !isLevitating(stats[caster->skill[2]], caster) )
 						{
 							stats[caster->skill[2]]->setEffectActive(EFF_LEVITATING, 1);
 							stats[caster->skill[2]]->EFFECTS_TIMERS[EFF_LEVITATING] = 5;
 						}
 
-						if ( stats[caster->skill[2]]->getEffectActive(EFF_POLYMORPH) )
+						if ( stats[caster->skill[2]]->getEffectActiveUnchecked(EFF_POLYMORPH) )
 						{
 							messagePlayer(caster->skill[2], MESSAGE_STATUS, Language::get(4302)); // return to your 'abnormal' form
 						}
@@ -7335,7 +7403,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 
 						magicOnSpellCastEvent(caster, caster, nullptr, spell->ID, spell_t::SPELL_LEVEL_EVENT_DEFAULT | spellEventFlags, 1, allowedSkillup);
 					}
-					else if ( stats[caster->skill[2]]->getEffectActive(EFF_POLYMORPH) )
+					else if ( stats[caster->skill[2]]->getEffectActiveUnchecked(EFF_POLYMORPH) )
 					{
 						caster->setEffect(EFF_POLYMORPH, false, 0, true);
 						caster->effectPolymorph = 0;
@@ -7372,7 +7440,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					{
 						if ( stats[i] && stats[i]->statusEffectRemovedByCureAilment(c, players[i]->entity) )
 						{
-							if ( stats[i]->getEffectActive(c) )
+							if ( stats[i]->getEffectActiveUnchecked(c) )
 							{
 								if ( c == EFF_BLIND && players[i]->entity->effectShapeshift == NOTHING 
 									&& stats[i]->mask
@@ -7391,7 +7459,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 							}
 						}
 					}
-					if ( stats[i]->getEffectActive(EFF_WITHDRAWAL) )
+					if ( stats[i]->getEffectActiveUnchecked(EFF_WITHDRAWAL) )
 					{
 						++numEffectsCured;
 						players[i]->entity->setEffect(EFF_WITHDRAWAL, false, EFFECT_WITHDRAWAL_BASE_TIME, true);
@@ -7430,17 +7498,24 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 						{
 							continue;
 						}
+						const real_t deltaX = entity->x - caster->x;
+						const real_t deltaY = entity->y - caster->y;
+						if ( entity->playableFloor != caster->playableFloor
+							|| deltaX * deltaX + deltaY * deltaY > HEAL_RADIUS * HEAL_RADIUS )
+						{
+							continue;
+						}
 						int entityEffectsCured = 0;
 						Stat* target_stat = entity->getStats();
 						if ( target_stat )
 						{
-							if (entityDist(entity, caster) <= HEAL_RADIUS && entity->checkFriend(caster))
+							if ( entity->checkFriend(caster) )
 							{
 								for (c = 0; c < NUMEFFECTS; ++c)   //This does a whole lot more than just cure ailments.
 								{
 									if ( target_stat->statusEffectRemovedByCureAilment(c, entity) )
 									{
-										if ( target_stat->getEffectActive(c) )
+										if ( target_stat->getEffectActiveUnchecked(c) )
 										{
 											if ( c == EFF_BLIND && (entity->behavior == &actMonster
 													|| (entity->behavior == &actPlayer && entity->effectShapeshift == NOTHING))
@@ -7461,7 +7536,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 										}
 									}
 								}
-								if ( target_stat->getEffectActive(EFF_WITHDRAWAL) )
+								if ( target_stat->getEffectActiveUnchecked(EFF_WITHDRAWAL) )
 								{
 									++numAlliesEffectsCured;
 									++entityEffectsCured;
@@ -7552,21 +7627,25 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				// draw line from the players height and direction until we hit the ground.
 				real_t previousx = startx;
 				real_t previousy = starty;
+				const real_t casterYawCos = cos(caster->yaw);
+				const real_t casterYawSin = sin(caster->yaw);
+				const real_t pitchStep = abs(0.05 * tan(pitch));
 				int index = 0;
-				for ( ; startz < 0.f; startz += abs(0.05 * tan(pitch)) )
+				for ( ; startz < 0.f; startz += pitchStep )
 				{
-					startx += 0.1 * cos(caster->yaw);
-					starty += 0.1 * sin(caster->yaw);
-					const int tileY = static_cast<int>(starty + 16 * sin(caster->yaw)) >> 4;
-					const int tileX = static_cast<int>(startx + 16 * cos(caster->yaw)) >> 4;
-					if ( map.tileAt(tileX, tileY, 0, caster->playableFloor)
-						&& !map.tileAt(tileX, tileY, OBSTACLELAYER, caster->playableFloor) )
+					startx += 0.1 * casterYawCos;
+					starty += 0.1 * casterYawSin;
+					const int tileY = static_cast<int>(starty + 16 * casterYawSin) >> 4;
+					const int tileX = static_cast<int>(startx + 16 * casterYawCos) >> 4;
+					const Sint32 floorTile = map.tileAt(tileX, tileY, 0, caster->playableFloor);
+					const Sint32 obstacleTile = map.tileAt(tileX, tileY, OBSTACLELAYER, caster->playableFloor);
+					if ( floorTile && !obstacleTile )
 					{
 						// store the last known good coordinate
 						previousx = startx;
 						previousy = starty;
 					}
-					if ( map.tileAt(tileX, tileY, OBSTACLELAYER, caster->playableFloor) )
+					if ( obstacleTile )
 					{
 						break;
 					}
@@ -7605,7 +7684,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 			{
 				//TODO: Refactor into a function that adds magic_effects. Invisibility also makes use of this.
 				//Also refactor the duration determining code.
-				node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+				node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 				spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 				channeled_spell = (spell_t*)(spellnode->element);
 				channeled_spell->magic_effects_node = spellnode;
@@ -7640,7 +7719,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 			{
 				//TODO: Refactor into a function that adds magic_effects. Invisibility also makes use of this.
 				//Also refactor the duration determining code.
-				node_t* spellnode = list_AddNodeLast(&caster->getStats()->magic_effects);
+				node_t* spellnode = list_AddNodeLast(&stat->magic_effects);
 				spellnode->element = copySpell(spell); //We need to save the spell since this is a channeled spell.
 				channeled_spell = (spell_t*)(spellnode->element);
 				channeled_spell->magic_effects_node = spellnode;
@@ -7670,8 +7749,8 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 			{
 				createParticleDropRising(caster, 600, 0.7);
 				serverSpawnMiscParticles(caster, PARTICLE_EFFECT_VAMPIRIC_AURA, 600);
-				caster->getStats()->setEffectActive(EFF_VAMPIRICAURA, 1);
-				caster->getStats()->EFFECTS_TIMERS[EFF_VAMPIRICAURA] = 600;
+				stat->setEffectActive(EFF_VAMPIRICAURA, 1);
+				stat->EFFECTS_TIMERS[EFF_VAMPIRICAURA] = 600;
 			}
 			else if ( caster->behavior == &actPlayer )
 			{
@@ -7754,7 +7833,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				spellTimer->particleTimerCountdownAction = PARTICLE_TIMER_ACTION_FOCI_SPRAY;
 				spellTimer->particleTimerCountdownSprite = particle;
 				spellTimer->particleTimerVariable2 = SPELL_BREATHE_FIRE;
-				spellTimer->particleTimerVariable3 = getSpellDamageSecondaryFromID(SPELL_BREATHE_FIRE, caster, caster->getStats(), caster, usingSpellbook ? spellBookBonusPercent / 100.0 : 0.0);
+				spellTimer->particleTimerVariable3 = getSpellDamageSecondaryFromID(SPELL_BREATHE_FIRE, caster, stat, caster, usingSpellbook ? spellBookBonusPercent / 100.0 : 0.0);
 				spellTimer->particleTimerVariable3 = std::max(1, std::min(10, spellTimer->particleTimerVariable3));
 				spellTimer->particleTimerEffectLifetime = spellTimer->particleTimerVariable3 * 25;
 				result = spellTimer;
@@ -7771,7 +7850,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				}
 				result = spellTimer;
 
-				if ( !(caster && caster->behavior == &actMonster && caster->getStats() && caster->getStats()->type == SLIME) )
+				if ( !(caster && caster->behavior == &actMonster && stat && stat->type == SLIME) )
 				{
 					// spawn these if not a slime doing its special attack, client spawns own particles
 					serverSpawnMiscParticles(caster, PARTICLE_EFFECT_SLIME_SPRAY, particle);
@@ -7826,7 +7905,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					}
 					if ( abs(yawDiff) <= PI )
 					{
-						real_t vel = sqrt(pow(caster->vel_x, 2) + pow(caster->vel_y, 2));
+					real_t vel = sqrt(caster->vel_x * caster->vel_x + caster->vel_y * caster->vel_y);
 						velocityBonus = std::max(0.0, cos(yawDiff) * vel);
 						if ( spell->ID == SPELL_BREATHE_FIRE )
 						{
@@ -7939,6 +8018,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 									}
 									break;
 								}
+								}
 							}
 						}
 					}*/
@@ -8026,7 +8106,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 							int charge = castSpellProps->optionalData & (0x7F);
 
 							Uint8 effectStrength = std::min(4, 1 + (charge / 4));
-							Sint32 CHR = statGetCHR(caster->getStats(), caster);
+							Sint32 CHR = statGetCHR(casterStats, caster);
 							int tier = 1;
 							if ( CHR >= 3 && CHR <= 7 )
 							{
@@ -8051,7 +8131,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 								// finishing casting, apply to allies
 								for ( node_t* node = map.creatures->first; node; node = node->next )
 								{
-									if ( Entity* entity = getSpellTarget(node, radius + 4.0, caster, false, TARGET_FRIEND) )
+									if ( Entity* entity = getSpellTarget(node, radius + 4.0, caster, false, TARGET_FRIEND, casterStats) )
 									{
 										if ( Stat* entityStats = entity->getStats() )
 										{
@@ -8082,7 +8162,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 							
 							{
 								// charging up the spell, set status effect on caster
-								if ( Stat* casterStats = caster->getStats() )
+								if ( casterStats )
 								{
 									if ( innerElement )
 									{
@@ -8129,13 +8209,13 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					serverSpawnMiscParticles(caster, PARTICLE_EFFECT_IGNITE, 0);
 				}
 
-				if ( Stat* casterStats = caster->getStats() )
+				if ( stat )
 				{
-					if ( casterStats->getEffectActive(EFF_FLAME_CLOAK) )
+					if ( stat->getEffectActiveUnchecked(EFF_FLAME_CLOAK) )
 					{
 						if ( caster->flags[BURNABLE] && caster->SetEntityOnFire(nullptr) )
 						{
-							casterStats->burningInflictedBy = 0;
+							stat->burningInflictedBy = 0;
 						}
 					}
 				}
@@ -8193,9 +8273,9 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 						}
 					}
 				}
-				if ( Stat* casterStats = caster->getStats() )
+				if ( stat )
 				{
-					if ( !casterStats->getEffectActive(EFF_PROJECT_SPIRIT) )
+					if ( !stat->getEffectActiveUnchecked(EFF_PROJECT_SPIRIT) )
 					{
 						if ( caster->setEffect(EFF_PROJECT_SPIRIT, true, element->duration, false) )
 						{
@@ -8335,8 +8415,10 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 					missileEntity->actmagicNoHitMessage = 1;
 					delayMove = std::max(0, 10 * (castSpellProps->elementIndex - 1));
 				}
-				real_t spellDistance = sqrt(pow(castSpellProps->caster_x - castSpellProps->target_x, 2)
-					+ pow(castSpellProps->caster_y - castSpellProps->target_y, 2));
+				real_t spellDistance = sqrt((castSpellProps->caster_x - castSpellProps->target_x)
+					* (castSpellProps->caster_x - castSpellProps->target_x)
+					+ (castSpellProps->caster_y - castSpellProps->target_y)
+					* (castSpellProps->caster_y - castSpellProps->target_y));
 				spellDistance += 4.0; // add a little distance
 				missile_speed *= spellDistance / 64.0;
 				missileEntity->vel_x = cos(yaw) * (missile_speed);
@@ -8394,8 +8476,10 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 						delayMove += 30;
 					}
 				}
-				real_t spellDistance = sqrt(pow(castSpellProps->caster_x - castSpellProps->target_x, 2)
-					+ pow(castSpellProps->caster_y - castSpellProps->target_y, 2));
+				real_t spellDistance = sqrt((castSpellProps->caster_x - castSpellProps->target_x)
+					* (castSpellProps->caster_x - castSpellProps->target_x)
+					+ (castSpellProps->caster_y - castSpellProps->target_y)
+					* (castSpellProps->caster_y - castSpellProps->target_y));
 				spellDistance += 4.0; // add a little distance
 				missile_speed *= spellDistance / 64.0;
 
@@ -8430,8 +8514,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				}
 			}
 
-			Stat* casterStats = caster->getStats();
-			if ( !trap && !using_magicstaff && casterStats && casterStats->getEffectActive(EFF_MAGICAMPLIFY) )
+			if ( !trap && !using_magicstaff && casterStats && casterStats->getEffectActiveUnchecked(EFF_MAGICAMPLIFY) )
 			{
 				if ( spell->ID == SPELL_FIREBALL || spell->ID == SPELL_COLD || spell->ID == SPELL_LIGHTNING || spell->ID == SPELL_MAGICMISSILE )
 				{
@@ -8497,9 +8580,8 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				traveltime = 10;
 				missileEntity->skill[5] = traveltime;
 			}
-			if ( caster && caster->getStats() )
+			if ( casterStats )
 			{
-				Stat* casterStats = caster->getStats();
 				if ( casterStats->type == FLAME_ELEMENTAL )
 				{
 					traveltime = 15;
@@ -8649,14 +8731,14 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 
 			if ( caster->behavior == &actMonster && missileEntity && !trap )
 			{
-				if ( Stat* casterStats = caster->getStats() )
+				if ( stat )
 				{
-					int accuracy = casterStats->monsterRangedAccuracy.getAccuracy(caster->monsterTarget);
+					int accuracy = stat->monsterRangedAccuracy.getAccuracy(caster->monsterTarget);
 					if ( accuracy > 0 )
 					{
-						casterStats->monsterRangedAccuracy.modifyProjectile(*caster, *missileEntity);
+						stat->monsterRangedAccuracy.modifyProjectile(*caster, *missileEntity);
 					}
-					casterStats->monsterRangedAccuracy.incrementAccuracy();
+					stat->monsterRangedAccuracy.incrementAccuracy();
 				}
 			}
 		}
@@ -8688,6 +8770,11 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 				traveltime = 20;
 			}
 
+			const real_t casterYawCos = cos(caster->yaw);
+			const real_t casterYawSin = sin(caster->yaw);
+			const real_t angleCos = cos(angle);
+			const real_t angleSin = sin(angle);
+
 			missileEntity = newEntityWithSpatialContext(168, 1, map.entities, nullptr, caster); // red magic ball
 			missileEntity->parent = caster->getUID();
 			missileEntity->x = caster->x;
@@ -8702,8 +8789,8 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 			missileEntity->sprite = sprite;
 
 			double missile_speed = baseSpeed;
-			missileEntity->vel_x = cos(missileEntity->yaw) * (missile_speed);
-			missileEntity->vel_y = sin(missileEntity->yaw) * (missile_speed);
+			missileEntity->vel_x = casterYawCos * missile_speed;
+			missileEntity->vel_y = casterYawSin * missile_speed;
 
 			missileEntity->skill[4] = 0;
 			missileEntity->skill[5] = traveltime;
@@ -8743,8 +8830,10 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 			entity1->sprite = sprite;
 
 			missile_speed = baseSideSpeed;
-			entity1->vel_x = cos(entity1->yaw) * (missile_speed);
-			entity1->vel_y = sin(entity1->yaw) * (missile_speed);
+			const real_t minusAngleCos = casterYawCos * angleCos + casterYawSin * angleSin;
+			const real_t minusAngleSin = casterYawSin * angleCos - casterYawCos * angleSin;
+			entity1->vel_x = minusAngleCos * missile_speed;
+			entity1->vel_y = minusAngleSin * missile_speed;
 
 			entity1->skill[4] = 0;
 			entity1->skill[5] = traveltime;
@@ -8780,8 +8869,10 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 			entity2->sprite = sprite;
 
 			missile_speed = baseSideSpeed;
-			entity2->vel_x = cos(entity2->yaw) * (missile_speed);
-			entity2->vel_y = sin(entity2->yaw) * (missile_speed);
+			const real_t plusAngleCos = casterYawCos * angleCos - casterYawSin * angleSin;
+			const real_t plusAngleSin = casterYawSin * angleCos + casterYawCos * angleSin;
+			entity2->vel_x = plusAngleCos * missile_speed;
+			entity2->vel_y = plusAngleSin * missile_speed;
 
 			entity2->skill[4] = 0;
 			entity2->skill[5] = traveltime;
@@ -8812,14 +8903,14 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 
 			if ( caster->behavior == &actMonster && missileEntity && !trap )
 			{
-				if ( Stat* casterStats = caster->getStats() )
+				if ( stat )
 				{
-					int accuracy = casterStats->monsterRangedAccuracy.getAccuracy(caster->monsterTarget);
+					int accuracy = stat->monsterRangedAccuracy.getAccuracy(caster->monsterTarget);
 					if ( accuracy > 0 )
 					{
-						casterStats->monsterRangedAccuracy.modifyProjectile(*caster, *missileEntity);
+						stat->monsterRangedAccuracy.modifyProjectile(*caster, *missileEntity);
 					}
-					casterStats->monsterRangedAccuracy.incrementAccuracy();
+					stat->monsterRangedAccuracy.incrementAccuracy();
 				}
 			}
 		}
@@ -9504,7 +9595,7 @@ Entity* castSpell(Uint32 caster_uid, spell_t* spell, bool using_magicstaff, bool
 		{
 			if ( caster && player >= 0 && players[player]->entity == caster && stats[player]->type == SALAMANDER )
 			{
-				Uint8 effectStrength = stats[player]->getEffectActive(EFF_SALAMANDER_HEART);
+				Uint8 effectStrength = stats[player]->getEffectActiveUnchecked(EFF_SALAMANDER_HEART);
 				if ( effectStrength == 2 && stats[player]->EFFECTS_TIMERS[EFF_SALAMANDER_HEART] == -1 )
 				{
 					caster->setEffect(EFF_SALAMANDER_HEART, (Uint8)2, 5 * TICKS_PER_SECOND, true, true, true);
@@ -9715,7 +9806,7 @@ bool spellIsNaturallyLearnedByRaceOrClass(Entity* caster, Stat& stat, int spellI
 		}
 	}
 		
-	if ( stat.getEffectActive(EFF_SHAPESHIFT) )
+	if ( stat.getEffectActiveUnchecked(EFF_SHAPESHIFT) )
 	{
 		switch ( spellID )
 		{

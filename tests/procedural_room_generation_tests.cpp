@@ -109,14 +109,24 @@ int testPhysfsRuntimeDiscovery(const char* argv0)
 		return true;
 	};
 
-	if ( !wasInitialized
-		&& !PHYSFS_init(argv0)
-		&& !PHYSFS_init(nullptr) )
+	if ( !wasInitialized )
 	{
-		std::fprintf(stderr, "PHYSFS_init failed: %s\n",
-			PHYSFS_getErrorByCode(PHYSFS_getLastErrorCode()));
-		cleanup();
-		return 1;
+		// Match the production bootstrap in init.cpp. The test is checking the
+		// runtime discovery path, not PhysFS's argv[0] heuristics.
+		(void)argv0;
+		const int initResult = PHYSFS_init("/");
+		const int initialized = PHYSFS_isInit();
+		if ( !initialized )
+		{
+			PHYSFS_Version linkedVersion;
+			PHYSFS_getLinkedVersion(&linkedVersion);
+			std::fprintf(stderr, "PHYSFS_init failed: result=%d state=%d (linked=%u.%u.%u)\n",
+				initResult, initialized,
+				static_cast<unsigned>(linkedVersion.major), static_cast<unsigned>(linkedVersion.minor),
+				static_cast<unsigned>(linkedVersion.patch));
+			cleanup();
+			return 1;
+		}
 	}
 	if ( !PHYSFS_mount(root.string().c_str(), nullptr, 1) )
 	{

@@ -5,6 +5,7 @@
 #include "main.hpp"
 
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -112,38 +113,73 @@ public:
 	//! @param binding the binding to query
 	//! @return the analog value (range = -1.f : +1.f)
 	float analog(const char* binding) const;
+	template <std::size_t N>
+	float analog(const char (&binding)[N]) const
+	{
+		return analogWithHash(binding, bindingLiteralHash(binding));
+	}
 
 	//! gets the binary value of a particular input binding
 	//! @param binding the binding to query
 	//! @return the bool value (false = not pressed, true = pressed)
 	bool binary(const char* binding) const;
+	template <std::size_t N>
+	bool binary(const char (&binding)[N]) const
+	{
+		return binaryWithHash(binding, bindingLiteralHash(binding));
+	}
 
 	//! gets the binary value of a particular input binding, if it's not been consumed
 	//! releasing the input and retriggering it "unconsumes"
 	//! @param binding the binding to query
 	//! @return the bool value (false = not pressed, true = pressed)
 	bool binaryToggle(const char* binding) const;
+	template <std::size_t N>
+	bool binaryToggle(const char (&binding)[N]) const
+	{
+		return binaryToggleWithHash(binding, bindingLiteralHash(binding));
+	}
 
 	//! consume an input action no matter what
 	//! @param binding the binding to be consumed
 	//! @return true if the toggle was consumed (ie the button was pressed)
 	bool consumeBinary(const char* binding);
+	template <std::size_t N>
+	bool consumeBinary(const char (&binding)[N])
+	{
+		return consumeBinaryWithHash(binding, bindingLiteralHash(binding));
+	}
 
 	//! consume an input action, if it is being pressed
 	//! @param binding the binding to be consumed
 	//! @return true if the toggle was consumed (ie the button was pressed)
 	bool consumeBinaryToggle(const char* binding);
+	template <std::size_t N>
+	bool consumeBinaryToggle(const char (&binding)[N])
+	{
+		return consumeBinaryToggleWithHash(binding, bindingLiteralHash(binding));
+	}
 
 	//! gets the 'held' button value of a particular input binding, if it's not been consumed
 	//! requires the button to be held for 'BUTTON_HELD_TICKS' to return true
 	//! @param binding the binding to query
 	//! @return the bool value (false = not pressed, true = pressed for greater than tick time)
 	bool binaryHeldToggle(const char* binding) const;
+	template <std::size_t N>
+	bool binaryHeldToggle(const char (&binding)[N]) const
+	{
+		return binaryHeldToggleWithHash(binding, bindingLiteralHash(binding));
+	}
 
 	//! gets the input mapped to a particular input binding
 	//! @param binding the binding to query
 	//! @return the input mapped to the given binding
 	const char* binding(const char* binding) const;
+	template <std::size_t N>
+	const char* binding(const char (&binding)[N]) const
+	{
+		return bindingWithHash(binding, bindingLiteralHash(binding));
+	}
 
 	//! bind the given action to the given input
 	//! @param name the action to bind
@@ -156,6 +192,16 @@ public:
 	//! updates the state of all current bindings from the physical devices
 	void update();
 
+	//! Supplies an action-level input source without pretending to be a
+	//! keyboard, mouse, or SDL controller.  Presentation backends such as
+	//! OpenXR use this to feed the same semantic actions consumed by desktop
+	//! gameplay.  Values persist until changed or clearSemanticInputs() is
+	//! called, and are merged with any real fallback device assigned to the
+	//! same local player.
+	void setSemanticInput(const char* action, float analog, bool binary);
+	void setSemanticInput(const std::string& action, float analog, bool binary);
+	void clearSemanticInputs();
+
 	//! updates the state of release consumed variable on bindings (needs to happen exactly once per game tick)
 	void updateReleaseConsumed();
 
@@ -164,6 +210,11 @@ public:
 
 	//! return the binding_t struct for the input name
 	binding_t input(const char* binding) const;
+	template <std::size_t N>
+	binding_t input(const char (&binding)[N]) const
+	{
+		return inputWithHash(binding, bindingLiteralHash(binding));
+	}
     
     enum class ControllerType {
         PlayStation,
@@ -209,7 +260,78 @@ public:
     std::vector<std::string> getBindingsForInput(const char* input) const;
     
 private:
-	std::unordered_map<std::string, binding_t> bindings;
+	static std::size_t bindingHash(const std::string_view value) noexcept
+	{
+		uint32_t hash = 2166136261u;
+		for ( const char character : value )
+		{
+			hash ^= static_cast<unsigned char>(character);
+			hash *= 16777619u;
+		}
+		return hash;
+	}
+	template <std::size_t N>
+	static constexpr std::size_t bindingLiteralHash(const char (&value)[N]) noexcept
+	{
+		uint32_t hash = 2166136261u;
+		for ( std::size_t index = 0; index + 1 < N && value[index] != '\0'; ++index )
+		{
+			hash ^= static_cast<unsigned char>(value[index]);
+			hash *= 16777619u;
+		}
+		return hash;
+	}
+	struct BindingHash
+	{
+		std::size_t operator()(const std::string& value) const noexcept
+		{
+			return Input::bindingHash(value);
+		}
+		std::size_t operator()(const char* value) const noexcept
+		{
+			return Input::bindingHash(value ? std::string_view(value) : std::string_view{});
+		}
+	};
+	struct KeycodeHash
+	{
+		std::size_t operator()(const std::string& value) const noexcept
+		{
+			return std::hash<std::string_view>{}(value);
+		}
+		std::size_t operator()(const char* value) const noexcept
+		{
+			return std::hash<std::string_view>{}(value ? std::string_view(value) : std::string_view{});
+		}
+	};
+	std::unordered_map<std::string, binding_t, BindingHash> bindings;
+	struct semantic_input_t
+	{
+		float analog = 0.f;
+		bool binary = false;
+	};
+	std::unordered_map<std::string, semantic_input_t, BindingHash> semantic_inputs;
+	const binding_t* findBindingWithHash(const char* binding, std::size_t hash) const;
+	float analogWithHash(const char* binding, std::size_t hash) const;
+	bool binaryWithHash(const char* binding, std::size_t hash) const;
+	bool binaryToggleWithHash(const char* binding, std::size_t hash) const;
+	bool consumeBinaryWithHash(const char* binding, std::size_t hash);
+	bool consumeBinaryToggleWithHash(const char* binding, std::size_t hash);
+	bool binaryHeldToggleWithHash(const char* binding, std::size_t hash) const;
+	const char* bindingWithHash(const char* binding, std::size_t hash) const;
+	binding_t inputWithHash(const char* binding, std::size_t hash) const;
+	binding_t* findBinding(const char* binding);
+	const binding_t* findBinding(const char* binding) const;
+	template <std::size_t N>
+	const binding_t* findBinding(const char (&binding)[N]) const
+	{
+		return findBindingWithHash(binding, bindingLiteralHash(binding));
+	}
+	template <std::size_t N>
+	binding_t* findBinding(const char (&binding)[N])
+	{
+		return const_cast<binding_t*>(
+			static_cast<const Input*>(this)->findBinding(binding));
+	}
 
 	//! bindings written by the config file
 	std::unordered_map<std::string, std::string> kb_bindings;
@@ -244,7 +366,7 @@ private:
 	static const float analogToggleThreshold;
 
 	//! map of scancodes to input names
-	static std::unordered_map<std::string, SDL_Keycode> keycodeNames;
+	static std::unordered_map<std::string, SDL_Keycode, KeycodeHash> keycodeNames;
 	static SDL_Keycode getKeycodeFromName(const char* name);
 
 	//! number of game ticks to consider a button 'held' for long-press actions

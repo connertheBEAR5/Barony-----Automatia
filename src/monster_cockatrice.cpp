@@ -319,11 +319,15 @@ void cockatriceMoveBodyparts(Entity* my, Stat* myStats, double dist)
 	Entity* rightarm = nullptr;
 	int bodypart = 0;
 	int limbSpeedMultiplier = 1;
+	const real_t yawCos = cos(my->yaw);
+	const real_t yawSin = sin(my->yaw);
+	const real_t yawQuarterCos = -yawSin;
+	const real_t yawQuarterSin = yawCos;
 
 	// set invisibility //TODO: use isInvisible()?
 	if ( multiplayer != CLIENT )
 	{
-		if ( myStats->getEffectActive(EFF_INVISIBLE) )
+		if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[BLOCKSIGHT] = false;
@@ -376,7 +380,7 @@ void cockatriceMoveBodyparts(Entity* my, Stat* myStats, double dist)
 		}
 
 		// sleeping
-		if ( myStats->getEffectActive(EFF_ASLEEP) )
+		if ( myStats->getEffectActiveUnchecked(EFF_ASLEEP) )
 		{
 			my->pitch = PI / 4;
 		}
@@ -418,7 +422,7 @@ void cockatriceMoveBodyparts(Entity* my, Stat* myStats, double dist)
 					// post-swing head animation. client doesn't need to adjust the entity pitch, server will handle.
 					limbAnimateWithOvershoot(my, ANIMATE_PITCH, 0.2, PI / 4, 0.1, 0, ANIMATE_DIR_POSITIVE);
 
-					if ( myStats->getEffectActive(EFF_LIFT) )
+					if ( myStats->getEffectActiveUnchecked(EFF_LIFT) )
 					{
 						my->z = -4.5;
 						my->creatureHandleLiftZ();
@@ -841,46 +845,46 @@ void cockatriceMoveBodyparts(Entity* my, Stat* myStats, double dist)
 		{
 			// torso
 			case 2:
-				entity->x -= 2 * cos(my->yaw);
-				entity->y -= 2 * sin(my->yaw);
+				entity->x -= 2 * yawCos;
+				entity->y -= 2 * yawSin;
 				entity->z += 2.75;
 				break;
 			// right leg
 			case 3:
-				entity->x += 1 * cos(my->yaw + PI / 2);
-				entity->y += 1 * sin(my->yaw + PI / 2);
+				entity->x += 1 * yawQuarterCos;
+				entity->y += 1 * yawQuarterSin;
 				entity->z += 6;
 				break;
 			// left leg
 			case 4:
-				entity->x -= 1 * cos(my->yaw + PI / 2);
-				entity->y -= 1 * sin(my->yaw + PI / 2);
+				entity->x -= 1 * yawQuarterCos;
+				entity->y -= 1 * yawQuarterSin;
 				entity->z += 6;
 				break;
 			// right arm
 			case 5:
-				entity->x += 3 * cos(my->yaw + PI / 2) - 1 * cos(my->yaw);
-				entity->y += 3 * sin(my->yaw + PI / 2) - 1 * sin(my->yaw);
+				entity->x += 3 * yawQuarterCos - 1 * yawCos;
+				entity->y += 3 * yawQuarterSin - 1 * yawSin;
 				entity->z += 1;
 				entity->yaw += MONSTER_WEAPONYAW;
 				break;
 			// left arm
 			case 6:
-				entity->x -= 3 * cos(my->yaw + PI / 2) + 1 * cos(my->yaw);
-				entity->y -= 3 * sin(my->yaw + PI / 2) + 1 * sin(my->yaw);
+				entity->x -= 3 * yawQuarterCos + 1 * yawCos;
+				entity->y -= 3 * yawQuarterSin + 1 * yawSin;
 				entity->z += 1;
 				break;
 			// right wing
 			case 7:
-				entity->x += 1 * cos(my->yaw + PI / 2) - 2.5 * cos(my->yaw);
-				entity->y += 1 * sin(my->yaw + PI / 2) - 2.5 * sin(my->yaw);
+				entity->x += 1 * yawQuarterCos - 2.5 * yawCos;
+				entity->y += 1 * yawQuarterSin - 2.5 * yawSin;
 				entity->z += 1;
 				entity->yaw += cos(entity->fskill[1]) * PI / 6 + PI / 6;
 				break;
 			// left wing
 			case 8:
-				entity->x -= 1 * cos(my->yaw + PI / 2) + 2.5 * cos(my->yaw);
-				entity->y -= 1 * sin(my->yaw + PI / 2) + 2.5 * sin(my->yaw);
+				entity->x -= 1 * yawQuarterCos + 2.5 * yawCos;
+				entity->y -= 1 * yawQuarterSin + 2.5 * yawSin;
 				entity->z += 1;
 				entity->yaw -= cos(entity->fskill[1]) * PI / 6 + PI / 6;
 				break;

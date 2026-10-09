@@ -26,6 +26,8 @@
 #include "paths.hpp"
 #include "mod_tools.hpp"
 
+#include <limits>
+
 /*-------------------------------------------------------------------------------
 
 	act*
@@ -42,7 +44,7 @@
 #define BEARTRAP_IDENTIFIED my->skill[15]
 #define BEARTRAP_OWNER my->skill[17]
 
-std::map<Uint32, MonsterTrapIgnoreEntities_t> monsterTrapIgnoreEntities;
+std::unordered_map<Uint32, MonsterTrapIgnoreEntities_t> monsterTrapIgnoreEntities;
 
 void actBeartrap(Entity* my)
 {
@@ -102,38 +104,47 @@ void actBeartrap(Entity* my)
 	{
 		return;
 	}
+	const Uint32 myUid = my->getUID();
 
 	MonsterTrapIgnoreEntities_t* trapProps = nullptr;
-	if ( my->parent != 0 && monsterTrapIgnoreEntities.find(my->getUID()) != monsterTrapIgnoreEntities.end() )
+	if ( my->parent != 0 )
 	{
-		trapProps = &monsterTrapIgnoreEntities[my->getUID()];
+		auto trapIt = monsterTrapIgnoreEntities.find(myUid);
+		if ( trapIt != monsterTrapIgnoreEntities.end() )
+		{
+			trapProps = &trapIt->second;
+		}
 	}
 
 	// launch beartrap
 	node_t* node;
 	Entity* parent = uidToEntity(my->parent);
+	const auto parentBehavior = parent ? parent->behavior : nullptr;
+	Stat* parentStats = parent ? parent->getStats() : nullptr;
 	for ( node = map.creatures->first; node != nullptr; node = node->next )
 	{
 		Entity* entity = (Entity*)node->element;
-		if ( my->parent == entity->getUID() )
+		const auto entityBehavior = entity->behavior;
+		const Uint32 entityUid = entity->getUID();
+		if ( my->parent == entityUid )
 		{
 			continue;
 		}
-		if ( entity->behavior == &actMonster || entity->behavior == &actPlayer )
+		if ( entityBehavior == &actMonster || entityBehavior == &actPlayer )
 		{
 			Stat* stat = entity->getStats();
 			if ( stat )
 			{
-				if ( (parent && parent->checkFriend(entity)) )
+				if ( parent && parent->checkFriend(entity, parentStats, stat) )
 				{
 					continue;
 				}
 				if ( trapProps && trapProps->parent == my->parent 
-					&& trapProps->ignoreEntities.find(entity->getUID()) != trapProps->ignoreEntities.end() )
+					&& trapProps->ignoreEntities.find(entityUid) != trapProps->ignoreEntities.end() )
 				{
 					continue;
 				}
-				if ( !entity->monsterIsTargetable() )
+				if ( !entity->monsterIsTargetable(false, stat) )
 				{
 					continue;
 				}
@@ -143,7 +154,7 @@ void actBeartrap(Entity* my)
 				}
 				if ( !parent && BEARTRAP_OWNER >= 0 )
 				{
-					if ( entity->behavior == &actPlayer )
+					if ( entityBehavior == &actPlayer )
 					{
 						continue; // players won't trigger if owner dead.
 					}
@@ -152,12 +163,12 @@ void actBeartrap(Entity* my)
 						continue; // player followers won't trigger if owner dead.
 					}
 				}
-				if ( entityDist(my, entity) < 6.5 )
+				if ( entityDistSquared(my, entity) < 6.5 * 6.5 )
 				{
 					entity->setEffect(EFF_PARALYZED, true, 200, false);
 					if ( entity->setEffect(EFF_BLEEDING, true, 300, false) )
 					{
-						if ( parent && parent->behavior == &actPlayer )
+						if ( parentBehavior == &actPlayer )
 						{
 							if ( stats[parent->skill[2]]->helmet && stats[parent->skill[2]]->helmet->type == PUNISHER_HOOD )
 							{
@@ -165,7 +176,7 @@ void actBeartrap(Entity* my)
 								parent->playerInsectoidIncrementHungerToMP(mpAmount);
 								Uint32 color = makeColorRGB(0, 255, 0);
 								parent->setEffect(EFF_MP_REGEN, true, std::max(stats[parent->skill[2]]->EFFECTS_TIMERS[EFF_MP_REGEN], 10 * TICKS_PER_SECOND), false);
-								if ( parent->behavior == &actPlayer )
+								if ( parentBehavior == &actPlayer )
 								{
 									messagePlayerColor(parent->skill[2], MESSAGE_HINT, color, Language::get(3753));
 									steamStatisticUpdateClient(parent->skill[2], STEAM_STAT_ITS_A_LIVING, STEAM_STAT_INT, 1);
@@ -193,7 +204,7 @@ void actBeartrap(Entity* my)
 					//	}
 					//}
 					
-					if ( parent && parent->behavior == &actPlayer )
+					if ( parentBehavior == &actPlayer )
 					{
 						Compendium_t::Events_t::eventUpdate(parent->skill[2], Compendium_t::CPDM_BEARTRAP_TRAPPED, TOOL_BEARTRAP, 1);
 						if ( stat->HP < oldHP )
@@ -239,14 +250,15 @@ void actBeartrap(Entity* my)
 							sendPacketSafe(net_sock, -1, net_packet, player - 1);
 						}
 					}
-					else if ( parent && parent->behavior == &actPlayer )
+					else if ( parentBehavior == &actPlayer )
 					{
 						int player = parent->skill[2];
 						if ( player >= 0 )
 						{
-							if ( oldHP > 0 )
-							{
-								if ( entityDist(my, parent) >= 64 && entityDist(my, parent) < 128 )
+			if ( oldHP > 0 )
+			{
+				const real_t parentDistanceSquared = entityDistSquared(my, parent);
+				if ( parentDistanceSquared >= 64.0 * 64.0 && parentDistanceSquared < 128.0 * 128.0 )
 								{
 									messagePlayer(player, MESSAGE_HINT, Language::get(2521));
 								}
@@ -254,7 +266,7 @@ void actBeartrap(Entity* my)
 								{
 									messagePlayer(player, MESSAGE_HINT, Language::get(2522));
 								}
-								if ( local_rng.rand() % 10 == 0 && !stat->getEffectActive(EFF_STASIS)
+								if ( local_rng.rand() % 10 == 0 && !stat->getEffectActiveUnchecked(EFF_STASIS)
 									&& !monsterIsImmobileTurret(entity, stat) )
 								{
 									parent->increaseSkill(PRO_LOCKPICKING);
@@ -349,6 +361,8 @@ void bombDoEffect(Entity* my, Entity* triggered, real_t entityDistance, bool spa
 	{
 		return;
 	}
+	static thread_local std::vector<Entity*> goodspots;
+	static thread_local std::vector<Entity*> parentgoodspots;
 	Entity* parent = uidToEntity(my->parent);
 	Stat* stat = triggered->getStats();
 	Stat* parentStats = nullptr;
@@ -367,7 +381,7 @@ void bombDoEffect(Entity* my, Entity* triggered, real_t entityDistance, bool spa
 			damage = 5;
 			if ( parentStats )
 			{
-				damage += std::max(0, parent->getPER() / 2);
+				damage += std::max(0, statGetPER(parentStats, parent) / 2);
 			}
 			break;
 		case TOOL_SLEEP_BOMB:
@@ -379,7 +393,7 @@ void bombDoEffect(Entity* my, Entity* triggered, real_t entityDistance, bool spa
 			damage = 5;
 			if ( parentStats )
 			{
-				damage += std::max(0, parent->getPER() / 4);
+				damage += std::max(0, statGetPER(parentStats, parent) / 4);
 			}
 			break;
 		case TOOL_TELEPORT_BOMB:
@@ -402,7 +416,7 @@ void bombDoEffect(Entity* my, Entity* triggered, real_t entityDistance, bool spa
 	bool wasAsleep = false;
 	if ( stat )
 	{
-		wasAsleep = stat->getEffectActive(EFF_ASLEEP);
+		wasAsleep = stat->getEffectActiveUnchecked(EFF_ASLEEP);
 	}
 	if ( damage > 0 )
 	{
@@ -415,11 +429,11 @@ void bombDoEffect(Entity* my, Entity* triggered, real_t entityDistance, bool spa
 	{
 		if ( !hitByAOE )
 		{
-			messagePlayerMonsterEvent(parent->skill[2], color, *triggered->getStats(), Language::get(3498), Language::get(3499), MSG_TOOL_BOMB, my);
+			messagePlayerMonsterEvent(parent->skill[2], color, *stat, Language::get(3498), Language::get(3499), MSG_TOOL_BOMB, my);
 		}
 		else
 		{
-			messagePlayerMonsterEvent(parent->skill[2], color, *triggered->getStats(), Language::get(3613), Language::get(3614), MSG_TOOL_BOMB, my);
+			messagePlayerMonsterEvent(parent->skill[2], color, *stat, Language::get(3613), Language::get(3614), MSG_TOOL_BOMB, my);
 		}
 	}
 	if ( triggered->behavior == &actPlayer )
@@ -439,7 +453,7 @@ void bombDoEffect(Entity* my, Entity* triggered, real_t entityDistance, bool spa
 
 	if ( parent && parent->behavior == &actPlayer )
 	{
-		if ( triggered && (triggered == parent || parent->checkFriend(triggered)) )
+		if ( triggered && (triggered == parent || parent->checkFriend(triggered, parentStats, stat)) )
 		{
 			Compendium_t::Events_t::eventUpdate(parent->skill[2],
 				Compendium_t::CPDM_BOMB_DETONATED_ALLY, (ItemType)BOMB_ITEMTYPE, 1);
@@ -459,11 +473,11 @@ void bombDoEffect(Entity* my, Entity* triggered, real_t entityDistance, bool spa
 			if ( parent && parent->behavior == &actPlayer )
 			{
 				Uint32 color = makeColorRGB(255, 0, 0);
-				messagePlayerMonsterEvent(parent->skill[2], color, *triggered->getStats(), Language::get(3603), Language::get(3604), MSG_COMBAT);
+				messagePlayerMonsterEvent(parent->skill[2], color, *stat, Language::get(3603), Language::get(3604), MSG_COMBAT);
 			}
 			return;
 		}
-		std::vector<Entity*> goodspots;
+		goodspots.clear();
 		bool teleported = false;
 		for ( node_t* node = map.entities->first; node != NULL; node = node->next )
 		{
@@ -482,7 +496,7 @@ void bombDoEffect(Entity* my, Entity* triggered, real_t entityDistance, bool spa
 			}
 		}
 
-		std::vector<Entity*> parentgoodspots; // prioritize traps from the player owner, instead of other player's traps.
+		parentgoodspots.clear(); // prioritize traps from the player owner, instead of other player's traps.
 		for ( auto it = goodspots.begin(); it != goodspots.end(); ++it )
 		{
 			Entity* entry = *it;
@@ -517,7 +531,7 @@ void bombDoEffect(Entity* my, Entity* triggered, real_t entityDistance, bool spa
 				if ( triggered != parent )
 				{
 					Uint32 color = makeColorRGB(0, 255, 0);
-					messagePlayerMonsterEvent(parent->skill[2], color, *triggered->getStats(), Language::get(3601), Language::get(3602), MSG_COMBAT);
+					messagePlayerMonsterEvent(parent->skill[2], color, *stat, Language::get(3601), Language::get(3602), MSG_COMBAT);
 				}
 			}
 			if ( triggered->behavior == &actPlayer )
@@ -540,7 +554,7 @@ void bombDoEffect(Entity* my, Entity* triggered, real_t entityDistance, bool spa
 			if ( parent && parent->behavior == &actPlayer && triggered != parent )
 			{
 				Uint32 color = makeColorRGB(255, 0, 0);
-				messagePlayerMonsterEvent(parent->skill[2], color, *triggered->getStats(), Language::get(3615), Language::get(3616), MSG_COMBAT);
+				messagePlayerMonsterEvent(parent->skill[2], color, *stat, Language::get(3615), Language::get(3616), MSG_COMBAT);
 			}
 		}
 		return;
@@ -562,8 +576,10 @@ void bombDoEffect(Entity* my, Entity* triggered, real_t entityDistance, bool spa
 				double tangent = atan2(predicty - my->y, predictx - my->x);*/
 				double tangent = atan2(triggered->y - my->y, triggered->x - my->x);
 				spell->yaw = tangent;
-				spell->vel_x = speed * cos(spell->yaw);
-				spell->vel_y = speed * sin(spell->yaw);
+				const real_t yawCos = cos(spell->yaw);
+				const real_t yawSin = sin(spell->yaw);
+				spell->vel_x = speed * yawCos;
+				spell->vel_y = speed * yawSin;
 			}
 			else
 			{
@@ -576,8 +592,10 @@ void bombDoEffect(Entity* my, Entity* triggered, real_t entityDistance, bool spa
 				double tangent = atan2(predicty - my->y, predictx - my->x);
 				spell->yaw = tangent;
 				spell->vel_z = -2.f;
-				spell->vel_x = speed * cos(spell->yaw);
-				spell->vel_y = speed * sin(spell->yaw);
+				const real_t yawCos = cos(spell->yaw);
+				const real_t yawSin = sin(spell->yaw);
+				spell->vel_x = speed * yawCos;
+				spell->vel_y = speed * yawSin;
 				spell->pitch = atan2(spell->vel_z, speed);
 				spell->actmagicIsVertical = MAGIC_ISVERTICAL_XYZ;
 			}
@@ -658,7 +676,8 @@ void bombDoEffect(Entity* my, Entity* triggered, real_t entityDistance, bool spa
 			lineTraceTarget(my, my->x, my->y, tangent, 128, 0, false, parent);
 			if ( hit.entity != parent )
 			{
-				if ( entityDist(my, parent) >= 64 && entityDist(my, parent) < 128 )
+				const real_t parentDistanceSquared = entityDistSquared(my, parent);
+				if ( parentDistanceSquared >= 64.0 * 64.0 && parentDistanceSquared < 128.0 * 128.0 )
 				{
 					messagePlayer(player, MESSAGE_HINT, Language::get(3494));
 				}
@@ -680,7 +699,7 @@ void bombDoEffect(Entity* my, Entity* triggered, real_t entityDistance, bool spa
 				{
 					doSkillIncrease = false;
 				}
-				else if ( triggeredStats && triggeredStats->getEffectActive(EFF_STASIS) )
+				else if ( triggeredStats && triggeredStats->getEffectActiveUnchecked(EFF_STASIS) )
 				{
 					doSkillIncrease = false;
 				}
@@ -746,6 +765,8 @@ void bombDoEffect(Entity* my, Entity* triggered, real_t entityDistance, bool spa
 
 void actBomb(Entity* my)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
+	static thread_local std::vector<Entity*> entitiesWithinRadius;
 	if ( my->ticks == 1 )
 	{
 		my->createWorldUITooltip();
@@ -764,6 +785,7 @@ void actBomb(Entity* my)
 	{
 		my->skill[2] = -15;
 	}
+	const Uint32 myUid = my->getUID();
 
 	// undo bomb
 	for ( int i = 0; i < MAXPLAYERS; i++ )
@@ -842,9 +864,9 @@ void actBomb(Entity* my)
 	}
 
 	// launch bomb
-	std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1);
-	std::vector<Entity*> entitiesWithinRadius;
-	for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+	TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1, nearbyTileLists);
+	entitiesWithinRadius.clear();
+	for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 	{
 		list_t* currentList = *it;
 		node_t* node;
@@ -858,6 +880,16 @@ void actBomb(Entity* my)
 	Entity* triggered = nullptr;
 	real_t entityDistance = 0.f;
 	bool bombExplodeAOETargets = false;
+	const auto distanceSquaredBetween = [](const Entity* source, const Entity* entity)
+	{
+		if ( !source || !entity || entity->playableFloor != source->playableFloor )
+		{
+			return std::numeric_limits<real_t>::infinity();
+		}
+		const real_t deltaX = source->x - entity->x;
+		const real_t deltaY = source->y - entity->y;
+		return deltaX * deltaX + deltaY * deltaY;
+	};
 
 
 	int explosionSprite = 49;
@@ -879,18 +911,20 @@ void actBomb(Entity* my)
 	{
 		if ( my->ticks >= TICKS_PER_SECOND / 2 )
 		{
-			if ( my->ticks % TICKS_PER_SECOND == (5 * (my->getUID() % 10)) ) // randomly explode
+			if ( my->ticks % TICKS_PER_SECOND == (5 * (myUid % 10)) ) // randomly explode
 			{
 				cursedExplode = true;
 			}
 		}
 	}
 
+	Entity* parent = uidToEntity(my->parent);
 	if ( BOMB_ENTITY_ATTACHED_TO != 0 || BOMB_HIT_BY_PROJECTILE == 1 
 		|| BOMB_PLACEMENT == Item::ItemBombPlacement::BOMB_WALL
 		|| cursedExplode )
 	{
 		Entity* onEntity = uidToEntity(static_cast<Uint32>(BOMB_ENTITY_ATTACHED_TO));
+		const auto onEntityBehavior = onEntity ? onEntity->behavior : nullptr;
 		bool shouldExplode = false;
 		if ( BOMB_PLACEMENT == Item::ItemBombPlacement::BOMB_WALL )
 		{
@@ -926,30 +960,31 @@ void actBomb(Entity* my)
 		}
 		else if ( onEntity )
 		{
-			if ( onEntity->behavior == &actDoor || onEntity->behavior == &actIronDoor )
+			if ( onEntityBehavior == &actDoor || onEntityBehavior == &actIronDoor )
 			{
 				if ( onEntity->doorHealth < BOMB_ENTITY_ATTACHED_START_HP || onEntity->flags[PASSABLE] || cursedExplode
 					|| BOMB_HIT_BY_PROJECTILE == 1 )
 				{
 					if ( onEntity->doorHealth > 0 )
 					{
-						onEntity->doorHandleDamageMagic(50, *my, uidToEntity(my->parent));
+						onEntity->doorHandleDamageMagic(50, *my, parent);
 					}
 					shouldExplode = true;
 				}
 			}
-			else if ( onEntity->behavior == &actMonster && onEntity->getMonsterTypeFromSprite() == MIMIC )
+			else if ( onEntityBehavior == &actMonster && onEntity->getMonsterTypeFromSprite() == MIMIC )
 			{
-				if ( !onEntity->isInertMimic() || BOMB_HIT_BY_PROJECTILE == 1 || cursedExplode )
+				const bool inertMimic = onEntity->isInertMimic();
+				if ( !inertMimic || BOMB_HIT_BY_PROJECTILE == 1 || cursedExplode )
 				{
-					if ( onEntity->isInertMimic() )
+					if ( inertMimic )
 					{
-						onEntity->chestHandleDamageMagic(20, *my, uidToEntity(my->parent));
+						onEntity->chestHandleDamageMagic(20, *my, parent);
 					}
 					shouldExplode = true;
 				}
 			}
-			else if ( onEntity->behavior == &actChest )
+			else if ( onEntityBehavior == &actChest )
 			{
 				if ( onEntity->skill[3] < BOMB_ENTITY_ATTACHED_START_HP || BOMB_CHEST_STATUS != onEntity->skill[1]
 					|| cursedExplode
@@ -959,17 +994,17 @@ void actBomb(Entity* my)
 					{
 						if ( BOMB_ITEMTYPE == TOOL_BOMB ) // fire bomb do more.
 						{
-							onEntity->chestHandleDamageMagic(50, *my, uidToEntity(my->parent));
+							onEntity->chestHandleDamageMagic(50, *my, parent);
 						}
 						else
 						{
-							onEntity->chestHandleDamageMagic(20, *my, uidToEntity(my->parent));
+							onEntity->chestHandleDamageMagic(20, *my, parent);
 						}
 					}
 					shouldExplode = true;
 				}
 			}
-			else if ( onEntity->behavior == &actColliderDecoration )
+			else if ( onEntityBehavior == &actColliderDecoration )
 			{
 				if ( onEntity->colliderCurrentHP < BOMB_ENTITY_ATTACHED_START_HP
 					|| cursedExplode
@@ -979,11 +1014,11 @@ void actBomb(Entity* my)
 					{
 						if ( BOMB_ITEMTYPE == TOOL_BOMB ) // fire bomb do more.
 						{
-							onEntity->colliderHandleDamageMagic(50, *my, uidToEntity(my->parent));
+							onEntity->colliderHandleDamageMagic(50, *my, parent);
 						}
 						else
 						{
-							onEntity->colliderHandleDamageMagic(20, *my, uidToEntity(my->parent));
+							onEntity->colliderHandleDamageMagic(20, *my, parent);
 						}
 					}
 					shouldExplode = true;
@@ -1016,10 +1051,19 @@ void actBomb(Entity* my)
 	}
 
 	MonsterTrapIgnoreEntities_t* trapProps = nullptr;
-	if ( my->parent != 0 && monsterTrapIgnoreEntities.find(my->getUID()) != monsterTrapIgnoreEntities.end() )
+	if ( my->parent != 0 )
 	{
-		trapProps = &monsterTrapIgnoreEntities[my->getUID()];
+		auto trapIt = monsterTrapIgnoreEntities.find(myUid);
+		if ( trapIt != monsterTrapIgnoreEntities.end() )
+		{
+			trapProps = &trapIt->second;
+		}
 	}
+	Stat* parentStats = parent ? parent->getStats() : nullptr;
+	const bool triggerAll = BOMB_TRIGGER_TYPE == Item::ItemBombTriggerType::BOMB_TRIGGER_ALL;
+	Entity* bombAttachedEntity = bombExplodeAOETargets
+		? uidToEntity(static_cast<Uint32>(BOMB_ENTITY_ATTACHED_TO))
+		: nullptr;
 
 	for ( auto it = entitiesWithinRadius.begin(); it != entitiesWithinRadius.end() && !triggered; ++it )
 	{
@@ -1028,26 +1072,27 @@ void actBomb(Entity* my)
 		{
 			continue;
 		}
-		if ( my->parent == entity->getUID() && !(BOMB_TRIGGER_TYPE == Item::ItemBombTriggerType::BOMB_TRIGGER_ALL) )
+		const auto entityBehavior = entity->behavior;
+		const Uint32 entityUid = entity->getUID();
+		if ( my->parent == entityUid && !triggerAll )
 		{
 			continue;
 		}
-		if ( entity->behavior == &actMonster || entity->behavior == &actPlayer )
+		if ( entityBehavior == &actMonster || entityBehavior == &actPlayer )
 		{
 			Stat* stat = entity->getStats();
 			if ( stat )
 			{
-				Entity* parent = uidToEntity(my->parent);
-				if ( parent && parent->checkFriend(entity) && !(BOMB_TRIGGER_TYPE == Item::ItemBombTriggerType::BOMB_TRIGGER_ALL) )
+				if ( parent && parent->checkFriend(entity, parentStats, stat) && !triggerAll )
 				{
 					continue;
 				}
-				if ( trapProps && trapProps->parent == my->parent && trapProps->ignoreEntities.find(entity->getUID()) != trapProps->ignoreEntities.end()
-					 && !(BOMB_TRIGGER_TYPE == Item::ItemBombTriggerType::BOMB_TRIGGER_ALL) )
+				if ( trapProps && trapProps->parent == my->parent && trapProps->ignoreEntities.find(entityUid) != trapProps->ignoreEntities.end()
+						 && !triggerAll )
 				{
 					continue;
 				}
-				if ( !entity->monsterIsTargetable() )
+				if ( !entity->monsterIsTargetable(false, stat) )
 				{
 					continue;
 				}
@@ -1055,9 +1100,9 @@ void actBomb(Entity* my)
 				{
 					continue;
 				}
-				if ( !parent && BOMB_PLAYER_OWNER >= 0 && !(BOMB_TRIGGER_TYPE == Item::ItemBombTriggerType::BOMB_TRIGGER_ALL) )
+				if ( !parent && BOMB_PLAYER_OWNER >= 0 && !triggerAll )
 				{
-					if ( entity->behavior == &actPlayer )
+					if ( entityBehavior == &actPlayer )
 					{
 						continue; // players won't trigger if owner dead.
 					}
@@ -1068,30 +1113,32 @@ void actBomb(Entity* my)
 				}
 				if ( BOMB_PLACEMENT == Item::ItemBombPlacement::BOMB_FLOOR )
 				{
-					entityDistance = entityDist(my, entity);
-					if ( entityDistance < 6.5 )
+					const real_t entityDistanceSquared = distanceSquaredBetween(my, entity);
+					if ( entityDistanceSquared < 6.5 * 6.5 )
 					{
+						entityDistance = sqrt(entityDistanceSquared);
 						spawnExplosionFromSprite(explosionSprite, my->x - 4 + local_rng.rand() % 9, my->y + local_rng.rand() % 9, my->z - 2);
 						triggered = entity;
 					}
 				}
 				else if ( bombExplodeAOETargets )
 				{
-					Entity* onEntity = uidToEntity(static_cast<Uint32>(BOMB_ENTITY_ATTACHED_TO));
-					if ( onEntity )
+					if ( bombAttachedEntity )
 					{
-						entityDistance = entityDist(onEntity, entity);
-						if ( entityDistance < STRIKERANGE )
+						const real_t entityDistanceSquared = distanceSquaredBetween(bombAttachedEntity, entity);
+						if ( entityDistanceSquared < STRIKERANGE * STRIKERANGE )
 						{
+							entityDistance = sqrt(entityDistanceSquared);
 							spawnExplosionFromSprite(explosionSprite, entity->x, entity->y, entity->z);
 							bombDoEffect(my, entity, entityDistance, true, true);
 						}
 					}
 					else
 					{
-						entityDistance = entityDist(my, entity);
-						if ( entityDistance < STRIKERANGE )
+						const real_t entityDistanceSquared = distanceSquaredBetween(my, entity);
+						if ( entityDistanceSquared < STRIKERANGE * STRIKERANGE )
 						{
+							entityDistance = sqrt(entityDistanceSquared);
 							spawnExplosionFromSprite(explosionSprite, entity->x, entity->y, entity->z);
 							bombDoEffect(my, entity, entityDistance, true, true);
 						}
@@ -1102,46 +1149,53 @@ void actBomb(Entity* my)
 					real_t oldx = my->x;
 					real_t oldy = my->y;
 					// pretend the bomb is in the center of the tile it's facing.
+					bool movedToFacingPosition = false;
 					switch ( BOMB_DIRECTION )
 					{
-						case Item::ItemBombFacingDirection::BOMB_EAST:
-							my->x += 8;
-							entityDistance = entityDist(my, entity);
-							if ( entityDistance < 12 )
+					case Item::ItemBombFacingDirection::BOMB_EAST:
+						my->x += 8;
+						movedToFacingPosition = true;
+						break;
+					case Item::ItemBombFacingDirection::BOMB_WEST:
+						my->x -= 8;
+						movedToFacingPosition = true;
+						break;
+					case Item::ItemBombFacingDirection::BOMB_SOUTH:
+						my->y += 8;
+						movedToFacingPosition = true;
+						break;
+					case Item::ItemBombFacingDirection::BOMB_NORTH:
+						my->y -= 8;
+						movedToFacingPosition = true;
+						break;
+					default:
+						break;
+					}
+					if ( movedToFacingPosition )
+					{
+						const real_t entityDistanceSquared = distanceSquaredBetween(my, entity);
+						if ( entityDistanceSquared < 12 * 12 )
+						{
+							entityDistance = sqrt(entityDistanceSquared);
+							triggered = entity;
+							switch ( BOMB_DIRECTION )
 							{
-								triggered = entity;
+							case Item::ItemBombFacingDirection::BOMB_EAST:
 								spawnExplosionFromSprite(explosionSprite, my->x - local_rng.rand() % 9, my->y - 4 + local_rng.rand() % 9, my->z);
-							}
-							break;
-						case Item::ItemBombFacingDirection::BOMB_WEST:
-							my->x -= 8;
-							entityDistance = entityDist(my, entity);
-							if ( entityDistance < 12 )
-							{
-								triggered = entity;
+								break;
+							case Item::ItemBombFacingDirection::BOMB_WEST:
 								spawnExplosionFromSprite(explosionSprite, my->x + local_rng.rand() % 9, my->y - 4 + local_rng.rand() % 9, my->z);
-							}
-							break;
-						case Item::ItemBombFacingDirection::BOMB_SOUTH:
-							my->y += 8;
-							entityDistance = entityDist(my, entity);
-							if ( entityDistance < 12 )
-							{
-								triggered = entity;
+								break;
+							case Item::ItemBombFacingDirection::BOMB_SOUTH:
 								spawnExplosionFromSprite(explosionSprite, my->x - 4 + local_rng.rand() % 9, my->y - local_rng.rand() % 9, my->z);
-							}
-							break;
-						case Item::ItemBombFacingDirection::BOMB_NORTH:
-							my->y -= 8;
-							entityDistance = entityDist(my, entity);
-							if ( entityDistance < 12 )
-							{
-								triggered = entity;
+								break;
+							case Item::ItemBombFacingDirection::BOMB_NORTH:
 								spawnExplosionFromSprite(explosionSprite, my->x - 4 + local_rng.rand() % 9, my->y + local_rng.rand() % 9, my->z);
+								break;
+							default:
+								break;
 							}
-							break;
-						default:
-							break;
+						}
 					}
 					my->x = oldx;
 					my->y = oldy;
@@ -1214,25 +1268,27 @@ void actBomb(Entity* my)
 
 bool Entity::entityCheckIfTriggeredWallButton()
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	if ( multiplayer == CLIENT )
 	{
 		return false;
 	}
-	if ( this->behavior != &actThrown && this->behavior != &actArrow )
+	const auto entityBehavior = this->behavior;
+	if ( entityBehavior != &actThrown && entityBehavior != &actArrow )
 	{
 		return false;
 	}
 
 	bool foundButton = false;
 
-	real_t height_limit_low = (behavior == &actThrown) ? 5.0 : 4.0;
+	real_t height_limit_low = (entityBehavior == &actThrown) ? 5.0 : 4.0;
 	real_t height_limit_high = -8.0;
 
 	// check for wall buttons
 	if ( z < height_limit_low && z > height_limit_high )
 	{
-		std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(this, 1);
-		for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+		TileEntityList.getEntitiesWithinRadiusAroundEntity(this, 1, nearbyTileLists);
+		for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 		{
 			list_t* currentList = *it;
 			node_t* node;
@@ -1271,17 +1327,19 @@ bool Entity::entityCheckIfTriggeredWallButton()
 
 bool Entity::entityCheckIfTriggeredBomb(bool triggerBomb)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	if ( multiplayer == CLIENT )
 	{
 		return false;
 	}
-	if ( this->behavior != &actThrown && this->behavior != &actArrow )
+	const auto entityBehavior = this->behavior;
+	if ( entityBehavior != &actThrown && entityBehavior != &actArrow )
 	{
 		return false;
 	}
 	bool foundBomb = false;
-	std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(this, 2);
-	for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+	TileEntityList.getEntitiesWithinRadiusAroundEntity(this, 2, nearbyTileLists);
+	for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 	{
 		list_t* currentList = *it;
 		node_t* node;
@@ -1306,6 +1364,8 @@ bool Entity::entityCheckIfTriggeredBomb(bool triggerBomb)
 
 void actDecoyBox(Entity* my)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
+	static thread_local std::vector<Entity*> listOfOtherDecoys;
 	my->flags[PASSABLE] = true;
 	if ( my->skill[0] == 0 )
 	{
@@ -1348,10 +1408,13 @@ void actDecoyBox(Entity* my)
 	if ( my->ticks % TICKS_PER_SECOND == 0 )
 	{
 		Entity* parent = uidToEntity(my->parent);
-		std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, decoyBoxRange * 2 + 1);
-		std::vector<Entity*> listOfOtherDecoys;
+		Stat* parentStats = parent ? parent->getStats() : nullptr;
+		const Uint32 myUid = my->getUID();
+		const real_t decoyRangeSquared = (decoyBoxRange * 16) * (decoyBoxRange * 16);
+		TileEntityList.getEntitiesWithinRadiusAroundEntity(my, decoyBoxRange * 2 + 1, nearbyTileLists);
+		listOfOtherDecoys.clear();
 		// find other decoys (so monsters don't wiggle back and forth.)
-		for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+		for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 		{
 			list_t* currentList = *it;
 			node_t* node;
@@ -1364,28 +1427,27 @@ void actDecoyBox(Entity* my)
 				}
 			}
 		}
-		entLists.clear();
-
-		entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, decoyBoxRange);
+		TileEntityList.getEntitiesWithinRadiusAroundEntity(my, decoyBoxRange, nearbyTileLists);
 		bool message = false;
 		bool detected = false;
 		int lured = 0;
-		for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+		for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 		{
 			list_t* currentList = *it;
 			node_t* node;
 			for ( node = currentList->first; node != nullptr; node = node->next )
 			{
 				Entity* entity = (Entity*)node->element;
-				if ( parent && entity && entity->behavior == &actMonster
-					&& parent->checkEnemy(entity) && entity->isMobile() )
+				Stat* entityStats = entity && entity->behavior == &actMonster ? entity->getStats() : nullptr;
+				if ( parent && entityStats
+					&& parent->checkEnemy(entity, parentStats, entityStats) && entity->isMobile(entityStats) )
 				{
 					if ( (entity->monsterState == MONSTER_STATE_WAIT || entity->monsterTarget == 0) 
-						|| (entityDist(entity,my) < 2 * TOUCHRANGE && (Uint32)(entity->monsterLastDistractedByNoisemaker) != my->getUID()) )
+						|| (entityDistSquared(entity, my) < (2 * TOUCHRANGE) * (2 * TOUCHRANGE)
+							&& (Uint32)(entity->monsterLastDistractedByNoisemaker) != myUid) )
 					{
-						Stat* myStats = entity->getStats();
 						if ( !entity->isBossMonster() && !entity->monsterIsTinkeringCreation()
-							&& myStats && !uidToEntity(myStats->leader_uid) )
+							&& !uidToEntity(entityStats->leader_uid) )
 						{
 							// found an eligible monster (far enough away, non-boss)
 							// now look through other decoys, if others are in range of our target,
@@ -1396,7 +1458,7 @@ void actDecoyBox(Entity* my)
 								for ( std::vector<Entity*>::iterator decoyIt = listOfOtherDecoys.begin(); decoyIt != listOfOtherDecoys.end(); ++decoyIt )
 								{
 									Entity* decoy = *decoyIt;
-									if ( entityDist(decoy, entity) < (decoyBoxRange * 16) ) // less than x tiles from our monster
+									if ( entityDistSquared(decoy, entity) < decoyRangeSquared ) // less than x tiles from our monster
 									{
 										if ( decoy->ticks < my->ticks )
 										{
@@ -1408,12 +1470,12 @@ void actDecoyBox(Entity* my)
 									}
 								}
 							}
-							if ( (Uint32)(entity->monsterLastDistractedByNoisemaker) == my->getUID() )
+							if ( (Uint32)(entity->monsterLastDistractedByNoisemaker) == myUid )
 							{
 								// ignore pathing to this noisemaker as we're already distracted by it.
-								if ( entityDist(entity, my) < TOUCHRANGE 
-									&& !myStats->getEffectActive(EFF_DISORIENTED)
-									&& !myStats->getEffectActive(EFF_DISTRACTED_COOLDOWN) )
+								if ( entityDistSquared(entity, my) < TOUCHRANGE * TOUCHRANGE
+										&& !entityStats->getEffectActiveUnchecked(EFF_DISORIENTED)
+										&& !entityStats->getEffectActiveUnchecked(EFF_DISTRACTED_COOLDOWN) )
 								{
 									// if we pathed within range
 									detected = false; // skip the message.
@@ -1435,8 +1497,10 @@ void actDecoyBox(Entity* my)
 											entity->setEffect(EFF_DISORIENTED, true, TICKS_PER_SECOND * 1, false);
 											entity->setEffect(EFF_DISTRACTED_COOLDOWN, true, TICKS_PER_SECOND * 5, false);
 										}
-										spawnFloatingSpriteMisc(134, entity->x + (-4 + local_rng.rand() % 9) + cos(entity->yaw) * 2,
-											entity->y + (-4 + local_rng.rand() % 9) + sin(entity->yaw) * 2, entity->z + local_rng.rand() % 4);
+										const real_t entityYawCos = cos(entity->yaw);
+										const real_t entityYawSin = sin(entity->yaw);
+										spawnFloatingSpriteMisc(134, entity->x + (-4 + local_rng.rand() % 9) + entityYawCos * 2,
+											entity->y + (-4 + local_rng.rand() % 9) + entityYawSin * 2, entity->z + local_rng.rand() % 4);
 										++lured;
 									}
 								}
@@ -1446,21 +1510,21 @@ void actDecoyBox(Entity* my)
 							{
 								break;
 							}
-							if ( !myStats->getEffectActive(EFF_DISTRACTED_COOLDOWN) 
+							if ( !entityStats->getEffectActiveUnchecked(EFF_DISTRACTED_COOLDOWN)
 								&& entity->monsterSetPathToLocation(my->x / 16, my->y / 16, 2,
 									GeneratePathTypes::GENERATE_PATH_DEFAULT) && entity->children.first )
 							{
 								// path only if we're not on cooldown
-								entity->monsterLastDistractedByNoisemaker = my->getUID();
-								entity->monsterTarget = my->getUID();
+								entity->monsterLastDistractedByNoisemaker = myUid;
+								entity->monsterTarget = myUid;
 								entity->monsterState = MONSTER_STATE_HUNT; // hunt state
 								serverUpdateEntitySkill(entity, 0);
 								detected = true;
 								++lured;
 
-								if ( entityDist(entity, my) < TOUCHRANGE 
-									&& !myStats->getEffectActive(EFF_DISORIENTED)
-									&& !myStats->getEffectActive(EFF_DISTRACTED_COOLDOWN) )
+								if ( entityDistSquared(entity, my) < TOUCHRANGE * TOUCHRANGE
+									&& !entityStats->getEffectActiveUnchecked(EFF_DISORIENTED)
+									&& !entityStats->getEffectActiveUnchecked(EFF_DISTRACTED_COOLDOWN) )
 								{
 									detected = false; // skip the message.
 
@@ -1481,8 +1545,10 @@ void actDecoyBox(Entity* my)
 											entity->setEffect(EFF_DISORIENTED, true, TICKS_PER_SECOND * 1, false);
 											entity->setEffect(EFF_DISTRACTED_COOLDOWN, true, TICKS_PER_SECOND * 5, false);
 										}
-										spawnFloatingSpriteMisc(134, entity->x + (-4 + local_rng.rand() % 9) + cos(entity->yaw) * 2,
-											entity->y + (-4 + local_rng.rand() % 9) + sin(entity->yaw) * 2, entity->z + local_rng.rand() % 4);
+										const real_t entityYawCos = cos(entity->yaw);
+										const real_t entityYawSin = sin(entity->yaw);
+										spawnFloatingSpriteMisc(134, entity->x + (-4 + local_rng.rand() % 9) + entityYawCos * 2,
+											entity->y + (-4 + local_rng.rand() % 9) + entityYawSin * 2, entity->z + local_rng.rand() % 4);
 									}
 								}
 
@@ -1607,8 +1673,10 @@ void actDecoyBoxCrank(Entity* my)
 	my->z = parent->z;
 	my->yaw = parent->yaw;
 
-	my->x += limbs[DUMMYBOT][12][0] * cos(parent->yaw) + limbs[DUMMYBOT][12][1] * cos(parent->yaw + PI / 2);
-	my->y += limbs[DUMMYBOT][12][0] * sin(parent->yaw) + limbs[DUMMYBOT][12][1] * sin(parent->yaw + PI / 2);
+	const real_t parentYawCos = cos(parent->yaw);
+	const real_t parentYawSin = sin(parent->yaw);
+	my->x += limbs[DUMMYBOT][12][0] * parentYawCos - limbs[DUMMYBOT][12][1] * parentYawSin;
+	my->y += limbs[DUMMYBOT][12][0] * parentYawSin + limbs[DUMMYBOT][12][1] * parentYawCos;
 	my->z = limbs[DUMMYBOT][12][2];
 	my->focalx = limbs[DUMMYBOT][11][0];
 	my->focaly = limbs[DUMMYBOT][11][1];
