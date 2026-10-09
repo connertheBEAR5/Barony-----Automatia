@@ -1,0 +1,1286 @@
+Barony Automatia .LMP Map Format Specification
+================================================
+
+Status: source-derived from the current dirty working tree
+Repository: C:\Users\conne\Barony-----Automatia
+Requested repository path: /home/conner/Barony-----Automatia
+Observed branch: vr-openxr-steamvr (not master); no branch change was performed.
+
+This document describes the current Automatia .lmp format, including V4.10,
+MPMD metadata, Playable-Z/PZLV, entity records, and legacy compatibility.
+
+
+A. EXECUTIVE SUMMARY
+--------------------
+
+The current writer produces:
+
+    BARONY LMPV4.10
+    base header
+    32-layer raw tile array
+    entity records
+    MPMD v1 metadata envelope
+    PZLV v2 Playable-Z envelope
+    EOF
+
+The current Windows build uses little-endian x86-64 layout and real_t is an
+IEEE-754 binary64 double (8 bytes). The base format uses explicit field writes,
+except that names, flags, tile arrays, and several entity arrays are written as
+raw contiguous memory.
+
+There are no checksums, CRCs, hashes, alignment bytes, or end markers.
+
+
+B. AUTHORITATIVE SOURCE LOCATIONS
+----------------------------------
+
+Main declarations: src/files.hpp
+  loadMap, saveMap, physfsLoadMapFile
+
+Main loader: src/files.cpp
+  loadMap
+
+Main writer: src/files.cpp
+  saveMap
+
+Runtime map selection: src/files.cpp
+  physfsLoadMapFile
+
+Editor load/save: src/buttons.cpp and src/editor.cpp
+  buttonOpenConfirm, buttonSave, editor load paths
+
+Map metadata: src/files.cpp
+  saveMapMetadata, loadMapMetadata
+
+Playable-Z: src/files.cpp
+  savePlayableZExtension, loadPlayableZExtension
+
+Sprite category mapping: src/entity_shared.cpp
+  checkSpriteType
+
+Sprite defaults: src/entity_shared.cpp
+  setSpriteAttributes
+
+Sprite names: src/entity_shared.cpp
+  spriteEditorNameStrings
+
+Monster sprite mapping: src/entity_shared.cpp
+  editorSpriteTypeToMonster
+
+Runtime floor assignment: src/maps.cpp
+  assignActions and Playable-Z handling
+
+Playable-Z geometry: src/playable_z_map.cpp and src/playable_z.hpp
+
+Entity fields: src/entity.hpp and src/entity.cpp
+
+Map constants and map_t: src/main.hpp
+
+Room-group metadata: src/room_group.cpp and src/room_group.hpp
+
+Procedural-room metadata: src/procedural_room.cpp and
+src/procedural_room.hpp
+
+
+C. COMPLETE BINARY SPECIFICATION
+---------------------------------
+
+Current Windows representation:
+
+Uint8       1 byte       unsigned
+Sint16      2 bytes      signed little-endian
+Uint16      2 bytes      unsigned little-endian
+Sint32      4 bytes      signed little-endian
+Uint32      4 bytes      unsigned little-endian
+real_t      8 bytes      IEEE-754 little-endian double on current Windows
+char[N]      N bytes      raw bytes
+
+Variable strings are length-prefixed raw byte sequences and are not
+null-terminated on disk. Fixed char arrays are written at their full size.
+
+The current V4.10 file is:
+
+    version[15]
+    name[32]
+    author[32]
+    width[4]
+    height[4]
+    skybox[4]
+    flags[16 * 4]
+    stored_layer_count[4]
+    tiles[width * height * 32 * 4]
+    entity_count[4]
+    variable-size entity records
+    MPMD envelope
+    PZLV envelope
+    EOF
+
+The base portion is not a sequence of self-describing entity records. Entity
+record sizes are determined by sprite ID and format version.
+
+
+D. HEADER LAYOUT
+----------------
+
+V4.10 header:
+
+Offset  Size  Type             Meaning
+------  ----  ---------------  ---------------------------------------------
+0x00    15    char[15]         BARONY LMPV4.10, no null terminator
+0x0F    32    raw bytes        map name
+0x2F    32    raw bytes        map author
+0x4F     4    Uint32 LE        width
+0x53     4    Uint32 LE        height
+0x57     4    Uint32 LE        skybox model/ID
+0x5B    64    Sint32[16]       map flags
+0x9B     4    Uint32 LE        number of stored tile layers
+0x9F     var  Sint32 array     tile data
+after   4     Uint32 LE        entity count
+tiles
+
+The tile byte count is:
+
+    width * height * 32 * 4
+
+The entity-count offset is:
+
+    0x9F + width * height * 32 * 4
+
+Names and authors are exactly 32 bytes. The loader reads all 32 bytes. For
+safe generation, write at most 31 bytes and zero-fill the remainder.
+
+Version detection:
+
+    BARONY LMPV4.10  -> current version, 15 bytes
+    BARONY LMPV4.9   -> 14-byte historical payload offset
+    BARONY LMPV4.8   -> 14-byte historical payload offset
+    ...
+    BARONY LMPV2.0   -> 14-byte historical payload offset
+    BARONY           -> V1 legacy format, payload starts at offset 6
+
+No version string has a null terminator.
+
+
+E. TILE/LAYER LAYOUT
+--------------------
+
+Constants:
+
+    MAPLAYERS = 32
+    FLOORLAYER = 0
+    OBSTACLELAYER = 1
+    CEILINGLAYER = 2
+    LEGACY_MAPLAYERS = 3
+
+Each tile is a signed 32-bit integer. Empty/air is tile ID 0.
+
+Serialized order:
+
+    for x = 0 .. width-1:
+        for y = 0 .. height-1:
+            for layer = 0 .. stored_layer_count-1:
+                write_s32_le(tile[layer][y][x])
+
+Linear index:
+
+    index = layer
+          + y * stored_layer_count
+          + x * stored_layer_count * height
+
+Current saveMap always writes stored_layer_count = 32 and writes all 32
+layers. The loader accepts V4 stored layer counts from 1 through 32 and
+zero-fills omitted layers in memory. Legacy V1-V3 files omit the layer count
+and always contain exactly 3 layers.
+
+Current in-memory 32-layer index:
+
+    index = layer + y * 32 + x * 32 * height
+
+For an ordinary playable floor N:
+
+    floor tile       = authored structural layer N
+    wall/obstacle    = authored structural layer N + 1
+    ceiling          = authored structural layer N + 2
+
+Out-of-range layers read as empty.
+
+
+F. ENTITY LAYOUT
+----------------
+
+Every current V4.10 entity record is:
+
+    sprite          Sint32
+    persistentID    Sint32
+    category data   variable, determined by sprite category
+    x               Sint32
+    y               Sint32
+    z               real_t, 8-byte double on current Windows
+
+There is no record-length field or record terminator. There is no generic
+serialized yaw, pitch, roll, skill array, fskill array, flags, model file, or
+arbitrary string. Only the category-specific fields below are written.
+
+Category 0: all unmatched sprites; no extra bytes.
+
+Category 1: monsters. Sprite IDs include:
+
+    10, 27, 30, 35-37, 48, 62, 70-71, 75-95, 163-166,
+    188-189, 193-197, 204-207, 246-248
+
+Extra fields, in exact order:
+
+    sex                         4 bytes
+    name                        char[128]
+    HP, MAXHP, OLDHP, MP, MAXMP, STR, DEX, CON,
+    INT, PER, CHR, LVL, GOLD    13 Sint32 values
+    RANDOM_MAXHP, RANDOM_HP, RANDOM_MAXMP, RANDOM_MP,
+    RANDOM_STR, RANDOM_CON, RANDOM_DEX, RANDOM_INT,
+    RANDOM_PER, RANDOM_CHR, RANDOM_LVL, RANDOM_GOLD
+                                12 Sint32 values
+    EDITOR_ITEMS[294]           294 Sint32 values
+    MISC_FLAGS[32]              32 Sint32 values
+    customDialogueID            char[64]
+    effect strength[160]        160 Uint8 values
+    EFFECTS_TIMERS[160]         160 Sint32 values
+
+Total category-1 extra size: 2400 bytes.
+
+Category 2: sprite 21 chest:
+
+    yaw real_t
+    skill[9]
+    chestLocked
+    chestMimicChance
+
+Total: 20 bytes.
+
+Category 3: sprite 8 item:
+
+    skill[10], skill[11], skill[12], skill[13], skill[15], skill[16]
+
+Total: 24 bytes.
+
+Category 4: sprite 97 summon trap:
+
+    skill[0], skill[1], skill[2], skill[3], skill[4], skill[5], skill[9]
+
+Total: 28 bytes.
+
+Category 5: sprite 106 power crystal:
+
+    yaw real_t
+    crystalNumElectricityNodes
+    crystalTurnReverse
+    crystalSpellToActivate
+    crystalPowerToActivate
+
+Total: 24 bytes.
+
+Category 6: sprite 115 lever timer:
+
+    leverTimerTicks
+
+Total: 4 bytes.
+
+Category 7: sprites 102-105 boulder traps:
+
+    boulderTrapRefireAmount
+    boulderTrapRefireDelay
+    boulderTrapPreDelay
+
+Total: 12 bytes.
+
+Category 8: sprite 116 pedestal:
+
+    pedestalOrbType
+    pedestalHasOrb
+    pedestalInvertedPower
+    pedestalInGround
+    pedestalLockOrb
+
+Total: 20 bytes.
+
+Category 9: sprite 118 teleporter:
+
+    teleporterX
+    teleporterY
+    teleporterType
+
+Total: 12 bytes.
+
+Category 10: sprite 119 ceiling tile:
+
+    ceilingTileModel
+    ceilingTileDir
+    ceilingTileAllowTrap
+    ceilingTileBreakable
+
+Total: 16 bytes.
+
+Category 11: sprite 120 spell trap:
+
+    spellTrapType
+    spellTrapRefire
+    spellTrapLatchPower
+    spellTrapFloorTile
+    spellTrapRefireRate
+
+Total: 20 bytes.
+
+Category 12: sprites 60 and 121-125 furniture:
+
+    furnitureDir
+
+Total: 4 bytes.
+
+Category 13: sprite 127 floor decoration:
+
+    floorDecorationModel
+    floorDecorationRotation
+    floorDecorationHeightOffset
+    floorDecorationXOffset
+    floorDecorationYOffset
+    floorDecorationDestroyIfNoWall
+    skill[8] through skill[59]
+
+Total: 232 bytes.
+
+Category 14: sprite 130 sound source:
+
+    soundSourceToPlay
+    soundSourceVolume
+    soundSourceLatchOn
+    soundSourceDelay
+    soundSourceOrigin
+
+Total: 20 bytes.
+
+Category 15: sprite 131 light source:
+
+    lightSourceAlwaysOn
+    lightSourceBrightness
+    lightSourceInvertPower
+    lightSourceLatchOn
+    lightSourceRadius
+    lightSourceFlicker
+    lightSourceDelay
+    lightSourceRGB
+
+Total: 32 bytes.
+
+Category 16: sprite 132 Text Source:
+
+    textSourceColorRGB
+    textSourceVariables4W
+    textSourceDelay
+    textSourceIsScript
+    skill[4] through skill[59]
+
+Total: 240 bytes. Text/script data is packed into these signed integers; there
+is no separate string field.
+
+Category 17: sprite 133 signal modifier:
+
+    signalInputDirection
+    signalActivateDelay
+    signalTimerInterval
+    signalTimerRepeatCount
+    signalTimerLatchInput
+    signalInvertOutput
+
+Total: 24 bytes.
+
+Category 18: sprite 161 custom exit:
+
+    portalCustomSprite
+    portalCustomSpriteAnimationFrames
+    portalCustomZOffset
+    portalCustomLevelsToJump
+    portalNotSecret
+    portalCustomRequiresPower
+    skill[11] through skill[18]
+    portalCustomRequirementMode
+    portalCustomRequiredRace
+    portalCustomRequiredClass
+    portalCustomActivateOnPower
+    portalCustomTunnelID
+    portalCustomDestinationTunnelID
+
+Total: 80 bytes.
+
+Category 19: sprite 59 table:
+
+    furnitureDir
+    furnitureTableSpawnChairs
+    furnitureTableRandomItemChance
+
+Total: 12 bytes.
+
+Category 20: sprite 162 readable book:
+
+    skill[11], skill[12], skill[15]
+    skill[40] through skill[52]
+
+Total: 64 bytes.
+
+Category 21: sprites 2 and 3 normal doors:
+
+    doorForceLockedUnlocked
+    doorDisableLockpicks
+    doorDisableOpening
+
+Total: 12 bytes.
+
+Category 22: sprites 19, 20, 113, 114 gates:
+
+    gateDisableOpening
+
+Total: 4 bytes.
+
+Category 23: sprite 1 player start:
+
+    playerStartDir
+
+Total: 4 bytes.
+
+Category 24: sprite 169 statue:
+
+    statueDir
+    statueId
+
+Total: 8 bytes.
+
+Category 25: sprite 177 teleport shrine:
+
+    shrineDir
+    shrineZ
+    shrineDestXOffset
+    shrineDestYOffset
+
+Total: 16 bytes.
+
+Category 26: sprite 178 spell shrine:
+
+    shrineDir
+    shrineZ
+
+Total: 8 bytes.
+
+Category 27: sprite 179 collider decoration:
+
+    colliderDecorationModel
+    colliderDecorationRotation
+    colliderDecorationHeightOffset
+    colliderDecorationXOffset
+    colliderDecorationYOffset
+    colliderHasCollision
+    colliderSizeX
+    colliderSizeY
+    colliderMaxHP
+    colliderDiggable
+    colliderDamageTypes
+
+Total: 44 bytes.
+
+Category 28: sprites 185-187 AND gate:
+
+    same six signal fields as category 17
+
+Total: 24 bytes.
+
+Category 29: sprites 33 and 34 pressure plates:
+
+    pressurePlateTriggerType
+    pressurePlateRequirementMode
+    pressurePlateRequiredRace
+    pressurePlateRequiredClass
+
+Total: 16 bytes.
+
+Category 30: sprites 209-211 wall locks:
+
+    wallLockMaterial
+    wallLockInvertPower
+    wallLockTurnable
+    wallLockPickable
+    wallLockPickableSkeletonKey
+    wallLockAutoGenKey
+
+Total: 24 bytes.
+
+Category 31: sprites 212-215 wall buttons:
+
+    wallLockInvertPower
+    wallLockTimer
+
+Total: 8 bytes.
+
+Category 32: sprites 217 and 218 iron doors:
+
+    doorUnlockWhenPowered
+    doorDisableLockpicks
+    doorDisableOpening
+    doorForceLockedUnlocked
+
+Total: 16 bytes.
+
+Category 33: sprite 220 wind tile:
+
+    skill[0]
+
+Total: 4 bytes.
+
+Common defaults:
+
+    newEntity: z=0, persistentID=0, authoredMapLayer=0,
+    playableFloor=0, vertical transition delta=0,
+    skill[2]=-1, other skills/fskills/flags zero.
+
+    chest: yaw=1, skill[9]=0, chestLocked=-1,
+    chestMimicChance=-1.
+
+    item: skill[10]=1, skill[11]=0, skill[12]=10,
+    skill[13]=1, skill[15]=0, skill[16]=0.
+
+    light: brightness=128, radius=5, RGB=0x00FFFFFF.
+
+    Text Source: color=0xFFFFFFFF, variables/delay/script=0.
+
+    player start direction=0.
+
+    floor decoration: model/rotation/offsets=0,
+    destroyIfNoWall=-1.
+
+    custom exit: sprite=161, animation=0, zoffset=8,
+    levelsToJump=1, notSecret=1, requiresPower=0,
+    required race/class=-1.
+
+    pressure plate: trigger=0, requirement mode=0,
+    required race/class=-1.
+
+    iron door: unlockWhenPowered=1 and other door controls=1.
+
+Persistent IDs were introduced by V4.5. Current saveMap repairs duplicate or
+nonpositive IDs and assigns unique positive IDs. A standalone V4.10 writer
+should assign unique positive IDs before writing.
+
+
+G. AUTOMATIA / PLAYABLE-Z EXTENSIONS
+-------------------------------------
+
+There are two current V4.10 envelopes: MPMD followed by PZLV.
+
+MPMD envelope:
+
+    tag[4]       ASCII MPMD
+    version      Uint16 LE = 1
+    reserved     Uint16 LE = 0
+    payload_len  Uint32 LE
+    payload
+
+Payload chunks use:
+
+    tag[4]
+    chunk_length Uint32 LE
+    chunk_data
+
+Current writer order:
+
+    AMBI, AMBL, RGRP, PGRM, SMID
+
+The loader accepts arbitrary chunk order, skips unknown chunks, and rejects
+duplicate known chunks. Missing known chunks leave reset defaults. Maximum MPMD
+payload is 16 MiB.
+
+AMBI data:
+
+    enabled              Uint8, 0/1
+    loop                 Uint8, 0/1
+    volume               Uint8
+    reserved             Uint8, 0
+    fade-in milliseconds Uint16 LE
+    fade-out milliseconds Uint16 LE
+    resource length      Uint16 LE
+    resource bytes       raw, no null terminator
+
+AMBI data length is 10 + resource_length.
+
+Defaults: enabled=false, loop=true, volume=100, fade-in=0, fade-out=0,
+resource="".
+
+AMBL data is exactly:
+
+    enabled Uint8
+    red     Uint8
+    green   Uint8
+    blue    Uint8
+
+RGRP data:
+
+    version       Uint16 = 1
+    reserved      Uint16 = 0
+    next ID       Uint32
+    record count  Uint32
+
+Each record:
+
+    ID            Uint32
+    x1            Sint32
+    y1            Sint32
+    x2            Sint32
+    y2            Sint32
+    bottom layer  Sint16
+    top layer     Sint16
+    content mask  Uint8
+    reserved      Uint8 = 0
+    name length   Uint16
+    name bytes    raw, no null
+
+The fixed part before name bytes is 28 bytes. Content-mask bit 0 means tiles;
+bit 1 means sprites. Maximum record count is 128.
+
+PGRM version-2 data:
+
+    version              Uint16 = 2
+    reserved             Uint16 = 0
+    enabled              Uint8
+    category             Uint8
+    flags                Uint16
+    weight               Uint32
+    level-set length     Uint16
+    level-set bytes      raw
+    custom length        Uint16
+    custom bytes         raw
+
+PGRM categories are:
+
+    0 normal
+    1 shop
+    2 bronze treasure
+    3 iron treasure
+    4 gold treasure
+    5 silver treasure
+    6 special
+    7 secret doorway
+    8 custom
+
+Version 1 is accepted and ends after the level-set string. Version 2 adds the
+custom-category length and bytes.
+
+SMID data:
+
+    version       Uint16 = 1
+    reserved      Uint16 = 0
+    record count  Uint32
+
+Each record:
+
+    persistent entity ID Uint32
+    slot                 Uint16
+    stable ID length     Uint16
+    stable ID bytes      raw, no null
+
+The special slot 0xFFFF means a ground item. Otherwise the slot indexes one of
+42 monster stable inventory slots. Stable IDs must contain ':' and may not
+contain control characters.
+
+PZLV envelope:
+
+    tag[4]       ASCII PZLV
+    version      Uint16, 1 or 2
+    reserved     Uint16 = 0
+    payload_len  Uint32 LE
+    payload
+
+The PZLV payload must reach EOF exactly. Maximum payload is 512 MiB.
+Unknown chunks are skipped. Known chunks may not be duplicated.
+
+Current writer order:
+
+    FLOR chunks for each nonzero floor
+    EFLR
+    ELYR
+    optional ZLDR
+    optional ZTRN
+
+FLOR:
+
+    floor ID       Sint16, nonzero
+    reserved       Uint16 = 0
+    tile count     Uint32 = width * height * 32
+    tile values    tile_count Sint32 values
+
+Tile order is x, y, layer, exactly like the base tile array. Floor zero is
+implicit in the base map and must not have a FLOR chunk. Duplicate floors are
+rejected.
+
+EFLR:
+
+    count          Uint32
+    repeated:
+        persistent ID Sint32 > 0
+        playable floor Sint16, nonzero
+        reserved Uint16 = 0
+
+Each record is 8 bytes. Exactly one EFLR chunk is required, even if count=0.
+The current writer includes entities whose playableFloor is nonzero.
+
+ELYR:
+
+    count          Uint32
+    repeated:
+        persistent ID Sint32 > 0
+        authored layer Sint16, 0..31
+        reserved Uint16 = 0
+
+Each record is 8 bytes. PZLV version 2 requires exactly one ELYR chunk. The
+current writer includes every positive-ID entity.
+
+ZLDR:
+
+    count Uint32
+
+Accepted homogeneous record sizes are 8, 12, or 220 bytes per record.
+
+8-byte legacy record:
+
+    persistent ID Sint32
+    delta Sint16
+    reserved Uint16
+
+12-byte record:
+
+    persistent ID Sint32
+    delta Sint16
+    rotation Sint16
+    model Sint32
+
+Current 220-byte record:
+
+    persistent ID Sint32
+    delta Sint16
+    rotation Sint16
+    model Sint32
+    heightOffset Sint32
+    xOffset Sint32
+    yOffset Sint32
+    destroyIfNoWall Sint32
+    interactionText[192] raw bytes
+
+Validation: ID > 0; delta must be -1 or +1; rotation -1..7; model >= 0;
+destroyIfNoWall -1..8. Model zero resolves to 161 for upward and 253 for
+downward stairs. Interaction bytes map into skill[8]..skill[59] as little-endian
+integers, skipping skill[28].
+
+ZTRN:
+
+    count Uint32
+    repeated:
+        source persistent ID Sint32 > 0
+        destination floor Sint16
+        reserved Uint16 = 0
+        target persistent ID Sint32 > 0
+
+Each record is 12 bytes. The source and target must exist, the destination floor
+must exist, source and destination must differ, and the target entity must
+belong to the destination floor. ZTRN is optional.
+
+
+H. VERSION COMPATIBILITY
+------------------------
+
+Version 1 (BARONY prefix): 3 layers; no skybox field; flags zeroed; no
+persistent IDs; no entity Z; no extensions.
+
+V2.0: 3 layers; no skybox field; flags zeroed.
+V2.1: skybox field introduced; flags still zeroed.
+V2.2: legacy 112-item monster inventory layout.
+V2.3: map flags serialized.
+V2.4: boulder trap fields.
+V2.5: furniture/table and floor-decoration offsets.
+V2.6: player-start, door, and gate properties.
+V2.7: teleport shrine destination offsets.
+V2.8: ceiling tile full properties.
+V2.9: chest mimic, pressure-trigger, gate/signal additions.
+V3.0: light RGB.
+V3.1: wall-lock pickability fields.
+V3.2: floor-decoration wall-destruction field.
+V4.0: 32-layer format and stored layer-count field.
+V4.1: entity real_t z field.
+V4.2: pressure/custom-exit race/class requirements.
+V4.3: custom-exit activate-on-power.
+V4.4: custom-exit tunnel IDs.
+V4.5: persistent entity IDs.
+V4.6: 64-byte monster dialogue ID.
+V4.7: EDITOR_ITEMS[294].
+V4.8: monster effect bytes and timers.
+V4.9: PZLV required; MPMD not read.
+V4.10: MPMD followed by PZLV required.
+
+The current editor writes V4.10.
+
+Legacy maps without PZLV become one-floor maps:
+
+    all entities authoredMapLayer = 0
+    all entities playableFloor = 0
+    pre-V4.1 entity z = 0
+    3 legacy layers copied into a zero-filled 32-layer buffer
+
+Safest new Automatia format: V4.10 + MPMD v1 + PZLV v2 + EFLR + ELYR.
+
+
+I. IMPORTANT SPRITE/ENTITY IDS
+------------------------------
+
+1       player start, category 23
+2,3     normal doors, category 21
+4-7     wall torch visuals, category 0
+8       item spawn, category 3
+9       gold, category 0
+10      random monster, category 1
+11      ladder; also current upward stair visual
+19,20   gates, category 22
+21      chest, category 2
+27      human monster, category 1
+30      troll monster, category 1
+35      shopkeeper monster, category 1
+36      goblin monster, category 1
+42      reverse ladder
+43      ladder hole; also current downward stair visual
+44      boulder
+45      portal
+48      spider monster
+59      table, category 19
+60      chair, category 12
+62      lich monster
+63      end portal
+97      summon trap, category 4
+102-105 boulder traps, category 7
+106     power crystal, category 5
+115     lever timer, category 6
+116     pedestal, category 8
+118     teleporter, category 9
+119     ceiling tile, category 10
+120     spell trap, category 11
+121-125 furniture, category 12
+127     floor decoration, category 13
+130     sound source, category 14
+131     configurable light source, category 15
+132     Text Source, category 16
+133     signal modifier, category 17
+161     custom exit, category 18
+162     readable book, category 20
+169     statue, category 24
+177     teleport shrine, category 25
+178     spell shrine, category 26
+179     collider decoration, category 27
+185-187 AND gates, category 28
+209-211 wall locks, category 30
+212-215 wall buttons, category 31
+217,218 iron doors, category 32
+220     wind tile, category 33
+246     revenant skull monster
+247     adorcised weapon monster
+248     mini-mimic monster
+
+Representative monster mappings:
+
+27 HUMAN
+30 TROLL
+35 SHOPKEEPER
+36 GOBLIN
+48 SPIDER
+62 LICH
+70 GNOME
+71 DEVIL
+75 DEMON
+76 IMP
+77 MINOTAUR
+78 SCORPION
+79,193-197 SLIME variants
+80 SUCCUBUS
+81 RAT
+82 GHOUL
+83 SKELETON
+84 KOBOLD
+85 SCARAB
+86 CRYSTALGOLEM
+87 INCUBUS
+88 VAMPIRE
+89 SHADOW
+90 COCKATRICE
+91 INSECTOID
+92 GOATMAN
+93 AUTOMATON
+94 ICE LICH
+95 FIRE LICH
+163 SENTRYBOT
+164 SPELLBOT
+165 DUMMYBOT
+166 GYROBOT
+188 BAT_SMALL
+189 BUGBEAR
+204 DRYAD
+205 MYCONID
+206 SALAMANDER
+207 GREMLIN
+246 REVENANT_SKULL
+247 ADORCISED_WEAPON
+248 MINIMIMIC
+
+Virtual editor stair IDs are never serialized:
+
+    -10001 = virtual Z stair up
+    -10002 = virtual Z stair down
+
+They serialize as sprite 11 or 43 plus a ZLDR record. Sprite ID alone is not
+enough to make an Automatia stair.
+
+
+J. PLAYABLE-Z SEMANTIC RULES
+----------------------------
+
+authoredMapLayer is a structural/editor layer 0..31 and is stored in ELYR.
+
+In PZLV v2, entity z is local Z and does not include structural layer height.
+Runtime rendering uses:
+
+    worldRenderZ = localEntityZ + mapLayerWorldZ(authoredMapLayer)
+    mapLayerWorldZ(layer) = -16 * layer
+
+Ordinary entity authored on layer N:
+
+    authoredMapLayer = N
+    playableFloor = N
+
+Stair authored on layer N:
+
+    source/playable floor = max(0, N - 1)
+    delta +1 = upward
+    delta -1 = downward
+
+Examples:
+
+    layer 1, delta +1 -> floor 0 to floor 1
+    layer 2, delta -1 -> floor 1 to floor 0
+    layer 2, delta +1 -> floor 1 to floor 2
+
+Runtime stair conversion:
+
+    behavior = actPlayableFloorTransition
+    sprite = explicit model, or 161 upward, or 253 downward
+    z = 7.5 - heightOffset * 0.25
+    x += xOffset * 0.25
+    y += yOffset * 0.25
+    yaw = rotation * PI / 4
+
+If destroyIfNoWall == 8, runtime resolves it to (rotation + 4) % 8.
+
+ELYR is authoritative for structural ownership. It overrides stale EFLR
+assignments for layer-authored entities. Layer-zero entities retain ordinary
+default-floor behavior.
+
+Nonzero floors may be explicit FLOR stacks or may be derived from base authored
+layers. The runtime derivedFromMapLayers flag is not serialized. Include FLOR
+when upper-floor geometry differs from the base authored layers.
+
+
+K. STANDALONE READER PSEUDOCODE
+--------------------------------
+
+read_lmp(file):
+
+    probe = read_exact(15)
+
+    if probe starts with "BARONY LMPV4.10": version=50; seek(15)
+    else if probe starts with "BARONY LMPV4.9": version=49; seek(14)
+    else if probe starts with another accepted V4/V3/V2 signature:
+        version = corresponding value
+        seek(14)
+    else if first 6 bytes are "BARONY":
+        version=1; seek(6)
+    else: reject
+
+    name = read_exact(32)
+    author = read_exact(32)
+    width = read_u32_le()
+    height = read_u32_le()
+
+    if version in {1,2}:
+        skybox = 77 if name begins "Hell" else 0
+    else:
+        skybox = read_u32_le()
+
+    if version in {1,2,21,22}:
+        flags = [0]*16
+    else:
+        flags = [read_s32_le() for i in range(16)]
+
+    stored_layers = read_u32_le() if version >= 40 else 3
+    require 1 <= stored_layers <= 32 for version >= 40
+
+    base_tiles = zeros(width, height, 32)
+    for x in range(width):
+        for y in range(height):
+            for layer in range(stored_layers):
+                base_tiles[layer][y][x] = read_s32_le()
+
+    count = read_u32_le()
+    entities = []
+
+    repeat count times:
+        sprite = read_s32_le()
+        persistent_id = read_s32_le() if version >= 45 else 0
+        category = sprite_category(sprite)
+
+        read category-specific fields exactly in the order in section F.
+
+        x = read_s32_le()
+        y = read_s32_le()
+        z = read_f64_le() if version >= 41 else 0.0
+
+        entity.authored_map_layer = 0
+        entity.playable_floor = 0
+        append entity
+
+    if version >= 50:
+        read MPMD envelope and chunks
+
+    if version >= 49:
+        read PZLV envelope and chunks
+
+    return map
+
+The MPMD and PZLV readers must enforce the envelope and chunk rules in section
+G, including exact payload lengths, required EFLR/ELYR chunks, valid persistent
+IDs, and EOF after PZLV.
+
+
+L. STANDALONE WRITER PSEUDOCODE
+--------------------------------
+
+write_lmp(map, file):
+
+    require width > 0 and height > 0
+    require exactly 32 base tile layers
+    require unique positive persistent IDs
+
+    write_bytes("BARONY LMPV4.10")
+    write_fixed_bytes(name, 32)
+    write_fixed_bytes(author, 32)
+    write_u32_le(width)
+    write_u32_le(height)
+    write_u32_le(skybox)
+    for flag in flags[0..15]: write_s32_le(flag)
+    write_u32_le(32)
+
+    for x in 0..width-1:
+        for y in 0..height-1:
+            for layer in 0..31:
+                write_s32_le(base_tiles[layer][y][x])
+
+    write_u32_le(number_of_entities)
+
+    for entity in entities:
+        write_s32_le(entity.sprite)
+        write_s32_le(entity.persistent_id)
+        write all category-specific fields in the exact category order in F
+        write_s32_le(entity.x)
+        write_s32_le(entity.y)
+        write_f64_le(entity.z)
+
+    mpmd_payload = empty byte vector
+    append AMBI chunk
+    append AMBL chunk
+    append RGRP chunk
+    append PGRM chunk
+    append SMID chunk
+
+    write_bytes("MPMD")
+    write_u16_le(1)
+    write_u16_le(0)
+    write_u32_le(length(mpmd_payload))
+    write_bytes(mpmd_payload)
+
+    pzlv_payload = empty byte vector
+
+    for every nonzero playable floor:
+        append FLOR with floor ID, reserved zero, width*height*32 count,
+        and tiles in x,y,layer order
+
+    append exactly one EFLR chunk, including zero records if necessary
+    append exactly one ELYR chunk, normally including every entity
+
+    if stair markers exist:
+        append current 220-byte ZLDR records
+
+    if explicit floor transitions exist:
+        append ZTRN records
+
+    write_bytes("PZLV")
+    write_u16_le(2)
+    write_u16_le(0)
+    write_u32_le(length(pzlv_payload))
+    write_bytes(pzlv_payload)
+
+    close file immediately; no terminator follows
+
+
+M. JSON INTERMEDIATE SCHEMA
+---------------------------
+
+{
+  "format_version": "4.10",
+  "name": "Generated Map",
+  "author": "Generator",
+  "width": 64,
+  "height": 64,
+  "skybox": 0,
+  "flags": [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+  "base_tiles": {
+    "layer_count": 32,
+    "order": "x,y,layer",
+    "layers": []
+  },
+  "playable_floors": [],
+  "entities": [],
+  "stairs": [],
+  "transitions": [],
+  "metadata": {
+    "ambience": {},
+    "ambient_light": {},
+    "room_groups": [],
+    "procedural_room": {},
+    "stable_identities": []
+  }
+}
+
+Mapping:
+
+format_version -> version signature
+name/author -> fixed 32-byte header fields
+width/height -> header Uint32 fields
+skybox -> header Uint32
+flags -> header Sint32[16]
+base_tiles -> base 32-layer tile array
+playable_floors -> FLOR chunks
+entities.sprite -> entity sprite ID
+entities.persistent_id -> entity ID and extension references
+entities.x/y/z -> entity coordinates
+entities.authored_map_layer -> ELYR
+entities.playable_floor -> EFLR for nonzero values
+entity properties -> category-specific entity bytes
+stairs -> ZLDR
+transitions -> ZTRN
+metadata.ambience -> AMBI
+metadata.ambient_light -> AMBL
+room_groups -> RGRP
+procedural_room -> PGRM
+stable_identities -> SMID
+
+
+N. REFERENCE MAP ANALYSIS
+--------------------------
+
+Real shipped legacy reference:
+
+    windows-package\Automatia\maps\caves.lmp
+
+Size:
+
+    27,806 bytes = 0x6C9E
+
+It is a V2.9 map with width 48, height 48, implicit 3 layers, and zero
+entities.
+
+Important offsets:
+
+    0x00..0x0D   BARONY LMPV2.9
+    0x0E..0x2D   name "Caves", 32 bytes
+    0x2E..0x4D   author "Josiah Colborn", 32 bytes
+    0x4E..0x51   width 48
+    0x52..0x55   height 48
+    0x56..0x59   skybox
+    0x5A..0x99   flags[16]
+    0x9A..0x6C99 tiles, 48*48*3 Sint32 values
+    0x6C9A..0x6C9D entity count 0
+
+Header bytes begin:
+
+    42 41 52 4F 4E 59 20 4C 4D 50 56 32 2E 39 43 61
+    76 65 73 00 ...
+
+No MPMD or PZLV follows this legacy file.
+
+Source-derived minimal current V4.10 layout:
+
+    dimensions: 1x1
+    zero tiles
+    zero entities
+    default MPMD chunks
+    empty EFLR and ELYR
+
+Calculated size: 429 bytes = 0x1AD.
+
+Important offsets:
+
+    0x11F entity count = 0
+    0x123 MPMD header
+    0x12B MPMD payload length = 90 = 0x5A
+    0x189 PZLV header
+    0x191 PZLV payload length = 24 = 0x18
+    0x1AD EOF
+
+The minimal MPMD payload consists of AMBI, AMBL, RGRP, PGRM, and SMID. The
+minimal PZLV payload consists of EFLR count zero and ELYR count zero.
+
+
+O. VERIFICATION PERFORMED
+--------------------------
+
+Completed:
+
+  - inspected the current dirty source tree without resetting or switching;
+  - confirmed the observed branch is vr-openxr-steamvr, not master;
+  - traced the current loader and writer;
+  - inspected the entity-category switch;
+  - inspected PZLV v1/v2 parsing and writing;
+  - inspected MPMD parsing and writing;
+  - inspected a shipped V2.9 map byte-for-byte;
+  - ran playable_z_characterization_tests.exe successfully;
+  - ran the existing runtime characterization executable.
+
+The runtime characterization exercised synthetic legacy/current map operations
+and truncation rejection, but ended with:
+
+    FAILED: !map.hasAuthoredPlayableFloorStack
+
+Therefore full current-source runtime acceptance was not claimed. A fresh
+Windows rebuild was attempted but interrupted before linking because the full
+target was very large. No tracked source files were modified by inspection.
+
+Exact byte equality after load/save is not expected because saving can repair or
+assign IDs, normalize legacy layer stride, normalize metadata, resolve animated
+tiles, convert derived floors to explicit FLOR data, and rewrite chunk ordering.
+
+
+P. REMAINING UNKNOWNS
+---------------------
+
+The binary layout is sufficiently derived for an independent V4.10/PZLV v2
+generator.
+
+Remaining practical limitations:
+
+  1. Exact gameplay meanings of monster statistics, item IDs, tile IDs, and
+     custom skill values are gameplay data rather than file-format structure.
+  2. A fresh executable built from the entire current dirty tree was not
+     completed, so current-source runtime acceptance of a newly generated
+     standalone file remains unverified.
+  3. No persistent current-format two-floor reference file was retained;
+     caves.lmp is the real shipped legacy reference, while the 1x1 V4.10 layout
+     is source-derived and byte-calculated.
+  4. The format uses host-sized real_t in the base writer. This document targets
+     the current Windows x86-64 build where real_t is an 8-byte double.
+
