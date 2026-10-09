@@ -1,148 +1,48 @@
-# Dependencies
-You will need the following libraries to build Barony:
+# Building Barony Automatia
 
- * SDL2 (https://www.libsdl.org/download-2.0.php)
- * SDL2_image (https://www.libsdl.org/projects/SDL_image/)
- * SDL2_net (https://www.libsdl.org/projects/SDL_net/)
- * SDL2_ttf (https://www.libsdl.org/projects/SDL_ttf/)
- * libpng (http://www.libpng.org/pub/png/libpng.html)
- * libz (https://zlib.net/) used by libpng
- * PhysFS
- * RapidJSON
- * dirent.h (Comes with Linux/POSIX systems; need to acquire on Windows)
- * OpenGL
- * CMake (on Windows, use versions at least as new as 3.8.0)
+The authoritative build options are in CMakeLists.txt and CMakePresets.json.
+The maintained build matrix, tested commands, Linux CI profiles, and packaging
+requirements are in docs/BUILD.md.
 
-OPTIONAL dependencies:
- * FMOD Core API 2.02.14.
+## Dependencies
 
-FMOD Studio API can be downloaded at https://www.fmod.com/download (you do need an account to download it).
-You can disable FMOD by running cmake with -DFMOD_ENABLED=OFF (it's also disabled if not found).
+The base build requires CMake, a C++17-capable compiler, SDL2, SDL2_image,
+SDL2_net, SDL2_ttf, OpenGL, libpng, zlib, PhysicsFS, and RapidJSON. Package
+names are platform-specific.
 
-OpenAL can be used with -DOPENAL_ENABLED
- * Note - OpenAL support has been deprecated and is currently unmaintained.
- 
-You will also need the following tools:
+Audio is selected with BARONY_AUDIO_BACKEND=FMOD, OPENAL, NONE, or AUTO. The
+legacy FMOD_ENABLED, OPENAL_ENABLED, and TREMOR_ENABLED switches remain for
+older scripts, but new builds should select the backend explicitly.
 
- * A working C++ compiler (Visual Studio, MinGW _(not officially supported, CMakeLists.txt may require modification)_, GCC, Clang, or xtools)
- * CMake
- * Linux users will also need Make, or whatever alternate you may generate build files for.
+Steamworks, EOS, PlayFab, OpenXR, and the Windows installer are optional and
+require their corresponding SDKs or package dependencies. OpenXR is a Windows
+game-only feature and is enabled only when the official loader is found.
 
-# Windows Instructions
+## Windows
 
-## Acquire Dependencies
+Use a fresh Visual Studio generator directory, build Release, and run CTest
+from that directory. Build barony and editor together when both outputs are
+needed. The current verified MSVC command is in docs/BUILD.md.
 
-PhysFS:
- * Download from https://icculus.org/physfs/downloads/physfs-3.0.1.tar.bz2
- * Open with .7zip or similar, open up docs/INSTALL.txt inside the archive for instructions to read along with this short guide.
- * Download/install cmake-gui for Windows (or use a command line version if you have it -- you may select "Add CMake to the system PATH for all users/current user" during installation for ease of use)
- * Open up the physfs-3.0.1 directory in cmake-gui and select configure, then generate
- * You will now get Visual Studio files to open up and build
- * Open up files in Visual Studio, in Solution Explorer right click the 'physfs' solution and 'build'
- * You will now see a physfs.lib file in physfs-3.0.1/Release/ to use when building Barony. Put this in one of the VCC++ Library Directories folder for the Barony project.
- * Similarly you can find physfs-3.0.1/src/physfs.h to put in one of the VC++ Include Directories from the Barony project.
+The legacy BARONY_WIN32_LIBRARIES combined-prefix layout is still understood
+for older setups, but the current verification used vcpkg. BARONY_DATADIR only
+sets a Visual Studio debugging working directory; it is not a substitute for
+a complete runtime data installation.
 
-dirent.h is a POSIX header, you will need to obtain a Windows port. For example, from https://github.com/tronkko/dirent
+## Linux and other platforms
 
-//TODO: Where get OpenGL? Did you need to install the "Windows SDK" when setting up Visual Studio?
+The repository retains Unix CMake and CI scripts. The Linux Steam/FMOD CI
+profile is ci/build-linux_fmod_steam.sh and expects its dependency bundle and
+secret environment from CI. This machine had no installed WSL distribution,
+so no Linux compile or test result is claimed here.
 
-Download everything else. You may need to build things. More explicit instructions here would be nice.
+## Packaging
 
-### TODO: vcpkg something or other
+Windows packaging is opt-in. BARONY_WINDOWS_INSTALLER enables the CPack/NSIS
+path. BARONY_WINDOWS_RELEASE_PACKAGE_TARGET enables audited staging and
+requires explicit asset, vcpkg, OpenAL source, PhysicsFS source, VC
+redistributable, and SDK inputs. The Steam side-by-side installer is designed
+to leave vanilla Barony read-only; in-place patching is rejected when
+side-by-side mode is disabled.
 
-## Building Barony
-
-Visual Studio Instructions:
-* Rather than individually setting up environment variables for every dependency, you can simply create an environment variable named `BARONY_WIN32_LIBRARIES` and point it to a combined dependencies folder. Said folder should have a subdirectory named `include` with all libraries' header files in there, and a `lib` subdirectory for the library archives themselves.
-* After that, create a directory named `build` (or somesuch) in the root Barony directory, and either run `cmake ..` inside it from a command prompt, or use cmake-gui.
-  * There are some additional options you can specify, such as -DFMOD_ENABLED, -DSTEAMWORKS_ENABLED, -DEOS_ENABLED, -DOPENAL_ENABLED.
-  * If you do not specify one of FMOD or OpenAL enabled, the game will build without sound support.
-* Open barony.sln and the standard Visual Studio experience is now all yours.
-  * Build the whole solution to generate the .exe files. (Make sure that the appropriate Platform Toolset is installed)
-  * If the environment variable `BARONY_DATADIR` is defined, it will be used as the current working directory. Set this to wherever you have all of the game's assets and just mash the "play" button in Visual Studio :)
-    * If that variable doesn't exist, no worries, CMake will not modify the current working directory property. You'll either have to copy the executables to whever you have the assets yourself, or you can copy the assets over to the debugger's directory.
-* MinGW probably not supported right now in the CMakeList.txt...PRs welcome :)
-TODO: MinGW support, one master SLN with Steam, EOS, FMOD, OpenAL, etc variants all in one place.
-
-If you're using MinGW or GCC, you'll need to run CMake first, then make: cmake . && make *(NOTE: Not supported, CMakeLists.txt is probably broken for MinGW support)*
-
-If you are missing GL header files like glext.h they are available from https://www.khronos.org/registry/OpenGL/api/GL/.
-
-### Running Barony in Visual Studio.
-
-By default, the "barony" project is set as the startup project. (The startup project is the project Visual Studio will launch when you hit the green "play" (debug) button)
-
-If you've defined the `BARONY_DATADIR` environment variable to point to wherever you have the game's assets, this will...mostly work. The missing piece is it won't copy over the lang/en.txt included in the source repo.
-
-To do that, you must right click on the "INSTALL" project and hit "Build". This will build the source code and then copy over lang/en.txt, barony.exe, and editor.exe to BARONY_DATADIR/
-
-After that, all you have to do is hit the big green play button, and the game should run.
-
-If you'd rather debug the editor, instead of hitting the green play button up top, right click on the "editor" project, mouse over "debug", and then click "start new instance"
-
-# Linux Instructions
-
-## Acquire Dependencies
-
-For Debian/Ubuntu, you should be able to install most of these dependencies with: //TODO: Add OpenAL to the list.
-sudo apt-get install libsdl2-dev libsdl2-image-dev libsdl2-net-dev libsdl2-ttf-dev libpng-dev libz-dev libphysfs-dev rapidjson-dev
-
-You will also need PhysFS v3.0.1 for Barony v3.1.5+ if not available in your distro's package repository.
-Linux Install (Navigate to somewhere to drop install files first):
- * wget https://icculus.org/physfs/downloads/physfs-3.0.1.tar.bz2
- * bzip2 -d physfs-3.0.1.tar.bz2
- * tar -xvf physfs-3.0.1.tar
- * cd physfs-3.0.1
- * cmake ./
- * make install
-You can then remove the installation files.
-
-## Building Barony
-
-You can do something along the following lines:
-```
-cmake --build build-super-posix -j6
-```
-
-For the Automatia checkout, `build-super-posix` is the primary existing
-Steamworks-enabled 15-player build. Do not use an unrestricted `make -j` or
-`-j$(nproc)` on the current development host; use six parallel jobs to avoid
-system instability. Configure a new build directory only when intentionally
-changing the build profile.
-
-Current Automatia validation snapshot (2026-08-23): this build produces the
-Steamworks-enabled 15-player game and editor. The most recent source validation
-completed the `-j6` build, all six registered CTest targets, and
-`--automatia-stage4d-z3-transition-characterization`. This documentation-only
-sync does not change the build profile or require reconfiguration.
-
-### Steam runtime modes
-
-Launching normally attempts Steamworks initialization. Steam's own Offline
-Mode is the supported way to retain Steam ownership/DLC checks without network
-access: start Steam in Offline Mode, then launch without `--nosteam`.
-
-If Steam initialization fails, the executable continues in the same local,
-Steam-services-off and DLC-locked state used by explicit `--nosteam`.
-
-`--nosteam` skips Steam initialization and permits only the executable's
-non-Steam-dependent local/LAN paths. Steam lobbies, authentication, friends,
-achievements, Workshop/cloud, and Steam DLC are unavailable. It does not read
-Steam cache files or fabricate an entitlement, and therefore it also cannot
-prove Steam base-game ownership. Do not use `--nosteam` where Steam ownership
-enforcement is a distribution requirement.
-
-# Build Flags
-
-TODO: Document all of them...
-
-For Audio support, you may pass in one of the following to your cmake invocation, depending on which you installed:
-`-DFMOD_ENABLED` or `-DOPENAL_ENABLED`
-
-Steamworks or EOS support:
-`-DSTEAMWORKS_ENABLED` and `-DEOS_ENABLED`
-
-Example cmake invocation, for a build using Steamworks, EOS, and FMOD:
-```
-cmake -DCMAKE_BUILD_TYPE=Release -DFMOD_ENABLED=ON -DSTEAMWORKS_ENABLED=1 -DEOS_ENABLED=1 # TODO: Standardize ON and 1...
-```
+Use docs/BUILD.md before packaging or distributing a build.

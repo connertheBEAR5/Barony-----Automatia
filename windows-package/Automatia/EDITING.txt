@@ -1,4 +1,8 @@
-	
+	BARONY AUTOMATIA EDITOR QUICK REFERENCE
+
+	This package copy is intentionally concise. The current map-format and
+	vertical-space details are in ../../docs/PLAYABLE_Z.md.
+
 ------ MAP EDITOR ------
 
 Hopefully, you'll find this map editor really intuitive and simple to use out-of-the-box. In the event that you don't, this help file should clear up any misunderstandings.
@@ -9,7 +13,7 @@ Before explaining how the editor works, some information on the nature of the ga
 
 The Barony map editor uses a tilemap to represent world geometry and sprites to represent dynamic objects. Tiles exist in a grid matrix and cannot interact with other tiles or objects by their own volition, though they might occasionally be modified during the game through efforts of certain in-game objects or the game itself. Dynamic objects (or Entities) do not exist in a grid; at run time, they can move and interact freely both with tiles and other entities, and thus are useful for representing things such as characters, items, projectiles, and particles.
 
-Unlike many other tile-based engines which only allow designers to have one tile at a certain X/Y coordinate at once, the Barony editor allows designers to overlap several tiles using a system of _layers_. Every map in Barony has three layers, with the first layer representing the FLOOR, the second representing the WALLS and the third representing the CEILING.
+Unlike many other tile-based engines which only allow designers to have one tile at a certain X/Y coordinate at once, the Barony editor allows designers to overlap several tiles using a system of _layers_. Current authored maps can use a 32-layer structural stack; older Barony maps retain their legacy three-layer floor-zero behavior.
 
 The images for entities (represented by sprites in the editor) and tiles are loaded from their respective text files in the "images" directory and placed into lists when the editor and game start. Since sprites and tiles in the level are referenced by their placement in this textfile (or _index_number_), randomly inserting the names of new images somewhere in the middle of these text files is generally a very bad idea. In the event that certain images listed in either of these textfiles do not exist or fail to be loaded, the game and editor will compensate by using the default "null" image, which should signify designers to an error in their data files.
 

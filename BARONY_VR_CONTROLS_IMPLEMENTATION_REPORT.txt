@@ -1,7 +1,11 @@
 BARONY AUTOMATIA VR CONTROLS - IMPLEMENTATION AND TEST HANDOFF
 =============================================================
+This is a historical implementation report from the VR branch. The VR work is
+now integrated through maindev into master. Use docs/VR.md, docs/TESTING.md,
+and docs/STATUS.md for current behavior and verification; branch/build markers
+below describe the state at the time of this report.
 Date: 2026-09-16
-Branch: vr-openxr-steamvr
+Historical branch: vr-openxr-steamvr
 Source of requirements: Barony_Automatia_VR_Controls_Codex_Prompt.txt
 Status: Release build and automated tests pass; NOT headset-validated in this pass.
 
@@ -249,8 +253,8 @@ MOTION CONTROL, MIXED MULTIPLAYER AND PERFORMANCE PASS (2026-09-22)
 ------------------------------------------------------------------
 This section supersedes earlier statements that physical combat, hand-pose
 networking, VR button remapping, and the callout display were unimplemented.
-Build marker: openxr-motion-controls-21. Work remains isolated on branch
-vr-openxr-steamvr.
+Build marker: openxr-motion-controls-21. At the time of this report the work
+was isolated on branch vr-openxr-steamvr; the integration is now complete.
 
 Quest Touch defaults are still intentionally usable without gestures:
   Dominant trigger         Normal attack; hold for Barony's charged attack

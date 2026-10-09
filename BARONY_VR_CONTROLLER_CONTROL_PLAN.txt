@@ -7,7 +7,9 @@ IMPORTANT 2026-09-15 CONTROL-AUDIT REVISION
 Document status: Historical source audit plus superseded early proposals.
 The capability inventory remains useful, but every proposed mapping below that
 conflicts with this revision is obsolete. The authoritative implementation and
-test status is BARONY_VR_CONTROLS_IMPLEMENTATION_REPORT.txt.
+test status is BARONY_VR_CONTROLS_IMPLEMENTATION_REPORT.txt. The current
+integrated status and verified limitations are in docs/VR.md and docs/STATUS.md;
+this file is retained as an archival design/audit record.
 
 LOCKED DEFAULTS AFTER THE AUDIT
 
@@ -37,8 +39,8 @@ Quest Menu for a required Barony action are explicitly superseded.
 
 Revision: 2.0 audit correction
 Date: 2026-09-15
-Target branch: vr-openxr-steamvr
-Target runtime: OpenXR through SteamVR
+Historical target branch: vr-openxr-steamvr (integration completed)
+Historical target runtime: OpenXR through SteamVR
 Target controllers: Meta Quest 2 Touch and Meta Quest 3 Touch through SteamVR
 
 
@@ -88,8 +90,8 @@ FALLBACK
 NON-NEGOTIABLE CONSTRAINTS
 ==========================
 
-1. Work remains isolated on vr-openxr-steamvr. Do not merge into maindev or
-   master as part of this work.
+1. Historical work was isolated on vr-openxr-steamvr. That integration is now
+   complete; current branch and validation status are documented elsewhere.
 
 2. Quest controllers are received through OpenXR. The game must not hard-code
    Quest hardware or depend on the proprietary Oculus PC SDK.

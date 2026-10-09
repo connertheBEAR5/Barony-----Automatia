@@ -1,5 +1,9 @@
 # Barony Automatia — Windows build handoff
 
+This is a historical build handoff. The current primary branch, build matrix,
+and verification snapshot are maintained in docs/BUILD.md, docs/TESTING.md,
+and docs/STATUS.md.
+
 Current verified state for another AI working on the Windows build or VR renderer. Last verified 2026-09-14.
 
 ## Verified Windows capability

@@ -1,38 +1,24 @@
-# Barony Automatia
+# Barony Automatia packaged runtime
+
+> This file is a package-side summary. The current source build, architecture,
+> testing matrix, and status are maintained in the root README and `docs/`.
+> Older build-directory and test-count references in the historical material
+> below are retained for provenance and are not current verification claims.
 
 Barony Automatia is a heavily extended Barony source build focused on persistent worlds, nonlinear campaigns, taller maps, multiplayer world instances, custom dialogue and quests, expanded editor tools, dedicated-server support, and new magic systems.
 
-This document summarizes the features currently present in this source tree. Features marked **experimental** are implemented but still need broader multiplayer or cross-platform acceptance testing.
+The integrated source supports ordinary desktop play, optional Windows OpenXR
+VR, a 15-player configuration, Playable-Z authored layers and runtime floors,
+ZED editor extensions, S.A.M. stable identities, party state, and headless/LAN
+paths. See `../../docs/STATUS.md` for the evidence-backed status and current
+limitations.
 
 ## Build profile
 
-The primary supported development configuration is:
-
-- Linux with GCC and CMake
-- FMOD or OpenAL selected explicitly at configure time
-- Both the game and editor built from the same source tree
-
-Use separate build directories when switching audio backends so dependency
-detection and generated configuration cannot leak between them:
-
-```bash
-cd /home/conner/Barony-----Automatia
-cmake -S . -B build-fmod -DBARONY_AUDIO_BACKEND=FMOD
-cmake --build build-fmod -j5
-
-cmake -S . -B build-openal -DBARONY_AUDIO_BACKEND=OPENAL
-cmake --build build-openal -j5
-```
-
-`build-super-posix` is the current configured Steamworks-enabled, FMOD,
-15-player development tree. The five-job limit is intentional on the current
-development host to avoid CPU/RAM instability from an unrestricted parallel
-build.
-
-`BARONY_AUDIO_BACKEND` accepts `FMOD`, `OPENAL`, `NONE`, or `AUTO`. `AUTO`
-keeps the legacy `FMOD_ENABLED` and `OPENAL_ENABLED` switches working for old
-scripts; new configurations should use the explicit backend name. OpenAL uses
-libogg/libvorbis by default, or Tremor when `TREMOR_ENABLED=ON`.
+Do not use this package copy as a build recipe. Use the root `docs/BUILD.md`
+for the current Windows and Linux profiles, optional SDK requirements, audio
+backend selection, editor/game targets, and packaging switches. Use separate
+build directories when changing generated CMake options.
 
 ## Expanded maps and rendering
 
@@ -60,16 +46,16 @@ worldZ           = Entity::z + mapLayerWorldZ(authoredMapLayer)
 mapLayerWorldZ(N)= -16 * N
 ```
 
-Status snapshot: the current local-Z/structural-layer implementation, legacy
+Historical feature snapshot: the local-Z/structural-layer implementation, legacy
 ceiling-model compatibility, upper/lower rendered-stack visibility, structural
 lighting, lower-floor landing, HUD/camera attachments, ELYR/PZLV persistence,
-and deterministic regressions compile in `build-super-posix`. Z4A adds a
+and deterministic regressions were recorded in an older build. Z4A adds a
 MapInstance-local vertical transition graph derived from existing ZLDR/ZTRN
 metadata; dropped items crossing an authored-floor boundary now continue onto
 the next lower playable floor while retaining local Z and identity. The latest automated run
-passed all 13 CTest targets and the Stage 4D/Z3 executable characterization.
-Graphical acceptance items are listed below and are not claimed by those
-deterministic tests.
+passed an older 13-test run and the Stage 4D/Z3 executable characterization.
+Use the root `docs/TESTING.md` and `docs/STATUS.md` for the current test result;
+graphical acceptance items are not claimed by deterministic tests.
 
 Layer-authored floors form one vertically stacked rendered world. Geometry,
 sprites, flames, and visual children on both higher and lower floors remain
@@ -545,10 +531,10 @@ Mana reduction = effective skill / 4 percent
 
 Initial spell costs use the reduced value with a minimum cost of one MP for a normally positive-cost spell. Sustained spells store the same Grimoire mana-efficiency information so recurring sustain costs can receive the discount when their normal payment is greater than one MP; extended effect duration also improves the efficiency of one-MP sustained effects.
 
-## Known limitations and testing priorities
+## Historical limitations and testing priorities
 
-The current Z4D baseline passes `cmake --build build-super-posix -j6`, all 13
-CTest targets, the Stage 4D/Z4D characterization, and `git diff --check`. It includes
+The older Z4D baseline recorded a historical Linux build, 13 CTest targets,
+the Stage 4D/Z4D characterization, and `git diff --check`. It included
 characterization for Mini Mimic authoring, Room Groups, S.A.M. room generation,
 Text Source scripts, party/backend/chat/UI behavior, and Playable-Z. The
 following areas still require manual or broader platform acceptance:
@@ -600,8 +586,11 @@ list above.
 
 ## Maintained project documentation
 
-- `INSTALL.md` — dependencies, the primary `-j6` build, and Steam runtime modes.
-- `helpful stuff/Barony Automatia Complete Features Guide.txt` — complete
+- `../../README.md` — current project orientation.
+- `../../docs/BUILD.md` and `../../docs/TESTING.md` — current build and test
+  instructions.
+- `../../docs/STATUS.md` — current evidence-backed status and limitations.
+- `helpful stuff/Barony Automatia Complete Features Guide.txt` — historical
   feature and implementation-status reference.
 - `helpful stuff/Codex Project Progress and Continuation.txt` — chronological
   engineering record plus the current checkpoint and acceptance plan.
@@ -623,11 +612,8 @@ list above.
   — current cross-feature matrix and exact one-headless/two-client acceptance.
 - `helpful%20stuff/Quest%20Journal%20Backend.txt` — journal backend contract and
   current UI/persistence status.
-- `build-super-posix/Automatia_Z4D_AI_Catchup_2026-08-29.txt` — detailed
-  implementation handoff through Z4D and the Mini Mimic appearance/idle pass.
-- `build-super-posix/Automatia_Z4D_AI_Catchup_2026-08-29.zip` — a verified
-  snapshot containing that handoff and every source, test, asset, generator,
-  and maintained documentation file changed by the covered work.
+- `../../docs/DOCUMENTATION_AUDIT.md` — scope, evidence, and archive policy for
+  the final documentation audit.
 
 ## Licensing
 
