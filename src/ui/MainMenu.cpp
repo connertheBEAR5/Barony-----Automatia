@@ -7777,6 +7777,7 @@ bind_failed:
                     {"ButtonRightStick", r, 306, true, nullptr},
                 });
             }
+#ifdef AUTOMATIA_OPENXR
             if (automatiaVRModeRequested)
             {
                 // OpenXR owns a semantic local-player action set rather than
@@ -7800,6 +7801,7 @@ bind_failed:
 					else if (!strcmp(b.name, "ButtonStart")) b.text = "SteamVR system menu (not bound by Barony)";
                 }
             }
+#endif
             for (auto& b : list) {
                 const auto path = input.getGlyphPathForInput(
                     b.name, b.pressed, controllerType);
