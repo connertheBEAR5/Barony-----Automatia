@@ -398,8 +398,14 @@ void shadowMoveBodyparts(Entity* my, Stat* myStats, double dist)
 	Entity* entity = NULL, *entity2 = NULL;
 	Entity* rightbody = NULL;
 	Entity* weaponarm = NULL;
+	real_t shieldYawCos = 0.0;
+	real_t shieldYawSin = 0.0;
 	int bodypart;
 	bool wearingring = false;
+	const real_t yawCos = cos(my->yaw);
+	const real_t yawSin = sin(my->yaw);
+	const real_t yawQuarterCos = -yawSin;
+	const real_t yawQuarterSin = yawCos;
 
 	// set invisibility //TODO: isInvisible()?
 	if ( multiplayer != CLIENT )
@@ -414,7 +420,7 @@ void shadowMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			{
 				wearingring = true;
 			}
-		if ( myStats->getEffectActive(EFF_INVISIBLE) || wearingring == true )
+		if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring == true )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[BLOCKSIGHT] = false;
@@ -468,7 +474,7 @@ void shadowMoveBodyparts(Entity* my, Stat* myStats, double dist)
 
 		if ( multiplayer != CLIENT )
 		{
-			if ( myStats->getEffectActive(EFF_LIFT) )
+			if ( myStats->getEffectActiveUnchecked(EFF_LIFT) )
 			{
 				my->z = -1.2;
 				my->monsterAnimationLimbOvershoot = ANIMATE_OVERSHOOT_NONE;
@@ -514,7 +520,7 @@ void shadowMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			if ( multiplayer != CLIENT && bodypart == 1 )
 			{
 				// sleeping
-				if ( myStats->getEffectActive(EFF_ASLEEP) )
+			if ( myStats->getEffectActiveUnchecked(EFF_ASLEEP) )
 				{
 					//my->z = 2.5;
 					my->pitch = PI / 4;
@@ -913,16 +919,16 @@ void shadowMoveBodyparts(Entity* my, Stat* myStats, double dist)
 						}
 					}
 				}
-				entity->x -= .25 * cos(my->yaw);
-				entity->y -= .25 * sin(my->yaw);
+				entity->x -= .25 * yawCos;
+				entity->y -= .25 * yawSin;
 				entity->z += 2;
 				break;
 			// right leg
 			case LIMB_HUMANOID_RIGHTLEG:
 				entity->sprite = my->sprite == 1087 ? 1089 :
 				    (my->sprite == 1095 ? 1097 : 436);
-				entity->x += 1 * cos(my->yaw + PI / 2) + .25 * cos(my->yaw);
-				entity->y += 1 * sin(my->yaw + PI / 2) + .25 * sin(my->yaw);
+				entity->x += 1 * yawQuarterCos + .25 * yawCos;
+				entity->y += 1 * yawQuarterSin + .25 * yawSin;
 				entity->z += 4;
 				if ( my->z >= 2.4 && my->z <= 2.6 )
 				{
@@ -934,8 +940,8 @@ void shadowMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			case LIMB_HUMANOID_LEFTLEG:
 				entity->sprite = my->sprite == 1087 ? 1088 :
 				    (my->sprite == 1095 ? 1096 : 435);
-				entity->x -= 1 * cos(my->yaw + PI / 2) - .25 * cos(my->yaw);
-				entity->y -= 1 * sin(my->yaw + PI / 2) - .25 * sin(my->yaw);
+				entity->x -= 1 * yawQuarterCos - .25 * yawCos;
+				entity->y -= 1 * yawQuarterSin - .25 * yawSin;
 				entity->z += 4;
 				if ( my->z >= 2.4 && my->z <= 2.6 )
 				{
@@ -969,8 +975,8 @@ void shadowMoveBodyparts(Entity* my, Stat* myStats, double dist)
 						    (my->sprite == 1095 ? 1094 : 434);
 					}
 				}
-				entity->x += 2.5 * cos(my->yaw + PI / 2) - .20 * cos(my->yaw);
-				entity->y += 2.5 * sin(my->yaw + PI / 2) - .20 * sin(my->yaw);
+				entity->x += 2.5 * yawQuarterCos - .20 * yawCos;
+				entity->y += 2.5 * yawQuarterSin - .20 * yawSin;
 				entity->z += .5;
 				entity->yaw += MONSTER_WEAPONYAW;
 				if ( my->z >= 2.4 && my->z <= 2.6 )
@@ -1014,8 +1020,8 @@ void shadowMoveBodyparts(Entity* my, Stat* myStats, double dist)
 						}
 					}
 				}
-				entity->x -= 2.5 * cos(my->yaw + PI / 2) + .20 * cos(my->yaw);
-				entity->y -= 2.5 * sin(my->yaw + PI / 2) + .20 * sin(my->yaw);
+				entity->x -= 2.5 * yawQuarterCos + .20 * yawCos;
+				entity->y -= 2.5 * yawQuarterSin + .20 * yawSin;
 				entity->z += .5;
 				if ( my->z >= 2.4 && my->z <= 2.6 )
 				{
@@ -1036,7 +1042,7 @@ void shadowMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			case LIMB_HUMANOID_WEAPON:
 				if ( multiplayer != CLIENT )
 				{
-					if ( myStats->weapon == NULL || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->weapon == NULL || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}
@@ -1105,7 +1111,7 @@ void shadowMoveBodyparts(Entity* my, Stat* myStats, double dist)
 						entity->flags[INVISIBLE] = false;
 						entity->sprite = itemModel(myStats->shield);
 					}
-					if ( myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}
@@ -1143,10 +1149,12 @@ void shadowMoveBodyparts(Entity* my, Stat* myStats, double dist)
 						entity->flags[INVISIBLE] = true;
 					}
 				}
-				entity->x -= 2.5 * cos(my->yaw + PI / 2) + .20 * cos(my->yaw);
-				entity->y -= 2.5 * sin(my->yaw + PI / 2) + .20 * sin(my->yaw);
+				entity->x -= 2.5 * yawQuarterCos + .20 * yawCos;
+				entity->y -= 2.5 * yawQuarterSin + .20 * yawSin;
 				entity->z += 2.5;
 				entity->yaw = shieldarm->yaw;
+				shieldYawCos = cos(entity->yaw);
+				shieldYawSin = sin(entity->yaw);
 				entity->roll = 0;
 				entity->pitch = 0;
 				if ( entity->sprite == items[TOOL_LANTERN].index )
@@ -1158,22 +1166,22 @@ void shadowMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				    if ( entity->sprite == items[TOOL_TORCH].index )
 				    {
 					    entity2 = spawnFlame(entity, SPRITE_FLAME);
-					    entity2->x += 2 * cos(entity->yaw);
-					    entity2->y += 2 * sin(entity->yaw);
+						entity2->x += 2 * shieldYawCos;
+						entity2->y += 2 * shieldYawSin;
 					    entity2->z -= 2;
 				    }
 				    else if ( entity->sprite == items[TOOL_CRYSTALSHARD].index )
 				    {
 					    /*entity2 = spawnFlame(entity, SPRITE_CRYSTALFLAME);
-					    entity2->x += 2 * cos(entity->yaw);
-					    entity2->y += 2 * sin(entity->yaw);
+						entity2->x += 2 * shieldYawCos;
+						entity2->y += 2 * shieldYawSin;
 					    entity2->z -= 2;*/
 				    }
 				    else if ( entity->sprite == items[TOOL_LANTERN].index )
 				    {
 					    entity2 = spawnFlame(entity, SPRITE_FLAME);
-					    entity2->x += 2 * cos(entity->yaw);
-					    entity2->y += 2 * sin(entity->yaw);
+					    entity2->x += 2 * shieldYawCos;
+					    entity2->y += 2 * shieldYawSin;
 					    entity2->z += 1;
 				    }
 				}
@@ -1186,13 +1194,13 @@ void shadowMoveBodyparts(Entity* my, Stat* myStats, double dist)
 					}
 					else
 					{
-						entity->x += 0.25 * cos(my->yaw);
-						entity->y += 0.25 * sin(my->yaw);
+						entity->x += 0.25 * yawCos;
+						entity->y += 0.25 * yawSin;
 						entity->pitch += PI / 16;
 						if ( entity2 )
 						{
-							entity2->x += 0.75 * cos(shieldarm->yaw);
-							entity2->y += 0.75 * sin(shieldarm->yaw);
+							entity2->x += 0.75 * shieldYawCos;
+							entity2->y += 0.75 * shieldYawSin;
 						}
 					}
 				}
@@ -1201,7 +1209,7 @@ void shadowMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			case LIMB_HUMANOID_CLOAK:
 				if ( multiplayer != CLIENT )
 				{
-					if ( myStats->cloak == NULL || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->cloak == NULL || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}
@@ -1244,8 +1252,8 @@ void shadowMoveBodyparts(Entity* my, Stat* myStats, double dist)
 						entity->flags[INVISIBLE] = true;
 					}
 				}
-				entity->x -= cos(my->yaw);
-				entity->y -= sin(my->yaw);
+				entity->x -= yawCos;
+				entity->y -= yawSin;
 				entity->yaw += PI / 2;
 				break;
 				// helm
@@ -1258,7 +1266,7 @@ void shadowMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				if ( multiplayer != CLIENT )
 				{
 					entity->sprite = itemModel(myStats->helmet);
-					if ( myStats->helmet == NULL || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->helmet == NULL || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}
@@ -1311,7 +1319,7 @@ void shadowMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				entity->roll = PI / 2;
 				if ( multiplayer != CLIENT )
 				{
-					if ( myStats->mask == nullptr || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->mask == nullptr || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}

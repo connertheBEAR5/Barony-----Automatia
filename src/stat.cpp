@@ -26,7 +26,6 @@ Stat* stats[MAXPLAYERS];
 
 int Stat::getGoldWeight() const
 {
-	bool cursedItemIsBuff = false;
 	bool isPlayer = false;
 	for ( int i = 0; i < MAXPLAYERS; ++i )
 	{
@@ -36,23 +35,30 @@ int Stat::getGoldWeight() const
 			break;
 		}
 	}
+	return getGoldWeight(isPlayer);
+}
+
+int Stat::getGoldWeight(const bool isPlayer) const
+{
+	bool cursedItemIsBuff = false;
 	if ( isPlayer )
 	{
 		cursedItemIsBuff = shouldInvertEquipmentBeatitude(this);
 	}
 
 	int weight = GOLD / 100;
-	if ( mask && mask->type == MASK_GOLDEN )
+	const Item* const maskItem = mask;
+	if ( maskItem && maskItem->type == MASK_GOLDEN )
 	{
 		real_t equipmentBonus = 100.0;
-		if ( mask->beatitude >= 0 || cursedItemIsBuff )
+		if ( maskItem->beatitude >= 0 || cursedItemIsBuff )
 		{
-			equipmentBonus -= 50.0 * (1 + abs(mask->beatitude));
+			equipmentBonus -= 50.0 * (1 + abs(maskItem->beatitude));
 			equipmentBonus = std::max(-50.0, equipmentBonus);
 		}
 		else
 		{
-			equipmentBonus -= 50.0 * (abs(mask->beatitude));
+			equipmentBonus -= 50.0 * (abs(maskItem->beatitude));
 			equipmentBonus = std::max(0.0, equipmentBonus);
 		}
 
@@ -74,23 +80,27 @@ Sint32 Stat::getModifiedProficiency(int skill) const
 	Sint32 equipmentBonus = 0;
 
 	bool cursedItemIsBuff = false;
-	bool isPlayer = false;
-	for ( int i = 0; i < MAXPLAYERS; ++i )
+	if ( mask || helmet )
 	{
-		if ( this == stats[i] )
+		bool isPlayer = false;
+		for ( int i = 0; i < MAXPLAYERS; ++i )
 		{
-			isPlayer = true;
-			break;
+			if ( this == stats[i] )
+			{
+				isPlayer = true;
+				break;
+			}
 		}
-	}
-	if ( isPlayer )
-	{
-		cursedItemIsBuff = shouldInvertEquipmentBeatitude(this);
+		if ( isPlayer )
+		{
+			cursedItemIsBuff = shouldInvertEquipmentBeatitude(this);
+		}
 	}
 
 	if ( mask )
 	{
-		if ( mask->type == MASK_HAZARD_GOGGLES && skill == PRO_ALCHEMY )
+		const ItemType maskType = mask->type;
+		if ( maskType == MASK_HAZARD_GOGGLES && skill == PRO_ALCHEMY )
 		{
 			if ( mask->beatitude >= 0 || cursedItemIsBuff )
 			{
@@ -101,7 +111,7 @@ Sint32 Stat::getModifiedProficiency(int skill) const
 				equipmentBonus -= abs(mask->beatitude) * 10;
 			}
 		}
-		else if ( mask->type == MASK_GOLDEN && skill == PRO_TRADING )
+		else if ( maskType == MASK_GOLDEN && skill == PRO_TRADING )
 		{
 			if ( mask->beatitude >= 0 || cursedItemIsBuff )
 			{
@@ -112,7 +122,7 @@ Sint32 Stat::getModifiedProficiency(int skill) const
 				equipmentBonus -= 999;
 			}
 		}
-		else if ( (mask->type == MASK_STEEL_VISOR || mask->type == MASK_CRYSTAL_VISOR)
+		else if ( (maskType == MASK_STEEL_VISOR || maskType == MASK_CRYSTAL_VISOR)
 			&& (skill == PRO_SWORD || skill == PRO_AXE || skill == PRO_POLEARM || skill == PRO_MACE) )
 		{
 			if ( mask->beatitude >= 0 || cursedItemIsBuff )
@@ -124,7 +134,7 @@ Sint32 Stat::getModifiedProficiency(int skill) const
 				equipmentBonus -= abs(mask->beatitude) * 5;
 			}
 		}
-		else if ( (mask->type == MASK_ARTIFACT_VISOR)
+		else if ( maskType == MASK_ARTIFACT_VISOR
 			&& (skill == PRO_SWORD || skill == PRO_AXE || skill == PRO_POLEARM || skill == PRO_MACE) )
 		{
 			if ( mask->beatitude >= 0 || cursedItemIsBuff )
@@ -139,7 +149,8 @@ Sint32 Stat::getModifiedProficiency(int skill) const
 	}
 	if ( helmet )
 	{
-		if ( helmet->type == HAT_PLUMED_CAP && skill == PRO_LEADERSHIP )
+		const ItemType helmetType = helmet->type;
+		if ( helmetType == HAT_PLUMED_CAP && skill == PRO_LEADERSHIP )
 		{
 			if ( helmet->beatitude >= 0 || cursedItemIsBuff )
 			{
@@ -150,7 +161,7 @@ Sint32 Stat::getModifiedProficiency(int skill) const
 				equipmentBonus -= abs(helmet->beatitude) * 10;
 			}
 		}
-		else if ( helmet->type == HAT_BOUNTYHUNTER && skill == PRO_RANGED )
+		else if ( helmetType == HAT_BOUNTYHUNTER && skill == PRO_RANGED )
 		{
 			if ( helmet->beatitude >= 0 || cursedItemIsBuff )
 			{
@@ -161,7 +172,7 @@ Sint32 Stat::getModifiedProficiency(int skill) const
 				equipmentBonus -= abs(helmet->beatitude) * 10;
 			}
 		}
-		else if ( helmet->type == HAT_HOOD_WHISPERS && skill == PRO_STEALTH )
+		else if ( helmetType == HAT_HOOD_WHISPERS && skill == PRO_STEALTH )
 		{
 			if ( helmet->beatitude >= 0 || cursedItemIsBuff )
 			{
@@ -172,9 +183,9 @@ Sint32 Stat::getModifiedProficiency(int skill) const
 				equipmentBonus -= abs(helmet->beatitude) * 10;
 			}
 		}
-		else if ( (helmet->type == HAT_CIRCLET && skill == PRO_MYSTICISM)
-			|| (helmet->type == HAT_CIRCLET_SORCERY && skill == PRO_SORCERY)
-			|| (helmet->type == HAT_CIRCLET_THAUMATURGY && skill == PRO_THAUMATURGY) )
+		else if ( (helmetType == HAT_CIRCLET && skill == PRO_MYSTICISM)
+			|| (helmetType == HAT_CIRCLET_SORCERY && skill == PRO_SORCERY)
+			|| (helmetType == HAT_CIRCLET_THAUMATURGY && skill == PRO_THAUMATURGY) )
 		{
 			if ( helmet->beatitude >= 0 || cursedItemIsBuff )
 			{
@@ -188,34 +199,46 @@ Sint32 Stat::getModifiedProficiency(int skill) const
 	}
 
 	int effectBonus = 0;
-	if ( getEffectActive(EFF_NIMBLENESS)
-		&& (skill == PRO_LOCKPICKING
-			|| skill == PRO_SWORD
-			|| skill == PRO_RANGED
-			|| skill == PRO_STEALTH) )
+	if ( skill == PRO_LOCKPICKING
+		|| skill == PRO_SWORD
+		|| skill == PRO_RANGED
+		|| skill == PRO_STEALTH )
 	{
-		effectBonus += 10 + 5 * std::max(0, ((int)(getEffectActive(EFF_NIMBLENESS) & 0xF) - 1));
+		const Uint8 effectStrength = getEffectActiveUnchecked(EFF_NIMBLENESS);
+		if ( effectStrength )
+		{
+			effectBonus += 10 + 5 * std::max(0, ((int)(effectStrength & 0xF) - 1));
+		}
 	}
-	if ( getEffectActive(EFF_GREATER_MIGHT)
-		&& (skill == PRO_POLEARM
-			|| skill == PRO_AXE
-			|| skill == PRO_MACE) )
+	if ( skill == PRO_POLEARM
+		|| skill == PRO_AXE
+		|| skill == PRO_MACE )
 	{
-		effectBonus += 10 + 5 * std::max(0, ((int)(getEffectActive(EFF_GREATER_MIGHT) & 0xF) - 1));
+		const Uint8 effectStrength = getEffectActiveUnchecked(EFF_GREATER_MIGHT);
+		if ( effectStrength )
+		{
+			effectBonus += 10 + 5 * std::max(0, ((int)(effectStrength & 0xF) - 1));
+		}
 	}
-	if ( getEffectActive(EFF_COUNSEL) 
-		&& (skill == PRO_SORCERY
-			|| skill == PRO_MYSTICISM) )
+	if ( skill == PRO_SORCERY
+		|| skill == PRO_MYSTICISM )
 	{
-		effectBonus += 10 + 5 * std::max(0, ((int)(getEffectActive(EFF_COUNSEL) & 0xF) - 1));
+		const Uint8 effectStrength = getEffectActiveUnchecked(EFF_COUNSEL);
+		if ( effectStrength )
+		{
+			effectBonus += 10 + 5 * std::max(0, ((int)(effectStrength & 0xF) - 1));
+		}
 	}
-	if ( getEffectActive(EFF_STURDINESS)
-		&& (skill == PRO_SHIELD) )
+	if ( skill == PRO_SHIELD )
 	{
-		effectBonus += 10 + 5 * std::max(0, ((int)(getEffectActive(EFF_STURDINESS) & 0xF) - 1));
+		const Uint8 effectStrength = getEffectActiveUnchecked(EFF_STURDINESS);
+		if ( effectStrength )
+		{
+			effectBonus += 10 + 5 * std::max(0, ((int)(effectStrength & 0xF) - 1));
+		}
 	}
 	int result = std::min(100, std::max(0, base + equipmentBonus + effectBonus));
-	if ( skill == PRO_STEALTH && getEffectActive(EFF_DUSTED) )
+	if ( skill == PRO_STEALTH && getEffectActiveUnchecked(EFF_DUSTED) )
 	{
 		result *= 0.3;
 	}
@@ -227,34 +250,38 @@ Sint32 Stat::getThaumProficiencySpellStatBonus(int whichStat, Sint32 currentBonu
 	Sint32 bonus = 0;
 	if ( whichStat == STAT_INT )
 	{
-		if ( getEffectActive(EFF_COUNSEL) )
+		const Uint8 effectStrength = getEffectActiveUnchecked(EFF_COUNSEL);
+		if ( effectStrength )
 		{
-			real_t ratio = std::max(0.0, 0.1 * ((int)(getEffectActive(EFF_COUNSEL) & 0xF) - 1));
-			bonus = (std::max(2 + (getEffectActive(EFF_COUNSEL) & 0xF), (int)(currentBonus * ratio)));
+			real_t ratio = std::max(0.0, 0.1 * ((int)(effectStrength & 0xF) - 1));
+			bonus = (std::max(2 + (effectStrength & 0xF), (int)(currentBonus * ratio)));
 		}
 	}
 	else if ( whichStat == STAT_DEX )
 	{
-		if ( getEffectActive(EFF_NIMBLENESS) )
+		const Uint8 effectStrength = getEffectActiveUnchecked(EFF_NIMBLENESS);
+		if ( effectStrength )
 		{
-			real_t ratio = std::max(0.0, 0.1 * ((int)(getEffectActive(EFF_NIMBLENESS) & 0xF) - 1));
-			bonus = (std::max(2 + (getEffectActive(EFF_NIMBLENESS) & 0xF), (int)(currentBonus * ratio)));
+			real_t ratio = std::max(0.0, 0.1 * ((int)(effectStrength & 0xF) - 1));
+			bonus = (std::max(2 + (effectStrength & 0xF), (int)(currentBonus * ratio)));
 		}
 	}
 	else if ( whichStat == STAT_STR )
 	{
-		if ( getEffectActive(EFF_GREATER_MIGHT) )
+		const Uint8 effectStrength = getEffectActiveUnchecked(EFF_GREATER_MIGHT);
+		if ( effectStrength )
 		{
-			real_t ratio = std::max(0.0, 0.1 * ((int)(getEffectActive(EFF_GREATER_MIGHT) & 0xF) - 1));
-			bonus = (std::max(2 + (getEffectActive(EFF_GREATER_MIGHT) & 0xF), (int)(currentBonus * ratio)));
+			real_t ratio = std::max(0.0, 0.1 * ((int)(effectStrength & 0xF) - 1));
+			bonus = (std::max(2 + (effectStrength & 0xF), (int)(currentBonus * ratio)));
 		}
 	}
 	else if ( whichStat == STAT_CON )
 	{
-		if ( getEffectActive(EFF_STURDINESS) )
+		const Uint8 effectStrength = getEffectActiveUnchecked(EFF_STURDINESS);
+		if ( effectStrength )
 		{
-			real_t ratio = std::max(0.0, 0.1 * ((int)(getEffectActive(EFF_STURDINESS) & 0xF) - 1));
-			bonus = (std::max(2 + (getEffectActive(EFF_STURDINESS) & 0xF), (int)(currentBonus * ratio)));
+			real_t ratio = std::max(0.0, 0.1 * ((int)(effectStrength & 0xF) - 1));
+			bonus = (std::max(2 + (effectStrength & 0xF), (int)(currentBonus * ratio)));
 		}
 	}
 	return bonus;
@@ -931,7 +958,7 @@ void Stat::printStats()
 
 int Stat::pickRandomEquippedItemToDegradeOnHit(Item** returnItem, bool excludeWeapon, bool excludeShield, bool excludeArmor, bool excludeJewelry)
 {
-	if ( getEffectActive(EFF_SHAPESHIFT) )
+	if ( getEffectActiveUnchecked(EFF_SHAPESHIFT) )
 	{
 		returnItem = nullptr;
 		return -1;
@@ -1508,14 +1535,16 @@ int Stat::getActiveShieldBonus(bool checkShield, bool excludeSkill, Item* shield
 	}
 	if ( item )
 	{
-		if ( itemCategory(item) == SPELLBOOK || itemTypeIsQuiver(item->type) 
-			|| itemTypeIsFoci(item->type)
-			|| itemTypeIsInstrument(item->type)
-			|| item->type == TOOL_DUCK )
+		const ItemType itemType = item->type;
+		const Category itemCategoryValue = itemCategory(item);
+		if ( itemCategoryValue == SPELLBOOK || itemTypeIsQuiver(itemType)
+			|| itemTypeIsFoci(itemType)
+			|| itemTypeIsInstrument(itemType)
+			|| itemType == TOOL_DUCK )
 		{
 			return 0;
 		}
-		if ( itemCategory(item) != ARMOR )
+		if ( itemCategoryValue != ARMOR )
 		{
 			// non-armor caps out at 40 blocking
 			return (5 + (excludeSkill ? 0 : std::min(SKILL_LEVEL_SKILLED, getModifiedProficiency(PRO_SHIELD)) / 5));
@@ -1549,9 +1578,10 @@ int Stat::getParryingACBonus(Stat* myStats, Item* myWeapon, bool checkWeapon, bo
 		{
 			return 0;
 		}
-		int bonus = (myStats ? myStats->getModifiedProficiency(weaponSkill) / 25 : 0);
+		const int proficiency = myStats ? myStats->getModifiedProficiency(weaponSkill) : 0;
+		int bonus = proficiency / 25;
 		bonus += myWeapon->weaponGetAttack(myStats);
-		bonus += (5 + (excludeSkill ? 0 : std::min(SKILL_LEVEL_SKILLED, myStats ? myStats->getModifiedProficiency(weaponSkill) : 0) / 5));
+		bonus += 5 + std::min(SKILL_LEVEL_SKILLED, proficiency) / 5;
 		return bonus;
 	}
 	else
@@ -1573,8 +1603,10 @@ int Stat::getPassiveShieldBonus(bool checkShield, bool excludeSkill) const
 
 	if ( shield )
 	{
-		if ( itemCategory(shield) == SPELLBOOK || itemTypeIsQuiver(shield->type) 
-			|| itemCategory(shield) == TOOL )
+		const ItemType shieldType = shield->type;
+		const Category shieldCategory = itemCategory(shield);
+		if ( shieldCategory == SPELLBOOK || itemTypeIsQuiver(shieldType)
+			|| shieldCategory == TOOL )
 		{
 			return 0;
 		}
@@ -1592,7 +1624,7 @@ int Stat::getPassiveShieldBonus(bool checkShield, bool excludeSkill) const
 
 int Stat::numShillelaghDebuffsActive(Entity* my)
 {
-	static std::set<int> effs = {
+	static const int effs[] = {
 		EFF_ASLEEP,
 		EFF_POISONED,
 		EFF_CONFUSED,
@@ -1630,9 +1662,9 @@ int Stat::numShillelaghDebuffsActive(Entity* my)
 	{
 		++result;
 	}
-	for ( auto eff : effs )
+	for ( int eff : effs )
 	{
-		if ( getEffectActive(eff) )
+		if ( getEffectActiveUnchecked(eff) )
 		{
 			++result;
 		}
@@ -1832,7 +1864,11 @@ real_t Stat::getEnsembleEffectBonus(Stat::EnsembleEffectsBonusType bonusType, in
 	static const Sint32 kDivBreakPoint1 = 1;
 
 	real_t result = 0.0;
-	Uint8 effectStrength = getEffectActive(EFF_ENSEMBLE_FLUTE);
+	Uint8 effectStrength =
+		bonusType >= ENSEMBLE_FLUTE_EFF_1
+		&& bonusType <= ENSEMBLE_FLUTE_TIER
+		? getEffectActiveUnchecked(EFF_ENSEMBLE_FLUTE)
+		: 0;
 	if ( checkEffectStrength >= 0 )
 	{
 		effectStrength = checkEffectStrength;
@@ -1896,7 +1932,11 @@ real_t Stat::getEnsembleEffectBonus(Stat::EnsembleEffectsBonusType bonusType, in
 		}
 	}
 
-	effectStrength = getEffectActive(EFF_ENSEMBLE_LUTE);
+	effectStrength =
+		bonusType >= ENSEMBLE_LUTE_EFF_1
+		&& bonusType <= ENSEMBLE_LUTE_TIER
+		? getEffectActiveUnchecked(EFF_ENSEMBLE_LUTE)
+		: 0;
 	if ( checkEffectStrength >= 0 )
 	{
 		effectStrength = checkEffectStrength;
@@ -1960,7 +2000,11 @@ real_t Stat::getEnsembleEffectBonus(Stat::EnsembleEffectsBonusType bonusType, in
 		}
 	}
 
-	effectStrength = getEffectActive(EFF_ENSEMBLE_DRUM);
+	effectStrength =
+		bonusType >= ENSEMBLE_DRUM_EFF_1
+		&& bonusType <= ENSEMBLE_DRUM_TIER
+		? getEffectActiveUnchecked(EFF_ENSEMBLE_DRUM)
+		: 0;
 	if ( checkEffectStrength >= 0 )
 	{
 		effectStrength = checkEffectStrength;
@@ -2024,7 +2068,11 @@ real_t Stat::getEnsembleEffectBonus(Stat::EnsembleEffectsBonusType bonusType, in
 		}
 	}
 
-	effectStrength = getEffectActive(EFF_ENSEMBLE_HORN);
+	effectStrength =
+		bonusType >= ENSEMBLE_HORN_EFF_1
+		&& bonusType <= ENSEMBLE_HORN_TIER
+		? getEffectActiveUnchecked(EFF_ENSEMBLE_HORN)
+		: 0;
 	if ( checkEffectStrength >= 0 )
 	{
 		effectStrength = checkEffectStrength;
@@ -2088,7 +2136,11 @@ real_t Stat::getEnsembleEffectBonus(Stat::EnsembleEffectsBonusType bonusType, in
 		}
 	}
 
-	effectStrength = getEffectActive(EFF_ENSEMBLE_LYRE);
+	effectStrength =
+		bonusType >= ENSEMBLE_LYRE_EFF_1
+		&& bonusType <= ENSEMBLE_LYRE_TIER_2
+		? getEffectActiveUnchecked(EFF_ENSEMBLE_LYRE)
+		: 0;
 	if ( checkEffectStrength >= 0 )
 	{
 		effectStrength = checkEffectStrength;
@@ -2177,10 +2229,16 @@ real_t Stat::getEnsembleEffectBonus(Stat::EnsembleEffectsBonusType bonusType, in
 int Stat::getMaxAttackCharge(Stat* myStats)
 {
 	int charge = MAXCHARGE;
-	if ( myStats && myStats->getEffectActive(EFF_ENSEMBLE_FLUTE) )
+	if ( myStats )
 	{
-		real_t mult = (100.0 - myStats->getEnsembleEffectBonus(ENSEMBLE_FLUTE_TIER)) / 100.0;
-		charge *= mult;
+		const Uint8 fluteEffectStrength =
+			myStats->getEffectActiveUnchecked(EFF_ENSEMBLE_FLUTE);
+		if ( fluteEffectStrength )
+		{
+			real_t mult = (100.0 - myStats->getEnsembleEffectBonus(
+				ENSEMBLE_FLUTE_TIER, fluteEffectStrength)) / 100.0;
+			charge *= mult;
+		}
 	}
 	return std::max(5, charge); // failsafe min 5
 }
@@ -2213,10 +2271,11 @@ void Stat::MonsterRangedAccuracy::modifyProjectile(Entity& my, Entity& projectil
 {
 	Stat* myStats = my.getStats();
 	if ( !myStats ) { return; }
-	if ( myStats->type == LICH
-		|| myStats->type == LICH_FIRE
-		|| myStats->type == LICH_ICE
-		|| myStats->type == DEVIL )
+	const Monster myMonsterType = myStats->type;
+	if ( myMonsterType == LICH
+		|| myMonsterType == LICH_FIRE
+		|| myMonsterType == LICH_ICE
+		|| myMonsterType == DEVIL )
 	{
 		return;
 	}
@@ -2224,7 +2283,7 @@ void Stat::MonsterRangedAccuracy::modifyProjectile(Entity& my, Entity& projectil
 	if ( accuracy == 0 ) { return; }
 	if ( Entity* target = uidToEntity(this->lastTarget) )
 	{
-		real_t velocity = sqrt(pow(projectile.vel_x, 2) + pow(projectile.vel_y, 2));
+		real_t velocity = sqrt(projectile.vel_x * projectile.vel_x + projectile.vel_y * projectile.vel_y);
 
 		if ( velocity > 0.01 )
 		{
@@ -2246,7 +2305,7 @@ void Stat::MonsterRangedAccuracy::modifyProjectile(Entity& my, Entity& projectil
 			}
 			static ConsoleVariable<int> cvar_monster_ranged_accuracy("/monster_ranged_accuracy", 0);
 			int maxDiff = std::min(15, currentlevel / 2);
-			if ( myStats->type == SHOPKEEPER )
+			if ( myMonsterType == SHOPKEEPER )
 			{
 				maxDiff = 15;
 			}

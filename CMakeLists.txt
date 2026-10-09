@@ -391,6 +391,12 @@ option(
 	ON
 )
 
+option(
+	AUTOMATIA_OPENXR
+	"Build the optional OpenXR PCVR renderer"
+	ON
+)
+
 if (BARONY_SUPER_MULTIPLAYER)
 	add_definitions(-DBARONY_SUPER_MULTIPLAYER)
 	message(STATUS "Building with 15-player multiplayer support")
@@ -828,6 +834,42 @@ ELSE (APPLE)
 	find_package(SDL2_net REQUIRED) # ...why the duplication?
 	find_package(SDL2_ttf REQUIRED)
 ENDIF (APPLE)
+
+# OpenXR is an optional Windows presentation layer. Discover the official
+# Khronos loader through the configured package provider; do not copy a DLL
+# from an arbitrary system or SteamVR directory.
+set(AUTOMATIA_OPENXR_AVAILABLE OFF)
+if (AUTOMATIA_OPENXR AND WIN32 AND GAME_ENABLED)
+	# The vcpkg OpenXR config declares JsonCpp as a package dependency. Load
+	# that dependency from the same audited triplet before loading OpenXR so the
+	# config remains resolvable with this project's legacy package layout.
+	find_package(jsoncpp CONFIG QUIET
+		PATHS
+			"${BARONY_WIN32_LIBRARIES}/share/jsoncpp"
+			"${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/jsoncpp")
+	# This repository keeps a legacy FindThreads module for its older
+	# dependency layout. The official OpenXR config uses CMake's modern
+	# Threads::Threads target, so keep the legacy module available to the rest
+	# of the project but temporarily hide it while OpenXR resolves its own
+	# transitive dependencies.
+	set(_barony_openxr_saved_module_path "${CMAKE_MODULE_PATH}")
+	list(REMOVE_ITEM CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake/Modules/")
+	list(REMOVE_ITEM CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake/Modules")
+	find_package(OpenXR CONFIG QUIET
+		PATHS
+			"${BARONY_WIN32_LIBRARIES}/share/openxr-loader"
+			"${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/openxr-loader")
+	set(CMAKE_MODULE_PATH "${_barony_openxr_saved_module_path}")
+	unset(_barony_openxr_saved_module_path)
+	if (TARGET OpenXR::openxr_loader)
+		set(AUTOMATIA_OPENXR_AVAILABLE ON)
+		message(STATUS "OpenXR PCVR renderer enabled using OpenXR::openxr_loader")
+	else()
+		message(WARNING
+			"AUTOMATIA_OPENXR is enabled, but the official OpenXR loader was not found; "
+			"the game will build without VR support and --vr will fail gracefully.")
+	endif()
+endif()
 # Prefer the repository's FindPhysFS module here.  vcpkg's config package can
 # otherwise replace an explicitly supplied locally patched PhysFS library,
 # leaving the linked import library and staged runtime DLL out of sync.
@@ -839,12 +881,19 @@ find_package(PhysFS REQUIRED MODULE)
 # packaged Windows Release binaries must use the first existing (release)
 # import library so their staged runtime DLL stays paired with it.
 set(_barony_physfs_import_library "")
-foreach(_barony_physfs_candidate IN LISTS PHYSFS_LIBRARY)
-	if (EXISTS "${_barony_physfs_candidate}")
-		set(_barony_physfs_import_library "${_barony_physfs_candidate}")
-		break()
-	endif()
-endforeach()
+# Respect an explicitly paired import library first. This lets Windows builds
+# use the repository's patched PhysFS source/runtime as one ABI-matched pair;
+# otherwise retain the first concrete library returned by find_package().
+if (BARONY_PHYSFS_LIBRARY AND EXISTS "${BARONY_PHYSFS_LIBRARY}")
+	set(_barony_physfs_import_library "${BARONY_PHYSFS_LIBRARY}")
+else()
+	foreach(_barony_physfs_candidate IN LISTS PHYSFS_LIBRARY)
+		if (EXISTS "${_barony_physfs_candidate}")
+			set(_barony_physfs_import_library "${_barony_physfs_candidate}")
+			break()
+		endif()
+	endforeach()
+endif()
 if (NOT _barony_physfs_import_library)
 	message(FATAL_ERROR "PhysFS did not provide a concrete import library: ${PHYSFS_LIBRARY}")
 endif()
@@ -860,6 +909,8 @@ if (WIN32)
 	# for this build. This matters when a locally patched PhysFS is supplied
 	# ahead of a package-manager copy.
 	get_filename_component(_barony_physfs_library_dir "${BARONY_PHYSFS_LIBRARY}" DIRECTORY)
+	unset(BARONY_PHYSFS_RUNTIME_DLL CACHE)
+	unset(BARONY_PHYSFS_RUNTIME_DLL)
 	find_file(BARONY_PHYSFS_RUNTIME_DLL
 		NAMES physfs.dll
 		PATHS
@@ -1138,6 +1189,43 @@ if (GAME_ENABLED AND WIN32)
 endif()
 
 if (GAME_ENABLED)
+	if (AUTOMATIA_OPENXR_AVAILABLE)
+		target_compile_definitions(barony PRIVATE AUTOMATIA_OPENXR=1)
+		target_link_libraries(barony OpenXR::openxr_loader)
+		if (BUILD_TESTING)
+			add_executable(vr_ui_math_tests tests/vr_ui_math_tests.cpp)
+			target_include_directories(vr_ui_math_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+			target_link_libraries(vr_ui_math_tests PRIVATE OpenXR::openxr_loader)
+			target_compile_features(vr_ui_math_tests PRIVATE cxx_std_17)
+			add_test(NAME vr_ui_math COMMAND vr_ui_math_tests)
+
+			add_executable(vr_controls_tests
+				tests/vr_controls_tests.cpp
+				src/vr/vr_actions.cpp)
+			target_include_directories(vr_controls_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+			target_compile_features(vr_controls_tests PRIVATE cxx_std_17)
+			add_test(NAME vr_controls COMMAND vr_controls_tests)
+
+			add_executable(vr_gestures_tests
+				tests/vr_gestures_tests.cpp
+				src/vr/vr_gestures.cpp)
+			target_include_directories(vr_gestures_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+			target_compile_features(vr_gestures_tests PRIVATE cxx_std_17)
+			add_test(NAME vr_gestures COMMAND vr_gestures_tests)
+
+			add_executable(vr_item_pose_tests tests/vr_item_pose_tests.cpp)
+			target_include_directories(vr_item_pose_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+			target_compile_features(vr_item_pose_tests PRIVATE cxx_std_17)
+			add_test(NAME vr_item_pose COMMAND vr_item_pose_tests)
+
+			add_executable(vr_model_profile_tests
+				tests/vr_model_profile_tests.cpp
+				src/vr/vr_model_profile.cpp)
+			target_include_directories(vr_model_profile_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+			target_compile_features(vr_model_profile_tests PRIVATE cxx_std_17)
+			add_test(NAME vr_model_profile COMMAND vr_model_profile_tests)
+		endif()
+	endif()
   if(BUILD_TESTING)
 	target_sources(
 		barony
@@ -1599,6 +1687,14 @@ if (WIN32 AND BARONY_PHYSFS_RUNTIME_DLL)
 			DEPENDS ${_barony_physfs_runtime_targets}
 			VERBATIM)
 	endif()
+	if (BUILD_TESTING AND TARGET procedural_room_generation_tests)
+		add_custom_command(TARGET procedural_room_generation_tests POST_BUILD
+			COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+				"${BARONY_PHYSFS_RUNTIME_DLL}"
+				"$<TARGET_FILE_DIR:procedural_room_generation_tests>/physfs.dll"
+			COMMENT "Deploying the selected PhysicsFS runtime for procedural-room tests"
+			VERBATIM)
+	endif()
 endif()
 
 # Various install targets
@@ -1690,6 +1786,7 @@ if (WIN32)
 	if (BARONY_WINDOWS_STEAM_PATCH_INSTALLER)
 		add_executable(barony_automatia_steam_shortcut
 			tools/barony_automatia_steam_shortcut.cpp)
+		target_link_libraries(barony_automatia_steam_shortcut PRIVATE shell32 ole32)
 		set_target_properties(barony_automatia_steam_shortcut PROPERTIES
 			CXX_STANDARD 17
 			CXX_STANDARD_REQUIRED ON)
@@ -1776,6 +1873,11 @@ if (WIN32)
 				vorbis.dll
 				vorbisfile.dll
 				steam_api64.dll)
+			if (AUTOMATIA_OPENXR_AVAILABLE)
+				list(APPEND _barony_patch_runtime_dll_names
+					openxr_loader.dll
+					jsoncpp.dll)
+			endif()
 			foreach(_barony_patch_runtime_dll_name ${_barony_patch_runtime_dll_names})
 				unset(_barony_patch_runtime_dll CACHE)
 				unset(_barony_patch_runtime_dll)
@@ -1801,6 +1903,19 @@ if (WIN32)
 			else()
 				install(FILES
 					"${BARONY_WINDOWS_DATA_DIR}/steam_appid.txt"
+					DESTINATION "." COMPONENT Runtime)
+			endif()
+			if (AUTOMATIA_OPENXR_AVAILABLE)
+				# PHYSFS-visible defaults for tracked hand/item grip poses. Mods can
+				# override this data file without recompiling the executable. Package
+				# the same staged copy that passed release validation when available.
+				set(_barony_vr_hand_items_install_source
+					"${CMAKE_SOURCE_DIR}/vr_hand_items.json")
+				if (BARONY_WINDOWS_RELEASE_PACKAGE_TARGET)
+					set(_barony_vr_hand_items_install_source
+						"${BARONY_WINDOWS_RELEASE_OUTPUT_DIR}/vr_hand_items.json")
+				endif()
+				install(FILES "${_barony_vr_hand_items_install_source}"
 					DESTINATION "." COMPONENT Runtime)
 			endif()
 
@@ -1837,6 +1952,8 @@ if (WIN32)
 					"${CMAKE_SOURCE_DIR}/tools/steam_artwork/barony_automatia_portrait.png"
 					"${CMAKE_SOURCE_DIR}/tools/steam_artwork/barony_automatia_hero.png"
 					"${CMAKE_SOURCE_DIR}/tools/steam_artwork/barony_automatia_icon.png"
+					"${CMAKE_SOURCE_DIR}/tools/steam_artwork/barony_automatia_vr_badge.png"
+					"${CMAKE_SOURCE_DIR}/tools/steam_artwork/barony_automatia_editor_badge.png"
 					DESTINATION "automatia_steam_artwork" COMPONENT Runtime)
 
 				set(BARONY_AUTOMATIA_SIDEBYSIDE_RUNTIME_FILES barony.exe)
@@ -1846,6 +1963,10 @@ if (WIN32)
 				list(APPEND BARONY_AUTOMATIA_SIDEBYSIDE_RUNTIME_FILES
 					${_barony_patch_runtime_dll_names}
 					steam_appid.txt)
+				if (AUTOMATIA_OPENXR_AVAILABLE)
+					list(APPEND BARONY_AUTOMATIA_SIDEBYSIDE_RUNTIME_FILES
+						vr_hand_items.json)
+				endif()
 			endif()
 		else()
 			# Package the full standalone runtime, not an in-place replacement for a
@@ -2295,9 +2416,44 @@ DeleteRegKey /ifempty HKCU "Software\Automatia\Barony Steam Patch"
 		if (BARONY_WINDOWS_STEAM_PATCH_INSTALLER)
 			list(APPEND _barony_windows_installer_dependencies barony_automatia_steam_shortcut)
 		endif()
+		set(_barony_windows_installer_package_command)
+		set(_barony_windows_installer_target_dependencies
+			${_barony_windows_installer_dependencies})
+		if (BARONY_WINDOWS_RELEASE_PACKAGE_TARGET)
+			# Visual Studio can schedule a custom packaging project before a
+			# project-reference executable has finished relinking. Build each
+			# prerequisite explicitly in this command sequence, then stage with
+			# project-reference rebuilding disabled, and only then run CPack.
+			# This avoids parallel dependency paths to the same executable project.
+			set(_barony_windows_installer_target_dependencies)
+			foreach(_barony_windows_installer_dependency
+				IN LISTS _barony_windows_installer_dependencies)
+				list(APPEND _barony_windows_installer_package_command
+					COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}"
+						--config "$<CONFIG>"
+						--target "${_barony_windows_installer_dependency}"
+						--parallel 1
+						-- /p:BuildProjectReferences=false)
+			endforeach()
+			if (TARGET barony_selected_physfs_runtime)
+				list(APPEND _barony_windows_installer_package_command
+					COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}"
+						--config "$<CONFIG>"
+						--target barony_selected_physfs_runtime
+						--parallel 1
+						-- /p:BuildProjectReferences=false)
+			endif()
+			list(APPEND _barony_windows_installer_package_command
+				COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}"
+					--config "$<CONFIG>"
+					--target package_automatia_windows
+					--parallel 1
+					-- /p:BuildProjectReferences=false)
+		endif()
 		add_custom_target(windows-installer
+			${_barony_windows_installer_package_command}
 			COMMAND "${CMAKE_CPACK_COMMAND}" --config "${CMAKE_BINARY_DIR}/CPackConfig.cmake" -G NSIS
-			DEPENDS ${_barony_windows_installer_dependencies}
+			DEPENDS ${_barony_windows_installer_target_dependencies}
 			WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
 			COMMENT "Creating the Barony Automatia Windows NSIS installer"
 			VERBATIM)
@@ -2324,6 +2480,11 @@ DeleteRegKey /ifempty HKCU "Software\Automatia\Barony Steam Patch"
 		if (EDITOR_ENABLED)
 			list(APPEND _barony_release_editor_argument --include-editor)
 		endif()
+		set(_barony_release_vr_data_argument)
+		if (AUTOMATIA_OPENXR_AVAILABLE)
+			list(APPEND _barony_release_vr_data_argument
+				--vr-hand-items "${CMAKE_SOURCE_DIR}/vr_hand_items.json")
+		endif()
 		add_custom_target(package_automatia_windows
 			COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/package_windows_release.py"
 				--build-dir "${CMAKE_BINARY_DIR}/$<CONFIG>"
@@ -2341,13 +2502,16 @@ DeleteRegKey /ifempty HKCU "Software\Automatia\Barony Steam Patch"
 				--compiler "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}"
 				--windows-sdk "${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}"
 				${_barony_release_editor_argument}
-			DEPENDS barony_selected_physfs_runtime
+				${_barony_release_vr_data_argument}
+			# Make staging wait for the final executable links as well as the
+			# dependency-DLL deployment helper.  Without the explicit executable
+			# dependencies, Visual Studio may run this custom target alongside the
+			# link step and package the previous barony.exe/editor.exe.
+			DEPENDS ${_barony_windows_installer_dependencies}
+				barony_selected_physfs_runtime "${CMAKE_SOURCE_DIR}/vr_hand_items.json"
 			WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 			COMMENT "Staging and validating the audited Barony Automatia Windows release"
 			VERBATIM)
-	endif()
-	if (TARGET windows-installer AND TARGET package_automatia_windows)
-		add_dependencies(windows-installer package_automatia_windows)
 	endif()
 endif()
 

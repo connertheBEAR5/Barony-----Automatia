@@ -5604,7 +5604,8 @@ void AchievementObserver::updateData()
 		for ( node_t* node = map.entities->first; node; node = node->next )
 		{
 			Entity* entity = (Entity*)node->element;
-			if ( entity && (entity->behavior == &actChest || (entity->behavior == &actMonster && entity->getStats() && entity->getStats()->type == MIMIC) ) )
+			Stat* entityStats = (entity && entity->behavior == &actMonster) ? entity->getStats() : nullptr;
+			if ( entity && (entity->behavior == &actChest || (entityStats && entityStats->type == MIMIC) ) )
 			{
 				chestsOnLevel.push_back(entity->getUID());
 			}
@@ -6499,9 +6500,11 @@ bool AchievementObserver::PlayerAchievements::checkPathBetweenObjects(Entity* pl
 		return false;
 	}
 
-	list_t* playerPath = generatePath((int)floor(player->x / 16), (int)floor(player->y / 16),
-		(int)floor(target->x / 16), (int)floor(target->y / 16), player, target, GeneratePathTypes::GENERATE_PATH_ACHIEVEMENT, true);
-	if ( playerPath == nullptr )
+	const bool playerCanReachTarget = generatePathExists(
+		(int)floor(player->x / 16), (int)floor(player->y / 16),
+		(int)floor(target->x / 16), (int)floor(target->y / 16),
+		player, target, GeneratePathTypes::GENERATE_PATH_ACHIEVEMENT, true);
+	if ( !playerCanReachTarget )
 	{
 		// no path.
 		if ( achievement == BARONY_ACH_LEVITANT_LACKEY )
@@ -6525,8 +6528,6 @@ bool AchievementObserver::PlayerAchievements::checkPathBetweenObjects(Entity* pl
 	}
 	else
 	{
-		list_FreeAll(playerPath);
-		free(playerPath);
 		if ( achievement == BARONY_ACH_FLUTTERSHY )
 		{
 			target->x = oldx;
@@ -6538,14 +6539,15 @@ bool AchievementObserver::PlayerAchievements::checkPathBetweenObjects(Entity* pl
 
 bool AchievementObserver::PlayerAchievements::checkTraditionKill(Entity* player, Entity* target)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	if ( tradition )
 	{
 		return false;
 	}
 
-	std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(target, 3);
+	TileEntityList.getEntitiesWithinRadiusAroundEntity(target, 3, nearbyTileLists);
 	bool foundFountain = false;
-	for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+	for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 	{
 		list_t* currentList = *it;
 		node_t* node;
@@ -6554,7 +6556,7 @@ bool AchievementObserver::PlayerAchievements::checkTraditionKill(Entity* player,
 			Entity* entity = (Entity*)node->element;
 			if ( entity && entity->behavior == &actFountain )
 			{
-				if ( entityDist(target, entity) < 16 * 3 )
+				if ( entityDistSquared(target, entity) < (16 * 3) * (16 * 3) )
 				{
 					foundFountain = true;
 					break;

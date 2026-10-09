@@ -1942,3 +1942,33 @@ injection. Room rotation, vertical-port matching, and Z5/Z6 multi-floor
 procedural assembly remain explicitly out of scope. See the authoring/developer
 guide for exact keys, schema, tests, and the manual graphical/headless/
 multiplayer acceptance steps.
+
+
+CURRENT WINDOWS VR OVERRIDE - 2026-09-25
+========================================
+
+The older Linux/FMOD-oriented chronology in this file is historical context;
+it is not the active contract for the Windows VR branch. Current work is on
+`vr-openxr-steamvr`, uses OpenAL with FMOD disabled, keeps Steamworks enabled,
+and presents desktop and OpenXR/SteamVR modes through the same `barony.exe`.
+Do not switch branches, reset, clean, merge, commit, or push this intentionally
+dirty checkout while reviewing the VR handoff.
+
+The latest completed subsystem is Modding -> View Model: a voxel browser and
+preview that can attach a model to either tracked hand, tune transform/scale,
+and save a generic `<mod>/vr/held_models.json` profile. The same transform and
+draw paths are used in gameplay. Right-stick scrolling is routed only while a
+scrollable menu owns focus, preserving gameplay turning and hotwheel behavior.
+
+The current source tree built `barony.exe`, `editor.exe`, and the Windows
+side-by-side installer; focused VR tests passed 5/5, all 25 enabled CTests
+passed, the S.A.M. contract passed independently, and staged-package validation
+passed. No physical Quest/SteamVR test was performed for this update.
+
+The authoritative continuation brief is:
+
+  helpful stuff/Barony Automatia VR Supervisor Catch-Up 2026-09-25.txt
+
+Review that file and the generated supervisor ZIP before changing code. The
+archive contains snapshots from the current dirty tree and is not a clean
+commit or a patch that should be applied wholesale.

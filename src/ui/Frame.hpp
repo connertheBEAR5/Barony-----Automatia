@@ -13,6 +13,7 @@ class Field;
 class Button;
 class Field;
 class Slider;
+class Image;
 
 //! A container for a gui (ie, a window)
 //! When a frame's size is smaller than its actual size, sliders will automatically be placed in the frame.
@@ -64,6 +65,8 @@ public:
 		bool ontop = false;
 		bool outline = false;
 		bool noBlitParent = false;
+		mutable Image* cachedImage = nullptr;
+		mutable size_t cachedImageGeneration = 0;
 	};
 
 	struct entry_t;
@@ -91,6 +94,8 @@ public:
 		std::string image;
 		Uint32 color = makeColor(255, 255, 255, 255);
 		void* data = nullptr;
+		mutable Image* cachedImage = nullptr;
+		mutable size_t cachedImageGeneration = 0;
 
         bool clickable = true;
 		bool pressed = false;

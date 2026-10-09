@@ -1,0 +1,60 @@
+BARONY AUTOMATIA VR SUPERVISOR CATCH-UP ARCHIVE MANIFEST
+=======================================================
+
+Archive:
+  Barony-Automatia-VR-Supervisor-Catch-Up-2026-09-25.zip
+
+Purpose:
+  Reviewable source-and-documentation snapshot of the active
+  `vr-openxr-steamvr` working tree, centered on the OpenXR VR implementation
+  and the 2026-09-25 model-viewer/hand-alignment authoring work.
+
+Top-level archive files:
+
+  SUPERVISOR_CATCH_UP.txt
+    Detailed current-state, architecture, validation, review order, risks, and
+    headset acceptance checklist.
+
+  MANIFEST.txt
+    This file.
+
+  evidence/GIT_BRANCH_STATUS_LOG.txt
+    Live branch, short status, and latest five commits at package time.
+
+  evidence/ARTIFACT_HASHES.txt
+    Sizes and SHA-256 values of the validated Release executables, staged
+    executables and installer. The ZIP's own hash is reported after packaging.
+
+  evidence/RELEVANT_TRACKED_CHANGES.patch
+    Scoped git diff for tracked shared integration/build/installer files.
+    Context only: shared files contain earlier dirty work and this patch must
+    not be applied blindly.
+
+  source/src/vr/
+    Complete current VR subsystem snapshot.
+
+  source/tests/
+    Focused VR test sources.
+
+  source/integration/
+    Shared renderer, game, menu, input, build, and installer integration files
+    most relevant to supervising the VR/model-viewer work.
+
+  source/config/vr_hand_items.json
+    Current root held-item transform/profile configuration.
+
+  docs/
+    Updated Windows, VR controls, held-item pose, model viewer, dependency,
+    feature, progress, and catch-up documentation.
+
+Excluded intentionally:
+
+  * `build/Release/barony.exe`, `editor.exe`, DLLs, and installer binary
+  * vanilla Barony assets or executables
+  * installed Steam-side files
+  * saves, logs, screenshots, credentials, and machine-private data
+  * `.git` metadata
+
+The excluded artifacts remain identified by exact path, size, and SHA-256 in
+the evidence files. The archive is for review and continuation context, not a
+redistributable game package and not a replacement working tree.

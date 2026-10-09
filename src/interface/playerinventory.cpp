@@ -32,6 +32,7 @@
 #include "../ui/MainMenu.hpp"
 #include "../mod_tools.hpp"
 #include "../book.hpp"
+#include <array>
 #ifdef STEAMWORKS
 #include <steam/steam_api.h>
 #include "../steam.hpp"
@@ -154,12 +155,13 @@ bool executeItemMenuOption0ForInventoryItem(const int player, Item* item) // ret
 
 const char* itemEquipString(int player, const Item& item)
 {
-	if ( items[item.type].item_slot == ItemEquippableSlot::NO_EQUIP && !(itemCategory(&item) == SPELL_CAT) )
+	const Category itemCategoryValue = itemCategory(&item);
+	if ( items[item.type].item_slot == ItemEquippableSlot::NO_EQUIP && itemCategoryValue != SPELL_CAT )
 	{
 		return "Invalid";
 	}
 
-	if ( itemCategory(&item) == WEAPON )
+	if ( itemCategoryValue == WEAPON )
 	{
 		if ( itemIsEquipped(&item, player) )
 		{
@@ -170,7 +172,7 @@ const char* itemEquipString(int player, const Item& item)
 			return Language::get(324);
 		}
 	}
-	else if ( itemCategory(&item) == ARMOR )
+	else if ( itemCategoryValue == ARMOR )
 	{
 		switch ( item.type )
 		{
@@ -205,7 +207,7 @@ const char* itemEquipString(int player, const Item& item)
 			return Language::get(328);
 		}
 	}
-	else if ( itemCategory(&item) == AMULET )
+	else if ( itemCategoryValue == AMULET )
 	{
 		if ( itemIsEquipped(&item, player) )
 		{
@@ -216,7 +218,7 @@ const char* itemEquipString(int player, const Item& item)
 			return Language::get(328);
 		}
 	}
-	else if ( itemCategory(&item) == POTION )
+	else if ( itemCategoryValue == POTION )
 	{
 		if ( itemIsEquipped(&item, player) )
 		{
@@ -227,7 +229,7 @@ const char* itemEquipString(int player, const Item& item)
 			return Language::get(324);
 		}
 	}
-	else if ( itemCategory(&item) == MAGICSTAFF )
+	else if ( itemCategoryValue == MAGICSTAFF )
 	{
 		if ( itemIsEquipped(&item, player) )
 		{
@@ -238,7 +240,7 @@ const char* itemEquipString(int player, const Item& item)
 			return Language::get(324);
 		}
 	}
-	else if ( itemCategory(&item) == RING )
+	else if ( itemCategoryValue == RING )
 	{
 		if ( itemIsEquipped(&item, player) )
 		{
@@ -249,7 +251,7 @@ const char* itemEquipString(int player, const Item& item)
 			return Language::get(331);
 		}
 	}
-	else if ( itemCategory(&item) == SPELLBOOK )
+	else if ( itemCategoryValue == SPELLBOOK )
 	{
 		if ( itemIsEquipped(&item, player) )
 		{
@@ -260,7 +262,7 @@ const char* itemEquipString(int player, const Item& item)
 			return Language::get(324);
 		}
 	}
-	else if ( itemCategory(&item) == GEM )
+	else if ( itemCategoryValue == GEM )
 	{
 		if ( itemIsEquipped(&item, player) )
 		{
@@ -271,7 +273,7 @@ const char* itemEquipString(int player, const Item& item)
 			return Language::get(324);
 		}
 	}
-	else if ( itemCategory(&item) == THROWN )
+	else if ( itemCategoryValue == THROWN )
 	{
 		if ( itemIsEquipped(&item, player) )
 		{
@@ -282,7 +284,7 @@ const char* itemEquipString(int player, const Item& item)
 			return Language::get(324);
 		}
 	}
-	else if ( itemCategory(&item) == TOOL )
+	else if ( itemCategoryValue == TOOL )
 	{
 		switch ( item.type )
 		{
@@ -346,7 +348,7 @@ const char* itemEquipString(int player, const Item& item)
 				}
 		}
 	}
-	else if ( itemCategory(&item) == FOOD )
+	else if ( itemCategoryValue == FOOD )
 	{
 		if ( itemIsEquipped(&item, player) )
 		{
@@ -357,7 +359,7 @@ const char* itemEquipString(int player, const Item& item)
 			return Language::get(324);
 		}
 	}
-	else if ( itemCategory(&item) == SPELL_CAT )
+	else if ( itemCategoryValue == SPELL_CAT )
 	{
 		return Language::get(339);
 	}
@@ -367,19 +369,20 @@ const char* itemEquipString(int player, const Item& item)
 
 const char* itemUseString(int player, const Item& item)
 {
-	if ( itemCategory(&item) == POTION )
+	const Category itemCategoryValue = itemCategory(&item);
+	if ( itemCategoryValue == POTION )
 	{
 		return Language::get(329);
 	}
-	else if ( itemCategory(&item) == SCROLL )
+	else if ( itemCategoryValue == SCROLL )
 	{
 		return Language::get(330);
 	}
-	else if ( itemCategory(&item) == SPELLBOOK || itemCategory(&item) == TOME_SPELL )
+	else if ( itemCategoryValue == SPELLBOOK || itemCategoryValue == TOME_SPELL )
 	{
 		return Language::get(330);
 	}
-	else if ( itemCategory(&item) == TOOL )
+	else if ( itemCategoryValue == TOOL )
 	{
 		switch ( item.type )
 		{
@@ -408,11 +411,11 @@ const char* itemUseString(int player, const Item& item)
 				break;
 		}
 	}
-	else if ( itemCategory(&item) == FOOD )
+	else if ( itemCategoryValue == FOOD )
 	{
 		return Language::get(338);
 	}
-	else if ( itemCategory(&item) == BOOK )
+	else if ( itemCategoryValue == BOOK )
 	{
 		return Language::get(330);
 	}
@@ -2729,17 +2732,17 @@ void releaseChestItem(const int player)
 	{
 		return;
 	}
-
 	int& selectedItemFromHotbar = inputs.getUIInteraction(player)->selectedItemFromHotbar;
 	Uint32& selectedItemFromChest = inputs.getUIInteraction(player)->selectedItemFromChest;
 	Frame* frame = players[player]->inventoryUI.frame;
 	bool& toggleclick = inputs.getUIInteraction(player)->toggleclick;
+	const bool selectedItemIsSpell = itemCategory(selectedItem) == SPELL_CAT;
 
 	const int UNKNOWN_SLOT = -10;
 	int slotFrameX = UNKNOWN_SLOT;
 	int slotFrameY = UNKNOWN_SLOT;
 
-	bool mouseOverSlot = getSlotFrameXYFromMousePos(player, slotFrameX, slotFrameY, itemCategory(selectedItem) == SPELL_CAT);
+	bool mouseOverSlot = getSlotFrameXYFromMousePos(player, slotFrameX, slotFrameY, selectedItemIsSpell);
 	bool mouseInInventory = mouseInsidePlayerInventory(player);
 	bool mouseInChest = false;
 	if ( !mouseInInventory )
@@ -2796,13 +2799,14 @@ void releaseChestItem(const int player)
 			if ( tempItem->x == selectedItem->x
 				&& tempItem->y == selectedItem->y )
 			{
-				if ( itemCategory(selectedItem) != SPELL_CAT
-					&& itemCategory(tempItem) == SPELL_CAT )
+				const bool tempItemIsSpell = itemCategory(tempItem) == SPELL_CAT;
+				if ( !selectedItemIsSpell
+					&& tempItemIsSpell )
 				{
 					//It's alright, the item can go here. The item sharing this x is just a spell, but the item being moved isn't a spell.
 				}
-				else if ( itemCategory(selectedItem) == SPELL_CAT
-					&& itemCategory(tempItem) != SPELL_CAT )
+				else if ( selectedItemIsSpell
+					&& !tempItemIsSpell )
 				{
 					//It's alright, the item can go here. The item sharing this x isn't a spell, but the item being moved is a spell.
 				}
@@ -3105,7 +3109,7 @@ void releaseChestItem(const int player)
 		}
 	}
 	else if ( frame && frame->findFrame("paperdoll slots") && players[player]->inventory_mode == INVENTORY_MODE_ITEM
-		&& frame->findFrame("paperdoll slots")->capturesMouseInRealtimeCoords() && itemCategory(selectedItem) != SPELL_CAT )
+		&& frame->findFrame("paperdoll slots")->capturesMouseInRealtimeCoords() && !selectedItemIsSpell )
 	{
 		// get slot for item type
 		// if slot type is invalid, cancel.
@@ -3251,7 +3255,7 @@ void releaseChestItem(const int player)
 			playSound(139, 64); // click sound
 		}
 	}
-	else if ( (itemCategory(selectedItem) == SPELL_CAT
+	else if ( (selectedItemIsSpell
 			&& !players[player]->hotbar.magicHotbarActive)
 		|| mouseInInventory
 		|| mouseInChest )
@@ -3272,7 +3276,7 @@ void releaseChestItem(const int player)
 		if ( slot )
 		{
 			if ( players[player]->hotbar.magicHotbarActive
-				&& itemCategory(selectedItem) != SPELL_CAT )
+				&& !selectedItemIsSpell )
 			{
 				selectedItem = nullptr;
 				inputs.getUIInteraction(player)->selectedItemFromChest = 0;
@@ -3285,9 +3289,10 @@ void releaseChestItem(const int player)
 			int oldItemQty = 0;
 			int destItemQty = 0;
 			ItemStackResult result;
-			if ( !itemCompare(selectedItem, uidToItem(slot->item), false) )
+			Item* hotbarItem = uidToItem(slot->item);
+			if ( !itemCompare(selectedItem, hotbarItem, false) )
 			{
-				result = getItemStackingBehavior(player, selectedItem, uidToItem(slot->item), oldItemQty, destItemQty);
+				result = getItemStackingBehavior(player, selectedItem, hotbarItem, oldItemQty, destItemQty);
 			}
 			else
 			{
@@ -3364,6 +3369,7 @@ void releaseItem(const int player)
 	{
 		return;
 	}
+	const bool selectedItemIsSpell = itemCategory(selectedItem) == SPELL_CAT;
 
 	node_t* node = nullptr;
 	node_t* nextnode = nullptr;
@@ -3414,7 +3420,7 @@ void releaseItem(const int player)
 		}
 		else
 		{
-			if ( itemCategory(selectedItem) == SPELL_CAT )
+			if ( selectedItemIsSpell )
 			{
 				players[player]->inventoryUI.selectSpell(selectedItem->x, selectedItem->y);
 				players[player]->inventoryUI.spellPanel.scrollToSlot(players[player]->inventoryUI.getSelectedSpellX(),
@@ -3442,7 +3448,7 @@ void releaseItem(const int player)
 		return;
 	}
 
-	if ( selectedItem && itemCategory(selectedItem) == SPELL_CAT && selectedItem->appearance >= 1000 )
+	if ( selectedItemIsSpell && selectedItem->appearance >= 1000 )
 	{
 		if ( canUseShapeshiftSpellInCurrentForm(player, *selectedItem) == 0 )
 		{
@@ -3460,12 +3466,12 @@ void releaseItem(const int player)
 	// releasing items
 	if ( (!Input::inputs[player].binary("MenuLeftClick") && inputs.bPlayerUsingKeyboardControl(player) && !toggleclick)
 		|| (Input::inputs[player].binaryToggle("MenuLeftClick") && inputs.bPlayerUsingKeyboardControl(player) && toggleclick)
-		|| ( (Input::inputs[player].binaryToggle(getContextMenuOptionBindingName(player, PROMPT_GRAB).c_str())
+		|| ( (Input::inputs[player].binaryToggle(getContextMenuOptionBindingName(player, PROMPT_GRAB))
 			|| Input::inputs[player].binaryToggle("MenuConfirm")) 
 			&& toggleclick) )
 	{
 		Input::inputs[player].consumeBinaryToggle("MenuConfirm");
-		Input::inputs[player].consumeBinaryToggle(getContextMenuOptionBindingName(player, PROMPT_GRAB).c_str());
+		Input::inputs[player].consumeBinaryToggle(getContextMenuOptionBindingName(player, PROMPT_GRAB));
 		if ( players[player]->inventoryUI.isItemFromChest(selectedItem) )
 		{
 			releaseChestItem(player);
@@ -3495,7 +3501,7 @@ void releaseItem(const int player)
 			int slotFrameY = UNKNOWN_SLOT;
 
 			//TODO UI: CLEANUP COMMENTS
-			bool mouseOverSlot = getSlotFrameXYFromMousePos(player, slotFrameX, slotFrameY, itemCategory(selectedItem) == SPELL_CAT);
+			bool mouseOverSlot = getSlotFrameXYFromMousePos(player, slotFrameX, slotFrameY, selectedItemIsSpell);
 			bool mouseInInventory = mouseInsidePlayerInventory(player);
 			bool mouseInChest = false;
 			bool allowDropItems = players[player]->inventoryUI.guiAllowDropItems(selectedItem);
@@ -3593,12 +3599,12 @@ void releaseItem(const int player)
 					if (tempItem->x == selectedItem->x
 					        && tempItem->y == selectedItem->y)
 					{
-						if (itemCategory(selectedItem) != SPELL_CAT
+						if (!selectedItemIsSpell
 						        && itemCategory(tempItem) == SPELL_CAT)
 						{
 							//It's alright, the item can go here. The item sharing this x is just a spell, but the item being moved isn't a spell.
 						}
-						else if (itemCategory(selectedItem) == SPELL_CAT
+						else if (selectedItemIsSpell
 						         && itemCategory(tempItem) != SPELL_CAT)
 						{
 							//It's alright, the item can go here. The item sharing this x isn't a spell, but the item being moved is a spell.
@@ -3824,7 +3830,7 @@ void releaseItem(const int player)
 
 				playSound(139, 64); // click sound
 			}
-			else if ( mouseOverSlot && mouseInChest && !(itemCategory(selectedItem) == SPELL_CAT) )
+			else if ( mouseOverSlot && mouseInChest && !selectedItemIsSpell )
 			{
 				list_t* chest_inventory = nullptr;
 				if ( multiplayer == CLIENT )
@@ -4218,7 +4224,7 @@ void releaseItem(const int player)
 					playSound(139, 64); // click sound
 				}
 			}
-			else if ( itemCategory(selectedItem) == SPELL_CAT || mouseInInventory || !allowDropItems )
+			else if ( selectedItemIsSpell || mouseInInventory || !allowDropItems )
 			{
 				//Outside inventory. Spells can't be dropped.
 				//If mouseInInventory, we dropped onto a slot frame area and the item should return to where it was
@@ -4438,9 +4444,11 @@ void Player::Inventory_t::cycleInventoryTab()
  */
 bool mouseInBoundsRealtimeCoords(int player, int x1, int x2, int y1, int y2)
 {
-	if ( inputs.getMouse(player, Inputs::Y) >= y1 && inputs.getMouse(player, Inputs::Y) < y2 )
+	const Sint32 mouseX = inputs.getMouse(player, Inputs::X);
+	const Sint32 mouseY = inputs.getMouse(player, Inputs::Y);
+	if ( mouseY >= y1 && mouseY < y2 )
 	{
-		if ( inputs.getMouse(player, Inputs::X) >= x1 && inputs.getMouse(player, Inputs::X) < x2)
+		if ( mouseX >= x1 && mouseX < x2)
 		{
 			return true;
 		}
@@ -4461,7 +4469,7 @@ bool mouseInBoundsRealtimeCoords(int player, int x1, int x2, int y1, int y2)
 //	drawBox(&pos, color, 127);
 //}
 
-std::string getBindingNameForMissingTooltipPrompts(int index)
+const char* getBindingNameForMissingTooltipPrompts(int index)
 {
 	if ( index == 1 )
 	{
@@ -4503,40 +4511,44 @@ std::string getBindingNameForMissingTooltipPrompts(int index)
 
 int getContextMenuOptionOrder(const int player, ItemContextMenuPrompts prompt)
 {
-	std::string bindingName = getContextMenuOptionBindingName(player, prompt);
-	if ( bindingName == "MenuAlt1" )
+	const bool compactDropdown =
+		players[player]->inventoryUI.useItemDropdownOnGamepad
+			== Player::Inventory_t::GAMEPAD_DROPDOWN_COMPACT;
+	switch ( prompt )
 	{
-		return 2;
-//#ifdef NINTENDO
-//		return 1;
-//#else
-//#endif
+		case PROMPT_EQUIP:
+		case PROMPT_UNEQUIP:
+		case PROMPT_SPELL_EQUIP:
+		case PROMPT_UNEQUIP_FOR_DROP:
+		case PROMPT_RETRIEVE_CHEST_ALL:
+		case PROMPT_STORE_CHEST_ALL:
+		case PROMPT_CONSUME_ALTERNATE:
+		case PROMPT_INSPECT_ALTERNATE:
+		case PROMPT_SCEPTER_CHARGE:
+			return compactDropdown ? 4 : 1;
+		case PROMPT_GRAB:
+			return 2;
+		case PROMPT_DROP:
+			return compactDropdown ? 1 : 3;
+		case PROMPT_TINKER:
+		case PROMPT_COOK:
+		case PROMPT_INTERACT:
+		case PROMPT_INTERACT_SPELLBOOK_HOTBAR:
+		case PROMPT_EAT:
+		case PROMPT_SPELL_QUICKCAST:
+		case PROMPT_SPELL_CHANGE_FOCUS:
+		case PROMPT_CONSUME:
+		case PROMPT_SELL:
+		case PROMPT_BUY:
+		case PROMPT_STORE_CHEST:
+		case PROMPT_RETRIEVE_CHEST:
+		case PROMPT_INSPECT:
+		case PROMPT_DROPDOWN:
+			return 4;
+		case PROMPT_APPRAISE:
+		default:
+			return 5;
 	}
-	else if ( bindingName == "MenuAlt2" )
-	{
-		return 1;
-//#ifdef NINTENDO
-//		return 2;
-//#else
-//#endif
-	}
-	else if ( bindingName == "MenuConfirm" )
-	{
-		return 4;
-//#ifdef NINTENDO
-//		return 3;
-//#else
-//#endif
-	}
-	else if ( bindingName == "MenuCancel" )
-	{
-		return 3;
-//#ifdef NINTENDO
-//		return 4;
-//#else
-//#endif
-	}
-	return 5;
 }
 
 void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int justify, Frame* parentFrame)
@@ -4546,6 +4558,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
     {
         return;
     }
+	const Category itemCategoryValue = itemCategory(item);
 
 	Frame* tooltipContainerFrame = nullptr;
 	Frame* frameMain = nullptr;
@@ -4633,25 +4646,108 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
     }
     
     static const char* bigfont = "fonts/pixelmix.ttf#18";
+	static thread_local std::vector<int> positiveWordIndexes;
+	static thread_local std::vector<int> negativeWordIndexes;
+	static thread_local std::vector<int> highlightWordIndexes;
+	if ( positiveWordIndexes.capacity() == 0 )
+	{
+		positiveWordIndexes.reserve(16);
+		negativeWordIndexes.reserve(16);
+		highlightWordIndexes.reserve(16);
+	}
     
-    auto frameAttr = frameMain->findFrame("inventory mouse tooltip attributes frame");
-    auto frameDesc = frameMain->findFrame("inventory mouse tooltip description frame");
-    auto framePrompt = frameMain->findFrame("inventory mouse tooltip prompt frame");
-    auto frameValues = frameMain->findFrame("inventory mouse tooltip value frame");
-    
-    auto imgTopBackground = frameMain->findImage("tooltip top background");
-    auto imgTopBackgroundLeft = frameMain->findImage("tooltip top left");
-    auto imgTopBackgroundRight = frameMain->findImage("tooltip top right");
-    
-    auto imgMiddleBackground = frameMain->findImage("tooltip middle background");
-    auto imgMiddleBackgroundLeft = frameMain->findImage("tooltip middle left");
-    auto imgMiddleBackgroundRight = frameMain->findImage("tooltip middle right");
-    
-    auto imgBottomBackground = frameMain->findImage("tooltip bottom background");
-    auto imgBottomBackgroundLeft = frameMain->findImage("tooltip bottom left");
-    auto imgBottomBackgroundRight = frameMain->findImage("tooltip bottom right");
-    
-    auto txtPrompt = framePrompt->findField("inventory mouse tooltip prompt");
+    auto& tooltipWidgets = itemTooltipWidgets;
+    if ( tooltipWidgets.sourceFrame != frameMain
+        || tooltipWidgets.titleOnlySourceFrame != titleOnlyFrame )
+    {
+        tooltipWidgets = {};
+        tooltipWidgets.sourceFrame = frameMain;
+        tooltipWidgets.titleOnlySourceFrame = titleOnlyFrame;
+        tooltipWidgets.attributesFrame = frameMain->findFrame("inventory mouse tooltip attributes frame");
+        tooltipWidgets.descriptionFrame = frameMain->findFrame("inventory mouse tooltip description frame");
+        tooltipWidgets.promptFrame = frameMain->findFrame("inventory mouse tooltip prompt frame");
+        tooltipWidgets.valueFrame = frameMain->findFrame("inventory mouse tooltip value frame");
+        tooltipWidgets.titleOnlyHeader = titleOnlyFrame
+            ? titleOnlyFrame->findField("title only header")
+            : nullptr;
+        tooltipWidgets.titleOnlyTopBackground = titleOnlyFrame
+            ? titleOnlyFrame->findImage("tooltip top background")
+            : nullptr;
+        tooltipWidgets.titleOnlyTopLeft = titleOnlyFrame
+            ? titleOnlyFrame->findImage("tooltip top left")
+            : nullptr;
+        tooltipWidgets.titleOnlyTopRight = titleOnlyFrame
+            ? titleOnlyFrame->findImage("tooltip top right")
+            : nullptr;
+        tooltipWidgets.header = frameMain->findField("inventory mouse tooltip header");
+        tooltipWidgets.headerBackground = frameMain->findImage("inventory mouse tooltip header bg");
+        tooltipWidgets.headerMin = frameMain->findImage("inventory mouse tooltip min");
+        tooltipWidgets.headerMax = frameMain->findImage("inventory mouse tooltip max");
+        tooltipWidgets.headerMaximum = frameMain->findImage("inventory mouse tooltip header max");
+        tooltipWidgets.headerBackgroundNew = frameMain->findImage("inventory mouse tooltip header bg new");
+        tooltipWidgets.spellImage = tooltipWidgets.attributesFrame->findImage("inventory mouse tooltip spell image");
+        tooltipWidgets.spellImageBackground = tooltipWidgets.attributesFrame->findImage("inventory mouse tooltip spell image bg");
+        tooltipWidgets.primaryImage = tooltipWidgets.attributesFrame->findImage("inventory mouse tooltip primary image");
+        tooltipWidgets.secondaryImage = tooltipWidgets.attributesFrame->findImage("inventory mouse tooltip secondary image");
+        tooltipWidgets.thirdImage = tooltipWidgets.attributesFrame->findImage("inventory mouse tooltip third image");
+        tooltipWidgets.goldImage = tooltipWidgets.valueFrame->findImage("inventory mouse tooltip gold image");
+        tooltipWidgets.weightImage = tooltipWidgets.valueFrame->findImage("inventory mouse tooltip weight image");
+        tooltipWidgets.valueBackground = tooltipWidgets.valueFrame->findImage("inventory mouse tooltip value background");
+        tooltipWidgets.spellSkillImage = tooltipWidgets.valueFrame->findImage("inventory mouse tooltip spell skill image");
+        tooltipWidgets.descriptionDivider = tooltipWidgets.descriptionFrame->findImage("inventory mouse tooltip description divider");
+        tooltipWidgets.valueDivider = tooltipWidgets.valueFrame->findImage("inventory mouse tooltip value divider");
+        tooltipWidgets.gradientTop = frameMain->findImage("inventory mouse tooltip fade top");
+        tooltipWidgets.gradientBottom = frameMain->findImage("inventory mouse tooltip fade bottom");
+        tooltipWidgets.promptImage = frameMain->findImage("inventory mouse tooltip prompt img");
+        tooltipWidgets.primaryValue = tooltipWidgets.attributesFrame->findField("inventory mouse tooltip primary value");
+        tooltipWidgets.primaryValueHighlight = tooltipWidgets.attributesFrame->findField("inventory mouse tooltip primary value highlight");
+        tooltipWidgets.primaryValuePositive = tooltipWidgets.attributesFrame->findField("inventory mouse tooltip primary value positive text");
+        tooltipWidgets.primaryValueNegative = tooltipWidgets.attributesFrame->findField("inventory mouse tooltip primary value negative text");
+        tooltipWidgets.secondaryValue = tooltipWidgets.attributesFrame->findField("inventory mouse tooltip secondary value");
+        tooltipWidgets.secondaryValueHighlight = tooltipWidgets.attributesFrame->findField("inventory mouse tooltip secondary value highlight");
+        tooltipWidgets.secondaryValuePositive = tooltipWidgets.attributesFrame->findField("inventory mouse tooltip secondary value positive text");
+        tooltipWidgets.secondaryValueNegative = tooltipWidgets.attributesFrame->findField("inventory mouse tooltip secondary value negative text");
+        tooltipWidgets.thirdValue = tooltipWidgets.attributesFrame->findField("inventory mouse tooltip third value");
+        tooltipWidgets.thirdValueHighlight = tooltipWidgets.attributesFrame->findField("inventory mouse tooltip third value highlight");
+        tooltipWidgets.thirdValuePositive = tooltipWidgets.attributesFrame->findField("inventory mouse tooltip third value positive text");
+        tooltipWidgets.thirdValueNegative = tooltipWidgets.attributesFrame->findField("inventory mouse tooltip third value negative text");
+        tooltipWidgets.description = tooltipWidgets.descriptionFrame->findField("inventory mouse tooltip description");
+        tooltipWidgets.descriptionPositive = tooltipWidgets.descriptionFrame->findField("inventory mouse tooltip description positive text");
+        tooltipWidgets.descriptionNegative = tooltipWidgets.descriptionFrame->findField("inventory mouse tooltip description negative text");
+        tooltipWidgets.attributes = tooltipWidgets.attributesFrame->findField("inventory mouse tooltip attributes text");
+        tooltipWidgets.slotName = tooltipWidgets.attributesFrame->findField("inventory mouse tooltip primary value slot name");
+        tooltipWidgets.goldValue = tooltipWidgets.valueFrame->findField("inventory mouse tooltip gold value");
+        tooltipWidgets.weightValue = tooltipWidgets.valueFrame->findField("inventory mouse tooltip weight value");
+        tooltipWidgets.identifiedValue = tooltipWidgets.valueFrame->findField("inventory mouse tooltip identified value");
+        tooltipWidgets.spellSkillValue = tooltipWidgets.valueFrame->findField("inventory mouse tooltip spell skill value");
+        tooltipWidgets.topBackground = frameMain->findImage("tooltip top background");
+        tooltipWidgets.topLeft = frameMain->findImage("tooltip top left");
+        tooltipWidgets.topRight = frameMain->findImage("tooltip top right");
+        tooltipWidgets.middleBackground = frameMain->findImage("tooltip middle background");
+        tooltipWidgets.middleLeft = frameMain->findImage("tooltip middle left");
+        tooltipWidgets.middleRight = frameMain->findImage("tooltip middle right");
+        tooltipWidgets.bottomBackground = frameMain->findImage("tooltip bottom background");
+        tooltipWidgets.bottomLeft = frameMain->findImage("tooltip bottom left");
+        tooltipWidgets.bottomRight = frameMain->findImage("tooltip bottom right");
+        tooltipWidgets.prompt = tooltipWidgets.promptFrame
+            ? tooltipWidgets.promptFrame->findField("inventory mouse tooltip prompt")
+            : nullptr;
+    }
+
+    auto frameAttr = tooltipWidgets.attributesFrame;
+    auto frameDesc = tooltipWidgets.descriptionFrame;
+    auto framePrompt = tooltipWidgets.promptFrame;
+    auto frameValues = tooltipWidgets.valueFrame;
+    auto imgTopBackground = tooltipWidgets.topBackground;
+    auto imgTopBackgroundLeft = tooltipWidgets.topLeft;
+    auto imgTopBackgroundRight = tooltipWidgets.topRight;
+    auto imgMiddleBackground = tooltipWidgets.middleBackground;
+    auto imgMiddleBackgroundLeft = tooltipWidgets.middleLeft;
+    auto imgMiddleBackgroundRight = tooltipWidgets.middleRight;
+    auto imgBottomBackground = tooltipWidgets.bottomBackground;
+    auto imgBottomBackgroundLeft = tooltipWidgets.bottomLeft;
+    auto imgBottomBackgroundRight = tooltipWidgets.bottomRight;
+    auto txtPrompt = tooltipWidgets.prompt;
     char buf[1024] = "";
     
     const int padx = 4;
@@ -4962,7 +5058,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
         {
 			if ( !item->identified )
 			{
-				if ( itemCategory(item) == BOOK )
+				if ( itemCategoryValue == BOOK )
 				{
 					if ( itemIsSkillManual(item) )
 					{
@@ -4980,7 +5076,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
 						manuallyInsertedNewline = true;
 					}
 				}
-                else if ( itemCategory(item) == SCROLL )
+                else if ( itemCategoryValue == SCROLL )
                 {
                     snprintf(buf, sizeof(buf), "%s %s\n%s %s (?)", ItemTooltips.getItemStatusAdjective(item->type, item->status).c_str(),
                              items[item->type].getUnidentifiedName(), Language::get(4215), item->getScrollLabel());
@@ -5017,7 +5113,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
 					snprintf(buf, sizeof(buf), "%s %s (%d%%) (%+d)", ItemTooltips.getItemStatusAdjective(item->type, item->status).c_str(),
 						item->getName(), item->appearance % MAGICSTAFF_SCEPTER_CHARGE_MAX, item->beatitude);
 				}
-                else if ( itemCategory(item) == BOOK )
+                else if ( itemCategoryValue == BOOK )
                 {
                     snprintf(buf, sizeof(buf), "%s %s\n%s (%+d)", ItemTooltips.getItemStatusAdjective(item->type, item->status).c_str(),
                              Language::get(4214), getBookLocalizedNameFromIndex(item->appearance % numbooks).c_str(), item->beatitude); // brand new copy of
@@ -5032,9 +5128,9 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
         
         if ( doTitleOnlyTooltip )
         {
-            auto titleOnlyTxt = titleOnlyFrame->findField("title only header");
+            auto titleOnlyTxt = tooltipWidgets.titleOnlyHeader;
             std::string title = buf;
-            if ( itemCategory(item) != BOOK && !(itemCategory(item) == SCROLL && !item->identified) )
+            if ( itemCategoryValue != BOOK && !(itemCategoryValue == SCROLL && !item->identified) )
             {
                 std::replace(title.begin(), title.end(), '\n', ' ');
             }
@@ -5075,11 +5171,11 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
                 ++tooltipPos.w;
             }
             
-            auto tm = titleOnlyFrame->findImage("tooltip top background");
+            auto tm = tooltipWidgets.titleOnlyTopBackground;
             tm->disabled = true;
-            auto tl = titleOnlyFrame->findImage("tooltip top left");
+            auto tl = tooltipWidgets.titleOnlyTopLeft;
             tl->disabled = true;
-            auto tr = titleOnlyFrame->findImage("tooltip top right");
+            auto tr = tooltipWidgets.titleOnlyTopRight;
             tr->disabled = true;
             if ( bigTooltip )
             {
@@ -5126,7 +5222,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
             finalizeFrameTooltip(item, x, y, justify);
             return;
         }
-        auto txtHeader = frameMain->findField("inventory mouse tooltip header");
+        auto txtHeader = tooltipWidgets.header;
         txtHeader->setText(buf);
         Text* textGet = Text::get(txtHeader->getText(), txtHeader->getFont(),
                                   txtHeader->getTextColor(), txtHeader->getOutlineColor());
@@ -5237,28 +5333,28 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
 
         if ( ItemTooltips.itemDebug && (svFlags & SV_FLAG_CHEATS) )
         {
-            auto headerBg = frameMain->findImage("inventory mouse tooltip header bg");
+            auto headerBg = tooltipWidgets.headerBackground;
             headerBg->pos = SDL_Rect{
                 imgTopBackgroundLeft->pos.x + imgTopBackgroundLeft->pos.w + padx,
                 0,
                 textx,
                 1 };
             headerBg->disabled = false;
-            auto tooltipMin = frameMain->findImage("inventory mouse tooltip min");
+            auto tooltipMin = tooltipWidgets.headerMin;
             tooltipMin->pos = SDL_Rect{
                 imgTopBackgroundLeft->pos.x + imgTopBackgroundLeft->pos.w + padx,
                 2,
 				minWidth,
                 1 };
             tooltipMin->disabled = false;
-            auto tooltipMax = frameMain->findImage("inventory mouse tooltip max");
+            auto tooltipMax = tooltipWidgets.headerMax;
             tooltipMax->pos = SDL_Rect{
                 imgTopBackgroundLeft->pos.x + imgTopBackgroundLeft->pos.w + padx,
                 4,
                 itemTooltip.maxWidths[maxWidthKey],
                 1 };
             tooltipMax->disabled = false;
-            auto headerMax = frameMain->findImage("inventory mouse tooltip header max");
+            auto headerMax = tooltipWidgets.headerMaximum;
             headerMax->pos = SDL_Rect{
                 imgTopBackgroundLeft->pos.x + imgTopBackgroundLeft->pos.w + padx,
                 6,
@@ -5278,7 +5374,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
         
         if ( ItemTooltips.itemDebug && (svFlags & SV_FLAG_CHEATS) )
         {
-            auto headerBg = frameMain->findImage("inventory mouse tooltip header bg new");
+            auto headerBg = tooltipWidgets.headerBackgroundNew;
             headerBg->pos = SDL_Rect{
                 imgTopBackgroundLeft->pos.x + imgTopBackgroundLeft->pos.w + padx,
                 imgTopBackground->pos.h,
@@ -5288,13 +5384,13 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
         }
         else
         {
-            auto headerBg = frameMain->findImage("inventory mouse tooltip header bg");
+            auto headerBg = tooltipWidgets.headerBackground;
             headerBg->disabled = true;
-            auto tooltipMin = frameMain->findImage("inventory mouse tooltip min");
+            auto tooltipMin = tooltipWidgets.headerMin;
             tooltipMin->disabled = true;
-            auto tooltipMax = frameMain->findImage("inventory mouse tooltip max");
+            auto tooltipMax = tooltipWidgets.headerMax;
             tooltipMax->disabled = true;
-            auto headerMax = frameMain->findImage("inventory mouse tooltip header max");
+            auto headerMax = tooltipWidgets.headerMaximum;
             headerMax->disabled = true;
         }
         
@@ -5310,14 +5406,14 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
         SDL_Rect frameAttrPos{ imgTopBackgroundLeft->pos.x + (imgTopBackgroundLeft->pos.w / 2) + padx, totalHeight, 0, 0 };
         frameAttrPos.w = tooltipWidth - frameAttrPos.x * 2;
         
-        auto imgSpellIcon = frameAttr->findImage("inventory mouse tooltip spell image");
-        auto imgSpellIconBg = frameAttr->findImage("inventory mouse tooltip spell image bg");
-        auto imgPrimaryIcon = frameAttr->findImage("inventory mouse tooltip primary image");
-        auto imgSecondaryIcon = frameAttr->findImage("inventory mouse tooltip secondary image");
-        auto imgThirdIcon = frameAttr->findImage("inventory mouse tooltip third image");
-        auto imgGoldIcon = frameValues->findImage("inventory mouse tooltip gold image");
-        auto imgWeightIcon = frameValues->findImage("inventory mouse tooltip weight image");
-        auto imgValueBackground = frameValues->findImage("inventory mouse tooltip value background");
+        auto imgSpellIcon = tooltipWidgets.spellImage;
+        auto imgSpellIconBg = tooltipWidgets.spellImageBackground;
+        auto imgPrimaryIcon = tooltipWidgets.primaryImage;
+        auto imgSecondaryIcon = tooltipWidgets.secondaryImage;
+        auto imgThirdIcon = tooltipWidgets.thirdImage;
+        auto imgGoldIcon = tooltipWidgets.goldImage;
+        auto imgWeightIcon = tooltipWidgets.weightImage;
+        auto imgValueBackground = tooltipWidgets.valueBackground;
         
         imgPrimaryIcon->pos.y = 0;
         imgSecondaryIcon->pos.y = 0;
@@ -5347,24 +5443,24 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
             imgSpellIconBg->pos.y = imgSpellIcon->pos.y - 5;
         }
         
-        auto txtPrimaryValue = frameAttr->findField("inventory mouse tooltip primary value");
-        auto txtPrimaryValueHighlight = frameAttr->findField("inventory mouse tooltip primary value highlight");
-        auto txtPrimaryValuePositive = frameAttr->findField("inventory mouse tooltip primary value positive text");
-        auto txtPrimaryValueNegative = frameAttr->findField("inventory mouse tooltip primary value negative text");
+        auto txtPrimaryValue = tooltipWidgets.primaryValue;
+        auto txtPrimaryValueHighlight = tooltipWidgets.primaryValueHighlight;
+        auto txtPrimaryValuePositive = tooltipWidgets.primaryValuePositive;
+        auto txtPrimaryValueNegative = tooltipWidgets.primaryValueNegative;
         
-        auto txtSecondaryValue = frameAttr->findField("inventory mouse tooltip secondary value");
-        auto txtSecondaryValueHighlight = frameAttr->findField("inventory mouse tooltip secondary value highlight");
-        auto txtSecondaryValuePositive = frameAttr->findField("inventory mouse tooltip secondary value positive text");
-        auto txtSecondaryValueNegative = frameAttr->findField("inventory mouse tooltip secondary value negative text");
+        auto txtSecondaryValue = tooltipWidgets.secondaryValue;
+        auto txtSecondaryValueHighlight = tooltipWidgets.secondaryValueHighlight;
+        auto txtSecondaryValuePositive = tooltipWidgets.secondaryValuePositive;
+        auto txtSecondaryValueNegative = tooltipWidgets.secondaryValueNegative;
         
-        auto txtThirdValue = frameAttr->findField("inventory mouse tooltip third value");
-        auto txtThirdValueHighlight = frameAttr->findField("inventory mouse tooltip third value highlight");
-        auto txtThirdValuePositive = frameAttr->findField("inventory mouse tooltip third value positive text");
-        auto txtThirdValueNegative = frameAttr->findField("inventory mouse tooltip third value negative text");
+        auto txtThirdValue = tooltipWidgets.thirdValue;
+        auto txtThirdValueHighlight = tooltipWidgets.thirdValueHighlight;
+        auto txtThirdValuePositive = tooltipWidgets.thirdValuePositive;
+        auto txtThirdValueNegative = tooltipWidgets.thirdValueNegative;
         
-        auto txtDescription = frameDesc->findField("inventory mouse tooltip description");
-        auto txtDescriptionPositive = frameDesc->findField("inventory mouse tooltip description positive text");
-        auto txtDescriptionNegative = frameDesc->findField("inventory mouse tooltip description negative text");
+        auto txtDescription = tooltipWidgets.description;
+        auto txtDescriptionPositive = tooltipWidgets.descriptionPositive;
+        auto txtDescriptionNegative = tooltipWidgets.descriptionNegative;
         
         {
             static ConsoleVariable<int> cvar_item_tooltip_attr_padding("/item_tooltip_attr_padding", -4);
@@ -5393,7 +5489,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
 				ItemTooltips_t::ItemTooltipIcons_t* overrideIconType = nullptr;
                 if ( icon.conditionalAttribute.compare("") != 0 )
                 {
-                    if ( itemCategory(item) == MAGICSTAFF )
+                    if ( itemCategoryValue == MAGICSTAFF )
                     {
                         if ( icon.conditionalAttribute.find("magicstaff_") != std::string::npos )
                         {
@@ -5404,7 +5500,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
                             icon.iconPath = ItemTooltips.getSpellIconPath(player, *item, -1);
                         }
                     }
-                    else if ( itemCategory(item) == SCROLL )
+                    else if ( itemCategoryValue == SCROLL )
                     {
                         if ( icon.conditionalAttribute.find("scroll_") != std::string::npos )
                         {
@@ -5518,15 +5614,15 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
 							}
 						}
 					}
-                    else if ( (itemCategory(item) == SPELLBOOK || itemCategory(item) == TOME_SPELL)
+                    else if ( (itemCategoryValue == SPELLBOOK || itemCategoryValue == TOME_SPELL)
                              && icon.conditionalAttribute.find("SPELLBOOK_") != std::string::npos )
                     {
 						spell_t* spell = nullptr;
-						if ( itemCategory(item) == SPELLBOOK )
+						if ( itemCategoryValue == SPELLBOOK )
 						{
 							spell = getSpellFromID(getSpellIDFromSpellbook(item->type));
 						}
-						else if ( itemCategory(item) == TOME_SPELL )
+						else if ( itemCategoryValue == TOME_SPELL )
 						{
 							spell = getSpellFromID(item->getTomeSpellID());
 						}
@@ -5636,7 +5732,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
                             continue;
                         }
                     }
-                    if ( itemCategory(item) == RING && index > 0 && icon.conditionalAttribute == "AC" )
+                    if ( itemCategoryValue == RING && index > 0 && icon.conditionalAttribute == "AC" )
                     {
                         if ( item->armorGetAC(stats[player]) == 0 )
                         {
@@ -5644,10 +5740,6 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
                         }
                     }
                 }
-                
-                std::map<int, Uint32> positiveWordIndexes;
-                std::map<int, Uint32> negativeWordIndexes;
-                std::map<int, Uint32> highlightWordIndexes;
                 
                 if ( index == 0 )
                 {
@@ -5745,7 +5837,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
             }
         }
         
-        auto txtAttributes = frameAttr->findField("inventory mouse tooltip attributes text");
+        auto txtAttributes = tooltipWidgets.attributes;
         txtAttributes->setDisabled(true);
         
         std::string descriptionTextString = "";
@@ -5782,7 +5874,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
             
             for ( auto& tag : itemTooltip.detailsTextInsertOrder )
             {
-                if ( itemCategory(item) == POTION )
+                 if ( itemCategoryValue == POTION )
                 {
                     if ( tag.compare("potion_on_cursed") == 0 &&
                         (!items[item->type].hasAttribute("POTION_CURSED_SIDE_EFFECT") || item->beatitude >= 0) )
@@ -5844,7 +5936,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
                         }
                     }
                 }
-                else if ( itemCategory(item) == SCROLL )
+                else if ( itemCategoryValue == SCROLL )
                 {
                     if ( tag.compare("scroll_on_cursed_sideeffect") == 0 )
                     {
@@ -5858,20 +5950,20 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
                         }
                     }
                 }
-                else if ( itemCategory(item) == FOOD )
+                else if ( itemCategoryValue == FOOD )
                 {
                     if ( tag.compare("food_on_cursed_sideeffect") == 0 && item->beatitude >= 0 )
                     {
                         continue;
                     }
                 }
-                else if ( itemCategory(item) == WEAPON || itemCategory(item) == ARMOR || itemCategory(item) == TOOL
-                         || itemCategory(item) == AMULET || itemCategory(item) == RING || itemTypeIsQuiver(item->type)
-                         || itemCategory(item) == GEM || itemCategory(item) == THROWN )
+                else if ( itemCategoryValue == WEAPON || itemCategoryValue == ARMOR || itemCategoryValue == TOOL
+                         || itemCategoryValue == AMULET || itemCategoryValue == RING || itemTypeIsQuiver(item->type)
+                         || itemCategoryValue == GEM || itemCategoryValue == THROWN )
                 {
                     if ( tag.compare("weapon_durability") == 0 )
                     {
-                        int proficiency = itemCategory(item) == ARMOR ? PRO_UNARMED : getWeaponSkill(item);
+                        int proficiency = itemCategoryValue == ARMOR ? PRO_UNARMED : getWeaponSkill(item);
                         if ( !(compendiumTooltip && intro) && stats[player]->getModifiedProficiency(proficiency) == SKILL_LEVEL_LEGENDARY )
                         {
                             continue;
@@ -5879,7 +5971,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
                     }
                     else if ( tag.compare("weapon_legendary_durability") == 0 )
                     {
-                        int proficiency = itemCategory(item) == ARMOR ? PRO_UNARMED: getWeaponSkill(item);
+                        int proficiency = itemCategoryValue == ARMOR ? PRO_UNARMED: getWeaponSkill(item);
                         if ( (compendiumTooltip && intro) || stats[player]->getModifiedProficiency(proficiency) != SKILL_LEVEL_LEGENDARY )
                         {
                             continue;
@@ -6018,7 +6110,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
 						continue;
 					}
                 }
-                else if ( itemCategory(item) == SPELLBOOK )
+                else if ( itemCategoryValue == SPELLBOOK )
                 {
                     if ( tag.compare("spellbook_cast_bonus") == 0 )
                     {
@@ -6055,7 +6147,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
                         }
                     }
                 }
-                else if ( itemCategory(item) == SPELL_CAT )
+                else if ( itemCategoryValue == SPELL_CAT )
                 {
                     spell_t* spell = getSpellFromItem(player, item, false);
 					if ( !spell ) { continue; }
@@ -6184,7 +6276,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
                         }
                     }
                 }
-                else if ( itemCategory(item) == MAGICSTAFF )
+                 else if ( itemCategoryValue == MAGICSTAFF )
                 {
                     if ( tag.compare("magicstaff_degrade_chance") == 0 )
                     {
@@ -6282,7 +6374,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
         txtPrimaryValueNegative->setDisabled(txtPrimaryValue->isDisabled());
         txtPrimaryValue->setDisabled(imgPrimaryIcon->disabled);
         
-        auto txtSlotName = frameAttr->findField("inventory mouse tooltip primary value slot name");
+        auto txtSlotName = tooltipWidgets.slotName;
         txtSlotName->setDisabled(true);
         if ( items[item->type].item_slot != ItemEquippableSlot::NO_EQUIP )
         {
@@ -6545,9 +6637,6 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
             detailsTextString = txtDescription->getText();
             ItemTooltips.stripOutPositiveNegativeItemDetails(detailsTextString, detailsPositiveText, detailsNegativeText);
             
-            std::map<int, Uint32> positiveWordIndexes;
-            std::map<int, Uint32> negativeWordIndexes;
-            std::map<int, Uint32> highlightWordIndexes;
             std::string empty;
             ItemTooltips.getWordIndexesItemDetails(txtDescription, detailsTextString, empty, detailsPositiveText, detailsNegativeText,
                                                    highlightWordIndexes, positiveWordIndexes, negativeWordIndexes, itemTooltip);
@@ -6580,11 +6669,11 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
             tooltipDisplayedSettings.tooltipDescriptionHeight = 0;
         }
         
-        auto txtGoldValue = frameValues->findField("inventory mouse tooltip gold value");
-        auto txtWeightValue = frameValues->findField("inventory mouse tooltip weight value");
-        auto txtIdentifiedValue = frameValues->findField("inventory mouse tooltip identified value");
-		auto txtSpellSkillValue = frameValues->findField("inventory mouse tooltip spell skill value");
-		auto spellSkillImg = frameValues->findImage("inventory mouse tooltip spell skill image");
+        auto txtGoldValue = tooltipWidgets.goldValue;
+        auto txtWeightValue = tooltipWidgets.weightValue;
+        auto txtIdentifiedValue = tooltipWidgets.identifiedValue;
+		auto txtSpellSkillValue = tooltipWidgets.spellSkillValue;
+		auto spellSkillImg = tooltipWidgets.spellSkillImage;
 		spellSkillImg->disabled = true;
 		txtSpellSkillValue->setDisabled(true);
 
@@ -6650,19 +6739,20 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
 				}
 				else
 				{
+					const int itemGoldValue = item->getGoldValue();
 					if ( !item->identified && stats[player]->getModifiedProficiency(PRO_APPRAISAL) < SKILL_LEVEL_LEGENDARY )
 					{
-						if ( itemCategory(item) == GEM && item->type != GEM_ROCK )
+						if ( itemCategoryValue == GEM && item->type != GEM_ROCK )
 						{
 							snprintf(valueBuf, sizeof(valueBuf), "%s", "???");
 						}
 						else
 						{
-							if ( item->getGoldValue() < 100 )
+							if ( itemGoldValue < 100 )
 							{
 								snprintf(valueBuf, sizeof(valueBuf), "%s", "?");
 							}
-							else if ( item->getGoldValue() < 1000 )
+							else if ( itemGoldValue < 1000 )
 							{
 								snprintf(valueBuf, sizeof(valueBuf), "%s", "??");
 							}
@@ -6674,7 +6764,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
 					}
 					else
 					{
-						snprintf(valueBuf, sizeof(valueBuf), "%d", item->getGoldValue());
+							snprintf(valueBuf, sizeof(valueBuf), "%d", itemGoldValue);
 					}
 				}
                 txtGoldValue->setText(valueBuf);
@@ -6779,8 +6869,8 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
 				if ( tooltipType.find("tooltip_spellbook") != std::string::npos
 					|| tooltipType.find("tooltip_tome") != std::string::npos )
 				{
-					spell_t* spell = itemCategory(item) == SPELLBOOK ? getSpellFromID(getSpellIDFromSpellbook(item->type))
-						: itemCategory(item) == TOME_SPELL ? getSpellFromID(item->getTomeSpellID()) : nullptr;
+					spell_t* spell = itemCategoryValue == SPELLBOOK ? getSpellFromID(getSpellIDFromSpellbook(item->type))
+						: itemCategoryValue == TOME_SPELL ? getSpellFromID(item->getTomeSpellID()) : nullptr;
 					if ( spell )
 					{
 						for ( auto& skill : Player::SkillSheet_t::skillSheetData.skillEntries )
@@ -6873,8 +6963,8 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
         }
         
         // add dividers
-        auto divDesc = frameDesc->findImage("inventory mouse tooltip description divider");
-        auto divValue = frameValues->findImage("inventory mouse tooltip value divider");
+        auto divDesc = tooltipWidgets.descriptionDivider;
+        auto divValue = tooltipWidgets.valueDivider;
         divDesc->disabled = true;
         divValue->disabled = true;
         if ( (!imagesDisabled || !txtAttributes->isDisabled()) && !frameAttr->isDisabled() && !frameDesc->isDisabled() )
@@ -6925,8 +7015,8 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
     
     // realign stuff based on expanded animation status
     int scrollOverflow = 0;
-    auto gradientTop = frameMain->findImage("inventory mouse tooltip fade top");
-    auto gradientBottom = frameMain->findImage("inventory mouse tooltip fade bottom");
+    auto gradientTop = tooltipWidgets.gradientTop;
+    auto gradientBottom = tooltipWidgets.gradientBottom;
     auto& frameTooltipScrollSetpoint = tooltipDisplayedSettings.frameTooltipScrollSetpoint;
     auto& frameTooltipScrollAnim = tooltipDisplayedSettings.frameTooltipScrollAnim;
     bool wasScrollable = tooltipDisplayedSettings.scrollable;
@@ -7146,7 +7236,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
         }
         else if ( !tooltipDisplayedSettings.expanded )
         {
-            if ( itemCategory(item) == SPELL_CAT )
+            if ( itemCategoryValue == SPELL_CAT )
             {
                 txtPrompt->setText(Language::get(4103)); // show spell details
             }
@@ -7157,7 +7247,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
         }
         else
         {
-            if ( itemCategory(item) == SPELL_CAT )
+            if ( itemCategoryValue == SPELL_CAT )
             {
                 txtPrompt->setText(Language::get(4104)); // hide spell details
             }
@@ -7178,7 +7268,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
         frameMain->setSize(newPos);
         
         // prompt for expanding tooltip position
-        auto promptImg = frameMain->findImage("inventory mouse tooltip prompt img");
+        auto promptImg = tooltipWidgets.promptImage;
         promptImg->disabled = true;
         if ( (!players[player]->shootmode || compendiumTooltip)
             && !txtPrompt->isDisabled()
@@ -7202,7 +7292,7 @@ void Player::HUD_t::updateFrameTooltip(Item* item, const int x, const int y, int
                 {
                     languageIndexes.push_back(4102);
                 }
-                else if ( itemCategory(item) == SPELL_CAT )
+                else if ( itemCategoryValue == SPELL_CAT )
                 {
                     languageIndexes.push_back(4103);
                     languageIndexes.push_back(4104);
@@ -7484,7 +7574,11 @@ void Player::HUD_t::finalizeFrameTooltip(Item* item, const int x, const int y, i
 		&& !(GenericGUI->assistShrineGUI.bOpen && GenericGUI->assistShrineGUI.itemIsFromGUI(item))
 		&& !(itemCategory(item) == SPELL_CAT && (players[player]->shopGUI.bOpen || players[player]->inventoryUI.chestGUI.bOpen)) )
 	{
-		auto options = getContextTooltipOptionsForItem(player, item, players[player]->inventoryUI.useItemDropdownOnGamepad, players[player]->GUI.activeModule == Player::GUI_t::MODULE_HOTBAR);
+		static thread_local std::vector<ItemContextMenuPrompts> options;
+		getContextTooltipOptionsForItem(player, item,
+			players[player]->inventoryUI.useItemDropdownOnGamepad,
+			players[player]->GUI.activeModule == Player::GUI_t::MODULE_HOTBAR,
+			options);
 
 		std::sort(options.begin(), options.end(), [player](const ItemContextMenuPrompts& lhs, const ItemContextMenuPrompts& rhs) {
 			return getContextMenuOptionOrder(player, lhs) < getContextMenuOptionOrder(player, rhs);
@@ -7494,17 +7588,38 @@ void Player::HUD_t::finalizeFrameTooltip(Item* item, const int x, const int y, i
 		{
 			frameTooltipPrompt->setDisabled(false);
 			frameTooltipPrompt->setOpacity(frameMain->getOpacity());
-			std::vector<std::pair<Frame::image_t*, Field*>> promptFrames;
+			auto& promptWidgets = tooltipPromptWidgets;
+			if ( promptWidgets.sourceFrame != frameTooltipPrompt )
+			{
+				promptWidgets = {};
+				promptWidgets.sourceFrame = frameTooltipPrompt;
+				promptWidgets.glyphs[0] = frameTooltipPrompt->findImage("glyph 1");
+				promptWidgets.glyphs[1] = frameTooltipPrompt->findImage("glyph 2");
+				promptWidgets.glyphs[2] = frameTooltipPrompt->findImage("glyph 3");
+				promptWidgets.glyphs[3] = frameTooltipPrompt->findImage("glyph 4");
+				promptWidgets.texts[0] = frameTooltipPrompt->findField("txt 1");
+				promptWidgets.texts[1] = frameTooltipPrompt->findField("txt 2");
+				promptWidgets.texts[2] = frameTooltipPrompt->findField("txt 3");
+				promptWidgets.texts[3] = frameTooltipPrompt->findField("txt 4");
+				promptWidgets.grabIcon = frameTooltipPrompt->findImage("grab icon");
+				promptWidgets.dropIcon = frameTooltipPrompt->findImage("drop icon");
+				promptWidgets.middleBackground = frameTooltipPrompt->findImage("interact middle background");
+				promptWidgets.middleTop = frameTooltipPrompt->findImage("interact middle top background");
+				promptWidgets.middleBottom = frameTooltipPrompt->findImage("interact middle bottom background");
+				promptWidgets.middleLeft = frameTooltipPrompt->findImage("interact middle left");
+				promptWidgets.middleRight = frameTooltipPrompt->findImage("interact middle right");
+				promptWidgets.bottomBackground = frameTooltipPrompt->findImage("interact bottom background");
+				promptWidgets.bottomLeft = frameTooltipPrompt->findImage("interact bottom left");
+				promptWidgets.bottomRight = frameTooltipPrompt->findImage("interact bottom right");
+			}
+			std::array<std::pair<Frame::image_t*, Field*>, 4> promptFrames{};
+			int promptFrameCount = 0;
 			
 			// disable all the text
 			for ( int index = 1; index < 5; ++index )
 			{
-				char imgName[16];
-				char fieldName[16];
-				snprintf(imgName, sizeof(imgName), "glyph %d", index);
-				snprintf(fieldName, sizeof(imgName), "txt %d", index);
-				auto img = frameTooltipPrompt->findImage(imgName);
-				auto txt = frameTooltipPrompt->findField(fieldName);
+				auto img = promptWidgets.glyphs[index - 1];
+				auto txt = promptWidgets.texts[index - 1];
 				if ( img && txt )
 				{
 					if ( players[player]->inventoryUI.useItemDropdownOnGamepad == Player::Inventory_t::GAMEPAD_DROPDOWN_COMPACT )
@@ -7520,11 +7635,9 @@ void Player::HUD_t::finalizeFrameTooltip(Item* item, const int x, const int y, i
 						img->color = makeColor( r, g, b, a);
 					}
 					txt->setDisabled(true);
-					promptFrames.push_back(std::make_pair(img, txt));
+					promptFrames[promptFrameCount++] = std::make_pair(img, txt);
 				}
 			}
-
-			std::set<int> promptsAvailable;
 
 			// set the text and button prompts from the available options
 			bool dropEnabled = false;
@@ -7533,12 +7646,21 @@ void Player::HUD_t::finalizeFrameTooltip(Item* item, const int x, const int y, i
 				char imgName[16];
 				char fieldName[16];
 				const int order = getContextMenuOptionOrder(player, option);
-				promptsAvailable.insert(order);
 
-				snprintf(imgName, sizeof(imgName), "glyph %d", order);
-				snprintf(fieldName, sizeof(imgName), "txt %d", order);
-				auto img = frameTooltipPrompt->findImage(imgName);
-				auto txt = frameTooltipPrompt->findField(fieldName);
+				Frame::image_t* img = nullptr;
+				Field* txt = nullptr;
+				if ( order >= 1 && order <= 4 )
+				{
+					img = promptWidgets.glyphs[order - 1];
+					txt = promptWidgets.texts[order - 1];
+				}
+				else
+				{
+					snprintf(imgName, sizeof(imgName), "glyph %d", order);
+					snprintf(fieldName, sizeof(imgName), "txt %d", order);
+					img = frameTooltipPrompt->findImage(imgName);
+					txt = frameTooltipPrompt->findField(fieldName);
+				}
 				img->disabled = false;
 				img->color = 0xFFFFFFFF;
 				if ( players[player]->inventoryUI.useItemDropdownOnGamepad == Player::Inventory_t::GAMEPAD_DROPDOWN_COMPACT )
@@ -7550,12 +7672,12 @@ void Player::HUD_t::finalizeFrameTooltip(Item* item, const int x, const int y, i
 							dropEnabled = true;
 						}
 						txt->setDisabled(true);
-						img->path = Input::inputs[player].getGlyphPathForBinding(getContextMenuOptionBindingName(player, option).c_str());
+						img->path = Input::inputs[player].getGlyphPathForBinding(getContextMenuOptionBindingName(player, option));
 						continue;
 					}
 				}
 
-				img->path = Input::inputs[player].getGlyphPathForBinding(getContextMenuOptionBindingName(player, option).c_str());
+				img->path = Input::inputs[player].getGlyphPathForBinding(getContextMenuOptionBindingName(player, option));
 				txt->setDisabled(false);
 				txt->setText(getContextMenuLangEntry(player, option, *item));
 			}
@@ -7570,7 +7692,7 @@ void Player::HUD_t::finalizeFrameTooltip(Item* item, const int x, const int y, i
 				useGlyph->pos = promptFrames[2].first->pos;
 				useTxt->setSize(promptFrames[2].second->getSize());
 				alignx1 = useGlyph->pos.x;
-				auto dropIcon = frameTooltipPrompt->findImage("drop icon");
+				auto dropIcon = promptWidgets.dropIcon;
 				dropIcon->disabled = true;
 				if ( dropEnabled )
 				{
@@ -7593,7 +7715,7 @@ void Player::HUD_t::finalizeFrameTooltip(Item* item, const int x, const int y, i
 					}
 				}
 
-				auto grabIcon = frameTooltipPrompt->findImage("grab icon");
+				auto grabIcon = promptWidgets.grabIcon;
 				grabIcon->disabled = false;
 				if ( auto imgGet = Image::get(grabIcon->path.c_str()) )
 				{
@@ -7621,15 +7743,14 @@ void Player::HUD_t::finalizeFrameTooltip(Item* item, const int x, const int y, i
 			}
 			else
 			{
-				int index = 0;
-				for ( auto& pair : promptFrames )
+				for ( int frameIndex = 0; frameIndex < promptFrameCount; ++frameIndex )
 				{
-					++index;
-					auto& img = pair.first;
-					auto& txt = pair.second;
+					const int index = frameIndex + 1;
+					auto& img = promptFrames[frameIndex].first;
+					auto& txt = promptFrames[frameIndex].second;
 					if ( img->path == "" )
 					{
-						img->path = Input::inputs[player].getGlyphPathForBinding(getBindingNameForMissingTooltipPrompts(index).c_str());
+						img->path = Input::inputs[player].getGlyphPathForBinding(getBindingNameForMissingTooltipPrompts(index));
 					}
 
 					if ( !txt->isDisabled() )
@@ -7649,10 +7770,10 @@ void Player::HUD_t::finalizeFrameTooltip(Item* item, const int x, const int y, i
 			}
 
 			// shift everything by the further left text as anchor
-			for ( auto& pair : promptFrames )
+			for ( int frameIndex = 0; frameIndex < promptFrameCount; ++frameIndex )
 			{
-				auto& img = pair.first;
-				auto& txt = pair.second;
+				auto& img = promptFrames[frameIndex].first;
+				auto& txt = promptFrames[frameIndex].second;
 
 				int offset = -(alignx1 - 8);
 				img->pos.x += offset;
@@ -7662,8 +7783,8 @@ void Player::HUD_t::finalizeFrameTooltip(Item* item, const int x, const int y, i
 			}
 			if ( players[player]->inventoryUI.useItemDropdownOnGamepad == Player::Inventory_t::GAMEPAD_DROPDOWN_COMPACT )
 			{
-				auto dropIcon = frameTooltipPrompt->findImage("drop icon");
-				auto grabIcon = frameTooltipPrompt->findImage("grab icon");
+				auto dropIcon = promptWidgets.dropIcon;
+				auto grabIcon = promptWidgets.grabIcon;
 				int offset = -(alignx1 - 8);
 				dropIcon->pos.x += offset;
 				grabIcon->pos.x += offset;
@@ -7671,10 +7792,10 @@ void Player::HUD_t::finalizeFrameTooltip(Item* item, const int x, const int y, i
 
 			// find the furthest right text for the width of the frame
 			int alignx2 = 0;
-			for ( auto& pair : promptFrames )
+			for ( int frameIndex = 0; frameIndex < promptFrameCount; ++frameIndex )
 			{
-				auto& img = pair.first;
-				auto& txt = pair.second;
+				auto& img = promptFrames[frameIndex].first;
+				auto& txt = promptFrames[frameIndex].second;
 				if ( !txt->isDisabled() )
 				{
 					if ( auto textGet = Text::get(txt->getText(), txt->getFont(),
@@ -7695,20 +7816,20 @@ void Player::HUD_t::finalizeFrameTooltip(Item* item, const int x, const int y, i
 			SDL_Rect promptPos = frameTooltipPrompt->getSize();
 			const int width = (alignx2 - 4); // 4px padding
 			{
-				auto middleCenter = frameTooltipPrompt->findImage("interact middle background");
+				auto middleCenter = promptWidgets.middleBackground;
 				middleCenter->pos.w = width;
-				auto middleTop = frameTooltipPrompt->findImage("interact middle top background");
+				auto middleTop = promptWidgets.middleTop;
 				middleTop->pos.w = width;
-				auto middleBottom = frameTooltipPrompt->findImage("interact middle bottom background");
+				auto middleBottom = promptWidgets.middleBottom;
 				middleBottom->pos.w = width;
-				auto middleLeft = frameTooltipPrompt->findImage("interact middle left");
-				auto middleRight = frameTooltipPrompt->findImage("interact middle right");
+				auto middleLeft = promptWidgets.middleLeft;
+				auto middleRight = promptWidgets.middleRight;
 				middleRight->pos.x = middleLeft->pos.x + middleLeft->pos.w + width;
 
-				auto bottomCenter = frameTooltipPrompt->findImage("interact bottom background");
+				auto bottomCenter = promptWidgets.bottomBackground;
 				bottomCenter->pos.w = width + 4;
-				auto bottomLeft = frameTooltipPrompt->findImage("interact bottom left");
-				auto bottomRight = frameTooltipPrompt->findImage("interact bottom right");
+				auto bottomLeft = promptWidgets.bottomLeft;
+				auto bottomRight = promptWidgets.bottomRight;
 				bottomRight->pos.x = bottomCenter->pos.x + bottomCenter->pos.w;
 
 				promptPos.w = middleRight->pos.x + middleRight->pos.w;
@@ -8259,17 +8380,19 @@ bool Player::Inventory_t::paperDollContextMenuActive()
 	bool inventoryControlActive = player.bControlEnabled
 		&& !gamePaused
 		&& !player.usingCommand();
+	auto* virtualMouse = inputs.getVirtualMouse(player.playernum);
+	auto* uiInteraction = inputs.getUIInteraction(player.playernum);
 	return inventoryControlActive 
 		&& !player.shootmode
-		&& !inputs.getUIInteraction(player.playernum)->selectedItem
+		&& !uiInteraction->selectedItem
 		&& !(player.GUI.isDropdownActive() && player.GUI.dropdownMenu.currentName.find("paper_doll") == std::string::npos)
 		&& player.inventory_mode == INVENTORY_MODE_ITEM
 		&& animPaperDollHide <= 0.001
 		&& isInteractable
 		&& slideOutPercent <= 0.001
 		&& player.GUI.activeModule != Player::GUI_t::MODULE_PORTRAIT
-		&& (inputs.getVirtualMouse(player.playernum)->draw_cursor
-			|| (!inputs.getVirtualMouse(player.playernum)->draw_cursor 
+		&& (virtualMouse->draw_cursor
+			|| (!virtualMouse->draw_cursor 
 				&& (player.GUI.activeModule == Player::GUI_t::MODULE_INVENTORY) ));
 }
 
@@ -8279,6 +8402,8 @@ void Player::Inventory_t::updateInventory()
 	const int player = this->player.playernum;
 	assert(frame);
 	assert(tooltipFrame);
+	auto* virtualMouse = inputs.getVirtualMouse(player);
+	auto* uiInteraction = inputs.getUIInteraction(player);
 
 	auto& shopGUI = this->player.shopGUI;
 	auto& tinkerGUI = GenericGUI[player].tinkerGUI;
@@ -8361,14 +8486,14 @@ void Player::Inventory_t::updateInventory()
 	//	}
 	//}
 
-	Item*& selectedItem = inputs.getUIInteraction(player)->selectedItem;
+	Item*& selectedItem = uiInteraction->selectedItem;
 	openInventory();
 	if ( slideOutPercent <= .0001 )
 	{
 		if ( !bFirstTimeSnapCursor )
 		{
 			bFirstTimeSnapCursor = true;
-			if ( !inputs.getUIInteraction(player)->selectedItem
+			if ( !uiInteraction->selectedItem
 				&& players[player]->GUI.activeModule == Player::GUI_t::MODULE_INVENTORY )
 			{
 				//warpMouseToSelectedItem(nullptr, (Inputs::SET_CONTROLLER));
@@ -8398,11 +8523,12 @@ void Player::Inventory_t::updateInventory()
 	chestGUI.updateChest();
 	if ( selectedItem )
 	{
-		if ( itemCategory(selectedItem) == SPELL_CAT && players[player]->inventory_mode != INVENTORY_MODE_SPELL )
+		const bool selectedItemIsSpell = itemCategory(selectedItem) == SPELL_CAT;
+		if ( selectedItemIsSpell && players[player]->inventory_mode != INVENTORY_MODE_SPELL )
 		{
 			cycleInventoryTab();
 		}
-		else if ( itemCategory(selectedItem) != SPELL_CAT && players[player]->inventory_mode == INVENTORY_MODE_SPELL )
+		else if ( !selectedItemIsSpell && players[player]->inventory_mode == INVENTORY_MODE_SPELL )
 		{
 			cycleInventoryTab();
 		}
@@ -8429,13 +8555,13 @@ void Player::Inventory_t::updateInventory()
 
 	const int inventorySlotSize = getSlotSize();
 
-	bool& toggleclick = inputs.getUIInteraction(player)->toggleclick;
-	bool& itemMenuOpen = inputs.getUIInteraction(player)->itemMenuOpen;
-	Uint32& itemMenuItem = inputs.getUIInteraction(player)->itemMenuItem;
-	int& itemMenuX = inputs.getUIInteraction(player)->itemMenuX;
-	int& itemMenuY = inputs.getUIInteraction(player)->itemMenuY;
-	int& itemMenuSelected = inputs.getUIInteraction(player)->itemMenuSelected;
-	bool& itemMenuFromHotbar = inputs.getUIInteraction(player)->itemMenuFromHotbar;
+	bool& toggleclick = uiInteraction->toggleclick;
+	bool& itemMenuOpen = uiInteraction->itemMenuOpen;
+	Uint32& itemMenuItem = uiInteraction->itemMenuItem;
+	int& itemMenuX = uiInteraction->itemMenuX;
+	int& itemMenuY = uiInteraction->itemMenuY;
+	int& itemMenuSelected = uiInteraction->itemMenuSelected;
+	bool& itemMenuFromHotbar = uiInteraction->itemMenuFromHotbar;
 
 	bool inventoryControlActive = players[player]->bControlEnabled
 		&& !gamePaused
@@ -8500,9 +8626,9 @@ void Player::Inventory_t::updateInventory()
 	auto selectedSlotCursor = selectedItemCursorFrame;
 
 	{
-		auto autosortFrame = frame->findFrame("autosort frame");
-		auto autosortBtn = autosortFrame->findButton("autosort button");
-		auto autosortGlyph = autosortFrame->findImage("autosort glyph");
+		auto autosortFrame = playerInventoryFrames[player].autosortFrame;
+		auto autosortBtn = playerInventoryFrames[player].autosortButton;
+		auto autosortGlyph = playerInventoryFrames[player].autosortGlyph;
 		autosortGlyph->disabled = true;
 
 		SDL_Rect autosortFrameSize = autosortFrame->getSize();
@@ -8519,7 +8645,7 @@ void Player::Inventory_t::updateInventory()
 		if ( players[player]->GUI.activeModule == Player::GUI_t::MODULE_PORTRAIT )
 		{
 			autosortBtn->setInvisible(true);
-			if ( inputs.hasController(player) && !inputs.getVirtualMouse(player)->draw_cursor )
+			if ( inputs.hasController(player) && !virtualMouse->draw_cursor )
 			{
 				if ( ticks % TICKS_PER_SECOND < TICKS_PER_SECOND / 2 )
 				{
@@ -8551,7 +8677,7 @@ void Player::Inventory_t::updateInventory()
 				autosortGlyph->pos.y = autosortBtn->getSize().y;
 			}
 		}
-		else if ( !inputs.getVirtualMouse(player)->draw_cursor )
+		else if ( !virtualMouse->draw_cursor )
 		{
 			autosortBtn->setBackground("*#images/ui/Inventory/HUD_Button_AutosortGamepad.png");
 			autosortBtn->setSize(SDL_Rect{ autosortFrameSize.w - 42, autosortFrameSize.h - 42, 42, 38 });
@@ -8620,13 +8746,13 @@ void Player::Inventory_t::updateInventory()
 			}
 		}
 
-		if ( (inventoryControlActive && inputs.getVirtualMouse(player)->draw_cursor
+		if ( (inventoryControlActive && virtualMouse->draw_cursor
 			&& players[player]->GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_INVENTORY)
 			&& autosortBtn->isHighlighted())
 			|| (players[player]->GUI.isDropdownActive()
 				&& players[player]->GUI.dropdownMenu.currentName == "paper_doll") )
 		{
-			if ( inputs.getVirtualMouse(player)->draw_cursor )
+			if ( virtualMouse->draw_cursor )
 			{
 				players[player]->GUI.setHoveringOverModuleButton(Player::GUI_t::MODULE_INVENTORY);
 				if ( players[player]->GUI.activeModule != Player::GUI_t::MODULE_INVENTORY )
@@ -8706,7 +8832,7 @@ void Player::Inventory_t::updateInventory()
 							if ( tinkerGUI.isInteractable && slotFrame->capturesMouseInRealtimeCoords() )
 							{
 								tinkerGUI.selectTinkerSlot(x, y);
-								if ( inputs.getVirtualMouse(player)->draw_cursor )
+								if ( virtualMouse->draw_cursor )
 								{
 									// mouse movement captures the inventory
 									players[player]->GUI.activateModule(Player::GUI_t::MODULE_TINKERING);
@@ -8744,7 +8870,7 @@ void Player::Inventory_t::updateInventory()
 							if ( featherGUI.isSlotVisible(x, y) && featherGUI.isInteractable && slotFrame->capturesMouseInRealtimeCoords() )
 							{
 								featherGUI.selectFeatherSlot(x, y);
-								if ( inputs.getVirtualMouse(player)->draw_cursor )
+								if ( virtualMouse->draw_cursor )
 								{
 									// mouse movement captures the inventory
 									players[player]->GUI.activateModule(Player::GUI_t::MODULE_FEATHER);
@@ -8786,7 +8912,7 @@ void Player::Inventory_t::updateInventory()
 							if ( shopGUI.isInteractable && slotFrame->capturesMouseInRealtimeCoords() )
 							{
 								shopGUI.selectShopSlot(x, y);
-								if ( inputs.getVirtualMouse(player)->draw_cursor )
+								if ( virtualMouse->draw_cursor )
 								{
 									// mouse movement captures the inventory
 									players[player]->GUI.activateModule(Player::GUI_t::MODULE_SHOP);
@@ -8841,7 +8967,7 @@ void Player::Inventory_t::updateInventory()
 							if ( slotVisible && alchemyGUI.isInteractable && slotFrame->capturesMouseInRealtimeCoords() )
 							{
 								alchemyGUI.selectAlchemySlot(x, y);
-								if ( inputs.getVirtualMouse(player)->draw_cursor )
+								if ( virtualMouse->draw_cursor )
 								{
 									// mouse movement captures the inventory
 									players[player]->GUI.activateModule(Player::GUI_t::MODULE_ALCHEMY);
@@ -8895,7 +9021,7 @@ void Player::Inventory_t::updateInventory()
 						if ( slotVisible && mailboxGUI.isInteractable && slotFrame->capturesMouseInRealtimeCoords() )
 						{
 							mailboxGUI.selectMailSlot(x, y);
-							if ( inputs.getVirtualMouse(player)->draw_cursor )
+							if ( virtualMouse->draw_cursor )
 							{
 								// mouse movement captures the inventory
 								players[player]->GUI.activateModule(Player::GUI_t::MODULE_MAILBOX);
@@ -8955,7 +9081,7 @@ void Player::Inventory_t::updateInventory()
 							if ( slotVisible && assistShrineGUI.isInteractable && slotFrame->capturesMouseInRealtimeCoords() )
 							{
 								assistShrineGUI.selectAssistShrineSlot(x, y);
-								if ( inputs.getVirtualMouse(player)->draw_cursor )
+								if ( virtualMouse->draw_cursor )
 								{
 									// mouse movement captures the inventory
 									players[player]->GUI.activateModule(Player::GUI_t::MODULE_ASSISTSHRINE);
@@ -9011,8 +9137,8 @@ void Player::Inventory_t::updateInventory()
 						{
 							if ( chestGUI.isInteractable && slotFrame->capturesMouseInRealtimeCoords() )
 							{
-								selectChestSlot(x, y);
-								if ( inputs.getVirtualMouse(player)->draw_cursor )
+							selectChestSlot(x, y);
+							if ( virtualMouse->draw_cursor )
 								{
 									// mouse movement captures the inventory
 									players[player]->GUI.activateModule(Player::GUI_t::MODULE_CHEST);
@@ -9053,8 +9179,8 @@ void Player::Inventory_t::updateInventory()
 						{
 							if ( isInteractable && slotFrame->capturesMouseInRealtimeCoords() )
 							{
-								selectSlot(x, y);
-								if ( inputs.getVirtualMouse(player)->draw_cursor )
+							selectSlot(x, y);
+							if ( virtualMouse->draw_cursor )
 								{
 									// mouse movement captures the inventory
 									players[player]->GUI.activateModule(Player::GUI_t::MODULE_INVENTORY);
@@ -9095,7 +9221,7 @@ void Player::Inventory_t::updateInventory()
 								if ( slotFrame->capturesMouseInRealtimeCoords() )
 								{
 									selectSpell(x, y);
-									if ( inputs.getVirtualMouse(player)->draw_cursor )
+									if ( virtualMouse->draw_cursor )
 									{
 										// mouse movement captures the spells list
 										players[player]->GUI.activateModule(Player::GUI_t::MODULE_SPELLS);
@@ -9130,8 +9256,8 @@ void Player::Inventory_t::updateInventory()
 				(!selectedItem	// otherwise, if no selected item, and mouse hovering over item
 					&& !(players[player]->GUI.isDropdownActive() && itemMenuFromHotbar)
 					&& !paperDollMenuOpen
-					&& (!inputs.getVirtualMouse(player)->draw_cursor
-						|| (inputs.getVirtualMouse(player)->draw_cursor && slotFrameToHighlight->capturesMouse()))) )
+					&& (!virtualMouse->draw_cursor
+						|| (virtualMouse->draw_cursor && slotFrameToHighlight->capturesMouse()))) )
 			{
 				highlighted = true;
 				int width = getSlotSize();
@@ -9148,7 +9274,7 @@ void Player::Inventory_t::updateInventory()
 				selectedSlotFrame->setDisabled(false);
 
 				selectedSlotCursor->setDisabled(false);
-				updateSelectedSlotAnimation(startx, starty, width, height, inputs.getVirtualMouse(player)->draw_cursor);
+				updateSelectedSlotAnimation(startx, starty, width, height, virtualMouse->draw_cursor);
 				//messagePlayer(0, "0: %d, %d", x, y);
 			}
 		}
@@ -9168,7 +9294,7 @@ void Player::Inventory_t::updateInventory()
 
 		Frame* hoveringDollSlotFrame = nullptr;
 		int loopStartY = 0;
-		if ( inputs.getVirtualMouse(player)->draw_cursor )
+		if ( virtualMouse->draw_cursor )
 		{
 			if ( dollSlotsFrame && dollSlotsFrame->capturesMouseInRealtimeCoords() && players[player]->inventory_mode == INVENTORY_MODE_ITEM )
 			{
@@ -9269,11 +9395,11 @@ void Player::Inventory_t::updateInventory()
 					// backpack slots but invisible, skip em.
 					continue;
 				}
-				if ( itemCategory(selectedItem) == SPELL_CAT && players[player]->inventory_mode == INVENTORY_MODE_ITEM )
+				if ( isSpell && players[player]->inventory_mode == INVENTORY_MODE_ITEM )
 				{
 					continue;
 				}
-				else if ( itemCategory(selectedItem) != SPELL_CAT && players[player]->inventory_mode == INVENTORY_MODE_SPELL )
+				else if ( !isSpell && players[player]->inventory_mode == INVENTORY_MODE_SPELL )
 				{
 					continue;
 				}
@@ -9292,7 +9418,7 @@ void Player::Inventory_t::updateInventory()
 
 				int selectedSlotX = getSelectedSlotX();
 				int selectedSlotY = getSelectedSlotY();
-				if ( itemCategory(selectedItem) == SPELL_CAT )
+				if ( isSpell )
 				{
 					selectedSlotX = getSelectedSpellX();
 					selectedSlotY = getSelectedSpellY();
@@ -9303,14 +9429,14 @@ void Player::Inventory_t::updateInventory()
 					selectedSlotY = getSelectedChestY();
 				}
 
-				if ( inputs.getVirtualMouse(player)->draw_cursor )
+				if ( virtualMouse->draw_cursor )
 				{
 					if ( slotFrame->capturesMouse()
 						&& slotFrame->capturesMouseInRealtimeCoords() )
 					{
 						// don't draw yellow border, but draw cursor - we're hovering over our current item
 						selectedSlotCursor->setDisabled(false);
-						updateSelectedSlotAnimation(startx, starty, getSlotSize(), getSlotSize(), inputs.getVirtualMouse(player)->draw_cursor);
+						updateSelectedSlotAnimation(startx, starty, getSlotSize(), getSlotSize(), virtualMouse->draw_cursor);
 						//messagePlayer(0, "5: %d, %d", x, y);
 					}
 					else if ( !slotFrame->capturesMouse()
@@ -9321,7 +9447,7 @@ void Player::Inventory_t::updateInventory()
 						selectedSlotFrame->setDisabled(false);
 
 						selectedSlotCursor->setDisabled(false);
-						updateSelectedSlotAnimation(startx, starty, getSlotSize(), getSlotSize(), inputs.getVirtualMouse(player)->draw_cursor);
+						updateSelectedSlotAnimation(startx, starty, getSlotSize(), getSlotSize(), virtualMouse->draw_cursor);
 						//messagePlayer(0, "1: %d, %d", x, y);
 					}
 				}
@@ -9331,7 +9457,7 @@ void Player::Inventory_t::updateInventory()
 					selectedSlotFrame->setDisabled(false);
 
 					selectedSlotCursor->setDisabled(false);
-					updateSelectedSlotAnimation(startx, starty, getSlotSize(), getSlotSize(), inputs.getVirtualMouse(player)->draw_cursor);
+					updateSelectedSlotAnimation(startx, starty, getSlotSize(), getSlotSize(), virtualMouse->draw_cursor);
 					//messagePlayer(0, "2: %d, %d", x, y);
 				}
 
@@ -9468,11 +9594,12 @@ void Player::Inventory_t::updateInventory()
 		nextnode = node->next;
 		Item* item = (Item*)node->element;
 		if ( !item ) { continue; }
+		const bool itemIsSpell = itemCategory(item) == SPELL_CAT;
 
 		if ( item == selectedItem )
 		{
 			bool interactable = true;
-			if ( itemCategory(item) == SPELL_CAT )
+			if ( itemIsSpell )
 			{
 				if ( !spellPanel.isItemVisible(item) )
 				{
@@ -9487,10 +9614,11 @@ void Player::Inventory_t::updateInventory()
 				Frame* slotFrame = nullptr;
 
 				SDL_Rect borderPos{ 0, 0, oldSelectedSlotFrame->getSize().w, oldSelectedSlotFrame->getSize().h };
-				if ( players[player]->paperDoll.getSlotForItem(*item) != Player::PaperDoll_t::SLOT_MAX )
+				const auto paperDollSlot = players[player]->paperDoll.getSlotForItem(*item);
+				if ( paperDollSlot != Player::PaperDoll_t::SLOT_MAX )
 				{
 					int slotx, sloty;
-					this->player.paperDoll.getCoordinatesFromSlotType(players[player]->paperDoll.getSlotForItem(*item), slotx, sloty);
+					this->player.paperDoll.getCoordinatesFromSlotType(paperDollSlot, slotx, sloty);
 					if ( slotFrame = getItemSlotFrame(item, slotx, sloty) )
 					{
 						borderPos.x = dollSlotsFrame->getSize().x + slotFrame->getSize().x;
@@ -9525,10 +9653,22 @@ void Player::Inventory_t::updateInventory()
 		int itemy = item->y;
 
 		bool itemOnPaperDoll = false;
-		if ( players[player]->paperDoll.enabled && itemIsEquipped(item, player) )
+		Player::PaperDoll_t::PaperDollSlotType paperDollSlot = Player::PaperDoll_t::SLOT_MAX;
+		bool itemEquipped = false;
+		bool itemEquippedResolved = false;
+		const auto isItemEquippedForRender = [&]()
 		{
-			auto slotType = players[player]->paperDoll.getSlotForItem(*item);
-			if ( slotType != Player::PaperDoll_t::SLOT_MAX )
+			if ( !itemEquippedResolved )
+			{
+				itemEquipped = itemIsEquipped(item, player);
+				itemEquippedResolved = true;
+			}
+			return itemEquipped;
+		};
+		if ( players[player]->paperDoll.enabled && isItemEquippedForRender() )
+		{
+			paperDollSlot = players[player]->paperDoll.getSlotForItem(*item);
+			if ( paperDollSlot != Player::PaperDoll_t::SLOT_MAX )
 			{
 				itemOnPaperDoll = true;
 			}
@@ -9536,26 +9676,24 @@ void Player::Inventory_t::updateInventory()
 
 		if ( itemOnPaperDoll )
 		{
-			players[player]->paperDoll.getCoordinatesFromSlotType(players[player]->paperDoll.getSlotForItem(*item), itemx, itemy);
+			players[player]->paperDoll.getCoordinatesFromSlotType(paperDollSlot, itemx, itemy);
 		}
 
 		if ( isInteractable && item->notifyIcon )
 		{
-			if ( appraisal.itemsToNotify.find(item->uid) == appraisal.itemsToNotify.end() )
+			auto itemNotify = appraisal.itemsToNotify.find(item->uid);
+			if ( itemNotify == appraisal.itemsToNotify.end() )
 			{
-				appraisal.itemsToNotify[item->uid] = Appraisal_t::NOTIFY_ITEM_WAITING_TO_HOVER;
+				appraisal.itemsToNotify.emplace(item->uid, Appraisal_t::NOTIFY_ITEM_WAITING_TO_HOVER);
 			}
-			else
+			else if ( itemNotify->second == Appraisal_t::NOTIFY_ITEM_REMOVE )
 			{
-				if ( appraisal.itemsToNotify[item->uid] == Appraisal_t::NOTIFY_ITEM_REMOVE )
-				{
-					appraisal.itemsToNotify.erase(item->uid);
-					item->notifyIcon = false;
-				}
+				appraisal.itemsToNotify.erase(itemNotify);
+				item->notifyIcon = false;
 			}
 		}
 
-		if ( itemCategory(item) == SPELL_CAT )
+		if ( itemIsSpell )
 		{
 			if ( auto slotFrame = getItemSlotFrame(item, itemx, itemy) )
 			{
@@ -9655,7 +9793,7 @@ void Player::Inventory_t::updateInventory()
 				else if ( alchemyGUI.bOpen )
 				{
 					if ( !(alchemyGUI.inventoryItemAllowedInGUI(item) /*&& item != GenericGUI[player].alembicItem*/
-						&& item->identified && !itemIsEquipped(item, player) && !(item->type == FOOD_TIN && !alchemyGUI.hasTinOpener)) )
+						&& item->identified && !isItemEquippedForRender() && !(item->type == FOOD_TIN && !alchemyGUI.hasTinOpener)) )
 					{
 						updateSlotFrameFromItem(slotFrame, item, true);
 					}
@@ -9686,7 +9824,7 @@ void Player::Inventory_t::updateInventory()
 				else if ( mailboxGUI.bOpen )
 				{
 					if ( !(mailboxGUI.inventoryItemAllowedInGUI(item)
-						&& item->identified && !itemIsEquipped(item, player)) )
+						&& item->identified && !isItemEquippedForRender()) )
 					{
 						updateSlotFrameFromItem(slotFrame, item, true);
 					}
@@ -9801,7 +9939,7 @@ void Player::Inventory_t::updateInventory()
 				mouseOverSlot = players[player]->GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_FEATHER)
 					&& slotFrame->capturesMouse();
 
-				if ( mouseOverSlot && inputs.getVirtualMouse(player)->draw_cursor )
+				if ( mouseOverSlot && virtualMouse->draw_cursor )
 				{
 					// mouse movement captures the inventory
 					players[player]->GUI.activateModule(Player::GUI_t::MODULE_FEATHER);
@@ -9861,7 +9999,7 @@ void Player::Inventory_t::updateInventory()
 				mouseOverSlot = players[player]->GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_TINKERING)
 					&& slotFrame->capturesMouse();
 
-				if ( mouseOverSlot && inputs.getVirtualMouse(player)->draw_cursor )
+				if ( mouseOverSlot && virtualMouse->draw_cursor )
 				{
 					// mouse movement captures the inventory
 					players[player]->GUI.activateModule(Player::GUI_t::MODULE_TINKERING);
@@ -9912,7 +10050,7 @@ void Player::Inventory_t::updateInventory()
 			mouseOverSlot = players[player]->GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_SHOP)
 				&& slotFrame->capturesMouse();
 
-			if ( mouseOverSlot && inputs.getVirtualMouse(player)->draw_cursor )
+			if ( mouseOverSlot && virtualMouse->draw_cursor )
 			{
 				// mouse movement captures the inventory
 				//players[player]->GUI.activateModule(Player::GUI_t::MODULE_SHOP);
@@ -9975,6 +10113,7 @@ void Player::Inventory_t::updateInventory()
 				{
 					continue;
 				}
+				const bool itemIsSpell = itemCategory(item) == SPELL_CAT;
 
 				bool mouseOverSlot = false;
 
@@ -9984,8 +10123,8 @@ void Player::Inventory_t::updateInventory()
 				auto slotFrame = getItemSlotFrame(item, itemx, itemy);
 				if ( !slotFrame ) { continue; }
 
-				if ( (players[player]->inventory_mode == INVENTORY_MODE_ITEM && itemCategory(item) == SPELL_CAT)
-					|| (players[player]->inventory_mode == INVENTORY_MODE_SPELL && itemCategory(item) != SPELL_CAT) )
+				if ( (players[player]->inventory_mode == INVENTORY_MODE_ITEM && itemIsSpell)
+					|| (players[player]->inventory_mode == INVENTORY_MODE_SPELL && !itemIsSpell) )
 				{
 					continue;    //Skip over this item if not in inventory mode
 				}
@@ -9993,7 +10132,7 @@ void Player::Inventory_t::updateInventory()
 				mouseOverSlot = players[player]->GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_CHEST)
 					&& slotFrame->capturesMouse();
 
-				if ( mouseOverSlot && inputs.getVirtualMouse(player)->draw_cursor )
+				if ( mouseOverSlot && virtualMouse->draw_cursor )
 				{
 					// mouse movement captures the inventory
 					players[player]->GUI.activateModule(Player::GUI_t::MODULE_CHEST);
@@ -10078,7 +10217,7 @@ void Player::Inventory_t::updateInventory()
 					}
 
 					bool tooltipPromptWasDisabled = tooltipPromptFrame->isDisabled();
-					if ( useItemDropdownOnGamepad == GamepadDropdownTypes::GAMEPAD_DROPDOWN_FULL && !inputs.getVirtualMouse(player)->draw_cursor )
+					if ( useItemDropdownOnGamepad == GamepadDropdownTypes::GAMEPAD_DROPDOWN_FULL && !virtualMouse->draw_cursor )
 					{
 						tooltipPromptFrame->setDisabled(true);
 					}
@@ -10087,11 +10226,13 @@ void Player::Inventory_t::updateInventory()
 						&& inventoryControlActive 
 						&& !selectedItem )
 					{
-						auto contextTooltipOptions = getContextTooltipOptionsForItem(player, item, useItemDropdownOnGamepad, false);
+						static thread_local std::vector<ItemContextMenuPrompts> contextTooltipOptions;
+						getContextTooltipOptionsForItem(player, item, useItemDropdownOnGamepad, false,
+							contextTooltipOptions);
 						bool bindingPressed = false;
 						for ( auto& option : contextTooltipOptions )
 						{
-							if ( Input::inputs[player].binaryToggle(getContextMenuOptionBindingName(player, option).c_str()) )
+							if ( Input::inputs[player].binaryToggle(getContextMenuOptionBindingName(player, option)) )
 							{
 								bindingPressed = true;
 
@@ -10171,7 +10312,7 @@ void Player::Inventory_t::updateInventory()
 							for ( auto& option : contextTooltipOptions )
 							{
 								// clear the other bindings just in case.
-								Input::inputs[player].consumeBinaryToggle(getContextMenuOptionBindingName(player, option).c_str());
+								Input::inputs[player].consumeBinaryToggle(getContextMenuOptionBindingName(player, option));
 							}
 							break;
 						}
@@ -10180,12 +10321,12 @@ void Player::Inventory_t::updateInventory()
 					// handle clicking
 					if ( Input::inputs[player].binaryToggle("MenuLeftClick") && !selectedItem && inventoryControlActive && inputs.bPlayerUsingKeyboardControl(player) )
 					{
-						inputs.getUIInteraction(player)->selectedItemFromHotbar = -1;
-						inputs.getUIInteraction(player)->selectedItemFromChest = item->uid;
+						uiInteraction->selectedItemFromHotbar = -1;
+						uiInteraction->selectedItemFromChest = item->uid;
 						selectedItem = item;
 						playSound(139, 64); // click sound
 
-						if ( inputs.getVirtualMouse(player)->draw_cursor )
+						if ( virtualMouse->draw_cursor )
 						{
 							cursor.lastUpdateTick = ticks;
 						}
@@ -10200,7 +10341,7 @@ void Player::Inventory_t::updateInventory()
 						itemMenuFromHotbar = false;
 						itemMenuX = (inputs.getMouse(player, Inputs::X) / (float)xres) * (float)Frame::virtualScreenX + 8;
 						itemMenuY = (inputs.getMouse(player, Inputs::Y) / (float)yres) * (float)Frame::virtualScreenY;
-						if ( auto interactMenuTop = interactFrame->findImage("interact top background") )
+						if ( auto interactMenuTop = this->interactWidgets.topBackground )
 						{
 							// 10px is slot half height, minus the top interact text height
 							// mouse will be situated halfway in first menu option
@@ -10243,7 +10384,7 @@ void Player::Inventory_t::updateInventory()
 
 						toggleclick = false; //Default reset. Otherwise will break mouse support after using gamepad once to trigger a context menu.
 
-						if ( inputs.getVirtualMouse(player)->draw_cursor )
+						if ( virtualMouse->draw_cursor )
 						{
 							cursor.lastUpdateTick = ticks;
 						}
@@ -10259,11 +10400,13 @@ void Player::Inventory_t::updateInventory()
 		for ( node = stats[player]->inventory.first; node != NULL; node = nextnode )
 		{
 			nextnode = node->next;
-			Item* item = (Item*)node->element;
-			if ( !item )
-			{
+		Item* item = (Item*)node->element;
+		if ( !item )
+		{
 				continue;
-			}
+		}
+		const Category itemCategoryValue = itemCategory(item);
+		const bool itemIsSpell = itemCategoryValue == SPELL_CAT;
 
 			if ( GenericGUI[player].isGUIOpen() )
 			{
@@ -10276,10 +10419,11 @@ void Player::Inventory_t::updateInventory()
 			bool mouseOverSlot = false;
 
 			bool itemOnPaperDoll = false;
+			Player::PaperDoll_t::PaperDollSlotType paperDollSlot = Player::PaperDoll_t::SLOT_MAX;
 			if ( players[player]->paperDoll.enabled && itemIsEquipped(item, player) )
 			{
-				auto slotType = players[player]->paperDoll.getSlotForItem(*item);
-				if ( slotType != Player::PaperDoll_t::SLOT_MAX )
+				paperDollSlot = players[player]->paperDoll.getSlotForItem(*item);
+				if ( paperDollSlot != Player::PaperDoll_t::SLOT_MAX )
 				{
 					itemOnPaperDoll = true;
 				}
@@ -10289,14 +10433,14 @@ void Player::Inventory_t::updateInventory()
 			int itemy = item->y;
 			if ( itemOnPaperDoll )
 			{
-				players[player]->paperDoll.getCoordinatesFromSlotType(players[player]->paperDoll.getSlotForItem(*item), itemx, itemy);
+				players[player]->paperDoll.getCoordinatesFromSlotType(paperDollSlot, itemx, itemy);
 			}
 
 			auto slotFrame = getItemSlotFrame(item, itemx, itemy);
 			if ( !slotFrame ) { continue; }
 
-			if ( (players[player]->inventory_mode == INVENTORY_MODE_ITEM && itemCategory(item) == SPELL_CAT)
-				|| (players[player]->inventory_mode == INVENTORY_MODE_SPELL && itemCategory(item) != SPELL_CAT) )
+			if ( (players[player]->inventory_mode == INVENTORY_MODE_ITEM && itemIsSpell)
+				|| (players[player]->inventory_mode == INVENTORY_MODE_SPELL && !itemIsSpell) )
 			{
 				continue;    //Skip over this item if not in inventory mode
 			}
@@ -10304,10 +10448,10 @@ void Player::Inventory_t::updateInventory()
 			mouseOverSlot = players[player]->GUI.bModuleAccessibleWithMouse(Player::GUI_t::MODULE_INVENTORY)
 				&& slotFrame->capturesMouse();
 
-			if ( mouseOverSlot && inputs.getVirtualMouse(player)->draw_cursor && !(players[player]->GUI.isDropdownActive() && itemMenuFromHotbar) )
+			if ( mouseOverSlot && virtualMouse->draw_cursor && !(players[player]->GUI.isDropdownActive() && itemMenuFromHotbar) )
 			{
 				// mouse movement captures the inventory
-				if ( itemCategory(item) == SPELL_CAT )
+				if ( itemIsSpell )
 				{
 					players[player]->GUI.activateModule(Player::GUI_t::MODULE_SPELLS);
 				}
@@ -10318,13 +10462,13 @@ void Player::Inventory_t::updateInventory()
 			}
 
 			if ( players[player]->GUI.activeModule == Player::GUI_t::MODULE_SPELLS
-				&& (!spellPanel.isInteractable) && itemCategory(item) == SPELL_CAT )
+				&& (!spellPanel.isInteractable) && itemIsSpell )
 			{
 				// don't do anything while in motion
 				break;
 			}
 			if ( players[player]->GUI.activeModule == Player::GUI_t::MODULE_INVENTORY
-				&& !isInteractable && itemCategory(item) != SPELL_CAT )
+				&& !isInteractable && !itemIsSpell )
 			{
 				// don't do anything while in motion
 				break;
@@ -10360,7 +10504,7 @@ void Player::Inventory_t::updateInventory()
 				break;
 			}
 			if ( players[player]->GUI.activeModule == Player::GUI_t::MODULE_SPELLS
-				&& itemCategory(item) == SPELL_CAT && !spellPanel.isItemVisible(item) )
+				&& itemIsSpell && !spellPanel.isItemVisible(item) )
 			{
 				// this item is obscured by the spell panel scroll, ignore.
 				continue;
@@ -10369,7 +10513,7 @@ void Player::Inventory_t::updateInventory()
 			if ( mouseOverSlot && players[player]->GUI.bActiveModuleUsesInventory() )
 			{
 				auto inventoryBgFrame = playerInventoryFrames[player].inventoryBgFrame;
-				if ( itemCategory(item) == SPELL_CAT )
+				if ( itemIsSpell )
 				{
 					inventoryBgFrame = spellFrame;
 				}
@@ -10378,7 +10522,7 @@ void Player::Inventory_t::updateInventory()
 				if ( !bCompactView )
 				{
 					Frame::image_t* invBaseImg = nullptr;
-					if ( itemCategory(item) == SPELL_CAT )
+					if ( itemIsSpell )
 					{
 						invBaseImg = playerInventoryFrames[player].spellBaseImg;
 					}
@@ -10424,7 +10568,7 @@ void Player::Inventory_t::updateInventory()
 				else
 				{
 					Frame::image_t* compactImg = nullptr;
-					if ( itemCategory(item) == SPELL_CAT )
+					if ( itemIsSpell )
 					{
 						compactImg = playerInventoryFrames[player].spellBaseImg;
 					}
@@ -10456,11 +10600,12 @@ void Player::Inventory_t::updateInventory()
 				//	tooltipCoordY += dollSlotsFrame->getSize().y;
 				}
 
-				if ( appraisal.itemsToNotify.find(item->uid) != appraisal.itemsToNotify.end() )
+				if ( auto itemNotify = appraisal.itemsToNotify.find(item->uid);
+					itemNotify != appraisal.itemsToNotify.end() )
 				{
-					if ( appraisal.itemsToNotify[item->uid] == Appraisal_t::NOTIFY_ITEM_WAITING_TO_HOVER )
+					if ( itemNotify->second == Appraisal_t::NOTIFY_ITEM_WAITING_TO_HOVER )
 					{
-						appraisal.itemsToNotify[item->uid] = Appraisal_t::NOTIFY_ITEM_HOVERED;
+						itemNotify->second = Appraisal_t::NOTIFY_ITEM_HOVERED;
 					}
 				}
 				for ( auto& itemNotify : appraisal.itemsToNotify )
@@ -10541,7 +10686,7 @@ void Player::Inventory_t::updateInventory()
 				}
 
 				bool tooltipPromptWasDisabled = tooltipPromptFrame->isDisabled();
-				if ( useItemDropdownOnGamepad == GamepadDropdownTypes::GAMEPAD_DROPDOWN_FULL && !inputs.getVirtualMouse(player)->draw_cursor )
+				if ( useItemDropdownOnGamepad == GamepadDropdownTypes::GAMEPAD_DROPDOWN_FULL && !virtualMouse->draw_cursor )
 				{
 					tooltipPromptFrame->setDisabled(true);
 				}
@@ -10556,11 +10701,13 @@ void Player::Inventory_t::updateInventory()
 					&& inventoryControlActive
 					&& !selectedItem )
 				{
-					auto contextTooltipOptions = getContextTooltipOptionsForItem(player, item, useItemDropdownOnGamepad, false);
+					static thread_local std::vector<ItemContextMenuPrompts> contextTooltipOptions;
+					getContextTooltipOptionsForItem(player, item, useItemDropdownOnGamepad, false,
+						contextTooltipOptions);
 					bool bindingPressed = false;
 					for ( auto& option : contextTooltipOptions )
 					{
-						if ( Input::inputs[player].binaryToggle(getContextMenuOptionBindingName(player, option).c_str()) )
+						if ( Input::inputs[player].binaryToggle(getContextMenuOptionBindingName(player, option)) )
 						{
 							bindingPressed = true;
 
@@ -10606,7 +10753,7 @@ void Player::Inventory_t::updateInventory()
 									if ( !players[player]->GUI.isDropdownActive() )
 									{
 										std::string dropdownName = "item_interact";
-										if ( players[player]->GUI.activeModule == Player::GUI_t::MODULE_SPELLS && itemCategory(item) == SPELL_CAT )
+						if ( players[player]->GUI.activeModule == Player::GUI_t::MODULE_SPELLS && itemIsSpell )
 										{
 											dropdownName = "spell_interact";
 										}
@@ -10646,7 +10793,7 @@ void Player::Inventory_t::updateInventory()
 						for ( auto& option : contextTooltipOptions )
 						{
 							// clear the other bindings just in case.
-							Input::inputs[player].consumeBinaryToggle(getContextMenuOptionBindingName(player, option).c_str());
+								Input::inputs[player].consumeBinaryToggle(getContextMenuOptionBindingName(player, option));
 						}
 						break;
 					}
@@ -10729,12 +10876,12 @@ void Player::Inventory_t::updateInventory()
 					}
 					else
 					{
-						inputs.getUIInteraction(player)->selectedItemFromHotbar = -1;
-						inputs.getUIInteraction(player)->selectedItemFromChest = 0;
+						uiInteraction->selectedItemFromHotbar = -1;
+						uiInteraction->selectedItemFromChest = 0;
 						selectedItem = item;
 						playSound(139, 64); // click sound
 
-						if ( inputs.getVirtualMouse(player)->draw_cursor )
+						if ( virtualMouse->draw_cursor )
 						{
 							cursor.lastUpdateTick = ticks;
 						}
@@ -10767,15 +10914,15 @@ void Player::Inventory_t::updateInventory()
 						}
 					}
 					else if ( !disableItemUsage
-						&& (itemCategory(item) == POTION 
-							|| itemCategory(item) == SPELL_CAT
-							|| itemCategory(item) == SPELLBOOK || item->type == FOOD_CREAMPIE) &&
+						&& (itemCategoryValue == POTION
+							|| itemIsSpell
+							|| itemCategoryValue == SPELLBOOK || item->type == FOOD_CREAMPIE) &&
 						(/*keystatus[SDLK_LALT] || keystatus[SDLK_RALT]*/Input::inputs[player].binary("Alternate Use Modifier")) )
 					{
 						Input::inputs[player].consumeBinaryToggle("MenuRightClick");
 						if ( guiAllowDefaultRightClick() )
 						{
-							if ( itemCategory(item) == SPELL_CAT )
+							if ( itemIsSpell )
 							{
 								players[player]->inventoryUI.activateItemContextMenuOption(item, ItemContextMenuPrompts::PROMPT_SPELL_QUICKCAST);
 							}
@@ -10793,7 +10940,7 @@ void Player::Inventory_t::updateInventory()
 						itemMenuFromHotbar = false;
 						itemMenuX = (inputs.getMouse(player, Inputs::X) / (float)xres) * (float)Frame::virtualScreenX + 8;
 						itemMenuY = (inputs.getMouse(player, Inputs::Y) / (float)yres) * (float)Frame::virtualScreenY;
-						if ( auto interactMenuTop = interactFrame->findImage("interact top background") )
+						if ( auto interactMenuTop = this->interactWidgets.topBackground )
 						{
 							// 10px is slot half height, minus the top interact text height
 							// mouse will be situated halfway in first menu option
@@ -10823,7 +10970,7 @@ void Player::Inventory_t::updateInventory()
 									alignRight = true;
 								}
 							}
-							else if ( itemCategory(item) == SPELL_CAT )
+							else if ( itemIsSpell )
 							{
 								if ( spellPanel.panelJustify == PanelJustify_t::PANEL_JUSTIFY_RIGHT )
 								{
@@ -10861,7 +11008,7 @@ void Player::Inventory_t::updateInventory()
 
 						toggleclick = false; //Default reset. Otherwise will break mouse support after using gamepad once to trigger a context menu.
 
-						if ( inputs.getVirtualMouse(player)->draw_cursor )
+						if ( virtualMouse->draw_cursor )
 						{
 							cursor.lastUpdateTick = ticks;
 						}
@@ -10869,7 +11016,7 @@ void Player::Inventory_t::updateInventory()
 				}
 
 				bool numkey_quick_add = playerSettings[multiplayer ? 0 : player].hotbar_numkey_quick_add && inputs.bPlayerUsingKeyboardControl(player);
-				if ( item && itemCategory(item) == SPELL_CAT && item->appearance >= 1000 &&
+				if ( item && itemIsSpell && item->appearance >= 1000 &&
 					players[player] && players[player]->entity && players[player]->entity->effectShapeshift )
 				{
 					if ( canUseShapeshiftSpellInCurrentForm(player, *item) != 1 )
@@ -10964,13 +11111,14 @@ void Player::Inventory_t::updateInventory()
 			}
 			else
 			{
-				if ( appraisal.itemsToNotify.find(item->uid) != appraisal.itemsToNotify.end() )
+				if ( auto itemNotify = appraisal.itemsToNotify.find(item->uid);
+					itemNotify != appraisal.itemsToNotify.end() )
 				{
 					if ( players[player]->GUI.bActiveModuleUsesInventory() && players[player]->GUI.activeModule != Player::GUI_t::MODULE_HOTBAR )
 					{
-						if ( appraisal.itemsToNotify[item->uid] == Appraisal_t::NOTIFY_ITEM_HOVERED )
+						if ( itemNotify->second == Appraisal_t::NOTIFY_ITEM_HOVERED )
 						{
-							appraisal.itemsToNotify[item->uid] = Appraisal_t::NOTIFY_ITEM_REMOVE;
+							itemNotify->second = Appraisal_t::NOTIFY_ITEM_REMOVE;
 						}
 					}
 				}
@@ -11030,13 +11178,13 @@ void Player::Inventory_t::updateInventory()
 
 					selectedSlotCursor->setDisabled(false);
 					updateSelectedSlotAnimation(selectedSlotFrame->getSize().x - 1, selectedSlotFrame->getSize().y - 1, 
-						getSlotSize(), getSlotSize(), inputs.getVirtualMouse(player)->draw_cursor);
+						getSlotSize(), getSlotSize(), virtualMouse->draw_cursor);
 					//messagePlayer(player, "6: %d, %d", selectedSlotFrameX, selectedSlotFrameY);
 				}
 			}
 			else if ( hotbar_t.hotbarFrame )
 			{
-				if ( auto oldselectedSlotCursor = hotbar_t.hotbarFrame->findFrame("hotbar old item cursor") )
+				if ( auto oldselectedSlotCursor = hotbar_t.widgets.oldItemCursorFrame )
 				{
 					oldselectedSlotCursor->setDisabled(true);
 				}
@@ -11058,7 +11206,7 @@ void Player::Inventory_t::updateInventory()
 								int starty = hotbarSlotFrame->getAbsoluteSize().y - players[player]->camera_virtualy1();
 
 								updateSelectedSlotAnimation(startx - 1, starty - 1,
-									hotbar_t.getSlotSize() - 2, hotbar_t.getSlotSize() - 2, inputs.getVirtualMouse(player)->draw_cursor);
+									hotbar_t.getSlotSize() - 2, hotbar_t.getSlotSize() - 2, virtualMouse->draw_cursor);
 								//messagePlayer(player, "7: hotbar: %d", c);
 								break;
 							}
@@ -11081,10 +11229,22 @@ void Player::Inventory_t::updateInventory()
 				int itemy = item->y;
 
 				bool itemOnPaperDoll = false;
-				if ( players[player]->paperDoll.enabled && itemIsEquipped(item, player) )
+				Player::PaperDoll_t::PaperDollSlotType paperDollSlot = Player::PaperDoll_t::SLOT_MAX;
+				bool itemEquipped = false;
+				bool itemEquippedResolved = false;
+				const auto isItemEquippedForRefresh = [&]()
 				{
-					auto slotType = players[player]->paperDoll.getSlotForItem(*item);
-					if ( slotType != Player::PaperDoll_t::SLOT_MAX )
+					if ( !itemEquippedResolved )
+					{
+						itemEquipped = itemIsEquipped(item, player);
+						itemEquippedResolved = true;
+					}
+					return itemEquipped;
+				};
+				if ( players[player]->paperDoll.enabled && isItemEquippedForRefresh() )
+				{
+					paperDollSlot = players[player]->paperDoll.getSlotForItem(*item);
+					if ( paperDollSlot != Player::PaperDoll_t::SLOT_MAX )
 					{
 						itemOnPaperDoll = true;
 					}
@@ -11092,7 +11252,7 @@ void Player::Inventory_t::updateInventory()
 
 				if ( itemOnPaperDoll )
 				{
-					players[player]->paperDoll.getCoordinatesFromSlotType(players[player]->paperDoll.getSlotForItem(*item), itemx, itemy);
+					players[player]->paperDoll.getCoordinatesFromSlotType(paperDollSlot, itemx, itemy);
 				}
 
 				if ( itemCategory(item) == SPELL_CAT )
@@ -11192,7 +11352,7 @@ void Player::Inventory_t::updateInventory()
 						else if ( alchemyGUI.bOpen )
 						{
 							if ( !(alchemyGUI.inventoryItemAllowedInGUI(item) /*&& item != GenericGUI[player].alembicItem*/
-								&& item->identified && !itemIsEquipped(item, player) && !(item->type == FOOD_TIN && !alchemyGUI.hasTinOpener)) )
+								&& item->identified && !isItemEquippedForRefresh() && !(item->type == FOOD_TIN && !alchemyGUI.hasTinOpener)) )
 							{
 								updateSlotFrameFromItem(slotFrame, item, true);
 							}
@@ -11223,7 +11383,7 @@ void Player::Inventory_t::updateInventory()
 						else if ( mailboxGUI.bOpen )
 						{
 							if ( !(mailboxGUI.inventoryItemAllowedInGUI(item)
-								&& item->identified && !itemIsEquipped(item, player)) )
+								&& item->identified && !isItemEquippedForRefresh()) )
 							{
 								updateSlotFrameFromItem(slotFrame, item, true);
 							}
@@ -11283,7 +11443,7 @@ void Player::Inventory_t::updateInventory()
 
 		if ( hotbar_t.hotbarFrame ) 
 		{
-			if ( auto oldSelectedItemFrame = hotbar_t.hotbarFrame->findFrame("hotbar old selected item") )
+			if ( auto oldSelectedItemFrame = hotbar_t.widgets.oldSelectedItemFrame )
 			{
 				if ( !selectedItem )
 				{
@@ -11295,7 +11455,7 @@ void Player::Inventory_t::updateInventory()
 					if ( oldUid != 0 && selectedItem->uid != oldUid )
 					{
 						// if swapped item, then the old item image is outdated, hide it, but still show cursor
-						if ( auto oldImg = oldSelectedItemFrame->findImage("hotbar old selected item") )
+						if ( auto oldImg = hotbar_t.widgets.oldSelectedItemImage )
 						{
 							oldImg->disabled = true;
 						}
@@ -11432,7 +11592,7 @@ void Player::PaperDoll_t::updateSlots()
 	}
 }
 
-std::string getContextMenuOptionBindingName(const int player, const ItemContextMenuPrompts prompt)
+const char* getContextMenuOptionBindingName(const int player, const ItemContextMenuPrompts prompt)
 {
 	switch ( prompt )
 	{
@@ -11545,12 +11705,21 @@ const char* getContextMenuLangEntry(const int player, const ItemContextMenuPromp
 
 std::vector<ItemContextMenuPrompts> getContextTooltipOptionsForItem(const int player, Item* item, int useDropdownMenu, bool hotbarItem)
 {
+	std::vector<ItemContextMenuPrompts> options;
+	getContextTooltipOptionsForItem(player, item, useDropdownMenu, hotbarItem, options);
+	return options;
+}
+
+void getContextTooltipOptionsForItem(const int player, Item* item, int useDropdownMenu, bool hotbarItem,
+	std::vector<ItemContextMenuPrompts>& options)
+{
+	options.clear();
+	options.reserve(8);
 	if ( (stats[player] && stats[player]->HP <= 0) || players[player]->ghost.isActive() )
 	{
 		// ded, cant do anything with items
-		return std::vector<ItemContextMenuPrompts>();
+		return;
 	}
-	std::vector<ItemContextMenuPrompts> options;
 	if ( useDropdownMenu == Player::Inventory_t::GAMEPAD_DROPDOWN_FULL )
 	{
 		options.push_back(ItemContextMenuPrompts::PROMPT_DROPDOWN);
@@ -11558,7 +11727,7 @@ std::vector<ItemContextMenuPrompts> getContextTooltipOptionsForItem(const int pl
 	}
 	else if ( useDropdownMenu == Player::Inventory_t::GAMEPAD_DROPDOWN_COMPACT )
 	{
-		options = getContextMenuOptionsForItem(player, item);
+		getContextMenuOptionsForItem(player, item, options);
 		options.push_back(ItemContextMenuPrompts::PROMPT_GRAB); // additional prompt here for non-right click menu
 		auto findAppraise = std::find(options.begin(), options.end(), ItemContextMenuPrompts::PROMPT_APPRAISE);
 		if ( findAppraise != options.end() )
@@ -11569,7 +11738,7 @@ std::vector<ItemContextMenuPrompts> getContextTooltipOptionsForItem(const int pl
 		int numPrimaryOptions = 0;
 		for ( auto it = options.begin(); it != options.end(); )
 		{
-			if ( getContextMenuOptionBindingName(player, *it) == "MenuConfirm" )
+			if ( !strcmp(getContextMenuOptionBindingName(player, *it), "MenuConfirm") )
 			{
 				++numPrimaryOptions;
 			}
@@ -11579,7 +11748,7 @@ std::vector<ItemContextMenuPrompts> getContextTooltipOptionsForItem(const int pl
 		{
 			for ( auto it = options.begin(); it != options.end(); )
 			{
-				if ( getContextMenuOptionBindingName(player, *it) == "MenuConfirm" )
+				if ( !strcmp(getContextMenuOptionBindingName(player, *it), "MenuConfirm") )
 				{
 					it = options.erase(it);
 					continue;
@@ -11591,7 +11760,7 @@ std::vector<ItemContextMenuPrompts> getContextTooltipOptionsForItem(const int pl
 	}
 	else
 	{
-		options = getContextMenuOptionsForItem(player, item);
+		getContextMenuOptionsForItem(player, item, options);
 		options.push_back(ItemContextMenuPrompts::PROMPT_GRAB); // additional prompt here for non-right click menu
 		auto findAppraise = std::find(options.begin(), options.end(), ItemContextMenuPrompts::PROMPT_APPRAISE);
 		if ( findAppraise != options.end() )
@@ -11599,27 +11768,50 @@ std::vector<ItemContextMenuPrompts> getContextTooltipOptionsForItem(const int pl
 			options.erase(findAppraise);
 		}
 	}
-	return options;
+	return;
 }
 
 std::vector<ItemContextMenuPrompts> getContextMenuOptionsForItem(const int player, Item* item)
 {
 	std::vector<ItemContextMenuPrompts> options;
+	getContextMenuOptionsForItem(player, item, options);
+	return options;
+}
+
+void getContextMenuOptionsForItem(const int player, Item* item, std::vector<ItemContextMenuPrompts>& options)
+{
+	options.clear();
+	options.reserve(8);
 	if ( !item )
 	{
-		return options;
+		return;
 	}
+	Stat* const playerStats = stats[player];
+	Player* const playerObject = players[player];
+	const ItemType itemType = item->type;
+	const Category itemCategoryValue = itemCategory(item);
+	bool itemEquipped = false;
+	bool itemEquippedResolved = false;
+	const auto isItemEquippedForMenu = [&]()
+	{
+		if ( !itemEquippedResolved )
+		{
+			itemEquipped = itemIsEquipped(item, player);
+			itemEquippedResolved = true;
+		}
+		return itemEquipped;
+	};
 
 	bool playerOwnedItem = false;
 	if ( item->node )
 	{
-		if ( item->node->list == &stats[player]->inventory )
+		if ( item->node->list == &playerStats->inventory )
 		{
 			playerOwnedItem = true;
 		}
 	}
 
-	if ( openedChest[player] && itemCategory(item) != SPELL_CAT )
+	if ( openedChest[player] && itemCategoryValue != SPELL_CAT )
 	{
 		if ( playerOwnedItem )
 		{
@@ -11627,15 +11819,15 @@ std::vector<ItemContextMenuPrompts> getContextMenuOptionsForItem(const int playe
 			options.push_back(PROMPT_STORE_CHEST_ALL);
 			options.push_back(PROMPT_DROP);
 		}
-		else if ( players[player]->inventoryUI.isItemFromChest(item) )
+		else if ( playerObject->inventoryUI.isItemFromChest(item) )
 		{
 			options.push_back(PROMPT_RETRIEVE_CHEST);
 			options.push_back(PROMPT_RETRIEVE_CHEST_ALL);
 		}
-		return options;
+		return;
 	}
 
-	if ( itemCategory(item) == SPELL_CAT )
+	if ( itemCategoryValue == SPELL_CAT )
 	{
 		options.push_back(PROMPT_SPELL_EQUIP);
 		options.push_back(PROMPT_SPELL_QUICKCAST);
@@ -11648,17 +11840,17 @@ std::vector<ItemContextMenuPrompts> getContextMenuOptionsForItem(const int playe
 		}*/
 		if ( !(GenericGUI[player].itemfxGUI.bOpen && GenericGUI[player].itemfxGUI.currentMode == GenericGUIMenu::ItemEffectGUI_t::ITEMFX_MODE_SCEPTER_CHARGE) )
 		{
-			return options;
+			return;
 		}
 	}
 
-	if ( itemCategory(item) == POTION )
+	if ( itemCategoryValue == POTION )
 	{
 		bool is_potion_bad = isPotionBad(*item);
 		if ( is_potion_bad )
 		{
 			options.push_back(PROMPT_EQUIP);
-			if ( !itemIsEquipped(item, player) )
+			if ( !isItemEquippedForMenu() )
 			{
 				options.push_back(PROMPT_EAT);
 			}
@@ -11667,7 +11859,7 @@ std::vector<ItemContextMenuPrompts> getContextMenuOptionsForItem(const int playe
 		}
 		else
 		{
-			if ( !itemIsEquipped(item, player) )
+			if ( !isItemEquippedForMenu() )
 			{
 				options.push_back(PROMPT_EAT);
 			}
@@ -11676,45 +11868,45 @@ std::vector<ItemContextMenuPrompts> getContextMenuOptionsForItem(const int playe
 			options.push_back(PROMPT_DROP);
 		}
 	}
-	else if ( item->type == TOOL_ALEMBIC )
+	else if ( itemType == TOOL_ALEMBIC )
 	{
 		options.push_back(PROMPT_INTERACT);
 		options.push_back(PROMPT_APPRAISE);
 		options.push_back(PROMPT_DROP);
 	}
-	else if ( item->type == TOOL_PLAYER_LOOT_BAG )
+	else if ( itemType == TOOL_PLAYER_LOOT_BAG )
 	{
 		options.push_back(PROMPT_INSPECT);
 		options.push_back(PROMPT_INTERACT);
 		options.push_back(PROMPT_APPRAISE);
 		options.push_back(PROMPT_DROP);
 	}
-	else if ( item->type == TOOL_TINKERING_KIT )
+	else if ( itemType == TOOL_TINKERING_KIT )
 	{
 		options.push_back(PROMPT_TINKER);
 		options.push_back(PROMPT_EQUIP);
 		options.push_back(PROMPT_APPRAISE);
 		options.push_back(PROMPT_DROP);
 	}
-	else if ( item->type == TOOL_FRYING_PAN )
+	else if ( itemType == TOOL_FRYING_PAN )
 	{
 		options.push_back(PROMPT_COOK);
 		options.push_back(PROMPT_EQUIP);
 		options.push_back(PROMPT_APPRAISE);
 		options.push_back(PROMPT_DROP);
 	}
-	else if ( item->type == MAGICSTAFF_SCEPTER )
+	else if ( itemType == MAGICSTAFF_SCEPTER )
 	{
 		options.push_back(PROMPT_EQUIP);
 		options.push_back(PROMPT_SCEPTER_CHARGE);
 		options.push_back(PROMPT_APPRAISE);
 		options.push_back(PROMPT_DROP);
 	}
-	else if ( item->type == FOOD_CREAMPIE )
+	else if ( itemType == FOOD_CREAMPIE )
 	{
-		if ( !itemIsEquipped(item, player) )
+		if ( !isItemEquippedForMenu() )
 		{
-			if ( stats[player] && stats[player]->type == AUTOMATON && itemIsConsumableByAutomaton(*item) )
+			if ( playerStats && playerStats->type == AUTOMATON && itemIsConsumableByAutomaton(*item) )
 			{
 				options.push_back(PROMPT_CONSUME);
 			}
@@ -11727,28 +11919,28 @@ std::vector<ItemContextMenuPrompts> getContextMenuOptionsForItem(const int playe
 		options.push_back(PROMPT_APPRAISE);
 		options.push_back(PROMPT_DROP);
 	}
-	else if ( stats[player] && stats[player]->type == AUTOMATON && itemIsConsumableByAutomaton(*item) )
+	else if ( playerStats && playerStats->type == AUTOMATON && itemIsConsumableByAutomaton(*item) )
 	{
-		if ( item->type == TOOL_METAL_SCRAP || item->type == TOOL_MAGIC_SCRAP )
+		if ( itemType == TOOL_METAL_SCRAP || itemType == TOOL_MAGIC_SCRAP )
 		{
 			options.push_back(PROMPT_CONSUME_ALTERNATE);
 			options.push_back(PROMPT_INSPECT);
 			options.push_back(PROMPT_APPRAISE);
 			options.push_back(PROMPT_DROP);
 		}
-		else if ( itemCategory(item) == FOOD )
+		else if ( itemCategoryValue == FOOD )
 		{
-			if ( !itemIsEquipped(item, player) )
+			if ( !isItemEquippedForMenu() )
 			{
 				options.push_back(PROMPT_CONSUME);
 			}
 			options.push_back(PROMPT_APPRAISE);
 			options.push_back(PROMPT_DROP);
 		}
-		else if ( itemCategory(item) == GEM )
+		else if ( itemCategoryValue == GEM )
 		{
 			options.push_back(PROMPT_EQUIP);
-			if ( !itemIsEquipped(item, player) )
+			if ( !isItemEquippedForMenu() )
 			{
 				options.push_back(PROMPT_CONSUME);
 			}
@@ -11763,23 +11955,23 @@ std::vector<ItemContextMenuPrompts> getContextMenuOptionsForItem(const int playe
 			options.push_back(PROMPT_DROP);
 		}
 	}
-	else if ( itemCategory(item) == SPELLBOOK )
+	else if ( itemCategoryValue == SPELLBOOK )
 	{
 		bool learnedSpell = playerLearnedSpellbook(player, item);
-		if ( itemIsEquipped(item, player) )
+		if ( isItemEquippedForMenu() )
 		{
 			learnedSpell = true; // equipped spellbook will unequip on use.
 		}
-		else if ( stats[player] 
-			&& (stats[player]->type == GOBLIN
-				|| (stats[player]->playerRace == RACE_GOBLIN && stats[player]->stat_appearance == 0)) )
+		else if ( playerStats
+			&& (playerStats->type == GOBLIN
+				|| (playerStats->playerRace == RACE_GOBLIN && playerStats->stat_appearance == 0)) )
 		{
 			// goblinos can't learn spells but always equip books.
 			learnedSpell = true; 
 		}
-		else if ( players[player] && players[player]->entity )
+		else if ( playerObject && playerObject->entity )
 		{
-			if ( players[player]->entity->effectShapeshift == CREATURE_IMP )
+			if ( playerObject->entity->effectShapeshift == CREATURE_IMP )
 			{
 				learnedSpell = true; // imps can't learn spells but always equip books.
 			}
@@ -11797,7 +11989,7 @@ std::vector<ItemContextMenuPrompts> getContextMenuOptionsForItem(const int playe
 		options.push_back(PROMPT_APPRAISE);
 		options.push_back(PROMPT_DROP);
 	}
-	else if ( items[item->type].item_slot != ItemEquippableSlot::NO_EQUIP )
+	else if ( items[itemType].item_slot != ItemEquippableSlot::NO_EQUIP )
 	{
 		options.push_back(PROMPT_EQUIP);
 		options.push_back(PROMPT_APPRAISE);
@@ -11816,7 +12008,7 @@ std::vector<ItemContextMenuPrompts> getContextMenuOptionsForItem(const int playe
 	bool featherOpen = false;
 	bool itemfxOpen = false;
 	bool mailboxOpen = false;
-	if ( players[player]->gui_mode == GUI_MODE_SHOP && itemCategory(item) != SPELL_CAT )
+	if ( playerObject->gui_mode == GUI_MODE_SHOP && itemCategoryValue != SPELL_CAT )
 	{
 		if ( playerOwnedItem )
 		{
@@ -11848,8 +12040,8 @@ std::vector<ItemContextMenuPrompts> getContextMenuOptionsForItem(const int playe
 	{
 		if ( sellingToShop || tinkerOpen || alembicOpen || featherOpen || itemfxOpen || mailboxOpen )
 		{
-			if ( getContextMenuOptionBindingName(player, *it) == "MenuConfirm"
-				|| getContextMenuOptionBindingName(player, *it) == "MenuCancel" )
+			if ( !strcmp(getContextMenuOptionBindingName(player, *it), "MenuConfirm")
+				|| !strcmp(getContextMenuOptionBindingName(player, *it), "MenuCancel") )
 			{
 				it = options.erase(it);
 				continue;
@@ -11859,17 +12051,17 @@ std::vector<ItemContextMenuPrompts> getContextMenuOptionsForItem(const int playe
 				it = options.erase(it);
 				continue;
 			}
-			if ( alembicOpen && getContextMenuOptionBindingName(player, *it) == "MenuAlt2" )
+			if ( alembicOpen && !strcmp(getContextMenuOptionBindingName(player, *it), "MenuAlt2") )
 			{
 				it = options.erase(it);
 				continue;
 			}
-			if ( featherOpen && getContextMenuOptionBindingName(player, *it) == "MenuAlt2" )
+			if ( featherOpen && !strcmp(getContextMenuOptionBindingName(player, *it), "MenuAlt2") )
 			{
 				it = options.erase(it);
 				continue;
 			}
-			if ( itemfxOpen && GenericGUI[player].itemfxGUI.modeHasTransmuteMenu() && getContextMenuOptionBindingName(player, *it) == "MenuAlt2" )
+			if ( itemfxOpen && GenericGUI[player].itemfxGUI.modeHasTransmuteMenu() && !strcmp(getContextMenuOptionBindingName(player, *it), "MenuAlt2") )
 			{
 				it = options.erase(it);
 				continue;
@@ -11882,7 +12074,7 @@ std::vector<ItemContextMenuPrompts> getContextMenuOptionsForItem(const int playe
 		}
 		if ( *it == PROMPT_EQUIP )
 		{
-			if ( itemIsEquipped(item, player) )
+			if ( isItemEquippedForMenu() )
 			{
 				*it = PROMPT_UNEQUIP;
 			}
@@ -11911,14 +12103,14 @@ std::vector<ItemContextMenuPrompts> getContextMenuOptionsForItem(const int playe
 	}
 	for ( auto& pair : optionsMap )
 	{
-		if ( players[player]->inventoryUI.useItemDropdownOnGamepad != Player::Inventory_t::GAMEPAD_DROPDOWN_COMPACT )
+		if ( playerObject->inventoryUI.useItemDropdownOnGamepad != Player::Inventory_t::GAMEPAD_DROPDOWN_COMPACT )
 		{
 			assert(pair.second <= 1);
 		}
 	}
 #endif // NDEBUG
 
-	return options;
+	return;
 }
 
 // filters out items excluded by auto_hotbar_categories
@@ -12684,7 +12876,8 @@ bool playerLearnedSpellbook(int player, Item* current_item)
 	{
 		return false;
 	}
-	if ( !(itemCategory(current_item) == SPELLBOOK || itemCategory(current_item) == TOME_SPELL) )
+	const Category currentItemCategory = itemCategory(current_item);
+	if ( !(currentItemCategory == SPELLBOOK || currentItemCategory == TOME_SPELL) )
 	{
 		return false;
 	}

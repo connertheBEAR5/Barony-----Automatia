@@ -35,6 +35,7 @@ See LICENSE for details.
 
 void actSummonTrap(Entity* my)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	if ( !my || (SUMMONTRAP_INITIALIZED && SUMMONTRAP_FIRED) )
 	{
 		return;
@@ -45,15 +46,16 @@ void actSummonTrap(Entity* my)
 	{
 		if ( ticks % TICKS_PER_SECOND == 0 || SUMMONTRAP_TICKS_TO_FIRE > 0 )
 		{
-			auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, SUMMONTRAP_SPAWN_IN_PLAYER_PROXIMITY);
-			for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end() && !foundTriggerEntity; ++it )
+			TileEntityList.getEntitiesWithinRadiusAroundEntity(my, SUMMONTRAP_SPAWN_IN_PLAYER_PROXIMITY, nearbyTileLists);
+			for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end() && !foundTriggerEntity; ++it )
 			{
 				list_t* currentList = *it;
 				node_t* node;
 				for ( node = currentList->first; node != nullptr; node = node->next )
 				{
 					Entity* entity = (Entity*)node->element;
-					if ( entity && (entity->behavior == &actPlayer || (entity->behavior == &actMonster && entity->monsterAllyGetPlayerLeader())) )
+					const auto entityBehavior = entity ? entity->behavior : nullptr;
+					if ( entity && (entityBehavior == &actPlayer || (entityBehavior == &actMonster && entity->monsterAllyGetPlayerLeader())) )
 					{
 						real_t tangent = atan2(entity->y - my->y, entity->x - my->x);
 						lineTraceTarget(my, my->x, my->y, tangent, 32.0, 0, false, entity);
@@ -110,7 +112,7 @@ void actSummonTrap(Entity* my)
 				else
 				{
 					// pick a completely random monster (barring some exceptions)
-					const std::set<Monster> typesToSkip
+					static const std::unordered_set<Monster> typesToSkip
 					{
 	                    LICH, SHOPKEEPER, DEVIL, MIMIC, CRAB, BAT_SMALL,
 	                    MINOTAUR, LICH_FIRE, LICH_ICE, NOTHING,
@@ -127,16 +129,19 @@ void actSummonTrap(Entity* my)
 						MONSTER_UNUSED_8,
 						MOTH_SMALL
 	                };
-	                
-					std::vector<Monster> possibleTypes;
-					for ( int i = 0; i < NUMMONSTERS; ++i )
-					{
-						const Monster mon = static_cast<Monster>(i);
-						if ( typesToSkip.find(mon) == typesToSkip.end() )
+					static const std::vector<Monster> possibleTypes = [] {
+						std::vector<Monster> result;
+						result.reserve(NUMMONSTERS - typesToSkip.size());
+						for ( int i = 0; i < NUMMONSTERS; ++i )
 						{
-							possibleTypes.push_back(mon);
+							const Monster mon = static_cast<Monster>(i);
+							if ( typesToSkip.find(mon) == typesToSkip.end() )
+							{
+								result.push_back(mon);
+							}
 						}
-					}
+						return result;
+					}();
 	                SUMMONTRAP_MONSTER = possibleTypes.at(rng.rand() % possibleTypes.size());
 				}
 

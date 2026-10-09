@@ -284,38 +284,71 @@ void Entity::initMonster(int mySprite)
 
 Monster Entity::getMonsterTypeFromSprite() const
 {
-	Sint32 mySprite = this->sprite;
-	Monster result = Entity::getMonsterTypeFromSprite(mySprite);
-	if ( result != NOTHING )
+	const Sint32 mySprite = this->sprite;
+	const bool spriteFlag = flags[SPRITE];
+	if ( monsterTypeCacheValid
+		&& monsterTypeCacheSprite == mySprite
+		&& monsterTypeCacheSpriteFlag == spriteFlag )
 	{
-		if ( flags[SPRITE] )
-		{
-#ifndef NDEBUG
-			assert(true && "getMonsterTypeFromSprite found a conflicting SPRITE flag!");
-#endif
-			return NOTHING;
-		}
+		return monsterTypeCache;
 	}
+
+	Monster result = Entity::getMonsterTypeFromSprite(mySprite);
+	if ( result != NOTHING && spriteFlag )
+	{
+#ifndef NDEBUG
+		assert(true && "getMonsterTypeFromSprite found a conflicting SPRITE flag!");
+#endif
+		result = NOTHING;
+	}
+	monsterTypeCacheValid = true;
+	monsterTypeCacheSprite = mySprite;
+	monsterTypeCacheSpriteFlag = spriteFlag;
+	monsterTypeCache = result;
 	return result;
 }
 
 Monster Entity::getMonsterTypeFromSprite(const int sprite)
 {
-	Sint32 mySprite = sprite;
-	static std::unordered_map<Sint32, Monster> spriteToMonster;
-	if ( spriteToMonster.empty() ) {
-		for ( int c = 0; c < NUMMONSTERS; ++c ) {
-			const auto monster = static_cast<Monster>(c);
-			for ( auto sprite : monsterSprites[c] ) {
-				const auto result = spriteToMonster.emplace(sprite, monster);
-				assert(result.second == true && "spriteToMonster conflict!");
+	static const std::vector<Monster> spriteToMonster = [] {
+		Sint32 highestSprite = 0;
+		for ( int c = 0; c < NUMMONSTERS; ++c )
+		{
+			for ( const Sint32 monsterSprite : monsterSprites[c] )
+			{
+				highestSprite = std::max(highestSprite, monsterSprite);
 			}
 		}
-	}
 
-	auto find = spriteToMonster.find(mySprite);
-	if ( find != spriteToMonster.end() ) {
-		return find->second;
+		std::vector<Monster> result(
+			static_cast<std::size_t>(highestSprite) + 1,
+			NOTHING);
+		std::vector<bool> assigned(result.size(), false);
+		for ( int c = 0; c < NUMMONSTERS; ++c )
+		{
+			const auto monster = static_cast<Monster>(c);
+			for ( const Sint32 monsterSprite : monsterSprites[c] )
+			{
+				if ( monsterSprite < 0 )
+				{
+					continue;
+				}
+				const std::size_t index = static_cast<std::size_t>(monsterSprite);
+				if ( assigned[index] )
+				{
+					assert(false && "spriteToMonster conflict!");
+					continue;
+				}
+				assigned[index] = true;
+				result[index] = monster;
+			}
+		}
+		return result;
+	}();
+
+	if ( sprite >= 0 && static_cast<std::size_t>(sprite) < spriteToMonster.size() )
+	{
+		return spriteToMonster[static_cast<std::size_t>(sprite)];
 	}
 	return NOTHING;
 }
@@ -356,32 +389,46 @@ void Entity::actMonsterLimb(bool processLight)
 	if ( processLight )
 	{
 		//Only run by monsters who can carry stuff (like torches). Sorry, rats.
-		if ( light != nullptr )
+		const char* lightName = nullptr;
+		Uint8 sourceTag = LIGHT_SOURCE_UNKNOWN;
+		if ( flags[INVISIBLE] == false )
+		{
+			if ( sprite == 93 )   // torch
+			{
+				lightName = "npc_torch";
+				sourceTag = LIGHT_SOURCE_NPC_TORCH;
+			}
+			else if ( sprite == 94 )     // lantern
+			{
+				lightName = "npc_lantern";
+				sourceTag = LIGHT_SOURCE_NPC_LANTERN;
+			}
+			else if ( sprite == 529 )	// crystal shard
+			{
+				lightName = "npc_shard";
+				sourceTag = LIGHT_SOURCE_NPC_SHARD;
+			}
+		}
+
+		const int lightX = x / 16;
+		const int lightY = y / 16;
+		const PlayableFloorId playableFloor = activeRuntimePlayableFloor();
+		const Sint32 lightLayer = activeRuntimeStructuralMapLayer();
+		if ( light != nullptr
+			&& (sourceTag == LIGHT_SOURCE_UNKNOWN
+				|| light->sourceTag != sourceTag
+				|| light->x != lightX
+				|| light->y != lightY
+				|| light->playableFloor != playableFloor
+				|| light->layer != lightLayer) )
 		{
 			list_RemoveNode(light->node);
 			light = nullptr;
 		}
 
-        const char* lightName = nullptr;
-		if ( flags[INVISIBLE] == false )
+		if ( lightName && light == nullptr )
 		{
-			if ( sprite == 93 )   // torch
-			{
-                lightName = "npc_torch";
-			}
-			else if ( sprite == 94 )     // lantern
-			{
-                lightName = "npc_lantern";
-			}
-			else if ( sprite == 529 )	// crystal shard
-			{
-                lightName = "npc_shard";
-			}
-		}
-
-		if ( lightName )
-		{
-			light = addLight(x / 16, y / 16, lightName);
+			light = addLight(lightX, lightY, lightName);
 		}
 	}
 
@@ -397,11 +444,12 @@ void Entity::actMonsterLimb(bool processLight)
 
 void Entity::removeMonsterDeathNodes()
 {
+	const Uint32 myUid = getUID();
 	if ( monsterCanTradeWith(-1) )
 	{
 		for ( int i = 0; i < MAXPLAYERS; ++i )
 		{
-			if ( players[i]->isLocalPlayer() && shopkeeper[i] == getUID() )
+			if ( players[i]->isLocalPlayer() && shopkeeper[i] == myUid )
 			{
 				players[i]->closeAllGUIs(CLOSEGUI_ENABLE_SHOOTMODE, CLOSEGUI_CLOSE_ALL);
 			}
@@ -409,7 +457,7 @@ void Entity::removeMonsterDeathNodes()
 			{
 				// inform client of abandonment
 				strcpy((char*)net_packet->data, "SHPC");
-				SDLNet_Write32(getUID(), &net_packet->data[4]);
+				SDLNet_Write32(myUid, &net_packet->data[4]);
 				net_packet->address.host = net_clients[i - 1].host;
 				net_packet->address.port = net_clients[i - 1].port;
 				net_packet->len = 8;

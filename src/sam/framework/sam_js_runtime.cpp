@@ -968,7 +968,7 @@ namespace
 			Entity* ent = (Entity*)node->element;
 			if ( !ent || ent == pe ) { continue; }
 			if ( !(ent->behavior == &actMonster || ent->behavior == &actPlayer) ) { continue; }
-			if ( entityDist(pe, ent) <= thresholdPx )
+			if ( thresholdPx >= 0.0 && entityDistSquared(pe, ent) <= thresholdPx * thresholdPx )
 			{
 				JS_SetPropertyUint32(ctx, arr, idx++, JS_NewInt64(ctx, (int64_t)ent->getUID()));
 				if ( idx >= 32 ) { break; }

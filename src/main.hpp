@@ -229,16 +229,16 @@ const char* gl_error_string(GLenum err);
     {\
 		GLenum err;\
 		while((err = glGetError()) != GL_NO_ERROR) {\
-			printlog("[OpenGL]: ERROR type = 0x%x, message = %s",\
-				err, gl_error_string(err));\
+			printlog("[OpenGL]: ERROR after %s (%s:%d), type = 0x%x, message = %s",\
+				#expression, __FILE__, __LINE__, err, gl_error_string(err));\
 		}\
 	}
 #define GL_CHECK_ERR_RET(expression) expression;\
     {\
 		GLenum err;\
 		while((err = glGetError()) != GL_NO_ERROR) {\
-			printlog("[OpenGL]: ERROR type = 0x%x, message = %s",\
-				err, gl_error_string(err));\
+			printlog("[OpenGL]: ERROR after %s (%s:%d), type = 0x%x, message = %s",\
+				#expression, __FILE__, __LINE__, err, gl_error_string(err));\
 		}\
 	}
 #else
@@ -246,16 +246,16 @@ const char* gl_error_string(GLenum err);
     expression;\
     GLenum err;\
     while((err = glGetError()) != GL_NO_ERROR) {\
-        printlog("[OpenGL]: ERROR type = 0x%x, message = %s",\
-            err, gl_error_string(err));\
+		printlog("[OpenGL]: ERROR after %s (%s:%d), type = 0x%x, message = %s",\
+			#expression, __FILE__, __LINE__, err, gl_error_string(err));\
     }\
 })
 #define GL_CHECK_ERR_RET(expression) ({ \
     auto retval = expression;\
     GLenum err;\
     while((err = glGetError()) != GL_NO_ERROR) {\
-        printlog("[OpenGL]: ERROR type = 0x%x, message = %s",\
-            err, gl_error_string(err));\
+		printlog("[OpenGL]: ERROR after %s (%s:%d), type = 0x%x, message = %s",\
+			#expression, __FILE__, __LINE__, err, gl_error_string(err));\
     }\
     retval;\
 })
@@ -469,6 +469,7 @@ typedef struct list_t
 {
 	node_t* first;
 	node_t* last;
+	Uint32 size = 0;
 } list_t;
 extern list_t button_l;
 extern list_t light_l;
@@ -507,8 +508,8 @@ typedef struct map_t
 	bool* trapexcludelocations = nullptr;
 	bool* monsterexcludelocations = nullptr;
 	bool* lootexcludelocations = nullptr;
-	std::set<int> liquidSfxPlayedTiles;
-	std::map<int, Uint32> tileAttributes;
+	std::unordered_set<int> liquidSfxPlayedTiles;
+	std::unordered_map<int, Uint32> tileAttributes;
 	PlayableFloorTable playableFloors;
 	/*
 	 * Named editor cuboids. Bounds are physical authored map layers; entity
@@ -540,7 +541,16 @@ typedef struct map_t
 	 * so lower layers remain visible from upper floors. Legacy explicit FLOR
 	 * geometry continues to render from its isolated floor-owned buffer.
 	 */
-	bool playableFloorUsesAuthoredLayerStack(PlayableFloorId playableFloor) const;
+	bool playableFloorUsesAuthoredLayerStack(
+		const PlayableFloorId playableFloor) const
+	{
+		if ( playableFloor == DEFAULT_PLAYABLE_FLOOR )
+		{
+			return true;
+		}
+		const PlayableFloorData* floor = playableFloors.find(playableFloor);
+		return floor && floor->derivedFromMapLayers;
+	}
 	/*
 	 * Rendering membership is deliberately broader than gameplay membership.
 	 * Two derived floors occupy the same authored vertical world even though
@@ -563,6 +573,8 @@ typedef struct map_t
 	static const Uint32 TILE_ATTRIBUTE_TREASURE_ROOM = 1 << 4;
 	bool tileHasAttribute(int x, int y, int layer, Uint32 attribute);
 	bool tileHasAttribute(int x, int y, int layer, Uint32 attribute, PlayableFloorId playableFloor) const;
+	Uint32 tileAttributeMask(int x, int y, int layer,
+		PlayableFloorId playableFloor = DEFAULT_PLAYABLE_FLOOR) const;
 	void setTileAttribute(int x, int y, int layer, Uint32 attribute, bool enabled,
 		PlayableFloorId playableFloor = DEFAULT_PLAYABLE_FLOOR);
 	void setMapHDRSettings();
@@ -589,6 +601,57 @@ typedef struct map_t
 
 #define MAPLAYERS 32
 // number of layers contained in a single map ^
+
+inline Sint32 map_t::tileAt(
+	const int x,
+	const int y,
+	const int layer,
+	const PlayableFloorId playableFloor) const
+{
+	if ( x < 0 || y < 0 || layer < 0
+		|| x >= static_cast<int>(width)
+		|| y >= static_cast<int>(height)
+		|| layer >= MAPLAYERS )
+	{
+		return 0;
+	}
+	if ( playableFloor == DEFAULT_PLAYABLE_FLOOR )
+	{
+		if ( !tiles )
+		{
+			return 0;
+		}
+		const std::size_t index = static_cast<std::size_t>(layer)
+			+ static_cast<std::size_t>(y) * MAPLAYERS
+			+ static_cast<std::size_t>(x) * MAPLAYERS * height;
+		return tiles[index];
+	}
+
+	const PlayableFloorData* floor = playableFloors.find(playableFloor);
+	if ( floor && floor->derivedFromMapLayers )
+	{
+		const int authoredLayer = layer + playableFloor;
+		if ( authoredLayer < 0 || authoredLayer >= MAPLAYERS || !tiles )
+		{
+			return 0;
+		}
+		const std::size_t authoredIndex = static_cast<std::size_t>(authoredLayer)
+			+ static_cast<std::size_t>(y) * MAPLAYERS
+			+ static_cast<std::size_t>(x) * MAPLAYERS * height;
+		return tiles[authoredIndex];
+	}
+
+	if ( !floor || floor->tiles.size() != playableFloorTileCount() )
+	{
+		return 0;
+	}
+	const Sint32* floorTiles =
+		reinterpret_cast<const Sint32*>(floor->tiles.data());
+	const std::size_t index = static_cast<std::size_t>(layer)
+		+ static_cast<std::size_t>(y) * MAPLAYERS
+		+ static_cast<std::size_t>(x) * MAPLAYERS * height;
+	return floorTiles[index];
+}
 
 /*
  * Authoritative structural-height lookup for the authored map stack.
@@ -877,6 +940,7 @@ extern bool movie;
 extern bool genmap;
 extern char classtoquickstart[256];
 extern bool splitscreen;
+extern bool automatiaVRModeRequested;
 
 // commands
 extern list_t messages;
@@ -977,7 +1041,14 @@ void list_RemoveNodeWithElement(list_t &list, T element)
 node_t* list_AddNodeFirst(list_t* list);
 node_t* list_AddNodeLast(list_t* list);
 node_t* list_AddNode(list_t* list, int index);
-Uint32 list_Size(list_t* list);
+inline Uint32 list_Size(list_t* list)
+{
+	if ( !list || !list->first )
+	{
+		return 0;
+	}
+	return list->size;
+}
 list_t* list_Copy(list_t* destlist, list_t* srclist);
 list_t* list_CopyNew(list_t* srclist);
 Uint32 list_Index(node_t* node);

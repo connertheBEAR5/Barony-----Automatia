@@ -391,6 +391,7 @@ int currentlevel = 0, minotaurlevel = 0;
 bool secretlevel = false;
 bool darkmap = false;
 bool skipintro = true;
+bool automatiaVRModeRequested = false;
 bool broadcast = false;
 bool nohud = false;
 bool noclip = false, godmode = false, buddhamode = false;

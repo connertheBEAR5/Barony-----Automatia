@@ -1,0 +1,561 @@
+BARONY AUTOMATIA VR CONTROLS - IMPLEMENTATION AND TEST HANDOFF
+=============================================================
+Date: 2026-09-16
+Branch: vr-openxr-steamvr
+Source of requirements: Barony_Automatia_VR_Controls_Codex_Prompt.txt
+Status: Release build and automated tests pass; NOT headset-validated in this pass.
+
+ACTION MAP (SOURCE AUDIT FIRST)
+-------------------------------
+The current tree's authoritative actions are in src/ui/MainMenu.cpp defaultBindings,
+src/input.cpp system bindings, and their consumers in game.cpp, actplayer.cpp,
+drawstatus.cpp, GameUI.cpp and interface/*. The longer capability inventory is
+BARONY_VR_CONTROLLER_CONTROL_PLAN.txt. Gamepad labels below are the ordinary
+default concepts, not a promise about a user's remapped controller profile.
+
+Existing Barony action | Keyboard/mouse concept | Gamepad concept | VR intent | OpenXR action | Context
+Move Forward/Backward/Left/Right | WASD | left stick | locomotion | vr_move | World, Tablet unless locked
+Turn Left/Right | mouse / arrow keys | right stick | snap/smooth body turn | vr_turn_hotbar | World only
+Attack | Mouse1 | right trigger | primary/attack | vr_primary | World
+Use | Mouse3 | A / profile-dependent | A or either empty-hand grip | vr_interact / vr_left_grip / vr_right_grip | World
+Defend | Space | left trigger | defend | vr_defend | World, Tablet
+Sneak | Space / profile-dependent | left trigger/profile | physical crouch | HMD height (not a button action) | World
+Cast Spell | F | left bumper / profile | cast selected spell | vr_cast | World
+Alternate Use Modifier | Left Alt | profile-dependent | alternate hotbar/use | vr_context | World, Hotbar
+Call Out | X | left-stick click/profile | pointable callout wheel | vr_callout | World
+Character Status | Tab | Back/profile | B opens/closes inventory | vr_cancel | World/Tablet
+Pause Game | Escape/Start | Start | Y+B (not Quest system button) | vr_cancel + vr_context | World/Tablet
+MenuConfirm | Space/Return | A | UI confirm | vr_interact | Tablet/Menu
+KeyboardLogin | Space | A | join/create character in empty lobby slot | vr_interact | Pregame lobby
+MenuStart | Return | Start | right-stick click Ready / menu action | vr_turn_hotbar | Pregame menu
+MenuCancel | Escape | B | back/cancel | vr_cancel | World/Tablet/Menu
+MenuLeftClick | Mouse1 | controller confirm | tablet select/drag | vr_primary | Tablet/Menu
+MenuRightClick | Mouse3 | controller context | tablet context | vr_context | Tablet/Menu
+Hotbar Slot 1..10 | 1..0 | face-hotbar/profile | wheel highlight then activate | vr_hotbar_menu + vr_turn_hotbar + vr_interact/vr_primary | Hotbar
+Open Map | M | UI navigation | Map button on existing inventory UI | vr_primary pointer | Tablet
+Spell List | B | UI navigation | existing spell UI on tablet | vr_primary pointer | Tablet
+Command NPC / Show NPC Commands / Cycle NPCs | Q/C/E | D-pad/profile | existing follower UI | vr_primary pointer and vr_defend | World/Tablet
+Open Log / Compendium | L/P | UI navigation | existing pages on tablet | vr_primary pointer | Tablet
+Inventory item selection/context/drag | mouse click/hold | controller focus/confirm | ray/touch + trigger drag | vr_primary/vr_context | Tablet
+Shop/chest transactions | mouse/UI | controller UI | existing shop/chest UI via tablet | vr_primary/vr_context | Tablet
+Grip/hand pose | none | none | tracked hands; empty-hand world Use shortcut | vr_left_grip/right_grip + poses | World/Tablet
+
+The action inventory is broader than this summary: it includes target prompts,
+quickcast, spell preparation, equipment, appraise, autosort, books, signs,
+alchemy, follower wheel, callout wheel, chat, character creation and system
+menus. These remain existing Barony UI/actions, not cloned VR gameplay logic.
+They require headset interaction verification before being marked complete.
+
+DESIGN LOCKS AND ROUTING
+------------------------
+Quest Touch default (right-handed):
+  Left stick move/strafe; right stick horizontal snap/smooth turn.
+  Right-stick CLICK opens/closes ten-slot radial; right stick highlights ONLY.
+  A or right trigger confirms highlighted slot via normal Barony hotbar path.
+  B closes radial without activation. No activate-on-release/flick by default.
+  Right trigger primary; left trigger Defend; A Use/Interact; either empty-hand
+  palm/grip also Interact in World; X Cast; Y Context/Alternate Use;
+  left-stick click opens the pointable Call Out wheel; B opens inventory in
+  gameplay, backs out of tablet UI, or cancels a radial. Y+B pauses Barony;
+  right-stick click is Ready/MenuStart before gameplay. A joins an empty
+  lobby slot. Quest left Menu belongs to SteamVR and is not a Barony binding.
+
+One OpenXR action set is attached to the XR session. Quest Touch is the
+primary suggested profile; Valve Index bindings and KHR simple-controller
+degraded fallback are also suggested. The actual left/right interaction
+profile is logged at runtime. The standard simple-controller profile lacks
+full locomotion/face controls and is not a full Quest substitute. Optional
+profile rejection logs a warning rather than aborting Quest startup.
+
+The OpenXR input path feeds named Input::inputs[clientnum] semantic actions;
+it is NOT an emulated SDL gamepad and cannot join as an accidental local
+split-screen player. Only tablet pointer compatibility uses SDL mouse-button
+events, because the existing inventory UI already owns click-and-drag rules.
+Gameplay/world actions never rely on fake keyboard scancodes or SDL gamepads.
+
+VrActionRouter owns Unavailable, Loading, World, HotbarRadial and Tablet
+contexts. A press is owned by its starting context. A context transition
+cancels held presses from the previous owner; release then repress is needed
+to perform an action in the new context. Focus loss, loading, invalid HMD
+views and session stop clear semantic holds and pointer capture. Radial
+selection uses a deadzone, threshold and angular hysteresis. Haptics fire on
+selection changes and confirmation, not each render frame.
+
+TABLET / HANDS / SETTINGS
+-------------------------
+The existing Barony UI is captured and displayed as a world-space panel in
+both eyes; the main/pregame menu is also presented as a panel. The existing
+inventory navigation includes a Map button. XP is shown on the tablet while
+HP/MP and status effects have separate in-world display panels. The persistent
+hotbar and wheel draw ten isolated slot cells rather than a stretched strip.
+This is a presentation adapter; it does not duplicate item/server state.
+
+The dominant-hand aim ray drives far tablet pointing. The controller's
+forward tip within a five-centimeter shell drives direct poke; only one of
+near touch or far ray owns left click at a time. Far trigger-down/up supports
+normal inventory drag/drop; context action maps to right-click. Input loss
+releases click state. A world Use press may prefer an existing in-range UI
+target near the active hand; Barony's Use path remains authoritative.
+
+Tracked hands render from grip poses with wrist orientation and use existing
+Barony first-person hand/equipped-item models. Grip is not the only Use
+binding and does not yet provide physical prop grabbing. An occupied hand's
+grip cannot start Use and needs release after unequipping. Changing dominant hand
+moves the tablet pointer, near-hand target and wheel anchor; optional mirrored
+face/trigger actions do not mirror locomotion/turn sticks.
+
+VR settings currently exposed in Controls:
+  /vr_movement_direction: 0 head (default), 1 left controller, 2 body
+  /vr_dominant_hand_left: false (right) by default
+  /vr_mirror_hand_actions: false by default
+  /vr_lock_tablet_locomotion: false by default
+  /vr_haptics_enabled: true by default
+  /vr_turn_mode: 0 snap (default), 1 smooth
+  /vr_snap_turn_degrees: 45 default, clamped 15..90
+  /vr_smooth_turn_degrees_per_second: 120 default, clamped 30..360
+  /vr_physical_crouch: true default
+  /vr_crouch_height_meters: 0.30 default
+  /vr_standing_eye_height_meters: 1.40 default (lower Barony-scale preset)
+The in-game controller diagram uses VR action labels when --vr is active.
+
+CURRENT HEAD / BODY DIRECTION AND MENU JOIN FIXES
+------------------------------------------------
+The simulated body yaw now incorporates the tracked HMD's horizontal yaw
+delta once per player update. W and attack/use facing follow the headset.
+The renderer removes that applied body component before applying the current
+OpenXR eye orientation, so geometry receives head yaw exactly once. Head
+pitch/roll remain render-only. Right-stick turns remain additive and movement
+reference modes avoid adding HMD yaw twice. Physical HMD translation remains
+presentation-only, not networked collision movement. This intentionally
+departs from the attached prompt's suggestion not to turn the body with the
+head, per the later explicit user request.
+
+The pregame empty character slot uses Barony's KeyboardLogin action rather
+than MenuConfirm. VR A now drives that action for the local VR player;
+right-stick click drives MenuStart on character-card/menu screens. These routes do not
+create fake SDL gamepad or keyboard events. Physical Quest/SteamVR validation
+of the entire character-creation path remains outstanding.
+
+VERIFIED HERE
+-------------
+  cmake --build build --config Release --target vr_controls_tests vr_ui_math_tests barony --parallel 1
+  cmake --build build --config Release --target vr_controls_tests barony editor --parallel 1
+  cmake --build build --config Release --target windows-installer --parallel 1
+  ctest --test-dir build -C Release --output-on-failure
+
+The enabled test suite passed 22/22 again after the head/body, menu join,
+height and grip fixes, including vr_controls, vr_ui_math and
+sam_21_integration_contract. One separate interactive playable-Z test is
+disabled and was not run. Unit tests cover focus/loading, radial open/close,
+highlight vs activation, A/trigger confirm, B cancel, tablet ownership,
+held-press click-through, empty-hand grip ownership/equipment changes,
+tablet movement lock and direct-touch math.
+The Release game/editor builds passed. See final handoff for installer result.
+The side-by-side installer target passed package validation and produced
+build/installer/Barony-Automatia-Steam-dev-windows-x64.exe. The staged
+barony.exe SHA-256 exactly matches build/Release/barony.exe:
+72537B5ADC4A340EC5A0BDB3B5A548290BABDE548FE08AD946DD24AC478728FA.
+Installer SHA-256:
+0F484295CFDC8B84F6BC189651A2AEA19136F1E1358F4167920437A83493C591.
+The installer was built, NOT run in this pass. The currently installed copy
+under C:/Program Files (x86)/Steam/steamapps/common/Barony Automatia/ remains
+older than this follow-up build (SHA-256
+F4AF4CC0B823A50B91672E21DB63373A94F6044EBF5BDF7CFC5A8C461482533C).
+
+NOT YET VERIFIED / NOT YET COMPLETE
+-----------------------------------
+No Quest 2, Quest 3 or SteamVR session was run during this implementation pass.
+No current runtime name or controller interaction profile was observed live.
+The previous user-reported headset behavior does not count as validation of
+this new control mapping. Normal desktop mode was built but not GUI-smoked.
+
+In particular, these attached-prompt completion criteria are not proven:
+  - full main-menu/character-creation navigation by hand (the empty-slot join
+    path is now wired, but headset verification remains outstanding);
+  - readable tablet layout at headset resolution (it still captures Barony UI);
+  - every inventory, equipment, chest/shop, follower, spell and chat edge case;
+  - nested B/back-stack and drag cancellation on every modal;
+  - tracked-controller disconnect/reconnect and SteamVR dashboard transitions;
+  - ray occlusion against walls and tablet/world targets in every case;
+  - physical grip manipulation of props or tablet repositioning;
+  - virtual keyboard and full VR-specific onboarding;
+  - optional vignette, seated/standing mode presets and ray stabilization;
+  - multiplayer and split-screen headset behavior.
+
+Do not call this a stable complete VR controls release until a Quest headset
+test exercises the entire action matrix. Never overwrite the desktop build
+or merge this work into maindev without explicit instruction.
+
+HEADSET TEST ORDER (QUEST 2/3 THROUGH STEAMVR)
+---------------------------------------------
+1. Install the freshly built side-by-side installer; close Steam before
+   installation if the shortcut helper needs to rewrite shortcuts.vdf.
+2. Connect Quest via Steam Link or Virtual Desktop, start SteamVR, and set
+   SteamVR as the active OpenXR runtime.
+3. Launch the Automatia VR shortcut, or barony.exe --vr from the installed
+   Automatia directory. Inspect log.txt for runtime and interaction profiles.
+4. In the main menu create/start a character using ray/trigger, A and B.
+5. In the world verify left-stick movement, physical HMD look, snap turn,
+   Defend, Attack, Use, Cast, Y alternate use, callout and physical crouch.
+6. Click right stick; confirm all ten wedges, no auto-use on highlight or
+   recenter, A/trigger activate, B cancels, and turning resumes on closure.
+7. Open tablet; verify pointer/touch, trigger drag/drop, context click, Map,
+   Spell, XP, equipment, chest, shop and nested Back behavior.
+8. Test dashboard focus loss, each controller disappearing, floor transition,
+   death/revive, multiplayer, then a normal desktop launch.
+9. Capture the desktop eye mirror plus log.txt for any mismatch, noting the
+   exact control, context and item used.
+
+No commit, push, merge or installed-copy overwrite was performed here.
+
+CAMERA AND STEAM LINK CONTROL FOLLOW-UP (validated 2026-09-21)
+-------------------------------------------------
+This section supersedes the old Quest left-Menu mapping and the artifact
+hashes above. Quest/Steam Link reserves left Menu for the SteamVR dashboard;
+the app no longer depends on that button. With the default right-hand layout:
+  B in world              Open inventory tablet
+  B in inventory          Close inventory (when no nested modal or item drag)
+  B in other tablet menus Back/cancel the current menu
+  B in hotbar wheel       Cancel without using a slot
+  Y+B                     Pause/unpause Barony (not the SteamVR dashboard)
+  Right-stick click       Hotbar wheel in-game; Ready/MenuStart in pregame
+  Left-stick click        Open pointable callout wheel in one step
+  A                       Interact in world; confirm in menus
+  Right trigger           Attack in world; point/click/drag on tablet
+
+The 1.40 m VR eye-height preset now means ZERO extra offset over Barony's
+normal desktop player camera. Physical headset displacement/crouch remains
+independent. The initial OpenXR reference retains yaw only, so a tilted HMD
+at startup cannot tilt the virtual floor. World rendering ignores legacy
+desktop pitch and uses the unsmoothed gameplay body yaw with current HMD eye
+poses, avoiding the delayed counter-rotation after head turns.
+
+Build marker: openxr-camera-controls-19. Release barony build passed; the
+side-by-side windows-installer target staged and validated successfully.
+New build/staged barony.exe SHA-256:
+  E513FBEC577799E4414BCF7BBA097EF118BFFC45399D6020FF6B5DFFF9F8E647
+New build/staged editor.exe SHA-256:
+  2AFF9B9AB21BB869F868F7BA94004E94F3FB647C68F11048AF33409A59879189
+New installer SHA-256:
+  35FA2FAAF66059C53C1972FECC0DFE53E8C2C0E8C6D0D0AEFAD72E7E227B9C89
+The installed Steam-side barony.exe is still the PREVIOUS build (SHA-256
+72537B5ADC4A340EC5A0BDB3B5A548290BABDE548FE08AD946DD24AC478728FA).
+Run the new installer before headset testing; no install or physical Quest
+session was performed in this pass. All 22 enabled CTest cases passed; one
+interactive playable-Z test remains disabled. In-headset confirmation is
+still required for floor height, startup level, pause and callout pointing.
+
+MOTION CONTROL, MIXED MULTIPLAYER AND PERFORMANCE PASS (2026-09-22)
+------------------------------------------------------------------
+This section supersedes earlier statements that physical combat, hand-pose
+networking, VR button remapping, and the callout display were unimplemented.
+Build marker: openxr-motion-controls-21. Work remains isolated on branch
+vr-openxr-steamvr.
+
+Quest Touch defaults are still intentionally usable without gestures:
+  Dominant trigger         Normal attack; hold for Barony's charged attack
+  Off-hand trigger         Defend / block
+  Dominant lower face      Interact and UI confirm
+  Dominant upper face      Inventory / back
+  Off-hand lower face      Cast prepared spell
+  Off-hand upper face      Context / alternate use
+  Left-stick click         Open persistent pointable callout tablet
+  Right-stick click        Open ten-slot hotbar radial
+  Left Menu                SteamVR-owned and never required by Barony
+
+Dominant hand is now the canonical handedness option. Selecting Left moves
+weapon/action controls, tablet pointing and interaction together while leaving
+the conventional locomotion/turn sticks in place. The four face actions can be
+reassigned under Controller > VR Button Bindings. Assigning a used position
+swaps the displaced action, so no essential face action can disappear.
+
+Optional physical actions under Controller > VR Motion Actions:
+  Motion melee             A deliberate fast dominant-hand swing pulses the
+                           existing Attack action once. It only operates for a
+                           melee weapon, has a cooldown, and is suppressed while
+                           the attack trigger owns a charged attack.
+  Physical shield          An actual shield in the off hand contributes the
+                           existing Defend action while extended in front of the
+                           torso. Position hysteresis avoids block flicker.
+  Circle spell gesture     With both arms forward, draw an approximately full
+                           circle with the dominant hand to pulse Cast Spell.
+                           Held items become bare hands while drawing; both hands
+                           briefly clear after recognition so they do not cover
+                           the spell effect. The normal cast button remains.
+
+The recognizer uses velocity, pose, radius/path, cooldown and gameplay-context
+gates. It never applies damage or changes inventory directly: attacks, defense
+and spells still travel through Barony's existing authoritative actions.
+
+Hand and held-item size are independently adjustable. New defaults are 34%
+for bare hands and 38% for equipped first-person models (old hardcoded values
+were 48% and 55%). Dominant-hand selection also moves weapon presentation to
+that physical hand and shield presentation to the other hand.
+
+Mixed VR/desktop Automatia multiplayer now has a compact VRHP presentation
+packet containing body-local positions and quaternions for both hands plus
+handedness. It is quantized and throttled to roughly 20-25 updates/second.
+The server authenticates the claimed player slot and relays poses; desktop
+peers in this same Automatia build render remote VR hands and equipped models.
+Combat, collision, item ownership and player movement are NOT accepted from
+VRHP. Pose data expires after one second. All peers should use this build;
+older builds do not know the additive VRHP packet.
+
+The callout menu opened by left-stick click now uses persistent toggle behavior
+instead of desktop hold/release behavior. Callout and follower radial states
+explicitly force VR tablet capture, allowing a frame to reach both headset eyes
+before selection/cancel.
+
+Safe performance changes:
+  - XR swapchains use the runtime-recommended native per-eye dimensions.
+  - the conservative body/stack visibility result is computed for the left eye
+    and reused by the right eye instead of repeating the legacy CPU ray solver.
+  - simulation and authoritative networking still run once per game frame.
+  - no third world render was added for the desktop mirror.
+  - hand networking is quantized, throttled, visual-only and expires stale data.
+
+New/updated VR console settings:
+  /vr_face_a_action, /vr_face_b_action, /vr_face_x_action, /vr_face_y_action
+  /vr_motion_melee (default true)
+  /vr_motion_shield (default true)
+  /vr_spell_circle (default true)
+  /vr_hand_model_scale (default 0.34, range 0.20..0.60)
+  /vr_held_item_model_scale (default 0.38, range 0.20..0.70)
+
+Automated verification in this pass:
+  cmake --build build --config Release --target barony vr_gestures_tests
+      vr_controls_tests vr_ui_math_tests --parallel 1
+  ctest --test-dir build -C Release --output-on-failure
+      -R "^(vr_gestures|vr_controls|vr_ui_math|sam_21_integration_contract)$"
+
+The Release executable and all four focused tests passed. vr_gestures covers
+normal swing recognition, charged-trigger suppression, shield extension and a
+complete two-hand-forward circle. Physical Quest/SteamVR, mixed multiplayer,
+gesture comfort and visual hand scale still require headset testing; do not
+describe those as headset-validated from these automated results.
+
+FINAL PACKAGE VERIFICATION (2026-09-22)
+---------------------------------------
+The complete Release and side-by-side installer workflow was rerun after the
+last callout-wheel capture correction:
+  cmake --build build --config Release --target windows-installer --parallel 1
+  ctest --test-dir build -C Release --output-on-failure
+
+Package validation passed, including x64 dependency closure, OpenAL, patched
+PhysicsFS, Steamworks, jsoncpp and the official OpenXR loader. All 23 enabled
+CTest cases passed; playable_z_runtime_characterization remains the single
+disabled interactive test.
+
+Fresh build/staged barony.exe SHA-256 (byte-for-byte identical):
+  87A95E3061B944F23BFD1633578A74A88D64472ABFBD1A684020868C1D5E50D0
+Fresh build/staged editor.exe SHA-256 (byte-for-byte identical):
+  11EED081ED9BE37AE5197BFFE6813D69274E51C634EEE1ED6350BADD6EB67BC6
+Fresh installer SHA-256:
+  3AD05910B488B53E516C0A9ACEA65CC1F784DDE53AAAC4208AE549728049CF3C
+
+The installer was built but not run. The installed Steam-side barony.exe is
+still the prior build, SHA-256:
+  5E679CEED52D8DAE18274F4681ACA8A4D12B37EA0A9A8FEDEBB57397E98D856F
+Run the fresh installer before testing this pass. Physical Quest/SteamVR and
+mixed-client network verification remain required; no headset result is being
+claimed from the automated build and tests.
+
+VR MOTION/DEATH/UI CORRECTION PASS (2026-09-23)
+------------------------------------------------
+This pass keeps the OpenXR runtime's full recommended per-eye resolution. The
+former /vr_render_scale setting and settings slider were removed. The safe
+CPU-side optimization is visibility reuse between the two eyes; gameplay,
+input and network simulation still execute once per game frame.
+
+Motion melee now uses filtered controller velocity, a minimum 12 cm path, a
+horizontal swing component, settle-to-rearm behavior and one-shot cooldown.
+It is disarmed while the attack trigger owns a charged action and suppressed
+while the two-hand circle spell gesture is active, preventing release recoil
+or gesture overlap from creating an unintended attack. Physical shield
+extension retains hysteresis but no longer requires an arbitrary sideways hand
+offset.
+
+Tracked hand and equipped-item transforms use the full controller quaternion,
+including wrist roll. Their final grip can be adjusted in vr_hand_items.json,
+which is PHYSFS-visible and included in the side-by-side installer. Schema 2
+supports defaults plus numeric category, voxel-model and item-ID overrides and
+OpenXR interaction-profile layers for controller-specific grip calibration;
+specificity is category, then model, then item. Each entry may set:
+  position_meters: [right, up, forward-negative]
+  rotation_degrees: [yaw, pitch, roll]
+  focal: [x, y, z]
+  model_forward: model-local axis that follows controller forward
+  model_up: model-local axis that follows controller up
+  scale: multiplier
+and may contain left/right child overrides. This lets a mod repair a new
+weapon's grip without adding a C++ item exception. Shipped defaults reduce the
+previous hand/item presentation to 85%/78% of the configurable base scales.
+
+The HMD death view now stays at the captured first-person eye point. It does
+not apply the desktop 22.5-degree pitch, third-person boom, idle orbit or
+spectator target switching. Returning to the menu clears detached persistent
+world storage, stale network hand state and stale VR interface rectangles
+before loading mainmenu*.lmp; this addresses the observed post-death
+"vector too long" transition failure.
+
+The head-locked status panel now samples only StatusEffectQueue's measured icon
+bounding box. It no longer samples the queue's half-screen navigation parent,
+which was the source of the tiny duplicated full HUD above HP/MP.
+
+XR head movement can expose arbitrary portions of an authored playable-Z
+stack. Those maps already bypass the legacy mostly-2D CPU occlusion mask and
+submit every authored layer to normal depth/geometry occlusion. Legacy maps
+retain their behavior, with a conservative 360-degree VR candidate set. The
+right eye reuses the left eye's body-position visibility result.
+
+VR hands, tablets and the waist hotbar are render-only and have no collision
+entities. Player-emitted arrows, spells and thrown items now also ignore the
+emitting player's separate avatar-limb entities, while continuing to collide
+with real walls, map geometry, props and valid targets.
+
+The direct post-world voxel hand pass explicitly unbinds the prior shader
+before drawing. This keeps Barony's shader cache synchronized with the actual
+OpenGL binding and addresses the repeated GL_INVALID_OPERATION entries seen in
+the previous headset log.
+
+Automated verification for this pass:
+  cmake --build build --config Release --target barony vr_gestures_tests
+      --parallel 1
+  ctest --test-dir build -C Release --output-on-failure
+      -R "^(vr_gestures|vr_controls|vr_ui_math|sam_21_integration_contract)$"
+
+The Release executable and all four focused tests passed. The updated death
+transition, physical gesture comfort, model poses, headset HUD crop and
+projectile behavior still require physical Quest/SteamVR testing; this report
+does not claim a headset result from automated checks.
+
+Fresh package verification for this correction pass:
+  cmake --build build --config Release --target windows-installer --parallel 1
+  ctest --test-dir build -C Release --output-on-failure
+
+Package validation passed and 23/23 enabled tests passed. The interactive
+playable_z_runtime_characterization test remains intentionally disabled. The
+CPack Runtime manifest and generated NSIS script both contain and validate
+vr_hand_items.json before the Steam-side update copy runs.
+
+Release barony.exe SHA-256:
+  810315040F0BF906050FEFF3CCDFB472C6E1232F8CA72448FA24C75B6355DDD5
+Release editor.exe SHA-256:
+  11EED081ED9BE37AE5197BFFE6813D69274E51C634EEE1ED6350BADD6EB67BC6
+Installer SHA-256:
+  C9B8D6141F672E51EA3DC9758388A167EE33D3CAAEB863255CA2824F468C3DB7
+
+The fresh installer was built but not run, so the installed Steam-side copy
+has not been modified by this pass. Run the installer before headset testing.
+
+HUD, GRIP CALIBRATION, XR RECOVERY AND PAUSE FOLLOW-UP (2026-09-23)
+-----------------------------------------------------------------
+
+The reported screenshot contains an oversized status-effect icon, not a
+torch. Status effects are now capped to an approximately 7.5 cm physical icon
+height above HP/MP. The separate torch issue came from an invisible legacy
+HUD shield continuing to spawn an OVERDRAW flame; VR now suppresses both that
+spawn and any residual legacy OVERDRAW flame while preserving world lighting.
+
+The persistent keyboard-style waist hotbar now follows HMD position as well
+as orientation, so leaning, recentering and returning from SteamVR bounds do
+not change its apparent 1.18 m range. It has an independent Waist hotbar
+setting; the right-stick item wheel remains available when it is disabled.
+
+vr_hand_items.json schema 2 adds model_forward/model_up axes and optional
+interaction_profiles layers. Shared category/model/item tuning is applied
+first, followed by the active OpenXR controller profile and per-hand override.
+The shipped Oculus Touch layer aligns Barony's model shaft with the physical
+controller grip; mods can replace placement, rotation, focal point, scale and
+axis mapping without a source-code item exception.
+
+Quest's three-lines system/menu input is no longer suggested as a Barony
+binding. SteamVR owns it. Y+B opens Barony's pause/main menu in gameplay and
+works in either press order; B remains inventory/back when used alone.
+
+When an OpenXR session returns from VISIBLE to FOCUSED, VR pointer ownership
+is reset and the existing OpenAL context is processed/reactivated with active
+channel gains reapplied. This is intended to restore audio after the SteamVR
+dashboard, guardian or temporary tracking loss without restarting one-shots.
+
+VR panels and hands remain render-only and cannot collide. Projectile owner
+filtering now follows nested parent ownership, preventing player equipment or
+cosmetic child entities from acting as an invisible wall while retaining real
+world and target collisions.
+
+Verification:
+  cmake --build build --config Release --target windows-installer --parallel 1
+  ctest --test-dir build -C Release --output-on-failure
+
+Package validation passed and 23/23 enabled tests passed; the interactive
+playable_z_runtime_characterization test remains intentionally disabled.
+
+Release barony.exe SHA-256:
+  4475548922250D30D8C26EADBCF4FF992C04A9EAC7838AF2B67B9B8934F36EDD
+Release editor.exe SHA-256:
+  9F6E6C9BF6FA98BC8D2D416B0B84C87D4CCC7CBBA5B82504F7A4B4F95C9C96EA
+Installer SHA-256:
+  9D99F55A583C1497FA5FBDF68C41EC19CFE42B3227B57E7A40CB7569373B7A5C
+
+The generated NSIS script explicitly detects an existing Steam-side
+installation and uses robocopy /IS /IT to overwrite barony.exe, editor.exe,
+runtime DLLs and vr_hand_items.json in place. It then verifies every required
+file and refreshes the normal, VR (--vr) and optional editor shortcuts. The
+installer was not run in this pass: the currently installed barony.exe still
+has the previous 810315040F0BF906050FEFF3CCDFB472C6E1232F8CA72448FA24C75B6355DDD5
+hash. Physical Quest/SteamVR behavior therefore still requires a new installer
+run and headset test.
+
+
+2026-09-25 MODEL VIEWER / CURRENT VALIDATION UPDATE
+==================================================
+
+This section supersedes the older artifact hashes and test counts above.
+
+The VR branch now includes a Modding -> View Model authoring workflow for
+previewing a mod voxel, attaching it to either tracked hand, editing position /
+rotation / scale, and saving a path-based generic profile to
+`<mod>/vr/held_models.json`. Runtime profile precedence is:
+
+  1. explicit item override from `vr_hand_items.json`
+  2. explicit model override from `vr_hand_items.json`
+  3. category/default override from `vr_hand_items.json`
+  4. mod-authored path profile from `vr/held_models.json`
+  5. compiled fallback
+
+The viewer shares the production held-item transform and model draw paths.
+The author profile is hot-reloaded by file and model-list fingerprints, export
+clears dirty state, model allocation is capped at 16 MiB, and browsing cannot
+escape the selected mod root through directory rows. Only the highest-priority
+mounted `vr/held_models.json` is resolved; metadata from several active mods is
+not merged.
+
+Validation performed from this working tree:
+
+  cmake --build build --config Release --target vr_model_profile_tests vr_controls_tests barony --parallel 1
+  ctest --test-dir build -C Release --output-on-failure -R "^vr_(model_profile|controls|item_pose|ui_math|gestures)$"
+  ctest --test-dir build -C Release --output-on-failure
+  ctest --test-dir build -C Release --output-on-failure -R "^sam_21_integration_contract$"
+  cmake --build build --config Release --target windows-installer --parallel 1
+  py -3 tools/package_windows_release.py --validate-only --output-dir build/BaronyAutomatia-Windows-x64
+
+Results: focused VR tests 5/5, full enabled CTest 25/25, independent S.A.M.
+contract 1/1, installer build successful, and staged-package validation
+successful. The interactive playable-Z runtime characterization test remains
+disabled.
+
+Current artifacts:
+
+  build/Release/barony.exe
+    17,591,808 bytes
+    SHA-256 46984C7BA4251FCAA0BD2195E52FD45AA62C4DD75AE5118BD14343A47656E5A7
+  build/Release/editor.exe
+    2,676,736 bytes
+    SHA-256 7ECF94B63E4BE6ED04B3306D3D8E8997E146380830C2B3604971221F03D5C6AC
+  build/installer/Barony-Automatia-Steam-dev-windows-x64.exe
+    36,120,116 bytes
+    SHA-256 68C6D9D8C41A3A04CF41B25BA27AE17B327070550E1C524CDB4CCC5E54F1C760
+
+No headset session was run for this update. Compiler, test, package, and hash
+results do not certify visual scale, comfort, hand alignment, SteamVR session
+recovery, or controller ergonomics.

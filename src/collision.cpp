@@ -30,6 +30,9 @@
 #include "ui/MainMenu.hpp"
 #include "interface/consolecommand.hpp"
 #include "ui/GameUI.hpp"
+#ifdef AUTOMATIA_OPENXR
+#include "vr/vr_input.hpp"
+#endif
 #include <limits>
 
 /*-------------------------------------------------------------------------------
@@ -42,6 +45,11 @@
 
 real_t entityDist(Entity* my, Entity* your)
 {
+	return sqrt(entityDistSquared(my, your));
+}
+
+real_t entityDistSquared(Entity* my, Entity* your)
+{
 	if (!my || !your)
 	{
 		return std::numeric_limits<real_t>::infinity();
@@ -50,10 +58,9 @@ real_t entityDist(Entity* my, Entity* your)
 	{
 		return std::numeric_limits<real_t>::infinity();
 	}
-	real_t dx, dy;
-	dx = my->x - your->x;
-	dy = my->y - your->y;
-	return sqrt(dx * dx + dy * dy);
+	const real_t dx = my->x - your->x;
+	const real_t dy = my->y - your->y;
+	return dx * dx + dy * dy;
 }
 
 /*-------------------------------------------------------------------------------
@@ -164,6 +171,18 @@ Entity* entityClicked(bool* clickedOnGUI, bool clickCheckOverride, int player, E
 	}
 
 	Entity* entity = uidToEntity(uidnum);
+#ifdef AUTOMATIA_OPENXR
+	// Palm/grip interaction is hand-proximal in VR. The target still proceeds
+	// through the normal range check and entity behavior in actPlayer(), so this
+	// does not create a second pickup/lever implementation.
+	if (player == clientnum && AutomatiaVR::worldHandInteractionActive())
+	{
+		if (Entity* handTarget = AutomatiaVR::getWorldHandInteractionTarget(player))
+		{
+			entity = handTarget;
+		}
+	}
+#endif
 	if ( players[player]->worldUI.isEnabled() )
 	{
 		bool waitingForInputHeld = false;
@@ -367,70 +386,120 @@ Entity* entityClicked(bool* clickedOnGUI, bool clickCheckOverride, int player, E
 
 -------------------------------------------------------------------------------*/
 
+static bool entityInsideTileWithTiles(
+	Entity* entity,
+	int x,
+	int y,
+	int z,
+	bool checkSafeTiles,
+	const Sint32* floorTiles,
+	const int floorLayerOffset,
+	const bool checkSpatialBounds = true)
+{
+	if ( !entity )
+	{
+		return false;
+	}
+	const auto entityBehavior = entity->behavior;
+	if ( checkSpatialBounds
+		&& (x < 0 || x >= map.width || y < 0 || y >= map.height || z < 0 || z >= MAPLAYERS) )
+	{
+		return false;
+	}
+	if ( checkSpatialBounds
+		&& ((entity->x + entity->sizex) < (x << 4)
+			|| (entity->x - entity->sizex) >= ((x + 1) << 4)
+			|| (entity->y + entity->sizey) < (y << 4)
+			|| (entity->y - entity->sizey) >= ((y + 1) << 4)) )
+	{
+		return false;
+	}
+	if ( z != OBSTACLELAYER && z != 0 )
+	{
+		return false;
+	}
+
+	const int resolvedLayer = z + floorLayerOffset;
+	const std::size_t tileIndex = static_cast<std::size_t>(resolvedLayer)
+		+ static_cast<std::size_t>(y) * MAPLAYERS
+		+ static_cast<std::size_t>(x) * MAPLAYERS * map.height;
+	const Sint32 floorTile =
+		floorTiles && resolvedLayer >= 0 && resolvedLayer < MAPLAYERS
+		? floorTiles[tileIndex]
+		: 0;
+	if ( z == OBSTACLELAYER )
+	{
+		return floorTile != 0;
+	}
+
+	Stat* entityStats = nullptr;
+	if ( !checkSafeTiles && !floorTile )
+	{
+		bool monsterCanIgnoreObstacle = false;
+		if ( entityBehavior == &actMonster )
+		{
+			entityStats = entity->getStats();
+			if ( entityStats )
+			{
+				const Monster entityType = entityStats->type;
+				monsterCanIgnoreObstacle = entityType == BAT_SMALL
+					|| entityType == REVENANT_SKULL
+					|| entityType == MONSTER_ADORCISED_WEAPON
+					|| entityType == HOLOGRAM
+					|| entityType == MOTH_SMALL
+					|| entityType == FLAME_ELEMENTAL
+					|| entityType == EARTH_ELEMENTAL
+					|| entityType == DUCK_SMALL;
+			}
+		}
+		if ( entityBehavior != &actDeathGhost && !monsterCanIgnoreObstacle )
+		{
+			return true;
+		}
+	}
+	else if ( checkSafeTiles && floorTile )
+	{
+		return true;
+	}
+	if ( entityBehavior == &actMonster && floorTile )
+	{
+		if ( !entityStats )
+		{
+			entityStats = entity->getStats();
+		}
+		bool waterWalking = false;
+		bool lavaWalking = false;
+		entity->getWaterAndLavaWalking(waterWalking, lavaWalking, entityStats);
+		if ( (swimmingtiles[floorTile] && !waterWalking)
+			|| (lavatiles[floorTile] && !lavaWalking) )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 bool entityInsideTile(Entity* entity, int x, int y, int z, bool checkSafeTiles)
 {
 	if ( !entity )
 	{
 		return false;
 	}
-	if ( x < 0 || x >= map.width || y < 0 || y >= map.height || z < 0 || z >= MAPLAYERS )
-	{
-		return false;
-	}
-	if ( (entity->x + entity->sizex) >= (x << 4) )
-	{
-		if ( (entity->x - entity->sizex) < ((x + 1) << 4) )
-		{
-			if ( (entity->y + entity->sizey) >= (y << 4) )
-			{
-				if ( (entity->y - entity->sizey) < ((y + 1) << 4) )
-				{
-					const Sint32 floorTile = map.tileAt(x, y, z, entity->playableFloor);
-					if ( z == OBSTACLELAYER )
-					{
-						if ( floorTile )
-						{
-							return true;
-						}
-					}
-					else if ( z == 0 )
-					{
-						if ( !checkSafeTiles && !floorTile )
-						{
-							if ( entity->behavior != &actDeathGhost 
-								&& !(entity->behavior == &actMonster 
-									&& entity->getStats() 
-									&& (entity->getStats()->type == BAT_SMALL 
-										|| entity->getStats()->type == REVENANT_SKULL
-										|| entity->getStats()->type == MONSTER_ADORCISED_WEAPON
-										|| entity->getStats()->type == HOLOGRAM
-										|| entity->getStats()->type == MOTH_SMALL
-										|| entity->getStats()->type == FLAME_ELEMENTAL
-										|| entity->getStats()->type == EARTH_ELEMENTAL
-										|| entity->getStats()->type == DUCK_SMALL)) )
-							{
-								return true;
-							}
-						}
-						else if ( checkSafeTiles && floorTile )
-						{
-							return true;
-						}
-                        if (entity && entity->behavior == &actMonster) {
-							bool waterWalking = entity->isWaterWalking();
-							bool lavaWalking = entity->isLavaWalking();
-                            if ((swimmingtiles[floorTile] && !waterWalking) ||
-                                (lavatiles[floorTile] && !lavaWalking))
-                            {
-                                return true;
-                            }
-                        }
-					}
-				}
-			}
-		}
-	}
-	return false;
+	const PlayableFloorId playableFloor = entity->playableFloor;
+	const bool authoredStack = map.playableFloorUsesAuthoredLayerStack(playableFloor);
+	const Sint32* floorTiles = authoredStack
+		? map.tiles
+		: map.tilesForPlayableFloor(playableFloor);
+	const int floorLayerOffset = authoredStack ? playableFloor : 0;
+	return entityInsideTileWithTiles(
+		entity,
+		x,
+		y,
+		z,
+		checkSafeTiles,
+		floorTiles,
+		floorLayerOffset
+	);
 }
 
 /*-------------------------------------------------------------------------------
@@ -472,6 +541,7 @@ bool entityInsideEntity(Entity* entity1, Entity* entity2)
 bool entityInsideSomething(Entity* entity)
 {
 	if ( !entity ) { return false; }
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	#ifdef __ARM_NEON__
     const float f[2] = { (float)entity->x, (float)entity->y };
 	int32x2_t xy = vcvt_s32_f32(vmul_n_f32(vld1_f32(f), 1.f/16.f));
@@ -481,68 +551,132 @@ bool entityInsideSomething(Entity* entity)
 	const int x = entity->x / 16;
 	const int y = entity->y / 16;
 	#endif
-    
-	// test against the map
-	for (int z = 0; z < MAPLAYERS; ++z) {
-		if (entityInsideTile(entity, x, y, z)) {
+
+	const PlayableFloorId playableFloor = entity->playableFloor;
+	const bool authoredStack = map.playableFloorUsesAuthoredLayerStack(playableFloor);
+	const int floorLayerOffset = authoredStack ? playableFloor : 0;
+	const Sint32* floorTiles = nullptr;
+
+	// test against the map. The entity bounds are independent of the layer,
+	// so evaluate them once before scanning the layer stack.
+	if ( x >= 0 && x < map.width && y >= 0 && y < map.height
+		&& (entity->x + entity->sizex) >= (x << 4)
+		&& (entity->x - entity->sizex) < ((x + 1) << 4)
+		&& (entity->y + entity->sizey) >= (y << 4)
+		&& (entity->y - entity->sizey) < ((y + 1) << 4) )
+	{
+		floorTiles = authoredStack
+			? map.tiles
+			: map.tilesForPlayableFloor(playableFloor);
+		if ( entityInsideTileWithTiles(
+			entity,
+			x,
+			y,
+			FLOORLAYER,
+			false,
+			floorTiles,
+			floorLayerOffset,
+			false)
+			|| entityInsideTileWithTiles(
+				entity,
+				x,
+				y,
+				OBSTACLELAYER,
+				false,
+				floorTiles,
+				floorLayerOffset,
+				false) )
+		{
 			return true;
 		}
 	}
 
 	Monster type = NOTHING;
-	if ( entity->behavior == &actMonster )
+	Stat* entityStats = nullptr;
+	const auto entityBehavior = entity->behavior;
+	const bool entityIsMonster = entityBehavior == &actMonster;
+	const bool entityIsPlayer = entityBehavior == &actPlayer;
+	const bool entityIsDeathGhost = entityBehavior == &actDeathGhost;
+	if ( entityIsMonster )
 	{
 		type = entity->getMonsterTypeFromSprite();
 		if ( type == NOTHING )
 		{
-			if ( entity->getStats() )
+			entityStats = entity->getStats();
+			if ( entityStats )
 			{
-				type = entity->getStats()->type;
+				type = entityStats->type;
 			}
 		}
 	}
 
+	const bool entityIgnoresCreatureAndColliderObstacles = entityIsDeathGhost
+		|| (entityIsMonster
+			&& (type == BAT_SMALL
+				|| type == REVENANT_SKULL
+				|| type == MONSTER_ADORCISED_WEAPON
+				|| type == MOTH_SMALL
+				|| type == HOLOGRAM
+				|| type == FLAME_ELEMENTAL
+				|| type == EARTH_ELEMENTAL));
+	bool earthElementalTerrainSpawnOverride = false;
+	if ( type == EARTH_ELEMENTAL )
+	{
+		if ( !entityStats )
+		{
+			entityStats = entity->getStats();
+		}
+		earthElementalTerrainSpawnOverride = entityStats
+			&& entityStats->getAttribute("earth_elemental_spawn") == "terrain_spawn_override";
+	}
+	const real_t entityMaxX = entity->x + entity->sizex;
+	const real_t entityMinX = entity->x - entity->sizex;
+	const real_t entityMaxY = entity->y + entity->sizey;
+	const real_t entityMinY = entity->y - entity->sizey;
+
 	// test against entities
-	std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(entity, 2);
-	for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+	TileEntityList.getEntitiesWithinRadiusAroundEntity(entity, 2, nearbyTileLists);
+	for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 	{
 		list_t* currentList = *it;
 		for ( node_t* node = currentList->first; node != nullptr; node = node->next )
 		{
 			Entity* testEntity = (Entity*)node->element;
-			if ( testEntity == entity || testEntity->flags[PASSABLE] )
+			if ( testEntity == entity || testEntity->flags[PASSABLE]
+				|| testEntity->playableFloor != playableFloor )
 			{
 				continue;
 			}
-			if ( entity->behavior == &actDeathGhost 
-				|| (entity->behavior == &actMonster &&
-					(type == BAT_SMALL
-					|| type == REVENANT_SKULL
-					|| type == MONSTER_ADORCISED_WEAPON
-					|| type == MOTH_SMALL
-					|| type == HOLOGRAM
-					|| type == FLAME_ELEMENTAL
-					|| type == EARTH_ELEMENTAL)) )
+			const auto testEntityBehavior = testEntity->behavior;
+			if ( entityIgnoresCreatureAndColliderObstacles )
 			{
-				if ( testEntity->behavior == &actMonster || testEntity->behavior == &actPlayer 
+				const bool testEntityIsCreature = testEntityBehavior == &actMonster
+					|| testEntityBehavior == &actPlayer;
+				if ( testEntityIsCreature
 					|| (testEntity->isDamageableCollider() && (testEntity->colliderHasCollision & EditorEntityData_t::COLLIDER_COLLISION_FLAG_NPC)) )
 				{
 					continue;
 				}
-				if ( type == EARTH_ELEMENTAL && entity->getStats() && entity->getStats()->getAttribute("earth_elemental_spawn") == "terrain_spawn_override" )
+				if ( type == EARTH_ELEMENTAL )
 				{
-					if ( testEntity->behavior == &actFurniture || testEntity->behavior == &actDoor
-						|| testEntity->behavior == &actChest )
+					if ( earthElementalTerrainSpawnOverride )
 					{
-						continue;
+						if ( testEntityBehavior == &actFurniture || testEntityBehavior == &actDoor
+							|| testEntityBehavior == &actChest )
+						{
+							continue;
+						}
 					}
 				}
 			}
-			if ( type == DUCK_SMALL && (entity->behavior == &actPlayer || entity->behavior == &actMonster) )
+			if ( type == DUCK_SMALL && (entityIsPlayer || entityIsMonster) )
 			{
 				continue;
 			}
-			if ( entityInsideEntity(entity, testEntity) )
+			if ( entityMaxX > testEntity->x - testEntity->sizex
+				&& entityMinX < testEntity->x + testEntity->sizex
+				&& entityMaxY > testEntity->y - testEntity->sizey
+				&& entityMinY < testEntity->y + testEntity->sizey )
 			{
 				return true;
 			}
@@ -561,15 +695,19 @@ static ConsoleVariable<bool> cvar_blind_players_fall_into_pits(
 static ConsoleVariable<float> cvar_linetrace_smallcollision("/linetrace_smallcollision", 4.0);
 bool useSmallCollision(Entity& my, Stat& myStats, Entity& your, Stat& yourStats)
 {
-	if ( (my.behavior == &actMonster || my.behavior == &actPlayer) &&
-		(your.behavior == &actMonster || your.behavior == &actPlayer) )
+	const auto myBehavior = my.behavior;
+	const auto yourBehavior = your.behavior;
+	if ( (myBehavior == &actMonster || myBehavior == &actPlayer) &&
+		(yourBehavior == &actMonster || yourBehavior == &actPlayer) )
 	{
-		if ( my.getUID() == yourStats.leader_uid
-			|| your.getUID() == myStats.leader_uid
+		const Uint32 myUid = my.getUID();
+		const Uint32 yourUid = your.getUID();
+		if ( myUid == yourStats.leader_uid
+			|| yourUid == myStats.leader_uid
 			|| (myStats.leader_uid != 0 && myStats.leader_uid == yourStats.leader_uid)
-			|| (my.behavior == &actPlayer && your.behavior == &actPlayer)
-			|| (my.behavior == &actPlayer && (your.monsterAllyGetPlayerLeader() || achievementObserver.checkUidIsFromPlayer(yourStats.leader_uid) >= 0))
-			|| (your.behavior == &actPlayer && (my.monsterAllyGetPlayerLeader() || achievementObserver.checkUidIsFromPlayer(myStats.leader_uid) >= 0)) )
+			|| (myBehavior == &actPlayer && yourBehavior == &actPlayer)
+			|| (myBehavior == &actPlayer && (your.monsterAllyGetPlayerLeader() || achievementObserver.checkUidIsFromPlayer(yourStats.leader_uid) >= 0))
+			|| (yourBehavior == &actPlayer && (my.monsterAllyGetPlayerLeader() || achievementObserver.checkUidIsFromPlayer(myStats.leader_uid) >= 0)) )
 		{
 			return true;
 		}
@@ -581,31 +719,36 @@ bool Entity::collisionProjectileMiss(Entity* parent, Entity* projectile)
 {
 	if ( multiplayer == CLIENT ) { return false; }
 	if ( !projectile ) { return false; }
+	const Uint32 entityUid = getUID();
+	const auto collisionEntityBehavior = behavior;
+	const auto collisionProjectileBehavior = projectile->behavior;
+	const auto collisionParentBehavior = parent ? parent->behavior : nullptr;
+	const Uint32 collisionParentUid = parent ? parent->getUID() : 0;
 	if ( hit.entity ) 
 	{ 
-		if ( behavior == &actBell || behavior == &actGreasePuddleSpawner )
+		if ( collisionEntityBehavior == &actBell || collisionEntityBehavior == &actGreasePuddleSpawner )
 		{
 			return true; // always miss this
 		}
 		return false; // we hit something in clipMove already
 	}
-	if ( (Sint32)getUID() < 0 )
+	if ( (Sint32)entityUid < 0 )
 	{
 		return false;
 	}
-	if ( !(projectile->behavior == &actMonster || projectile->behavior == &actPlayer) )
+	if ( !(collisionProjectileBehavior == &actMonster || collisionProjectileBehavior == &actPlayer) )
 	{
-		if ( projectile->collisionIgnoreTargets.find(getUID()) != projectile->collisionIgnoreTargets.end() )
+		if ( projectile->collisionIgnoreTargets.find(entityUid) != projectile->collisionIgnoreTargets.end() )
 		{
 			return true;
 		}
 	}
 
-	if ( behavior == &actBell || behavior == &actGreasePuddleSpawner )
+	if ( collisionEntityBehavior == &actBell || collisionEntityBehavior == &actGreasePuddleSpawner )
 	{
 		if ( !flags[BURNING] )
 		{
-			if ( projectile->behavior == &actMagicMissile )
+			if ( collisionProjectileBehavior == &actMagicMissile )
 			{
 				if ( projectile->children.first && projectile->children.first->element )
 				{
@@ -619,10 +762,10 @@ bool Entity::collisionProjectileMiss(Entity* parent, Entity* projectile)
 							SetEntityOnFire(parent);
 							if ( parent && flags[BURNING] )
 							{
-								if ( behavior == &actBell )
+								if ( collisionEntityBehavior == &actBell )
 								{
-									skill[13] = parent->getUID(); // burning inflicted by for bell
-									if ( parent->behavior == &actPlayer )
+									skill[13] = collisionParentUid; // burning inflicted by for bell
+									if ( collisionParentBehavior == &actPlayer )
 									{
 										messagePlayer(parent->skill[2], MESSAGE_INTERACTION, Language::get(6297));
 									}
@@ -632,31 +775,31 @@ bool Entity::collisionProjectileMiss(Entity* parent, Entity* projectile)
 					}
 				}
 			}
-			else if ( projectile->behavior == &actArrow && projectile->arrowQuiverType == QUIVER_FIRE )
+			else if ( collisionProjectileBehavior == &actArrow && projectile->arrowQuiverType == QUIVER_FIRE )
 			{
 				SetEntityOnFire(parent);
 				if ( parent && flags[BURNING] )
 				{
-					if ( behavior == &actBell )
+					if ( collisionEntityBehavior == &actBell )
 					{
-						skill[13] = parent->getUID(); // burning inflicted by for bell
-						if ( parent->behavior == &actPlayer )
+						skill[13] = collisionParentUid; // burning inflicted by for bell
+						if ( collisionParentBehavior == &actPlayer )
 						{
 							messagePlayer(parent->skill[2], MESSAGE_INTERACTION, Language::get(6297));
 						}
 					}
 				}
 			}
-			else if ( projectile->flags[BURNING] && (projectile->behavior == &actMonster || projectile->behavior == &actPlayer) )
+			else if ( projectile->flags[BURNING] && (collisionProjectileBehavior == &actMonster || collisionProjectileBehavior == &actPlayer) )
 			{
 				bool prevBurning = this->flags[BURNING];
 				SetEntityOnFire(projectile);
 				if ( flags[BURNING] )
 				{
-					if ( behavior == &actBell )
+					if ( collisionEntityBehavior == &actBell )
 					{
 						skill[13] = projectile->getUID(); // burning inflicted by for bell
-						if ( projectile->behavior == &actPlayer && !prevBurning )
+						if ( collisionProjectileBehavior == &actPlayer && !prevBurning )
 						{
 							messagePlayer(projectile->skill[2], MESSAGE_INTERACTION, Language::get(6297));
 						}
@@ -667,31 +810,66 @@ bool Entity::collisionProjectileMiss(Entity* parent, Entity* projectile)
 		return true;
 	}
 
-	if ( behavior == &actMonster || behavior == &actPlayer )
+	if ( collisionEntityBehavior == &actMonster || collisionEntityBehavior == &actPlayer )
 	{
-		if ( projectile->behavior == &actMonster || projectile->behavior == &actPlayer )
+		if ( collisionProjectileBehavior == &actMonster || collisionProjectileBehavior == &actPlayer )
 		{
 			return false;
 		}
 		if ( Stat* myStats = getStats() )
 		{
-			if ( parent && (parent->behavior == &actPlayer || parent->behavior == &actMonster) )
+			Stat* parentStats = nullptr;
+			bool parentStatsResolved = false;
+			bool parentBlind = false;
+			bool parentBlindResolved = false;
+			const auto parentIsBlind = [&]()
 			{
-				if ( !(svFlags & SV_FLAG_FRIENDLYFIRE) && (projectile->behavior == &actMagicMissile || projectile->behavior == &actArrow) )
+				if ( !parentBlindResolved )
 				{
-					if ( parent->checkFriend(this) && parent->friendlyFireProtection(this) )
+					parentBlindResolved = true;
+					if ( !parentStatsResolved )
 					{
-						projectile->collisionIgnoreTargets.insert(getUID());
+						parentStatsResolved = true;
+						parentStats = parent ? parent->getStats() : nullptr;
+					}
+				parentBlind = parentStats && parentStats->getEffectActiveUnchecked(EFF_BLIND);
+				}
+				return parentBlind;
+			};
+			const auto friendlyFireProtected = [&]()
+			{
+				if ( (svFlags & SV_FLAG_FRIENDLYFIRE) || !parent )
+				{
+					return false;
+				}
+				if ( !parentStatsResolved )
+				{
+					parentStatsResolved = true;
+					parentStats = parent->getStats();
+				}
+				return parent->checkFriend(this, parentStats, myStats)
+					&& parent->friendlyFireProtection(this, myStats);
+			};
+			if ( parent && (collisionParentBehavior == &actPlayer || collisionParentBehavior == &actMonster) )
+			{
+				if ( !(svFlags & SV_FLAG_FRIENDLYFIRE) && (collisionProjectileBehavior == &actMagicMissile || collisionProjectileBehavior == &actArrow) )
+				{
+					if ( friendlyFireProtected() )
+					{
+						projectile->collisionIgnoreTargets.insert(entityUid);
 						return true;
 					}
 				}
 			}
 
-			if ( (projectile->behavior == &actThrown || projectile->behavior == &actArrow) 
-				&& myStats->getEffectActive(EFF_MAGICIANS_ARMOR)
-				&& !(!(svFlags & SV_FLAG_FRIENDLYFIRE) && parent && parent->checkFriend(this) && parent->friendlyFireProtection(this))  /*dont apply to friendly fire */ )
+			const bool projectileIsThrownOrArrow = collisionProjectileBehavior == &actThrown || collisionProjectileBehavior == &actArrow;
+			const Uint8 magiciansArmor = projectileIsThrownOrArrow
+				? myStats->getEffectActiveUnchecked(EFF_MAGICIANS_ARMOR)
+				: 0;
+			if ( magiciansArmor
+				&& !friendlyFireProtected() /*dont apply to friendly fire */ )
 			{
-				Uint8 effectStrength = myStats->getEffectActive(EFF_MAGICIANS_ARMOR);
+				Uint8 effectStrength = magiciansArmor;
 				int duration = myStats->EFFECTS_TIMERS[EFF_MAGICIANS_ARMOR];
 				if ( effectStrength == 1 )
 				{
@@ -708,24 +886,23 @@ bool Entity::collisionProjectileMiss(Entity* parent, Entity* projectile)
 				}
 
 				magicOnSpellCastEvent(this, this, parent, SPELL_MAGICIANS_ARMOR, spell_t::SPELL_LEVEL_EVENT_DEFAULT, 1);
-				if ( this->behavior == &actPlayer )
+				if ( collisionEntityBehavior == &actPlayer )
 				{
 					steamStatisticUpdateClient(this->skill[2], STEAM_STAT_DOESNT_COUNT, STEAM_STAT_INT, 1);
 				}
 
-				if ( projectile->collisionIgnoreTargets.find(getUID()) == projectile->collisionIgnoreTargets.end() )
+				if ( projectile->collisionIgnoreTargets.insert(entityUid).second )
 				{
-					projectile->collisionIgnoreTargets.insert(getUID());
-					if ( (parent && parent->behavior == &actPlayer) || (parent && parent->behavior == &actMonster && parent->monsterAllyGetPlayerLeader())
-						|| this->behavior == &actPlayer || this->monsterAllyGetPlayerLeader()
+					if ( (parent && collisionParentBehavior == &actPlayer) || (parent && collisionParentBehavior == &actMonster && parent->monsterAllyGetPlayerLeader())
+						|| collisionEntityBehavior == &actPlayer || this->monsterAllyGetPlayerLeader()
 						|| achievementObserver.checkUidIsFromPlayer(myStats->leader_uid) >= 0 )
 					{
 						spawnDamageGib(this, 0, DamageGib::DMG_GUARD, DamageGibDisplayType::DMG_GIB_GUARD, true);
 					}
 
-					if ( this->behavior == &actPlayer )
+					if ( collisionEntityBehavior == &actPlayer )
 					{
-						if ( projectile->behavior == &actArrow )
+						if ( collisionProjectileBehavior == &actArrow )
 						{
 							if ( projectile->sprite == 167 )
 							{
@@ -743,7 +920,7 @@ bool Entity::collisionProjectileMiss(Entity* parent, Entity* projectile)
 								messagePlayerColor(skill[2], MESSAGE_COMBAT, makeColorRGB(0, 255, 0), Language::get(6472), Language::get(6291));
 							}
 						}
-						else if ( projectile->behavior == &actThrown )
+						else if ( collisionProjectileBehavior == &actThrown )
 						{
 							if ( projectile->skill[10] >= 0 && projectile->skill[10] < NUMITEMS )
 							{
@@ -760,7 +937,7 @@ bool Entity::collisionProjectileMiss(Entity* parent, Entity* projectile)
 							messagePlayerColor(skill[2], MESSAGE_COMBAT, makeColorRGB(0, 255, 0), Language::get(6465));
 						}
 					}
-					if ( parent && parent->behavior == &actPlayer )
+					if ( parent && collisionParentBehavior == &actPlayer )
 					{
 						messagePlayerMonsterEvent(parent->skill[2], makeColorRGB(255, 255, 255),
 							*myStats, Language::get(6468), Language::get(6469), MSG_COMBAT); // %s guards the attack
@@ -782,16 +959,20 @@ bool Entity::collisionProjectileMiss(Entity* parent, Entity* projectile)
 				return true;
 			}
 
-			if ( myStats->type == BAT_SMALL || myStats->getEffectActive(EFF_AGILITY) || myStats->getEffectActive(EFF_ENSEMBLE_LUTE) 
+			const bool targetable = monsterIsTargetable(true, myStats);
+			const Uint8 agilityEffect = myStats->getEffectActiveUnchecked(EFF_AGILITY);
+			const Uint8 ensembleLuteEffect = myStats->getEffectActiveUnchecked(EFF_ENSEMBLE_LUTE);
+			const bool rooted = myStats->getEffectActiveUnchecked(EFF_ROOTED);
+			if ( myStats->type == BAT_SMALL || agilityEffect || ensembleLuteEffect
 				|| mistFormDodge(true, parent)
-				|| !monsterIsTargetable(true)
-				|| (myStats->type == DRYAD && myStats->sex == FEMALE && behavior == &actPlayer)
-				|| (parent && parent->getStats() && parent->getStats()->getEffectActive(EFF_BLIND)) )
+				|| !targetable
+				|| (myStats->type == DRYAD && myStats->sex == FEMALE && collisionEntityBehavior == &actPlayer)
+				|| parentIsBlind() )
 			{
 				bool miss = false;
-				if ( !monsterIsTargetable(true) )
+				if ( !targetable )
 				{
-					projectile->collisionIgnoreTargets.insert(getUID());
+					projectile->collisionIgnoreTargets.insert(entityUid);
 					return true;
 				}
 				if ( myStats->type == BAT_SMALL && monsterSpecialState == BAT_REST )
@@ -803,7 +984,7 @@ bool Entity::collisionProjectileMiss(Entity* parent, Entity* projectile)
 				real_t hitAngle = this->yawDifferenceFromEntity(projectile);
 				if ( (hitAngle >= 0 && hitAngle <= 2 * PI / 3) ) // 120 degree arc
 				{
-					if ( behavior == &actPlayer )
+					if ( collisionEntityBehavior == &actPlayer )
 					{
 						if ( local_rng.rand() % 2 == 0 )
 						{
@@ -815,7 +996,7 @@ bool Entity::collisionProjectileMiss(Entity* parent, Entity* projectile)
 						if ( (monsterState == MONSTER_STATE_WAIT
 							|| monsterState == MONSTER_STATE_PATH
 							|| (monsterState == MONSTER_STATE_HUNT /*&& uidToEntity(monsterTarget) == nullptr*/))
-							&& !myStats->getEffectActive(EFF_ROOTED) )
+							&& !rooted )
 						{
 							// unaware monster, get backstab damage.
 							backstab = true;
@@ -829,7 +1010,7 @@ bool Entity::collisionProjectileMiss(Entity* parent, Entity* projectile)
 					}
 				}
 
-				bool accuracyBonus = projectile->behavior == &actMagicMissile && myStats->type == BAT_SMALL;
+				bool accuracyBonus = collisionProjectileBehavior == &actMagicMissile && myStats->type == BAT_SMALL;
 				if ( mistFormDodge(false, parent) )
 				{
 					miss = true;
@@ -838,7 +1019,7 @@ bool Entity::collisionProjectileMiss(Entity* parent, Entity* projectile)
 				{
 					miss = false;
 
-					if ( myStats->type == DRYAD && myStats->sex == FEMALE && behavior == &actPlayer )
+					if ( myStats->type == DRYAD && myStats->sex == FEMALE && collisionEntityBehavior == &actPlayer )
 					{
 						int baseChance = 5;
 						miss = players[this->skill[2]]->mechanics.rollRngProc(Player::PlayerMechanics_t::RngRollTypes::RNG_ROLL_EVASION, baseChance);
@@ -851,7 +1032,7 @@ bool Entity::collisionProjectileMiss(Entity* parent, Entity* projectile)
 					{
 						baseChance = std::max(baseChance, 60);
 					}
-					if ( myStats->getEffectActive(EFF_AGILITY) )
+					if ( agilityEffect )
 					{
 						baseChance = std::max(baseChance, 30);
 					}
@@ -859,11 +1040,11 @@ bool Entity::collisionProjectileMiss(Entity* parent, Entity* projectile)
 					{
 						baseChance = std::max(baseChance, static_cast<int>(myStats->getEnsembleEffectBonus(Stat::ENSEMBLE_LUTE_TIER)));
 					}
-					if ( myStats->type == DRYAD && myStats->sex == FEMALE && behavior == &actPlayer )
+					if ( myStats->type == DRYAD && myStats->sex == FEMALE && collisionEntityBehavior == &actPlayer )
 					{
 						baseChance = std::max(baseChance, 5);
 					}
-					if ( parent && parent->getStats() && parent->getStats()->getEffectActive(EFF_BLIND) )
+					if ( parentIsBlind() )
 					{
 						baseChance = std::max(baseChance, 75);
 					}
@@ -883,7 +1064,7 @@ bool Entity::collisionProjectileMiss(Entity* parent, Entity* projectile)
 						}
 
 						baseChance = std::max(10, baseChance);
-						if ( this->behavior == &actPlayer )
+						if ( collisionEntityBehavior == &actPlayer )
 						{
 							miss = players[this->skill[2]]->mechanics.rollRngProc(Player::PlayerMechanics_t::RngRollTypes::RNG_ROLL_EVASION, baseChance);
 						}
@@ -896,29 +1077,28 @@ bool Entity::collisionProjectileMiss(Entity* parent, Entity* projectile)
 
 				if ( miss )
 				{
-					if ( projectile->collisionIgnoreTargets.find(getUID()) == projectile->collisionIgnoreTargets.end() )
+					if ( projectile->collisionIgnoreTargets.insert(entityUid).second )
 					{
-						projectile->collisionIgnoreTargets.insert(getUID());
-						if ( (parent && parent->behavior == &actPlayer) 
-							|| (parent && parent->behavior == &actMonster && parent->monsterAllyGetPlayerLeader())
-							|| (behavior == &actPlayer)
-							|| (behavior == &actMonster && monsterAllyGetPlayerLeader())
+						if ( (parent && collisionParentBehavior == &actPlayer)
+							|| (parent && collisionParentBehavior == &actMonster && parent->monsterAllyGetPlayerLeader())
+							|| (collisionEntityBehavior == &actPlayer)
+							|| (collisionEntityBehavior == &actMonster && monsterAllyGetPlayerLeader())
 							|| achievementObserver.checkUidIsFromPlayer(myStats->leader_uid) >= 0 )
 						{
 							spawnDamageGib(this, 0, DamageGib::DMG_MISS, DamageGibDisplayType::DMG_GIB_MISS, true);
 						}
 
-						if ( behavior == &actPlayer )
+						if ( collisionEntityBehavior == &actPlayer )
 						{
 							if ( myStats->type == DRYAD )
 							{
 								this->playerShakeGrowthHelmet();
 							}
-							if ( projectile->behavior == &actMagicMissile )
+							if ( collisionProjectileBehavior == &actMagicMissile )
 							{
 								messagePlayerColor(skill[2], MESSAGE_COMBAT, makeColorRGB(0, 255, 0), Language::get(6287), Language::get(6295));
 							}
-							else if ( projectile->behavior == &actArrow )
+							else if ( collisionProjectileBehavior == &actArrow )
 							{
 								if ( projectile->sprite == 167 )
 								{
@@ -936,7 +1116,7 @@ bool Entity::collisionProjectileMiss(Entity* parent, Entity* projectile)
 									messagePlayerColor(skill[2], MESSAGE_COMBAT, makeColorRGB(0, 255, 0), Language::get(6287), Language::get(6291));
 								}
 							}
-							else if ( projectile->behavior == &actThrown )
+							else if ( collisionProjectileBehavior == &actThrown )
 							{
 								if ( projectile->skill[10] >= 0 && projectile->skill[10] < NUMITEMS )
 								{
@@ -976,11 +1156,13 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 	{
 		return 1;
 	}
+	const auto myBehavior = my->behavior;
 
 	long x, y;
 	real_t tx2, ty2;
 	node_t* node;
 	Entity* entity;
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	bool levitating = false;
 // Reworked that function to break the loop in two part. 
 // A first fast one using integer only x/y
@@ -991,16 +1173,19 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 	// moved static stuff outside of the loop
 	if ( stats )
 	{
-		levitating = isLevitating(stats);
+		levitating = isLevitating(
+			stats,
+			(myBehavior == &actPlayer || myBehavior == &actMonster) ? my : nullptr
+		);
 	}
 
 	const bool playerCanEnterMissingFloor =
-		my->behavior == &actPlayer
+		myBehavior == &actPlayer
 		&& stats
 		&& (
 			(
 				*cvar_blind_players_fall_into_pits
-				&& stats->getEffectActive(EFF_BLIND)
+				&& stats->getEffectActiveUnchecked(EFF_BLIND)
 			)
 			|| (
 				my->skill[2] >= 0
@@ -1012,7 +1197,7 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 	bool isMonster = false;
 	if ( my )
 	{
-		if ( my->behavior == &actMonster )
+		if ( myBehavior == &actMonster )
 		{
 			isMonster = true;
 		}
@@ -1025,8 +1210,12 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 		}
 	}
 
-	bool waterWalking = my && my->isWaterWalking();
-	bool lavaWalking = my && my->isLavaWalking();
+	bool waterWalking = false;
+	bool lavaWalking = false;
+	if ( my && isMonster )
+	{
+		my->getWaterAndLavaWalking(waterWalking, lavaWalking, stats);
+	}
 
 	bool reduceCollisionSize = false;
 	bool tryReduceCollisionSize = false;
@@ -1037,32 +1226,33 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 	Stat* parentStats = nullptr;
 	if ( my )
 	{
-		if ( my->behavior != &actPlayer && my->behavior != &actMonster )
+		if ( myBehavior != &actPlayer && myBehavior != &actMonster )
 		{
 			levitating = true;
-			if ( my->behavior == &actLeafPile || my->behavior == &actLeafParticle )
+			if ( myBehavior == &actLeafPile || myBehavior == &actLeafParticle )
 			{
 				levitating = false;
 			}
 		}
 		if ( multiplayer != CLIENT )
 		{
-			if ( my->behavior == &actArrow || my->behavior == &actMagicMissile || my->behavior == &actThrown )
+			if ( myBehavior == &actArrow || myBehavior == &actMagicMissile || myBehavior == &actThrown )
 			{
 				projectileAttack = true;
 				if ( parent = uidToEntity(my->parent) )
 				{
-					if ( Stat* tmpStats = parent->getStats() )
+					Stat* tmpStats = parent->getStats();
+					if ( tmpStats )
 					{
-						parentDodgeChance = tmpStats->getEffectActive(EFF_BLIND);
+						parentDodgeChance = tmpStats->getEffectActiveUnchecked(EFF_BLIND);
 
 						if ( parent && parent->behavior == &actPlayer )
 						{
 							if ( !(svFlags & SV_FLAG_FRIENDLYFIRE) )
 							{
-								if ( !(my->behavior == &actMagicMissile
+								if ( !(myBehavior == &actMagicMissile
 									&& (my->actmagicTinkerTrapFriendlyFire == 1 || my->actmagicAllowFriendlyFireHit == 1))
-									&& (my->behavior == &actMagicMissile || my->behavior == &actArrow) )
+									&& (myBehavior == &actMagicMissile || myBehavior == &actArrow) )
 								{
 									friendlyFireCheck = true;
 								}
@@ -1070,31 +1260,40 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 						}
 					}
 
-					if ( my->behavior == &actMagicMissile && my->sprite == 2407 ) // holy beam targets allies too
+					if ( myBehavior == &actMagicMissile && my->sprite == 2407 ) // holy beam targets allies too
 					{
 						tryReduceCollisionSize = false;
 					}
-					else if ( my->behavior == &actThrown )
+			else if ( myBehavior == &actThrown )
+			{
+				tryReduceCollisionSize = true;
+				const int runtimeType = my->skill[10];
+				if ( runtimeType >= 0 && runtimeType < NUMITEMS )
+				{
+					const ItemType itemType = static_cast<ItemType>(runtimeType);
+					if ( items[runtimeType].category == POTION
+						&& !Item::doesPotionHarmAlliesOnThrown(itemType) )
 					{
-						tryReduceCollisionSize = true;
-						if ( Item* item = newItemFromEntity(my) )
-						{
-							if ( itemCategory(item) == POTION && !item->doesPotionHarmAlliesOnThrown() )
-							{
-								tryReduceCollisionSize = false;
-							}
-							free(item);
-							item = nullptr;
+						tryReduceCollisionSize = false;
+					}
+				}
+				else if ( Item* item = newItemFromEntity(my) )
+				{
+					if ( itemCategory(item) == POTION && !item->doesPotionHarmAlliesOnThrown() )
+					{
+						tryReduceCollisionSize = false;
+					}
+					free(item);
 						}
 						if ( tryReduceCollisionSize )
 						{
-							parentStats = parent->getStats();
+							parentStats = tmpStats;
 						}
 					}
 					else
 					{
 						tryReduceCollisionSize = true;
-						parentStats = parent->getStats();
+						parentStats = tmpStats;
 					}
 				}
 			}
@@ -1105,59 +1304,93 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 	long xmin = floor((tx - my->sizex)/16), xmax = floor((tx + my->sizex)/16);
 	const real_t tymin = ty - my->sizey, tymax = ty + my->sizey;
 	const real_t txmin = tx - my->sizex, txmax = tx + my->sizex;
+	const PlayableFloorId collisionFloor = my->playableFloor;
+	const bool authoredStack = map.playableFloorUsesAuthoredLayerStack(collisionFloor);
+	const Sint32* collisionTiles = authoredStack
+		? map.tiles
+		: map.tilesForPlayableFloor(collisionFloor);
+	const std::size_t collisionTileColumnStride = static_cast<std::size_t>(MAPLAYERS)
+		* static_cast<std::size_t>(map.height);
+	const int collisionLayerOffset = authoredStack ? collisionFloor : 0;
+	const int collisionObstacleLayer = collisionLayerOffset + OBSTACLELAYER;
+	const int collisionFloorLayer = collisionLayerOffset + FLOORLAYER;
+	const bool hasCollisionObstacleLayer = collisionTiles
+		&& collisionObstacleLayer >= 0
+		&& collisionObstacleLayer < MAPLAYERS;
+	const bool hasCollisionFloorLayer = collisionTiles
+		&& collisionFloorLayer >= 0
+		&& collisionFloorLayer < MAPLAYERS;
+	const Monster myMonsterType = isMonster
+		? my->getMonsterTypeFromSprite()
+		: NOTHING;
+	const Uint32 myUid = my->getUID();
+	const bool myIsPlayer = myBehavior == &actPlayer;
+	const bool myIsMonster = isMonster;
+	const bool myIsBoulder = myBehavior == &actBoulder;
+	const bool myIsDeathGhost = myBehavior == &actDeathGhost;
+	const bool myIsMagicMissile = myBehavior == &actMagicMissile;
+	const bool myIsThrown = myBehavior == &actThrown;
+	const bool myIsArrow = myBehavior == &actArrow;
+	const long clampedYMin = std::max<long>(0, ymin);
+	const long clampedYMax = std::min<long>(map.height - 1, ymax);
+	const long clampedXMin = std::max<long>(0, xmin);
+	const long clampedXMax = std::min<long>(map.width - 1, xmax);
 	if ( my && my->flags[NOCLIP_WALLS] )
 	{
-		for ( y = ymin; y <= ymax; y++ )
+		for ( y = clampedYMin; y <= clampedYMax; y++ )
 		{
-			for ( x = xmin; x <= xmax; x++ )
+			for ( x = clampedXMin; x <= clampedXMax; x++ )
 			{
-				if ( x >= 0 && y >= 0 && x < map.width && y < map.height )
+				if ( x == 0 || (x == map.width - 1) || y == 0 || (y == map.height - 1) )
 				{
-					if ( x == 0 || (x == map.width - 1) || y == 0 || (y == map.height - 1) )
-					{
-						// collides with map edges only
-						hit.x = x * 16 + 8;
-						hit.y = y * 16 + 8;
-						hit.mapx = x;
-						hit.mapy = y;
-						hit.entity = NULL;
-						return 0;
-					}
+					// collides with map edges only
+					hit.x = x * 16 + 8;
+					hit.y = y * 16 + 8;
+					hit.mapx = x;
+					hit.mapy = y;
+					hit.entity = NULL;
+					return 0;
 				}
 			}
 		}
-		if ( my && (my->behavior == &actMagiclightMoving || (my->behavior == &actMonster && my->getMonsterTypeFromSprite() == DUCK_SMALL)) )
+		if ( myBehavior == &actMagiclightMoving || (myBehavior == &actMonster && myMonsterType == DUCK_SMALL) )
 		{
 			return 1; // no other collision
 		}
 	}
 	else
 	{
-		for ( y = ymin; y <= ymax; y++ )
+		for ( y = clampedYMin; y <= clampedYMax; y++ )
 		{
-			for ( x = xmin;  x <= xmax; x++ )
+			const std::size_t rowLayerOffset = static_cast<std::size_t>(y) * MAPLAYERS;
+			std::size_t tileIndex = rowLayerOffset
+				+ static_cast<std::size_t>(clampedXMin) * collisionTileColumnStride;
+			for ( x = clampedXMin; x <= clampedXMax; x++, tileIndex += collisionTileColumnStride )
 			{
-				if ( x >= 0 && y >= 0 && x < map.width && y < map.height )
+				const Sint32 obstacleTile = hasCollisionObstacleLayer
+					? collisionTiles[tileIndex + collisionObstacleLayer]
+					: 0;
+				if ( obstacleTile )
 				{
-					if (map.tileAt(x, y, OBSTACLELAYER, my->playableFloor))
-					{
-						// hit a wall
-						hit.x = x * 16 + 8;
-						hit.y = y * 16 + 8;
-						hit.mapx = x;
-						hit.mapy = y;
-						hit.entity = NULL;
-						return 0;
-					}
-	
-					const int floorTile =
-						map.tileAt(x, y, FLOORLAYER, my->playableFloor);
+					// hit a wall
+					hit.x = x * 16 + 8;
+					hit.y = y * 16 + 8;
+					hit.mapx = x;
+					hit.mapy = y;
+					hit.entity = NULL;
+					return 0;
+				}
+
+				const int floorTile = hasCollisionFloorLayer
+					? collisionTiles[tileIndex + collisionFloorLayer]
+					: 0;
 
 					PlayableFloorId lowerLandingFloor = DEFAULT_PLAYABLE_FLOOR;
 					int lowerFloorsFallen = 0;
 					const bool playerHasLowerStackedLanding =
-						my->behavior == &actPlayer
+						myBehavior == &actPlayer
 						&& !floorTile
+						&& !playerCanEnterMissingFloor
 						&& map.findLowerPlayableFloorLanding(
 							static_cast<int>(x), static_cast<int>(y),
 							my->playableFloor, lowerLandingFloor, lowerFloorsFallen);
@@ -1167,18 +1400,17 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 						&& !playerCanEnterMissingFloor
 						&& !playerHasLowerStackedLanding;
 
-					const bool blockedMonsterLiquid =
-						(
+					const bool blockedMonsterLiquid = isMonster
+						&& (
 							(
 								swimmingtiles[floorTile]
 								&& !waterWalking
-							)
+								)
 							|| (
 								lavatiles[floorTile]
 								&& !lavaWalking
-							)
-						)
-						&& isMonster;
+								)
+						);
 
 					if ( !levitating
 						&& (
@@ -1194,32 +1426,28 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 						hit.entity = NULL;
 						return 0;
 					}
-				}
 			}
 		}
 	}
 
-	std::vector<list_t*> entLists;
+	nearbyTileLists.clear();
 	if ( multiplayer == CLIENT )
 	{
-		entLists.push_back(map.entities); // clients use old map.entities method
+		nearbyTileLists.push_back(map.entities); // clients use old map.entities method
 	}
 	else
 	{
-		entLists = TileEntityList.getEntitiesWithinRadius(
+		TileEntityList.getEntitiesWithinRadius(
 			static_cast<int>(tx) >> 4,
 			static_cast<int>(ty) >> 4,
 			2,
-			my->playableFloor);
+			my->playableFloor,
+			nearbyTileLists);
 	}
 
-	Monster type = NOTHING;
-	if ( my && isMonster )
-	{
-		type = my->getMonsterTypeFromSprite();
-	}
+	const Monster type = myMonsterType;
 	bool entityDodgeChance = false;
-	for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+	for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 	{
 		list_t* currentList = *it;
 		for ( node = currentList->first; node != nullptr; node = node->next )
@@ -1229,14 +1457,52 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 			{
 				continue;
 			}
-			if ( entity == my || my->parent == entity->getUID() )
+			const auto entityBehavior = entity->behavior;
+			const Uint32 entityUid = entity->getUID();
+			if ( entity == my || my->parent == entityUid )
 			{
 				continue;
 			}
+			const bool entityIsMonster = entityBehavior == &actMonster;
+			const bool entityIsPlayer = entityBehavior == &actPlayer;
+			const bool entityIsPlayerLimb = entityBehavior == &actPlayerLimb;
+			// OVERDRAW objects are camera-space presentation (HUD weapon, shield,
+			// spell hands, and their particles), never physical world geometry.
+			// Keep this invariant explicit for every projectile type even if a
+			// presentation entity temporarily loses PASSABLE during a transition.
+			if ( projectileAttack && entity->flags[OVERDRAW] )
+			{
+				continue;
+			}
+			// Projectiles must never hit the avatar that emitted them. Player
+			// equipment, limbs, and cosmetic particles can be nested more than one
+			// entity below the player, so checking only direct actPlayerLimb parents
+			// still allowed a newly thrown item to strike an attached child at the
+			// launch point. Spatial VR panels/hands are render-only and never enter
+			// this list; this ownership walk fixes the real collision-side source.
+			if ( projectileAttack && parent && parent->behavior == &actPlayer )
+			{
+				const Uint32 playerUid = parent->getUID();
+				Uint32 ownerUid = entity->parent;
+				bool ownedByShooter = false;
+				for (int depth = 0; ownerUid != 0 && depth < 8; ++depth)
+				{
+					if (ownerUid == playerUid)
+					{
+						ownedByShooter = true;
+						break;
+					}
+					Entity* owner = uidToEntity(ownerUid);
+					if (!owner || owner == entity || owner->parent == ownerUid) break;
+					ownerUid = owner->parent;
+				}
+				if (ownedByShooter) continue;
+			}
+			const bool entityIsDamageableCollider = entity->isDamageableCollider();
 			entityDodgeChance = false;
 			if ( entity->flags[PASSABLE] )
 			{
-				if ( my->behavior == &actBoulder && (entity->behavior == &actMonster 
+				if ( myIsBoulder && (entityIsMonster
 					&& (entity->sprite == 886
 						|| entity->sprite == 1797)) )
 				{
@@ -1244,12 +1510,12 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 				}
 				else if ( (entity->sprite == 1478 || entity->sprite == 1786)
 					&& (projectileAttack 
-						|| (my && my->flags[BURNING] && (my->behavior == &actMonster || my->behavior == &actPlayer))) && multiplayer != CLIENT )
+						|| (my && my->flags[BURNING] && (myIsMonster || myIsPlayer))) && multiplayer != CLIENT )
 				{
 					// bell rope, check for burning
 					entityDodgeChance = true;
 				}
-				else if ( (entity->behavior == &actParticleDemesneDoor || entity->sprite == 1809) && (type == VAMPIRE || (my && my->behavior == &actPlayer && stats && stats->type == VAMPIRE)) )
+				else if ( (entityBehavior == &actParticleDemesneDoor || entity->sprite == 1809) && (type == VAMPIRE || (myIsPlayer && stats && stats->type == VAMPIRE)) )
 				{
 					// hard collision
 				}
@@ -1258,18 +1524,18 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 					continue;
 				}
 			}
-			if ( entity->behavior == &actParticleTimer && static_cast<Uint32>(entity->particleTimerTarget) == my->getUID() )
+			if ( entityBehavior == &actParticleTimer && static_cast<Uint32>(entity->particleTimerTarget) == myUid )
 			{
 				continue;
 			}
-			if ( ((entity->isDamageableCollider() && (entity->colliderHasCollision & EditorEntityData_t::COLLIDER_COLLISION_FLAG_MINO))
-				|| entity->behavior == &::actDaedalusShrine)
-				&& my->behavior == &actMonster && type == MINOTAUR )
+			if ( ((entityIsDamageableCollider && (entity->colliderHasCollision & EditorEntityData_t::COLLIDER_COLLISION_FLAG_MINO))
+				|| entityBehavior == &::actDaedalusShrine)
+				&& myIsMonster && type == MINOTAUR )
 			{
 				continue;
 			}
-			if ( entity->isDamageableCollider() && (entity->colliderHasCollision & EditorEntityData_t::COLLIDER_COLLISION_FLAG_NPC)
-				&& ((my->behavior == &actMonster 
+			if ( entityIsDamageableCollider && (entity->colliderHasCollision & EditorEntityData_t::COLLIDER_COLLISION_FLAG_NPC)
+				&& ((myIsMonster
 					&& (type == GYROBOT 
 						|| type == BAT_SMALL 
 						|| type == REVENANT_SKULL 
@@ -1278,15 +1544,15 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 						|| type == HOLOGRAM
 						|| type == FLAME_ELEMENTAL
 						|| entity->isColliderPathableMonster(type)
-						)) || my->behavior == &actDeathGhost) )
+						)) || myIsDeathGhost) )
 			{
 				continue;
 			}
-			if ( projectileAttack && entity->isDamageableCollider() && entity->colliderSpellEvent > 0 )
+			if ( projectileAttack && entityIsDamageableCollider && entity->colliderSpellEvent > 0 )
 			{
 				entityDodgeChance = true;
 			}
-			if ( entity->behavior == &actFurniture 
+			if ( entityBehavior == &actFurniture
 				&& (type == BAT_SMALL 
 					|| type == REVENANT_SKULL 
 					|| type == MONSTER_ADORCISED_WEAPON 
@@ -1295,9 +1561,32 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 			{
 				continue;
 			}
-			if ( entity->behavior == &actMonster && !entity->monsterIsTargetable(true) )
+			const bool entityHasStats = entityIsMonster || entityIsPlayer || entityIsPlayerLimb;
+			Monster entityType = NOTHING;
+			if ( entityIsMonster )
 			{
-				if ( my->behavior == &actBoulder )
+				entityType = entity->getMonsterTypeFromSprite();
+				if ( entityType != REVENANT_SKULL && entityType != MONSTER_ADORCISED_WEAPON
+					&& entityType != FLAME_ELEMENTAL && entityType != MOTH_SMALL )
+				{
+					continue;
+				}
+				if ( myIsBoulder )
+				{
+					// force collision here.
+				}
+				else if ( projectileAttack )
+				{
+				}
+				else
+			{
+				continue;
+			}
+			}
+			Stat* yourStats = entityHasStats ? entity->getStats() : nullptr;
+			if ( entityIsMonster && !entity->monsterIsTargetable(true, yourStats, entityType) )
+			{
+				if ( myIsBoulder )
 				{
 					if ( entity->isUntargetableBat() && my->z > -2.0 )
 					{
@@ -1318,93 +1607,76 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 					continue;
 				}
 			}
-			if ( entity->behavior == &actMonster && 
-				(entity->getMonsterTypeFromSprite() == REVENANT_SKULL || entity->getMonsterTypeFromSprite() == MONSTER_ADORCISED_WEAPON
-				|| entity->getMonsterTypeFromSprite() == FLAME_ELEMENTAL || entity->getMonsterTypeFromSprite() == MOTH_SMALL) )
-			{
-				if ( my->behavior == &actBoulder )
-				{
-					// force collision here.
-				}
-				else if ( projectileAttack )
-				{
-				}
-				else
-				{
-					continue;
-				}
-			}
-			if ( (my->behavior == &actMonster || my->behavior == &actBoulder) && entity->behavior == &actDoorFrame )
+			if ( (myIsMonster || myIsBoulder) && entityBehavior == &actDoorFrame )
 			{
 				continue;    // monsters don't have hard collision with door frames
 			}
-			if ( my->behavior == &actDeathGhost && (entity->behavior == &actMonster 
-				|| entity->behavior == &actPlayer 
-				|| (entity->behavior == &actBoulder && entityInsideEntity(my, entity))) )
+			if ( myIsDeathGhost && (entityIsMonster
+				|| entityIsPlayer
+				|| (entityBehavior == &actBoulder && entityInsideEntity(my, entity))) )
 			{
 				continue;
 			}
 			if ( my->flags[NOCLIP_CREATURES]
-				&& (entity->behavior == &actMonster || entity->behavior == &actPlayer) )
+				&& (entityIsMonster || entityIsPlayer) )
 			{
 				continue;
 			}
 			if ( type == EARTH_ELEMENTAL || type == MONSTER_ADORCISED_WEAPON )
 			{
-				if ( stats && stats->getEffectActive(EFF_KNOCKBACK)
-					&& (entity->behavior == &actMonster || entity->behavior == &actPlayer) )
+				if ( stats && stats->getEffectActiveUnchecked(EFF_KNOCKBACK)
+					&& (entityIsMonster || entityIsPlayer) )
 				{
 					continue;
 				}
-				else if ( type == EARTH_ELEMENTAL && entity->behavior == &actChest && entityInsideEntity(entity, my) )
+				else if ( type == EARTH_ELEMENTAL && entityBehavior == &actChest && entityInsideEntity(entity, my) )
 				{
 					continue;
 				}
 			}
 			Stat* myStats = stats; //my->getStats();	//SEB <<<
-			Stat* yourStats = entity->getStats();
-			if ( my->behavior == &actPlayer && entity->behavior == &actPlayer )
+				if ( myIsPlayer && entityIsPlayer )
 			{
 				continue;
 			}
-			if ( projectileAttack && my->behavior == &actMagicMissile 
+			if ( projectileAttack && myIsMagicMissile
 				&& (my->sprite == 2191 || my->sprite == 2364 || my->sprite == 2407) ) // scepter blast/blood waves/holy beam phases entities
 			{
-				if ( my->collisionIgnoreTargets.find(entity->getUID()) != my->collisionIgnoreTargets.end() )
+				if ( my->collisionIgnoreTargets.find(entityUid) != my->collisionIgnoreTargets.end() )
 				{
 					continue;
 				}
 			}
 			if ( projectileAttack 
 				&& (yourStats && (parentDodgeChance 
-				|| yourStats->getEffectActive(EFF_AGILITY) 
-				|| yourStats->getEffectActive(EFF_ENSEMBLE_LUTE)
+				|| yourStats->getEffectActiveUnchecked(EFF_AGILITY)
+				|| yourStats->getEffectActiveUnchecked(EFF_ENSEMBLE_LUTE)
 				|| entity->mistFormDodge(true, parent)
-				|| (yourStats->type == DRYAD && yourStats->sex == FEMALE && entity->behavior == &actPlayer)
-				|| (yourStats->getEffectActive(EFF_MAGICIANS_ARMOR) && (my->behavior == &actThrown || my->behavior == &actArrow)))) )
+				|| (yourStats->type == DRYAD && yourStats->sex == FEMALE && entityIsPlayer)
+				|| (yourStats->getEffectActiveUnchecked(EFF_MAGICIANS_ARMOR) && (myIsThrown || myIsArrow)))) )
 			{
 				entityDodgeChance = true;
 			}
 			if ( myStats && yourStats )
 			{
-				if ( yourStats->leader_uid == my->getUID() )
+				if ( yourStats->leader_uid == myUid )
 				{
 					continue;
 				}
-				if ( myStats->leader_uid == entity->getUID() )
+				if ( myStats->leader_uid == entityUid )
 				{
 					continue;
 				}
-				if ( entity->behavior == &actMonster && yourStats->type == NOTHING && multiplayer == CLIENT )
+			if ( entityIsMonster && yourStats->type == NOTHING && multiplayer == CLIENT )
 				{
 					// client doesn't know about the type of the monster.
 					yourStats->type = static_cast<Monster>(entity->getMonsterTypeFromSprite());
 				}
 				if ( monsterally[myStats->type][yourStats->type] )
 				{
-					if ( my->behavior == &actPlayer && myStats->type != HUMAN )
+					if ( myIsPlayer && myStats->type != HUMAN )
 					{
-						if ( my->checkFriend(entity) )
+						if ( my->checkFriend(entity, myStats, yourStats) )
 						{
 							continue;
 						}
@@ -1417,17 +1689,17 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 							continue;
 						}
 					}
-					else if ( my->behavior == &actMonster && entity->behavior == &actPlayer )
+				else if ( myIsMonster && entityIsPlayer )
 					{
-						if ( my->checkFriend(entity) )
+						if ( my->checkFriend(entity, myStats, yourStats) )
 						{
 							continue;
 						}
 					}
 					else
 					{
-						if ( my->behavior == &actPlayer && yourStats->monsterForceAllegiance == Stat::MONSTER_FORCE_PLAYER_ENEMY
-							|| entity->behavior == &actPlayer && myStats->monsterForceAllegiance == Stat::MONSTER_FORCE_PLAYER_ENEMY )
+						if ( myIsPlayer && yourStats->monsterForceAllegiance == Stat::MONSTER_FORCE_PLAYER_ENEMY
+							|| entityIsPlayer && myStats->monsterForceAllegiance == Stat::MONSTER_FORCE_PLAYER_ENEMY )
 						{
 							// forced enemies.
 						}
@@ -1437,9 +1709,9 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 						}
 					}
 				}
-				else if ( my->behavior == &actPlayer )
+				else if ( myIsPlayer )
 				{
-					if ( my->checkFriend(entity) )
+					if ( my->checkFriend(entity, myStats, yourStats) )
 					{
 						continue;
 					}
@@ -1474,26 +1746,26 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 			{
 				if ( entityDodgeChance || (projectileAttack && my->collisionIgnoreTargets.size()) )
 				{
-					if ( my->collisionIgnoreTargets.find(entity->getUID()) != my->collisionIgnoreTargets.end() )
+				if ( my->collisionIgnoreTargets.find(entityUid) != my->collisionIgnoreTargets.end() )
 					{
 						continue;
 					}
 				}
 				if ( projectileAttack && friendlyFireCheck )
 				{
-					if ( parent && parent->checkFriend(entity) && parent->friendlyFireProtection(entity) )
+					if ( parent && parent->checkFriend(entity, parentStats, yourStats) && parent->friendlyFireProtection(entity, yourStats) )
 					{
 						continue;
 					}
 				}
 				if ( tryReduceCollisionSize )
 				{
-					if ( my->behavior == &actMagicMissile && my->actmagicSpray == 1 )
+					if ( myIsMagicMissile && my->actmagicSpray == 1 )
 					{
 						if ( my->actmagicEmitter > 0 )
 						{
 							auto& emitterHit = particleTimerEmitterHitEntities[my->actmagicEmitter];
-							auto find = emitterHit.find(entity->getUID());
+							auto find = emitterHit.find(entityUid);
 							if ( find != emitterHit.end() )
 							{
 								if ( find->second.hits >= 3 || (ticks - find->second.tick) < 5 )
@@ -1511,12 +1783,12 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 						{
 							if ( parent->monsterIsTinkeringCreation()
 								&& yourStats->mask && yourStats->mask->type == MASK_TECH_GOGGLES
-								&& (parentStats->leader_uid == entity->getUID()
+								&& (parentStats->leader_uid == entityUid
 									|| parent->monsterAllyGetPlayerLeader() == entity) )
 							{
 								continue;
 							}
-							if ( my->behavior == &actMagicMissile && my->actmagicSpray == 1 )
+							if ( myIsMagicMissile && my->actmagicSpray == 1 )
 							{
 								continue;
 							}
@@ -1525,8 +1797,8 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 
 					}
 					else if ( parent && parent->behavior == &actDeathGhost
-						&& (entity->behavior == &actPlayer
-							|| (entity->behavior == &actMonster && entity->monsterAllyGetPlayerLeader())) )
+						&& (entityIsPlayer
+							|| (entityIsMonster && entity->monsterAllyGetPlayerLeader())) )
 					{
 						reduceCollisionSize = true;
 					}
@@ -1541,11 +1813,11 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 				{
 					continue;
 				}
-				else if ( my->behavior == &actPlayer && entity->flags[USERFLAG2] )
+				else if ( myIsPlayer && entity->flags[USERFLAG2] )
 				{
 					continue; // fix clients not being able to walk through friendly monsters
 				}
-				else if ( my->behavior == &actPlayer && myStats && entity->behavior == &actMonster )
+				else if ( myIsPlayer && myStats && entityIsMonster )
 				{
 					Monster yourType = entity->getMonsterTypeFromSprite();
 					if ( yourType == TROLL && myStats->type == GNOME )
@@ -1574,14 +1846,18 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 			real_t exmin = entity->x - sizex, exmax = entity->x + sizex;
 			if ( entity->sprite == 1478 )
 			{
-				real_t xoffset = entity->focalx * cos(entity->yaw) + entity->focaly * cos(entity->yaw + PI / 2);
-				real_t yoffset = entity->focalx * sin(entity->yaw) + entity->focaly * sin(entity->yaw + PI / 2);
+				const real_t entityYawCos = cos(entity->yaw);
+				const real_t entityYawSin = sin(entity->yaw);
+				const real_t entityYawQuarterCos = -entityYawSin;
+				const real_t entityYawQuarterSin = entityYawCos;
+				real_t xoffset = entity->focalx * entityYawCos + entity->focaly * entityYawQuarterCos;
+				real_t yoffset = entity->focalx * entityYawSin + entity->focaly * entityYawQuarterSin;
 				eymin += yoffset;
 				eymax += yoffset;
 				exmin += xoffset;
 				exmax += xoffset;
 			}
-			else if ( projectileAttack && (entity->behavior == &actGate || entity->behavior == &actDoor || entity->behavior == &actIronDoor) )
+			else if ( projectileAttack && (entityBehavior == &actGate || entityBehavior == &actDoor || entityBehavior == &actIronDoor) )
 			{
 				if ( entity->sizex == 1 )
 				{
@@ -1609,7 +1885,7 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 						}
 					}
 
-					if ( my && my->behavior == &actMagicMissile )
+					if ( myIsMagicMissile )
 					{
 						if ( my->actmagicIsVertical == MAGIC_ISVERTICAL_XYZ )
 						{
@@ -1621,7 +1897,7 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 								{
 									if ( !map.tileAt(tilex, tiley, CEILINGLAYER, my->playableFloor) )
 									{
-										if ( entity->behavior == &actMonster )
+									if ( entityIsMonster )
 										{
 											if ( my->z <= -8.0 )
 											{
@@ -1629,9 +1905,9 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 											}
 										}
 										else if ( my->z <= -5 && 
-											!(entity->behavior == &actGate 
-												|| entity->behavior == &actDoor
-												|| entity->behavior == &actIronDoor) )
+															!(entityBehavior == &actGate
+																|| entityBehavior == &actDoor
+																|| entityBehavior == &actIronDoor) )
 										{
 											return 1;
 										}
@@ -1650,17 +1926,16 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 					hit.entity = entity;
 					if ( multiplayer != CLIENT )
 					{
-						if ( my->flags[BURNING] && !hit.entity->flags[BURNING] && hit.entity->flags[BURNABLE] )
+					if ( my->flags[BURNING] && !hit.entity->flags[BURNING] && hit.entity->flags[BURNABLE] )
+					{
+						bool dyrnwyn = false;
+						if ( yourStats )
 						{
-							bool dyrnwyn = false;
-							Stat* stats = hit.entity->getStats();
-							if ( stats )
+							if ( yourStats->weapon )
 							{
-								if ( stats->weapon )
+								if ( yourStats->weapon->type == ARTIFACT_SWORD )
 								{
-									if ( stats->weapon->type == ARTIFACT_SWORD )
-									{
-										dyrnwyn = true;
+									dyrnwyn = true;
 									}
 								}
 							}
@@ -1688,7 +1963,7 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 								{
 									if ( myStats && yourStats )
 									{
-										if ( myStats->getEffectActive(EFF_FLAME_CLOAK) )
+						if ( myStats->getEffectActiveUnchecked(EFF_FLAME_CLOAK) )
 										{
 											hit.entity->char_fire = std::min(hit.entity->char_fire, 
 												getSpellEffectDurationSecondaryFromID(SPELL_FLAME_CLOAK, my, nullptr, my));
@@ -1722,12 +1997,11 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 						else if ( hit.entity->flags[BURNING] && !my->flags[BURNING] && my->flags[BURNABLE] )
 						{
 							bool dyrnwyn = false;
-							Stat* stats = my->getStats();
-							if ( stats )
+							if ( myStats )
 							{
-								if ( stats->weapon )
+								if ( myStats->weapon )
 								{
-									if ( stats->weapon->type == ARTIFACT_SWORD )
+									if ( myStats->weapon->type == ARTIFACT_SWORD )
 									{
 										dyrnwyn = true;
 									}
@@ -1757,7 +2031,7 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 								{
 									if ( myStats && yourStats )
 									{
-										if ( yourStats->getEffectActive(EFF_FLAME_CLOAK) )
+						if ( yourStats->getEffectActiveUnchecked(EFF_FLAME_CLOAK) )
 										{
 											my->char_fire = std::min(my->char_fire,
 												getSpellEffectDurationSecondaryFromID(SPELL_FLAME_CLOAK, hit.entity, nullptr, hit.entity));
@@ -1821,10 +2095,18 @@ real_t clipMove(real_t* x, real_t* y, real_t vx, real_t vy, Entity* my)
 		*x = tx;
 		*y = ty;
 		hit.side = 0;
+		if ( vx == 0.0 )
+		{
+			return fabs(vy);
+		}
+		if ( vy == 0.0 )
+		{
+			return fabs(vx);
+		}
 		return sqrt(vx * vx + vy * vy);
 	}
 
-	hit_t prevHit = hit;
+	hit_t prevHit;
 	// only move x
 	tx = *x + vx;
 	ty = *y;
@@ -1868,11 +2150,11 @@ real_t clipMove(real_t* x, real_t* y, real_t vx, real_t vy, Entity* my)
 
 -------------------------------------------------------------------------------*/
 
-Entity* findEntityInLine( Entity* my, real_t x1, real_t y1, real_t angle, int entities, Entity* target, list_t* entityListToUse)
+Entity* findEntityInLine( Entity* my, real_t x1, real_t y1, real_t angle, int entities, Entity* target, list_t* entityListToUse, Stat* suppliedMyStats, real_t maxRange)
 {
 	Entity* result = NULL;
 	node_t* node;
-	real_t lowestDist = 9999;
+	real_t lowestDistSquared = 9999.0 * 9999.0;
 	int quadrant = 0;
 
 	while ( angle >= PI * 2 )
@@ -1888,17 +2170,72 @@ Entity* findEntityInLine( Entity* my, real_t x1, real_t y1, real_t angle, int en
 	{
 		return nullptr;
 	}
+	const auto myBehavior = my->behavior;
+	const PlayableFloorId myPlayableFloor = my->playableFloor;
 	int originx = static_cast<int>(my->x) >> 4;
 	int originy = static_cast<int>(my->y) >> 4;
-	std::vector<list_t*> entLists; // stores the possible entities to look through depending on the quadrant.
+	const bool rangeLimited = maxRange >= 0.0;
+	const real_t searchMargin = 32.0;
+	const real_t searchExtent = maxRange + searchMargin;
+	const int searchMinX = rangeLimited
+		? std::max(0, static_cast<int>(std::floor((x1 - searchExtent) / 16.0)))
+		: 0;
+	const int searchMaxX = rangeLimited
+		? std::min(static_cast<int>(map.width) - 1, static_cast<int>(std::floor((x1 + searchExtent) / 16.0)))
+		: static_cast<int>(map.width) - 1;
+	const int searchMinY = rangeLimited
+		? std::max(0, static_cast<int>(std::floor((y1 - searchExtent) / 16.0)))
+		: 0;
+	const int searchMaxY = rangeLimited
+		? std::min(static_cast<int>(map.height) - 1, static_cast<int>(std::floor((y1 + searchExtent) / 16.0)))
+		: static_cast<int>(map.height) - 1;
+	static thread_local std::vector<list_t*> entLists; // stores the possible entities to look through depending on the quadrant.
+	entLists.clear();
+	if ( !entityListToUse && multiplayer != CLIENT )
+	{
+		const std::size_t searchWidth = searchMaxX >= searchMinX
+			? static_cast<std::size_t>(searchMaxX - searchMinX + 1)
+			: 0;
+		const std::size_t searchHeight = searchMaxY >= searchMinY
+			? static_cast<std::size_t>(searchMaxY - searchMinY + 1)
+			: 0;
+		const std::size_t maxTileLists = searchWidth * searchHeight;
+		if ( entLists.capacity() < maxTileLists )
+		{
+			entLists.reserve(maxTileLists);
+		}
+	}
+	const bool defaultPlayableFloor = myPlayableFloor == DEFAULT_PLAYABLE_FLOOR;
+	const auto appendTileList = [&](const int x, const int y)
+	{
+		if ( defaultPlayableFloor )
+		{
+			list_t* tileList = &TileEntityList.gridEntities[x][y];
+			if ( tileList->first )
+			{
+				entLists.push_back(tileList);
+			}
+		}
+		else if ( list_t* tileList = TileEntityList.getTileList(x, y, myPlayableFloor) )
+		{
+			if ( tileList->first )
+			{
+				entLists.push_back(tileList);
+			}
+		}
+	};
 	// start search from 1 tile behind facing direction in x/y position, extending to the edge of the map in the facing direction.
 
-	if ( multiplayer == CLIENT )
+	if ( multiplayer == CLIENT && !entityListToUse )
 	{
 		entLists.push_back(map.entities); // default to old map.entities if client (if they ever call this function...)
 	}
 
-	Stat* myStats = my->getStats();
+	Stat* myStats = suppliedMyStats;
+	if ( !myStats && (myBehavior == &actMonster || myBehavior == &actPlayer) )
+	{
+		myStats = my->getStats();
+	}
 
 	if ( angle >= PI / 2 && angle < PI ) // -x, +y
 	{
@@ -1907,16 +2244,13 @@ Entity* findEntityInLine( Entity* my, real_t x1, real_t y1, real_t angle, int en
 			0,	std::min(static_cast<int>(map.width) - 1, originx + 1),
 			std::max(0, originy - 1), map.height - 1);*/
 
-		if ( multiplayer != CLIENT )
+		if ( multiplayer != CLIENT && !entityListToUse )
 		{
-			for ( int ix = std::min(static_cast<int>(map.width) - 1, originx + 1); ix >= 0; --ix )
+			for ( int ix = std::min(searchMaxX, originx + 1); ix >= searchMinX; --ix )
 			{
-				for ( int iy = std::max(0, originy - 1); iy < map.height; ++iy )
+				for ( int iy = std::max(searchMinY, originy - 1); iy <= searchMaxY; ++iy )
 				{
-					if (list_t* tileList = TileEntityList.getTileList(ix, iy, my->playableFloor))
-					{
-						entLists.push_back(tileList);
-					}
+					appendTileList(ix, iy);
 				}
 			}
 		}
@@ -1928,16 +2262,13 @@ Entity* findEntityInLine( Entity* my, real_t x1, real_t y1, real_t angle, int en
 			std::max(0, originx - 1), map.width - 1,
 			std::max(0, originy - 1), map.height - 1);*/
 
-		if ( multiplayer != CLIENT )
+		if ( multiplayer != CLIENT && !entityListToUse )
 		{
-			for ( int ix = std::max(0, originx - 1); ix < map.width; ++ix )
+			for ( int ix = std::max(searchMinX, originx - 1); ix <= searchMaxX; ++ix )
 			{
-				for ( int iy = std::max(0, originy - 1); iy < map.height; ++iy )
+				for ( int iy = std::max(searchMinY, originy - 1); iy <= searchMaxY; ++iy )
 				{
-					if (list_t* tileList = TileEntityList.getTileList(ix, iy, my->playableFloor))
-					{
-						entLists.push_back(tileList);
-					}
+					appendTileList(ix, iy);
 				}
 			}
 		}
@@ -1949,16 +2280,13 @@ Entity* findEntityInLine( Entity* my, real_t x1, real_t y1, real_t angle, int en
 			std::max(0, originx - 1), map.width - 1,
 			0, std::min(static_cast<int>(map.height) - 1, originy + 1));*/
 
-		if ( multiplayer != CLIENT )
+		if ( multiplayer != CLIENT && !entityListToUse )
 		{
-			for ( int ix = std::max(0, originx - 1); ix < map.width; ++ix )
+			for ( int ix = std::max(searchMinX, originx - 1); ix <= searchMaxX; ++ix )
 			{
-				for ( int iy = std::min(static_cast<int>(map.height) - 1, originy + 1); iy >= 0; --iy )
+				for ( int iy = std::min(searchMaxY, originy + 1); iy >= searchMinY; --iy )
 				{
-					if (list_t* tileList = TileEntityList.getTileList(ix, iy, my->playableFloor))
-					{
-						entLists.push_back(tileList);
-					}
+					appendTileList(ix, iy);
 				}
 			}
 		}
@@ -1970,16 +2298,13 @@ Entity* findEntityInLine( Entity* my, real_t x1, real_t y1, real_t angle, int en
 			0, std::min(static_cast<int>(map.width) - 1, originx + 1),
 			0, std::min(static_cast<int>(map.height) - 1, originy + 1));*/
 
-		if ( multiplayer != CLIENT )
+		if ( multiplayer != CLIENT && !entityListToUse )
 		{
-			for ( int ix = std::min(static_cast<int>(map.width) - 1, originx + 1); ix >= 0; --ix )
+			for ( int ix = std::min(searchMaxX, originx + 1); ix >= searchMinX; --ix )
 			{
-				for ( int iy = std::min(static_cast<int>(map.height) - 1, originy + 1); iy >= 0; --iy )
+				for ( int iy = std::min(searchMaxY, originy + 1); iy >= searchMinY; --iy )
 				{
-					if (list_t* tileList = TileEntityList.getTileList(ix, iy, my->playableFloor))
-					{
-						entLists.push_back(tileList);
-					}
+					appendTileList(ix, iy);
 				}
 			}
 		}
@@ -2009,7 +2334,7 @@ Entity* findEntityInLine( Entity* my, real_t x1, real_t y1, real_t angle, int en
 	}
 
 	//std::chrono::high_resolution_clock::time_point t1 = std::chrono::high_resolution_clock::now();
-	bool ignoreFurniture = my && my->behavior == &actMonster && myStats
+	bool ignoreFurniture = myBehavior == &actMonster && myStats
 		&& (myStats->type == SHOPKEEPER
 			|| myStats->type == MINOTAUR
 			|| myStats->type == BAT_SMALL
@@ -2018,6 +2343,7 @@ Entity* findEntityInLine( Entity* my, real_t x1, real_t y1, real_t angle, int en
 			|| myStats->type == MOTH_SMALL
 			|| myStats->type == FLAME_ELEMENTAL
 			);
+	const auto targetBehavior = target ? target->behavior : nullptr;
 
 	for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
 	{
@@ -2025,14 +2351,27 @@ Entity* findEntityInLine( Entity* my, real_t x1, real_t y1, real_t angle, int en
 		for ( node = currentList->first; node != nullptr; node = node->next )
 		{
 			Entity* entity = (Entity*)node->element;
-			if (!entity || entity->playableFloor != my->playableFloor)
+			if (!entity || entity->playableFloor != myPlayableFloor)
 			{
 				continue;
 			}
+			const real_t entityX = entity->x;
+			const real_t entityY = entity->y;
+			if ( rangeLimited && (entityListToUse || multiplayer == CLIENT) )
+			{
+				if ( entityX < x1 - searchExtent
+					|| entityX > x1 + searchExtent
+					|| entityY < y1 - searchExtent
+					|| entityY > y1 + searchExtent )
+				{
+					continue;
+				}
+			}
+			const auto entityBehavior = entity->behavior;
 			if ( (entity != target && target != nullptr) || entity->flags[PASSABLE] || entity == my
 				|| ((entities & LINETRACE_IGNORE_ENTITIES) && 
-						( (!entity->flags[BLOCKSIGHT] && entity->behavior != &actMonster) 
-							|| (entity->behavior == &actMonster && (entity->flags[INVISIBLE] 
+						( (!entity->flags[BLOCKSIGHT] && entityBehavior != &actMonster)
+							|| (entityBehavior == &actMonster && (entity->flags[INVISIBLE]
 								&& entity->sprite != 889 
 									&& entity->sprite != 1247 
 									&& entity->sprite != 1792
@@ -2059,7 +2398,7 @@ Entity* findEntityInLine( Entity* my, real_t x1, real_t y1, real_t angle, int en
 				// if entities & LINETRACE_IGNORE_ENTITIES, then ignore entities that block sight.
 				// 16/11/19 - added exception to monsters. if monster, use the INVISIBLE flag to skip checking.
 				// 889/1247/1408 is dummybot/mimic/bat/revenant_skull/adorcised weapon/elemental/moth/duck "invisible" AI entity. so it's invisible, need to make it shown here.
-				if ( entity->behavior == &actMonster && entity->sprite == 1408 )
+				if ( entityBehavior == &actMonster && entity->sprite == 1408 )
 				{
 					if ( (entity != target && target != nullptr) || entity == my || entity->flags[PASSABLE] )
 					{
@@ -2074,7 +2413,7 @@ Entity* findEntityInLine( Entity* my, real_t x1, real_t y1, real_t angle, int en
 				{
 					if ( entities & LINETRACE_TELEKINESIS )
 					{
-						if ( ((entity->behavior == &actIronDoor || entity->behavior == &actGate) && !entity->flags[PASSABLE]) )
+						if ( ((entityBehavior == &actIronDoor || entityBehavior == &actGate) && !entity->flags[PASSABLE]) )
 						{
 
 						}
@@ -2083,9 +2422,9 @@ Entity* findEntityInLine( Entity* my, real_t x1, real_t y1, real_t angle, int en
 							continue;
 						}
 					}
-					else if ( (entities & LINETRACE_TOOLTIP_INTERACT) && my && my->behavior == &actSpriteWorldTooltip
-						&& ((entity->behavior == &actIronDoor || entity->behavior == &actDoor) 
-							&& my->parent != entity->getUID() && target && target->behavior == &actPlayer && !entityInsideEntity(target, entity)
+					else if ( (entities & LINETRACE_TOOLTIP_INTERACT) && myBehavior == &actSpriteWorldTooltip
+						&& ((entityBehavior == &actIronDoor || entityBehavior == &actDoor)
+							&& my->parent != entity->getUID() && target && targetBehavior == &actPlayer && !entityInsideEntity(target, entity)
 							&& !entity->flags[PASSABLE]) )
 					{
 						// let doors block tooltips
@@ -2096,32 +2435,36 @@ Entity* findEntityInLine( Entity* my, real_t x1, real_t y1, real_t angle, int en
 					}
 				}
 			}
-			if ( entity->behavior == &actParticleTimer )
+			if ( entityBehavior == &actParticleTimer )
 			{
 				continue;
 			}
 			if ( ignoreFurniture && 
-				(entity->behavior == &actFurniture 
+				(entityBehavior == &actFurniture
 				|| entity->isDamageableCollider()
-				|| (entity->behavior == &::actDaedalusShrine && myStats->type == MINOTAUR)) )
+				|| (entityBehavior == &::actDaedalusShrine && myStats->type == MINOTAUR)) )
 			{
 				continue; // see through furniture cause we'll bust it down
 			}
-			if ( !entity->monsterIsTargetable(true) )
+			Stat* yourStats = (entityBehavior == &actMonster || entityBehavior == &actPlayer)
+				? entity->getStats() : nullptr;
+			const Monster entityMonsterType = entityBehavior == &actMonster
+				? entity->getMonsterTypeFromSprite()
+				: NOTHING;
+			if ( !entity->monsterIsTargetable(true, yourStats, entityMonsterType) )
 			{
 				continue;
 			}
 
-			int entitymapx = static_cast<int>(entity->x) >> 4;
-			int entitymapy = static_cast<int>(entity->y) >> 4;
+			int entitymapx = static_cast<int>(entityX) >> 4;
+			int entitymapy = static_cast<int>(entityY) >> 4;
 			real_t sizex = entity->sizex;
 			real_t sizey = entity->sizey;
 			if ( (entities & LINETRACE_ATK_CHECK_FRIENDLYFIRE) && multiplayer != CLIENT )
 			{
-				if ( (my->behavior == &actMonster || my->behavior == &actPlayer) 
-					&& (entity->behavior == &actMonster || entity->behavior == &actPlayer) )
+				if ( (myBehavior == &actMonster || myBehavior == &actPlayer)
+					&& (entityBehavior == &actMonster || entityBehavior == &actPlayer) )
 				{
-					Stat* yourStats = entity->getStats();
 					if ( myStats && yourStats )
 					{
 						if ( useSmallCollision(*my, *myStats, *entity, *yourStats) )
@@ -2136,23 +2479,10 @@ Entity* findEntityInLine( Entity* my, real_t x1, real_t y1, real_t angle, int en
 			if ( quadrant == 2 || quadrant == 4 )
 			{
 				// upper right and lower left
-				real_t upperX = entity->x + sizex;
-				real_t upperY = entity->y - sizey;
-				real_t lowerX = entity->x - sizex;
-				real_t lowerY = entity->y + sizey;
-				real_t upperTan = atan2(upperY - y1, upperX - x1);
-				real_t lowerTan = atan2(lowerY - y1, lowerX - x1);
-				if ( adjust )
-				{
-					if ( upperTan < 0 )
-					{
-						upperTan += PI * 2;
-					}
-					if ( lowerTan < 0 )
-					{
-						lowerTan += PI * 2;
-					}
-				}
+				real_t upperX = entityX + sizex;
+				real_t upperY = entityY - sizey;
+				real_t lowerX = entityX - sizex;
+				real_t lowerY = entityY + sizey;
 
 				// determine whether line intersects entity
 				if ( quadrant == 2 )
@@ -2176,12 +2506,27 @@ Entity* findEntityInLine( Entity* my, real_t x1, real_t y1, real_t angle, int en
 							continue; // no intersection
 						}
 					}
+					real_t upperTan = atan2(upperY - y1, upperX - x1);
+					real_t lowerTan = atan2(lowerY - y1, lowerX - x1);
+					if ( adjust )
+					{
+						if ( upperTan < 0 )
+						{
+							upperTan += PI * 2;
+						}
+						if ( lowerTan < 0 )
+						{
+							lowerTan += PI * 2;
+						}
+					}
 					if ( angle >= upperTan && angle <= lowerTan )
 					{
-						real_t dist = sqrt(pow(x1 - entity->x, 2) + pow(y1 - entity->y, 2));
-						if ( dist < lowestDist )
+						const real_t dx = x1 - entityX;
+						const real_t dy = y1 - entityY;
+						const real_t distanceSquared = dx * dx + dy * dy;
+						if ( distanceSquared < lowestDistSquared )
 						{
-							lowestDist = dist;
+							lowestDistSquared = distanceSquared;
 							result = entity;
 						}
 					}
@@ -2207,12 +2552,27 @@ Entity* findEntityInLine( Entity* my, real_t x1, real_t y1, real_t angle, int en
 							continue; // no intersection
 						}
 					}
+					real_t upperTan = atan2(upperY - y1, upperX - x1);
+					real_t lowerTan = atan2(lowerY - y1, lowerX - x1);
+					if ( adjust )
+					{
+						if ( upperTan < 0 )
+						{
+							upperTan += PI * 2;
+						}
+						if ( lowerTan < 0 )
+						{
+							lowerTan += PI * 2;
+						}
+					}
 					if ( angle <= upperTan && angle >= lowerTan )
 					{
-						real_t dist = sqrt(pow(x1 - entity->x, 2) + pow(y1 - entity->y, 2));
-						if ( dist < lowestDist )
+						const real_t dx = x1 - entityX;
+						const real_t dy = y1 - entityY;
+						const real_t distanceSquared = dx * dx + dy * dy;
+						if ( distanceSquared < lowestDistSquared )
 						{
-							lowestDist = dist;
+							lowestDistSquared = distanceSquared;
 							result = entity;
 						}
 					}
@@ -2221,23 +2581,10 @@ Entity* findEntityInLine( Entity* my, real_t x1, real_t y1, real_t angle, int en
 			else
 			{
 				// upper left and lower right
-				real_t upperX = entity->x - sizex;
-				real_t upperY = entity->y - sizey;
-				real_t lowerX = entity->x + sizex;
-				real_t lowerY = entity->y + sizey;
-				real_t upperTan = atan2(upperY - y1, upperX - x1);
-				real_t lowerTan = atan2(lowerY - y1, lowerX - x1);
-				if ( adjust )
-				{
-					if ( upperTan < 0 )
-					{
-						upperTan += PI * 2;
-					}
-					if ( lowerTan < 0 )
-					{
-						lowerTan += PI * 2;
-					}
-				}
+				real_t upperX = entityX - sizex;
+				real_t upperY = entityY - sizey;
+				real_t lowerX = entityX + sizex;
+				real_t lowerY = entityY + sizey;
 
 				// determine whether line intersects entity
 				if ( quadrant == 3 )
@@ -2261,12 +2608,27 @@ Entity* findEntityInLine( Entity* my, real_t x1, real_t y1, real_t angle, int en
 							continue; // no intersection
 						}
 					}
+					real_t upperTan = atan2(upperY - y1, upperX - x1);
+					real_t lowerTan = atan2(lowerY - y1, lowerX - x1);
+					if ( adjust )
+					{
+						if ( upperTan < 0 )
+						{
+							upperTan += PI * 2;
+						}
+						if ( lowerTan < 0 )
+						{
+							lowerTan += PI * 2;
+						}
+					}
 					if ( angle >= upperTan && angle <= lowerTan )
 					{
-						real_t dist = sqrt(pow(x1 - entity->x, 2) + pow(y1 - entity->y, 2));
-						if ( dist < lowestDist )
+						const real_t dx = x1 - entityX;
+						const real_t dy = y1 - entityY;
+						const real_t distanceSquared = dx * dx + dy * dy;
+						if ( distanceSquared < lowestDistSquared )
 						{
-							lowestDist = dist;
+							lowestDistSquared = distanceSquared;
 							result = entity;
 						}
 					}
@@ -2292,12 +2654,27 @@ Entity* findEntityInLine( Entity* my, real_t x1, real_t y1, real_t angle, int en
 							continue; // no intersection
 						}
 					}
+					real_t upperTan = atan2(upperY - y1, upperX - x1);
+					real_t lowerTan = atan2(lowerY - y1, lowerX - x1);
+					if ( adjust )
+					{
+						if ( upperTan < 0 )
+						{
+							upperTan += PI * 2;
+						}
+						if ( lowerTan < 0 )
+						{
+							lowerTan += PI * 2;
+						}
+					}
 					if ( angle <= upperTan && angle >= lowerTan )
 					{
-						real_t dist = sqrt(pow(x1 - entity->x, 2) + pow(y1 - entity->y, 2));
-						if ( dist < lowestDist )
+						const real_t dx = x1 - entityX;
+						const real_t dy = y1 - entityY;
+						const real_t distanceSquared = dx * dx + dy * dy;
+						if ( distanceSquared < lowestDistSquared )
 						{
-							lowestDist = dist;
+							lowestDistSquared = distanceSquared;
 							result = entity;
 						}
 					}
@@ -2379,12 +2756,11 @@ real_t lineTrace( Entity* my, real_t x1, real_t y1, real_t angle, real_t range, 
 	d = 0;
 
 	Stat* stats = nullptr;
-	bool waterWalking = my && my->isWaterWalking();
-	bool lavaWalking = my && my->isLavaWalking();
 	bool isMonster = false;
+	const auto myBehavior = my ? my->behavior : nullptr;
 	if ( my )
 	{
-		if ( my->behavior == &actMonster )
+		if ( myBehavior == &actMonster )
 		{
 			isMonster = true;
 			stats = my->getStats();
@@ -2406,8 +2782,18 @@ real_t lineTrace( Entity* my, real_t x1, real_t y1, real_t angle, real_t range, 
 			}
 		}
 	}
+	bool waterWalking = false;
+	bool lavaWalking = false;
+	if ( my && ground && isMonster )
+	{
+		my->getWaterAndLavaWalking(waterWalking, lavaWalking, stats);
+	}
 
-	Entity* entity = findEntityInLine(my, x1, y1, angle, entities, NULL);
+	const PlayableFloorId traceFloor = my ? my->playableFloor : DEFAULT_PLAYABLE_FLOOR;
+	const Sint32* traceTiles = map.tilesForPlayableFloor(traceFloor);
+	const std::size_t traceTileColumnStride = static_cast<std::size_t>(MAPLAYERS)
+		* static_cast<std::size_t>(map.height);
+	Entity* entity = findEntityInLine(my, x1, y1, angle, entities, NULL, nullptr, stats, range);
 
 	Stat* yourStats = nullptr;
 	bool reduceCollisionSize = false;
@@ -2417,12 +2803,13 @@ real_t lineTrace( Entity* my, real_t x1, real_t y1, real_t angle, real_t range, 
 	{
 		sizex = entity->sizex;
 		sizey = entity->sizey;
+		const auto entityBehavior = entity->behavior;
 
 		yourStats = entity->getStats();
 		if ( entities & LINETRACE_ATK_CHECK_FRIENDLYFIRE )
 		{
-			if ( my && stats && (my->behavior == &actMonster || my->behavior == &actPlayer) &&
-				entity && (entity->behavior == &actMonster || entity->behavior == &actPlayer) && yourStats )
+			if ( my && stats && (myBehavior == &actMonster || myBehavior == &actPlayer) &&
+				(entityBehavior == &actMonster || entityBehavior == &actPlayer) && yourStats )
 			{
 				reduceCollisionSize = useSmallCollision(*my, *stats, *entity, *yourStats);
 				if ( reduceCollisionSize )
@@ -2433,6 +2820,12 @@ real_t lineTrace( Entity* my, real_t x1, real_t y1, real_t angle, real_t range, 
 			}
 		}
 	}
+	const real_t entityX = entity ? entity->x : 0.0;
+	const real_t entityY = entity ? entity->y : 0.0;
+	const real_t entityMinX = entityX - sizex;
+	const real_t entityMaxX = entityX + sizex;
+	const real_t entityMinY = entityY - sizey;
+	const real_t entityMaxY = entityY + sizey;
 
 	// trace the line
 	while ( d < range )
@@ -2451,7 +2844,9 @@ real_t lineTrace( Entity* my, real_t x1, real_t y1, real_t angle, real_t range, 
 			dval1 += ary;
 			hit.side = VERTICAL;
 		}
-		if ( inx < 0 || iny < 0 || (inx >> 4) >= map.width || (iny >> 4) >= map.height )
+		const int tileX = inx >> 4;
+		const int tileY = iny >> 4;
+		if ( inx < 0 || iny < 0 || tileX >= map.width || tileY >= map.height )
 		{
 			break;
 		}
@@ -2460,17 +2855,18 @@ real_t lineTrace( Entity* my, real_t x1, real_t y1, real_t angle, real_t range, 
 		iy = y1 + ry * d;
 
 		// check against the map
-		const int tileX = inx >> 4;
-		const int tileY = iny >> 4;
-		const PlayableFloorId traceFloor = my ? my->playableFloor : DEFAULT_PLAYABLE_FLOOR;
-		const Sint32 obstacleTile = map.tileAt(tileX, tileY, OBSTACLELAYER, traceFloor);
-		const Sint32 floorTile = map.tileAt(tileX, tileY, FLOORLAYER, traceFloor);
+		const std::size_t tileIndex = static_cast<std::size_t>(tileY) * MAPLAYERS
+			+ static_cast<std::size_t>(tileX) * traceTileColumnStride;
+		const Sint32 obstacleTile = traceTiles ? traceTiles[tileIndex + OBSTACLELAYER] : 0;
+		const Sint32 floorTile = ground && traceTiles
+			? traceTiles[tileIndex + FLOORLAYER]
+			: 0;
 		if ( obstacleTile )
 		{
 			hit.x = ix;
 			hit.y = iy;
-			hit.mapx = inx >> 4;
-			hit.mapy = iny >> 4;
+			hit.mapx = tileX;
+			hit.mapy = tileY;
 			hit.entity = NULL;
 			return d;
 		}
@@ -2482,8 +2878,8 @@ real_t lineTrace( Entity* my, real_t x1, real_t y1, real_t angle, real_t range, 
 			{
 				hit.x = ix;
 				hit.y = iy;
-				hit.mapx = inx >> 4;
-				hit.mapy = iny >> 4;
+				hit.mapx = tileX;
+				hit.mapy = tileY;
 				hit.entity = NULL;
 				return d;
 			}
@@ -2493,7 +2889,7 @@ real_t lineTrace( Entity* my, real_t x1, real_t y1, real_t angle, real_t range, 
 		if ( entity )
 		{
 			// debug particles.
-			if ( my && my->behavior == &actPlayer && (entities & LINETRACE_ATK_CHECK_FRIENDLYFIRE) )
+			if ( my && myBehavior == &actPlayer && (entities & LINETRACE_ATK_CHECK_FRIENDLYFIRE) )
 			{
 				static ConsoleVariable<bool> cvar_linetracedebug("/linetracedebug", false);
 				if ( *cvar_linetracedebug )
@@ -2530,14 +2926,14 @@ real_t lineTrace( Entity* my, real_t x1, real_t y1, real_t angle, real_t range, 
 				}
 			}
 
-			if ( ix >= entity->x - sizex && ix <= entity->x + sizex )
+			if ( ix >= entityMinX && ix <= entityMaxX )
 			{
-				if ( iy >= entity->y - sizey && iy <= entity->y + sizey )
+				if ( iy >= entityMinY && iy <= entityMaxY )
 				{
 					hit.x = ix;
 					hit.y = iy;
-					hit.mapx = entity->x / 16;
-					hit.mapy = entity->y / 16;
+					hit.mapx = entityX / 16;
+					hit.mapy = entityY / 16;
 					hit.entity = entity;
 					return d;
 				}
@@ -2611,18 +3007,38 @@ real_t lineTraceTarget(Entity* my, real_t x1, real_t y1, real_t angle, real_t ra
 	}
 	d = 0;
 
-	Entity* entity = findEntityInLine(my, x1, y1, angle, entities, target, entityListToUse);
+	Stat* myStats = nullptr;
+	const auto myBehavior = my ? my->behavior : nullptr;
+	if ( myBehavior == &actMonster )
+	{
+		myStats = my->getStats();
+	}
+	Entity* entity = findEntityInLine(my, x1, y1, angle, entities, target, entityListToUse, myStats, range);
+	const real_t entityX = entity ? entity->x : 0.0;
+	const real_t entityY = entity ? entity->y : 0.0;
+	const real_t entityMinX = entityX - (entity ? entity->sizex : 0.0);
+	const real_t entityMaxX = entityX + (entity ? entity->sizex : 0.0);
+	const real_t entityMinY = entityY - (entity ? entity->sizey : 0.0);
+	const real_t entityMaxY = entityY + (entity ? entity->sizey : 0.0);
 
 	bool isMonster = false;
-	bool waterWalking = my && my->isWaterWalking();
-	bool lavaWalking = my && my->isLavaWalking();
+	bool waterWalking = false;
+	bool lavaWalking = false;
+	if ( my && ground && myBehavior == &actMonster )
+	{
+		my->getWaterAndLavaWalking(waterWalking, lavaWalking, myStats);
+	}
 	if ( my )
 	{
-		if ( my->behavior == &actMonster )
+		if ( myBehavior == &actMonster )
 		{
 			isMonster = true;
 		}
 	}
+	const PlayableFloorId traceFloor = my ? my->playableFloor : DEFAULT_PLAYABLE_FLOOR;
+	const Sint32* traceTiles = map.tilesForPlayableFloor(traceFloor);
+	const std::size_t traceTileColumnStride = static_cast<std::size_t>(MAPLAYERS)
+		* static_cast<std::size_t>(map.height);
 	// trace the line
 	while ( d < range )
 	{
@@ -2640,7 +3056,9 @@ real_t lineTraceTarget(Entity* my, real_t x1, real_t y1, real_t angle, real_t ra
 			dval1 += ary;
 			hit.side = VERTICAL;
 		}
-		if ( inx < 0 || iny < 0 || (inx >> 4) >= map.width || (iny >> 4) >= map.height )
+		const int tileX = inx >> 4;
+		const int tileY = iny >> 4;
+		if ( inx < 0 || iny < 0 || tileX >= map.width || tileY >= map.height )
 		{
 			break;
 		}
@@ -2649,17 +3067,18 @@ real_t lineTraceTarget(Entity* my, real_t x1, real_t y1, real_t angle, real_t ra
 		iy = y1 + ry * d;
 
 		// check against the map
-		const int tileX = inx >> 4;
-		const int tileY = iny >> 4;
-		const PlayableFloorId traceFloor = my ? my->playableFloor : DEFAULT_PLAYABLE_FLOOR;
-		const Sint32 obstacleTile = map.tileAt(tileX, tileY, OBSTACLELAYER, traceFloor);
-		const Sint32 floorTile = map.tileAt(tileX, tileY, FLOORLAYER, traceFloor);
+		const std::size_t tileIndex = static_cast<std::size_t>(tileY) * MAPLAYERS
+			+ static_cast<std::size_t>(tileX) * traceTileColumnStride;
+		const Sint32 obstacleTile = traceTiles ? traceTiles[tileIndex + OBSTACLELAYER] : 0;
+		const Sint32 floorTile = ground && traceTiles
+			? traceTiles[tileIndex + FLOORLAYER]
+			: 0;
 		if ( obstacleTile )
 		{
 			hit.x = ix;
 			hit.y = iy;
-			hit.mapx = inx >> 4;
-			hit.mapy = iny >> 4;
+			hit.mapx = tileX;
+			hit.mapy = tileY;
 			hit.entity = NULL;
 			return d;
 		}
@@ -2670,8 +3089,8 @@ real_t lineTraceTarget(Entity* my, real_t x1, real_t y1, real_t angle, real_t ra
 			{
 				hit.x = ix;
 				hit.y = iy;
-				hit.mapx = inx >> 4;
-				hit.mapy = iny >> 4;
+				hit.mapx = tileX;
+				hit.mapy = tileY;
 				hit.entity = NULL;
 				return d;
 			}
@@ -2681,7 +3100,7 @@ real_t lineTraceTarget(Entity* my, real_t x1, real_t y1, real_t angle, real_t ra
 		if ( entity )
 		{
 			// debug particles.
-			if ( my && my->behavior == &actMonster && (entities == 0 || (entities & LINETRACE_ATK_CHECK_FRIENDLYFIRE)) )
+			if ( my && myBehavior == &actMonster && (entities == 0 || (entities & LINETRACE_ATK_CHECK_FRIENDLYFIRE)) )
 			{
 				static ConsoleVariable<bool> cvar_linetracetargetdebug("/linetracetargetdebug", false);
 				if ( *cvar_linetracetargetdebug )
@@ -2718,14 +3137,14 @@ real_t lineTraceTarget(Entity* my, real_t x1, real_t y1, real_t angle, real_t ra
 				}
 			}
 
-			if ( ix >= entity->x - entity->sizex && ix <= entity->x + entity->sizex )
+			if ( ix >= entityMinX && ix <= entityMaxX )
 			{
-				if ( iy >= entity->y - entity->sizey && iy <= entity->y + entity->sizey )
+				if ( iy >= entityMinY && iy <= entityMaxY )
 				{
 					hit.x = ix;
 					hit.y = iy;
-					hit.mapx = entity->x / 16;
-					hit.mapy = entity->y / 16;
+					hit.mapx = entityX / 16;
+					hit.mapy = entityY / 16;
 					hit.entity = entity;
 					return d;
 				}
@@ -2755,25 +3174,13 @@ int checkObstacle(long x, long y, Entity* my, Entity* target, bool useTileEntity
 	node_t* node = nullptr;
 	Entity* entity = nullptr;
 	Stat* stats = nullptr;
+	static thread_local std::vector<list_t*> nearbyTileLists;
+	const auto myBehavior = my ? my->behavior : nullptr;
 	bool levitating = false;
 	const PlayableFloorId queryFloor = my
 		? my->playableFloor
 		: (target ? target->playableFloor : DEFAULT_PLAYABLE_FLOOR);
-
-	// get levitation status
-	if ( my != NULL && (stats = my->getStats()) != NULL )
-	{
-		levitating = isLevitating(stats);
-	}
-	if ( my )
-	{
-		if ( my->behavior != &actPlayer && my->behavior != &actMonster
-			&& my->behavior != &actLadder && my->behavior != &actLadderReverse
-			&& my->behavior != &actPortal )
-		{
-			levitating = true;
-		}
-	}
+	const Uint32 myUID = my ? my->getUID() : 0;
 
 	//auto t = std::chrono::high_resolution_clock::now();
 	//auto t2 = std::chrono::high_resolution_clock::now();
@@ -2786,22 +3193,58 @@ int checkObstacle(long x, long y, Entity* my, Entity* target, bool useTileEntity
 		{
 			const int tileX = static_cast<int>(x) >> 4;
 			const int tileY = static_cast<int>(y) >> 4;
-			const Sint32 obstacleTile = map.tileAt(tileX, tileY, OBSTACLELAYER, queryFloor);
-			const Sint32 floorTile = map.tileAt(tileX, tileY, FLOORLAYER, queryFloor);
+			const Sint32* queryTiles = map.tilesForPlayableFloor(queryFloor);
+			const std::size_t tileIndex = static_cast<std::size_t>(tileY) * MAPLAYERS
+				+ static_cast<std::size_t>(tileX) * MAPLAYERS * map.height;
+		const Sint32 obstacleTile = checkWalls && queryTiles
+			? queryTiles[tileIndex + OBSTACLELAYER]
+			: 0;
 			if (checkWalls && obstacleTile)   // wall
 			{
 				return 1;
 			}
+
+			// Resolve levitation only after the cheap wall rejection above.
+			if ( my != NULL && (stats = my->getStats()) != NULL )
+			{
+				levitating = isLevitating(
+					stats,
+					(myBehavior == &actPlayer || myBehavior == &actMonster) ? my : nullptr
+				);
+			}
+			if ( my
+				&& myBehavior != &actPlayer && myBehavior != &actMonster
+				&& myBehavior != &actLadder && myBehavior != &actLadderReverse
+				&& myBehavior != &actPortal )
+			{
+				levitating = true;
+			}
+
 			bool isMonster = false;
 			if ( my )
 			{
-				if ( my->behavior == &actMonster )
+				if ( myBehavior == &actMonster )
 				{
 					isMonster = true;
 				}
 			}
-			bool waterWalking = my && my->isWaterWalking();
-			bool lavaWalking = my && my->isLavaWalking();
+			const Monster myMonsterType = isMonster
+				? my->getMonsterTypeFromSprite()
+				: NOTHING;
+			const bool myIsMinotaur = isMonster && myMonsterType == MINOTAUR;
+			const bool myIsGyrobot = isMonster && myMonsterType == GYROBOT;
+			const bool skipCreatureEntityCollisions = my
+				&& (myBehavior == &actDeathGhost || !checkEnemies);
+			const bool myIsMagiclightBall = myBehavior == &actMagiclightBall;
+			bool waterWalking = false;
+			bool lavaWalking = false;
+			if ( my && isMonster )
+			{
+				my->getWaterAndLavaWalking(waterWalking, lavaWalking, stats);
+			}
+			const Sint32 floorTile = (checkFloor || isMonster) && queryTiles
+				? queryTiles[tileIndex + FLOORLAYER]
+				: 0;
 			if ( !levitating
 					&& ((!floorTile && checkFloor)
 								   || ( ((swimmingtiles[floorTile] && !waterWalking) || (lavatiles[floorTile] && !lavaWalking))
@@ -2813,43 +3256,45 @@ int checkObstacle(long x, long y, Entity* my, Entity* target, bool useTileEntity
 			if ( !useTileEntityList )
 			{
 				// for map generation to detect if decorations have obstacles without entities being assigned actions
-				std::vector<list_t*> entLists{ map.entities };
+				list_t* currentList = map.entities;
 				bool ceilingTilesAllowed = !strncmp(map.filename, "fortress", 8);
-				for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+				for ( node = currentList->first; node != nullptr; node = node->next )
 				{
-					list_t* currentList = *it;
-					for ( node = currentList->first; node != nullptr; node = node->next )
+					entity = (Entity*)node->element;
+					if ( !entity || entity->playableFloor != queryFloor ) { continue; }
+					const auto entityBehavior = entity->behavior;
+					const real_t entityX = entity->x;
+					const real_t entityY = entity->y;
+					const real_t entitySizeX = entity->sizex;
+					const real_t entitySizeY = entity->sizey;
+					if ( entity->flags[PASSABLE]
+						|| entity == my
+						|| entity == target
+						|| entity->sprite == 8 // items
+						|| entity->sprite == 9 // gold
+						|| (entity->sprite == 119 && ceilingTilesAllowed) // ceiling tiles
+						|| entityBehavior == &actDoor )
 					{
-						entity = (Entity*)node->element;
-						if ( !entity || entity->playableFloor != queryFloor ) { continue; }
-						if ( entity->flags[PASSABLE]
-							|| entity == my
-							|| entity == target
-							|| entity->sprite == 8 // items
-							|| entity->sprite == 9 // gold
-							|| (entity->sprite == 119 && ceilingTilesAllowed) // ceiling tiles
-							|| entity->behavior == &actDoor )
+						continue;
+					}
+					if ( x >= (int)(entityX - entitySizeX) && x <= (int)(entityX + entitySizeX) )
+					{
+						if ( y >= (int)(entityY - entitySizeY) && y <= (int)(entityY + entitySizeY) )
 						{
-							continue;
-						}
-						if ( x >= (int)(entity->x - entity->sizex) && x <= (int)(entity->x + entity->sizex) )
-						{
-							if ( y >= (int)(entity->y - entity->sizey) && y <= (int)(entity->y + entity->sizey) )
-							{
-								return 1;
-							}
+							return 1;
 						}
 					}
 				}
 			}
 			else
 			{
-				std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadius(
-					static_cast<int>(x) >> 4,
-					static_cast<int>(y) >> 4,
+				TileEntityList.getEntitiesWithinRadius(
+					tileX,
+					tileY,
 					2,
-					queryFloor);
-				for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+					queryFloor,
+					nearbyTileLists);
+				for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 				{
 					list_t* currentList = *it;
 					for ( node = currentList->first; node != nullptr; node = node->next )
@@ -2857,51 +3302,60 @@ int checkObstacle(long x, long y, Entity* my, Entity* target, bool useTileEntity
 						entity = (Entity*)node->element;
 						//++entCheck;
 						if ( !entity || entity->playableFloor != queryFloor ) { continue; }
+						const auto entityBehavior = entity->behavior;
+						const real_t entityX = entity->x;
+						const real_t entityY = entity->y;
+						const real_t entitySizeX = entity->sizex;
+						const real_t entitySizeY = entity->sizey;
 						if ( entity->flags[PASSABLE] || entity == my || entity == target 
-							|| entity->behavior == &actDoor
-							|| (entity->behavior == &actIronDoor && entity->doorLocked == 0) )
+							|| entityBehavior == &actDoor
+							|| (entityBehavior == &actIronDoor && entity->doorLocked == 0) )
 						{
 							continue;
 						}
-						if ( my && entity->behavior == &actParticleTimer && static_cast<Uint32>(entity->particleTimerTarget) == my->getUID() )
+						if ( my && entityBehavior == &actParticleTimer && static_cast<Uint32>(entity->particleTimerTarget) == myUID )
 						{
 							continue;
 						}
-						if ( isMonster && my->getMonsterTypeFromSprite() == MINOTAUR 
+						const bool entityIsMonster = entityBehavior == &actMonster;
+						const Monster entityMonsterType = entityIsMonster
+							? entity->getMonsterTypeFromSprite()
+							: NOTHING;
+						if ( myIsMinotaur
 							&& ((entity->isDamageableCollider()
 									&& (entity->colliderHasCollision & EditorEntityData_t::COLLIDER_COLLISION_FLAG_MINO))
-								|| entity->behavior == &::actDaedalusShrine
-								|| entity->behavior == &actIronDoor) )
+								|| entityBehavior == &::actDaedalusShrine
+								|| entityBehavior == &actIronDoor) )
 						{
 							continue;
 						}
-						else if ( isMonster && my->getMonsterTypeFromSprite() == GYROBOT && entity->isDamageableCollider()
+						else if ( myIsGyrobot && entity->isDamageableCollider()
 							&& (entity->colliderHasCollision & EditorEntityData_t::COLLIDER_COLLISION_FLAG_NPC) )
 						{
 							continue;
 						}
-						else if ( my && my->behavior == &actMagiclightBall && !entity->flags[BLOCKSIGHT] )
+						else if ( myIsMagiclightBall && !entity->flags[BLOCKSIGHT] )
 						{
 							continue;
 						}
-						if ( my && (my->behavior == &actDeathGhost || !checkEnemies) && (entity->behavior == &actPlayer || entity->behavior == &actMonster) )
+						if ( skipCreatureEntityCollisions && (entityBehavior == &actPlayer || entityBehavior == &actMonster) )
 						{
 							continue;
 						}
-						if ( entity->behavior == &actMonster 
-							&& (entity->getMonsterTypeFromSprite() == BAT_SMALL 
-								|| entity->getMonsterTypeFromSprite() == REVENANT_SKULL
-								|| entity->getMonsterTypeFromSprite() == MONSTER_ADORCISED_WEAPON
-								|| entity->getMonsterTypeFromSprite() == HOLOGRAM
-								|| entity->getMonsterTypeFromSprite() == MOTH_SMALL
-								|| entity->getMonsterTypeFromSprite() == FLAME_ELEMENTAL
-								|| entity->getMonsterTypeFromSprite() == EARTH_ELEMENTAL) )
+						if ( entityIsMonster
+							&& (entityMonsterType == BAT_SMALL
+								|| entityMonsterType == REVENANT_SKULL
+								|| entityMonsterType == MONSTER_ADORCISED_WEAPON
+								|| entityMonsterType == HOLOGRAM
+								|| entityMonsterType == MOTH_SMALL
+								|| entityMonsterType == FLAME_ELEMENTAL
+								|| entityMonsterType == EARTH_ELEMENTAL) )
 						{
 							continue;
 						}
-						if ( x >= (int)(entity->x - entity->sizex) && x <= (int)(entity->x + entity->sizex) )
+						if ( x >= (int)(entityX - entitySizeX) && x <= (int)(entityX + entitySizeX) )
 						{
-							if ( y >= (int)(entity->y - entity->sizey) && y <= (int)(entity->y + entity->sizey) )
+							if ( y >= (int)(entityY - entitySizeY) && y <= (int)(entityY + entitySizeY) )
 							{
 								return 1;
 							}

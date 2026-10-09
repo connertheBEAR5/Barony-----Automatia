@@ -133,6 +133,7 @@ public:
     void refreshActiveContext();
     std::size_t instanceCount() const;
     std::vector<std::string> occupiedLoadedInstanceKeys() const;
+    void occupiedLoadedInstanceKeys(std::vector<std::string>& keys) const;
     std::vector<MapInstanceSummary> instanceSummaries() const;
     AutomatiaParty::PartyManager& partyManager();
     const AutomatiaParty::PartyManager& partyManager() const;

@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <array>
 #include <vector>
 #include <cstdint>
 #include <chrono>
@@ -1238,6 +1239,7 @@ private:
 	};
 
 	std::unordered_map<PlayableFloorId, std::unique_ptr<AdditionalFloorGrid>> additionalFloorGrids;
+	std::array<AdditionalFloorGrid*, MAX_PLAYABLE_FLOORS_PER_MAP> additionalFloorGridCache{};
 	list_t* getTileListForFloor(int x, int y, PlayableFloorId playableFloor, bool createFloor);
 public:
 	// Legacy public grid remains the Z0 compatibility grid. Nonzero playable
@@ -1255,6 +1257,9 @@ public:
 	std::vector<list_t*> getEntitiesWithinRadius(int u, int v, int radius);
 	std::vector<list_t*> getEntitiesWithinRadius(int u, int v, int radius, PlayableFloorId playableFloor);
 	std::vector<list_t*> getEntitiesWithinRadiusAroundEntity(Entity* entity, int radius);
+	void getEntitiesWithinRadius(int u, int v, int radius, std::vector<list_t*>& result);
+	void getEntitiesWithinRadius(int u, int v, int radius, PlayableFloorId playableFloor, std::vector<list_t*>& result);
+	void getEntitiesWithinRadiusAroundEntity(Entity* entity, int radius, std::vector<list_t*>& result);
 
 	TileEntityListHandler()
 	{
@@ -1458,8 +1463,7 @@ public:
 
 	static void
 		integrate(State& state,
-			std::chrono::time_point<Clock, std::chrono::duration<double>>,
-			std::chrono::duration<double> dt);
+			double dtSeconds);
 
 	static std::chrono::duration<long long, std::ratio<1, 60>> dt;
 	using duration = decltype(Clock::duration{} +dt);

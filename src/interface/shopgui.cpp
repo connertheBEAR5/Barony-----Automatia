@@ -567,7 +567,8 @@ void updatePlayerGold(const int player, const int flipped)
 	auto currentGoldLabelText = bgFrame->findField("current gold label");
 	if ( flipped )
 	{
-		std::string s = Language::get(4119);
+		static thread_local std::string s;
+		s = Language::get(4119);
 		if ( flipped )
 		{
 			size_t found = s.find(':'); // remove colon as text to right of box
@@ -667,6 +668,7 @@ void updatePlayerGold(const int player, const int flipped)
 	}
 
 	bool showChangedGold = false;
+	char goldTextBuffer[32];
 	if ( players[player]->shopGUI.playerChangeGold != 0 )
 	{
 		Sint32 displayedChangeGold = animGold * players[player]->shopGUI.playerChangeGold;
@@ -678,16 +680,12 @@ void updatePlayerGold(const int player, const int flipped)
 		{
 			showChangedGold = true;
 			changeGoldText->setDisabled(false);
-			std::string s = "+";
-			if ( players[player]->shopGUI.playerChangeGold < 0 )
-			{
-				s = "";
-			}
-			s += std::to_string(displayedChangeGold);
-			changeGoldText->setText(s.c_str());
+			snprintf(goldTextBuffer, sizeof(goldTextBuffer), "%+d", displayedChangeGold);
+			changeGoldText->setText(goldTextBuffer);
 			Sint32 displayedCurrentGold = players[player]->shopGUI.playerCurrentGold 
 				+ (players[player]->shopGUI.playerChangeGold - displayedChangeGold);
-			currentGoldText->setText(std::to_string(displayedCurrentGold).c_str());
+			snprintf(goldTextBuffer, sizeof(goldTextBuffer), "%d", displayedCurrentGold);
+			currentGoldText->setText(goldTextBuffer);
 		}
 	}
 	
@@ -695,8 +693,10 @@ void updatePlayerGold(const int player, const int flipped)
 	{
 		Sint32 displayedChangeGold = 0;
 		changeGoldText->setDisabled(true);
-		changeGoldText->setText(std::to_string(displayedChangeGold).c_str());
-		currentGoldText->setText(std::to_string(stats[player]->GOLD).c_str());
+		snprintf(goldTextBuffer, sizeof(goldTextBuffer), "%d", displayedChangeGold);
+		changeGoldText->setText(goldTextBuffer);
+		snprintf(goldTextBuffer, sizeof(goldTextBuffer), "%d", stats[player]->GOLD);
+		currentGoldText->setText(goldTextBuffer);
 	}
 }
 
@@ -786,7 +786,12 @@ void updateShopGUIChatter(const int player, const bool flipped)
 
 			if ( currentLen < fullLen )
 			{
-				chatText->setText(players[player]->shopGUI.chatStrFull.substr(0U, currentLen + 1).c_str());
+				static thread_local std::string chatTextBuffer;
+				chatTextBuffer.assign(
+					players[player]->shopGUI.chatStrFull.data(),
+					currentLen + 1
+				);
+				chatText->setText(chatTextBuffer.c_str());
 				++currentLen;
 				/*if ( auto textGet = chatText->getTextObject() )
 				{
@@ -1824,17 +1829,13 @@ const bool Player::ShopGUI_t::isItemFromShop(Item* item) const
 		return false;
 	}
 
-	Entity* shopkeeperEntity = uidToEntity(shopkeeper[player.playernum]);
-	if ( !shopkeeperEntity )
+	if ( !item->node || !item->node->list || !shopInv[player.playernum]
+		|| item->node->list != shopInv[player.playernum] )
 	{
 		return false;
 	}
 
-	if ( item->node && item->node->list && shopInv[player.playernum] && item->node->list == shopInv[player.playernum] )
-	{
-		return true;
-	}
-	return false;
+	return uidToEntity(shopkeeper[player.playernum]) != nullptr;
 }
 
 const bool Player::ShopGUI_t::isItemSelectedFromShop(Item* item) const
@@ -1858,7 +1859,8 @@ const bool Player::ShopGUI_t::isItemSelectedFromShop(Item* item) const
 	if ( item->x == getSelectedShopX()
 		&& item->y == getSelectedShopY()
 		&& isInteractable
-		&& isItemFromShop(item) )
+		&& item->node && item->node->list && shopInv[player.playernum]
+		&& item->node->list == shopInv[player.playernum] )
 	{
 		return true;
 	}
@@ -1883,7 +1885,9 @@ const bool Player::ShopGUI_t::isItemSelectedToSellToShop(Item* item) const
 		return false;
 	}
 
-	if ( !isItemFromShop(item) && player.gui_mode == GUI_MODE_SHOP )
+	const bool itemFromShop = item->node && item->node->list && shopInv[player.playernum]
+		&& item->node->list == shopInv[player.playernum];
+	if ( !itemFromShop && player.gui_mode == GUI_MODE_SHOP )
 	{
 		return true;
 	}

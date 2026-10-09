@@ -99,7 +99,7 @@ void initMonsterG(Entity* my, Stat* myStats)
 			MonsterGVariant variant = NONE;
 
 			Item* item = nullptr;
-			if ( myStats->getAttribute("monster_g_type") == "" )
+			if ( !myStats->hasAttribute("monster_g_type") )
 			{
 				switch ( rng.rand() % 3 )
 				{
@@ -556,6 +556,8 @@ void monsterGMoveBodyparts(Entity* my, Stat* myStats, double dist)
 	Entity* weaponarm = nullptr;
 	int bodypart;
 	bool wearingring = false;
+	const real_t yawCos = cos(my->yaw);
+	const real_t yawSin = sin(my->yaw);
 
 	my->focalx = limbs[GREMLIN][0][0];
 	my->focaly = limbs[GREMLIN][0][1];
@@ -585,7 +587,7 @@ void monsterGMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			{
 				wearingring = true;
 			}
-		if ( myStats->getEffectActive(EFF_INVISIBLE) || wearingring == true )
+		if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring == true )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[BLOCKSIGHT] = false;
@@ -638,7 +640,7 @@ void monsterGMoveBodyparts(Entity* my, Stat* myStats, double dist)
 		}
 
 		// sleeping
-		if ( myStats->getEffectActive(EFF_ASLEEP) )
+		if ( myStats->getEffectActiveUnchecked(EFF_ASLEEP) )
 		{
 			my->z = 4;
 			my->pitch = PI / 4;
@@ -1164,7 +1166,7 @@ void monsterGMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			case LIMB_HUMANOID_WEAPON:
 				if ( multiplayer != CLIENT )
 				{
-					if ( myStats->weapon == nullptr || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->weapon == nullptr || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}
@@ -1237,7 +1239,7 @@ void monsterGMoveBodyparts(Entity* my, Stat* myStats, double dist)
 							entity->handleQuiverThirdPersonModel(*myStats);
 						}
 					}
-					if ( myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}
@@ -1284,7 +1286,7 @@ void monsterGMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				entity->focalz = limbs[GREMLIN][8][2];
 				if ( multiplayer != CLIENT )
 				{
-					if ( myStats->cloak == nullptr || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->cloak == nullptr || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}
@@ -1331,8 +1333,8 @@ void monsterGMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				//{
 				//	// push back for larger armors
 				//}
-				entity->x -= cos(my->yaw) * 1.0;
-				entity->y -= sin(my->yaw) * 1.0;
+				entity->x -= yawCos * 1.0;
+				entity->y -= yawSin * 1.0;
 				entity->yaw += PI / 2;
 				my->setHumanoidLimbOffset(entity, GREMLIN, LIMB_HUMANOID_CLOAK);
 				break;
@@ -1347,7 +1349,7 @@ void monsterGMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				if ( multiplayer != CLIENT )
 				{
 					entity->sprite = itemModel(myStats->helmet);
-					if ( myStats->helmet == nullptr || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->helmet == nullptr || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}
@@ -1400,7 +1402,7 @@ void monsterGMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				entity->roll = PI / 2;
 				if ( multiplayer != CLIENT )
 				{
-					if ( myStats->mask == nullptr || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->mask == nullptr || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}
@@ -1582,12 +1584,12 @@ void Entity::monsterGChooseWeapon(const Entity* target, double dist)
 	if ( myStats->getAttribute("monster_g_type") == "berserker" )
 	{
 		int roll = 10;
-		if ( myStats->getEffectActive(EFF_SLOW) || myStats->HP <= myStats->MAXHP / 2 )
+		if ( myStats->getEffectActiveUnchecked(EFF_SLOW) || myStats->HP <= myStats->MAXHP / 2 )
 		{
 			roll = 3;
 		}
 		if ( monsterSpecialTimer == 0 && (ticks % 10 == 0) && monsterAttack == 0
-			&& local_rng.rand() % roll == 0 && !myStats->getEffectActive(EFF_FAST) )
+			&& local_rng.rand() % roll == 0 && !myStats->getEffectActiveUnchecked(EFF_FAST) )
 		{
 			if ( dist >= TOUCHRANGE )
 			{
@@ -1612,9 +1614,9 @@ void Entity::monsterGChooseWeapon(const Entity* target, double dist)
 			&& local_rng.rand() % roll == 0 )
 		{
 			Stat* targetStats = target ? target->getStats() : nullptr;
-			if ( (dist > STRIKERANGE) || (targetStats && targetStats->getEffectActive(EFF_MAGIC_GREASE)) )
+			if ( (dist > STRIKERANGE) || (targetStats && targetStats->getEffectActiveUnchecked(EFF_MAGIC_GREASE)) )
 			{
-				if ( (targetStats && targetStats->getEffectActive(EFF_MAGIC_GREASE)) )
+				if ( (targetStats && targetStats->getEffectActiveUnchecked(EFF_MAGIC_GREASE)) )
 				{
 					// first item
 					weaponNode = itemNodeInInventory(myStats, -1, POTION);

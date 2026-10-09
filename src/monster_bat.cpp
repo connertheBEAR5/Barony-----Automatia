@@ -295,12 +295,12 @@ void batAnimate(Entity* my, Stat* myStats, double dist)
 	if ( multiplayer != CLIENT )
 	{
 		my->z = limbs[BAT_SMALL][5][2];
-		if ( !myStats->getEffectActive(EFF_LEVITATING) )
+		if ( !myStats->getEffectActiveUnchecked(EFF_LEVITATING) )
 		{
 			myStats->setEffectActive(EFF_LEVITATING, 1);
 			myStats->EFFECTS_TIMERS[EFF_LEVITATING] = 0;
 		}
-		if ( !my->isMobile() )
+		if ( !my->isMobile(myStats) )
 		{
 			my->monsterRotate();
 		}
@@ -344,6 +344,7 @@ void batAnimate(Entity* my, Stat* myStats, double dist)
 	//Move bodyparts
 	Entity* leftWing = nullptr;
 	Entity* body = nullptr;
+	real_t bodyRestYaw = 0.0;
 	for ( bodypart = 0, node = my->children.first; node != nullptr; node = node->next, ++bodypart )
 	{
 		if ( bodypart < BAT_BODY )
@@ -358,7 +359,7 @@ void batAnimate(Entity* my, Stat* myStats, double dist)
 		entity->yaw = my->yaw;
 		if ( body && bodypart != BAT_BODY )
 		{
-			entity->yaw += PI * sin(BAT_REST_ROTATE * PI / 2);
+			entity->yaw += bodyRestYaw;
 		}
 
 		if ( bodypart == BAT_HEAD )
@@ -695,10 +696,15 @@ void batAnimate(Entity* my, Stat* myStats, double dist)
 					BAT_REST_ROTATE -= diff;
 					BAT_REST_ROTATE = std::max(0.0, BAT_REST_ROTATE);
 				}
-				entity->yaw += PI * sin(BAT_REST_ROTATE * PI / 2);
+				bodyRestYaw = PI * sin(BAT_REST_ROTATE * PI / 2);
+				entity->yaw += bodyRestYaw;
+				const real_t bodyYawCos = cos(entity->yaw);
+				const real_t bodyYawSin = sin(entity->yaw);
+				const real_t bodyYawQuarterCos = -bodyYawSin;
+				const real_t bodyYawQuarterSin = bodyYawCos;
 
-				entity->x += limbs[BAT_SMALL][6][0] * cos(entity->yaw);
-				entity->y += limbs[BAT_SMALL][6][1] * sin(entity->yaw);
+				entity->x += limbs[BAT_SMALL][6][0] * bodyYawCos;
+				entity->y += limbs[BAT_SMALL][6][1] * bodyYawSin;
 				entity->z += limbs[BAT_SMALL][6][2];
 				entity->focalx = limbs[BAT_SMALL][1][0];
 				entity->focaly = limbs[BAT_SMALL][1][1];
@@ -792,15 +798,16 @@ void batAnimate(Entity* my, Stat* myStats, double dist)
 						BAT_REST_FLY_Z += diff;
 					}
 
-					BAT_FLOAT_X = limbs[BAT_SMALL][10][0] * sin(body->fskill[1] * limbs[BAT_SMALL][11][0]) * cos(entity->yaw + PI / 2);
-					BAT_FLOAT_Y = limbs[BAT_SMALL][10][1] * sin(body->fskill[1] * limbs[BAT_SMALL][11][1]) * sin(entity->yaw + PI / 2);
+					BAT_FLOAT_X = limbs[BAT_SMALL][10][0] * sin(body->fskill[1] * limbs[BAT_SMALL][11][0]) * bodyYawQuarterCos;
+					BAT_FLOAT_Y = limbs[BAT_SMALL][10][1] * sin(body->fskill[1] * limbs[BAT_SMALL][11][1]) * bodyYawQuarterSin;
 					BAT_FLOAT_Z = limbs[BAT_SMALL][10][2] * sin(body->fskill[1] * limbs[BAT_SMALL][11][2]);
-					real_t floatAtkZ = BAT_FLOAT_ATK < 0 ? 2 * sin(BAT_FLOAT_ATK * PI / 8) : 0.5 * sin(BAT_FLOAT_ATK * PI / 8);
+					const real_t floatAtkSin = sin(BAT_FLOAT_ATK * PI / 8);
+					real_t floatAtkZ = BAT_FLOAT_ATK < 0 ? 2 * floatAtkSin : 0.5 * floatAtkSin;
 					BAT_FLOAT_Z += floatAtkZ;
 				}
 
-				BAT_FLOAT_X += BAT_FLOAT_ATK * cos(entity->yaw);
-				BAT_FLOAT_Y += BAT_FLOAT_ATK * sin(entity->yaw);
+				BAT_FLOAT_X += BAT_FLOAT_ATK * bodyYawCos;
+				BAT_FLOAT_Y += BAT_FLOAT_ATK * bodyYawSin;
 
 
 				entity->x += BAT_FLOAT_X;
@@ -810,8 +817,11 @@ void batAnimate(Entity* my, Stat* myStats, double dist)
 				break;
 			}
 			case BAT_HEAD:
-				entity->x += limbs[BAT_SMALL][7][0] * cos(entity->yaw);
-				entity->y += limbs[BAT_SMALL][7][1] * sin(entity->yaw);
+			{
+				const real_t headYawCos = cos(entity->yaw);
+				const real_t headYawSin = sin(entity->yaw);
+				entity->x += limbs[BAT_SMALL][7][0] * headYawCos;
+				entity->y += limbs[BAT_SMALL][7][1] * headYawSin;
 				entity->z += limbs[BAT_SMALL][7][2];
 				entity->focalx = limbs[BAT_SMALL][2][0];
 				entity->focaly = limbs[BAT_SMALL][2][1];
@@ -837,9 +847,15 @@ void batAnimate(Entity* my, Stat* myStats, double dist)
 					entity->z += BAT_REST_FLY_Z;
 				}
 				break;
+			}
 			case BAT_LEFTWING:
-				entity->x += limbs[BAT_SMALL][8][0] * cos(entity->yaw + PI / 2);
-				entity->y += limbs[BAT_SMALL][8][1] * sin(entity->yaw + PI / 2);
+			{
+				const real_t wingYawCos = cos(entity->yaw);
+				const real_t wingYawSin = sin(entity->yaw);
+				const real_t wingYawQuarterCos = -wingYawSin;
+				const real_t wingYawQuarterSin = wingYawCos;
+				entity->x += limbs[BAT_SMALL][8][0] * wingYawQuarterCos;
+				entity->y += limbs[BAT_SMALL][8][1] * wingYawQuarterSin;
 				entity->z += limbs[BAT_SMALL][8][2];
 				entity->focalx = limbs[BAT_SMALL][3][0];
 				entity->focaly = limbs[BAT_SMALL][3][1];
@@ -896,19 +912,26 @@ void batAnimate(Entity* my, Stat* myStats, double dist)
 
 				if ( body )
 				{
+					const real_t bodyPitchSin = sin(body->pitch);
 					entity->x += BAT_FLOAT_X;
 					entity->y += BAT_FLOAT_Y;
 					entity->z += BAT_FLOAT_Z;
 					entity->z += BAT_REST_FLY_Z;
 
-					entity->x += limbs[BAT_SMALL][12][0] * sin(body->pitch) * cos(entity->yaw);
-					entity->y += limbs[BAT_SMALL][12][1] * sin(body->pitch) * sin(entity->yaw);
-					entity->z += limbs[BAT_SMALL][12][2] * sin(body->pitch);
+					entity->x += limbs[BAT_SMALL][12][0] * bodyPitchSin * wingYawCos;
+					entity->y += limbs[BAT_SMALL][12][1] * bodyPitchSin * wingYawSin;
+					entity->z += limbs[BAT_SMALL][12][2] * bodyPitchSin;
 				}
 				break;
+			}
 			case BAT_RIGHTWING:
-				entity->x += limbs[BAT_SMALL][9][0] * cos(entity->yaw + PI / 2);
-				entity->y += limbs[BAT_SMALL][9][1] * sin(entity->yaw + PI / 2);
+			{
+				const real_t wingYawCos = cos(entity->yaw);
+				const real_t wingYawSin = sin(entity->yaw);
+				const real_t wingYawQuarterCos = -wingYawSin;
+				const real_t wingYawQuarterSin = wingYawCos;
+				entity->x += limbs[BAT_SMALL][9][0] * wingYawQuarterCos;
+				entity->y += limbs[BAT_SMALL][9][1] * wingYawQuarterSin;
 				entity->z += limbs[BAT_SMALL][9][2];
 				entity->focalx = limbs[BAT_SMALL][4][0];
 				entity->focaly = limbs[BAT_SMALL][4][1];
@@ -923,17 +946,19 @@ void batAnimate(Entity* my, Stat* myStats, double dist)
 
 				if ( body )
 				{
+					const real_t bodyPitchSin = sin(body->pitch);
 					entity->x += BAT_FLOAT_X;
 					entity->y += BAT_FLOAT_Y;
 					entity->z += BAT_FLOAT_Z;
 					entity->z += BAT_REST_FLY_Z;
 
-					entity->x += limbs[BAT_SMALL][12][0] * sin(body->pitch) * cos(entity->yaw);
-					entity->y += limbs[BAT_SMALL][12][1] * sin(body->pitch) * sin(entity->yaw);
-					entity->z += limbs[BAT_SMALL][12][2] * sin(body->pitch);
+					entity->x += limbs[BAT_SMALL][12][0] * bodyPitchSin * wingYawCos;
+					entity->y += limbs[BAT_SMALL][12][1] * bodyPitchSin * wingYawSin;
+					entity->z += limbs[BAT_SMALL][12][2] * bodyPitchSin;
 
 				}
 				break;
+			}
 			default:
 				break;
 		}

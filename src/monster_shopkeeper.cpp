@@ -975,7 +975,9 @@ void initShopkeeper(Entity* my, Stat* myStats)
 					{
 						Category cat = static_cast<Category>(rng.rand() % (Category::CATEGORY_MAX - 2));
 						tmpItem = newItem(itemLevelCurveEntity(*my, cat, 0, shoplevel + 5, rng), static_cast<Status>(WORN + rng.rand() % 3), 0, 1 + rng.rand() % 3, rng.rand(), false, &myStats->inventory);
-						if ( tmpItem && (itemCategory(tmpItem) == WEAPON || itemCategory(tmpItem) == ARMOR || itemCategory(tmpItem) == RING || itemCategory(tmpItem) == AMULET) )
+						const Category itemCategoryValue = tmpItem ? itemCategory(tmpItem) : GEM;
+						if ( tmpItem && (itemCategoryValue == WEAPON || itemCategoryValue == ARMOR
+							|| itemCategoryValue == RING || itemCategoryValue == AMULET) )
 						{
 							tmpItem->beatitude += rng.rand() % blessedShopkeeper;
 							// post-processing
@@ -1420,6 +1422,10 @@ void shopkeeperMoveBodyparts(Entity* my, Stat* myStats, double dist)
 	Entity* weaponarm = nullptr;
 	int bodypart;
 	bool wearingring = false;
+	const real_t yawCos = cos(my->yaw);
+	const real_t yawSin = sin(my->yaw);
+	const real_t yawQuarterCos = -yawSin;
+	const real_t yawQuarterSin = yawCos;
 
 	if ( multiplayer != CLIENT && myStats->MISC_FLAGS[STAT_FLAG_MYSTERIOUS_SHOPKEEP] > 0 )
 	{
@@ -1451,7 +1457,7 @@ void shopkeeperMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			{
 				wearingring = true;
 			}
-		if ( myStats->getEffectActive(EFF_INVISIBLE) || wearingring == true )
+		if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring == true )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[BLOCKSIGHT] = false;
@@ -1504,7 +1510,7 @@ void shopkeeperMoveBodyparts(Entity* my, Stat* myStats, double dist)
 		}
 
 		// sleeping
-		if ( myStats->getEffectActive(EFF_ASLEEP) )
+		if ( myStats->getEffectActiveUnchecked(EFF_ASLEEP) )
 		{
 			my->z = 1.5;
 			my->pitch = PI / 4;
@@ -1598,8 +1604,8 @@ void shopkeeperMoveBodyparts(Entity* my, Stat* myStats, double dist)
 						}
 					}
 				}
-				entity->x -= .25 * cos(my->yaw);
-				entity->y -= .25 * sin(my->yaw);
+				entity->x -= .25 * yawCos;
+				entity->y -= .25 * yawSin;
 				entity->z += 2.5;
 				break;
 			// right leg
@@ -1636,8 +1642,8 @@ void shopkeeperMoveBodyparts(Entity* my, Stat* myStats, double dist)
 						}
 					}
 				}
-				entity->x += 1 * cos(my->yaw + PI / 2) + .25 * cos(my->yaw);
-				entity->y += 1 * sin(my->yaw + PI / 2) + .25 * sin(my->yaw);
+				entity->x += 1 * yawQuarterCos + .25 * yawCos;
+				entity->y += 1 * yawQuarterSin + .25 * yawSin;
 				entity->z += 5;
 				if ( my->z >= 1.4 && my->z <= 1.6 )
 				{
@@ -1679,8 +1685,8 @@ void shopkeeperMoveBodyparts(Entity* my, Stat* myStats, double dist)
 						}
 					}
 				}
-				entity->x -= 1 * cos(my->yaw + PI / 2) - .25 * cos(my->yaw);
-				entity->y -= 1 * sin(my->yaw + PI / 2) - .25 * sin(my->yaw);
+				entity->x -= 1 * yawQuarterCos - .25 * yawCos;
+				entity->y -= 1 * yawQuarterSin - .25 * yawSin;
 				entity->z += 5;
 				if ( my->z >= 1.4 && my->z <= 1.6 )
 				{
@@ -1712,8 +1718,8 @@ void shopkeeperMoveBodyparts(Entity* my, Stat* myStats, double dist)
 						entity->sprite = 111;
 					}
 				}
-				entity->x += 2.25 * cos(my->yaw + PI / 2) - .20 * cos(my->yaw);
-				entity->y += 2.25 * sin(my->yaw + PI / 2) - .20 * sin(my->yaw);
+				entity->x += 2.25 * yawQuarterCos - .20 * yawCos;
+				entity->y += 2.25 * yawQuarterSin - .20 * yawSin;
 				entity->z += 1.5;
 				entity->yaw += MONSTER_WEAPONYAW;
 				if ( my->z >= 1.4 && my->z <= 1.6 )
@@ -1746,8 +1752,8 @@ void shopkeeperMoveBodyparts(Entity* my, Stat* myStats, double dist)
 						entity->sprite = 112;
 					}
 				}
-				entity->x -= 2.25 * cos(my->yaw + PI / 2) + .20 * cos(my->yaw);
-				entity->y -= 2.25 * sin(my->yaw + PI / 2) + .20 * sin(my->yaw);
+				entity->x -= 2.25 * yawQuarterCos + .20 * yawCos;
+				entity->y -= 2.25 * yawQuarterSin + .20 * yawSin;
 				entity->z += 1.5;
 				if ( my->z >= 1.4 && my->z <= 1.6 )
 				{
@@ -1759,7 +1765,7 @@ void shopkeeperMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			case LIMB_HUMANOID_WEAPON:
 				if ( multiplayer != CLIENT )
 				{
-					if ( myStats->weapon == nullptr || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->weapon == nullptr || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}
@@ -1832,7 +1838,7 @@ void shopkeeperMoveBodyparts(Entity* my, Stat* myStats, double dist)
 							entity->handleQuiverThirdPersonModel(*myStats);
 						}
 					}
-					if ( myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}
@@ -1870,8 +1876,8 @@ void shopkeeperMoveBodyparts(Entity* my, Stat* myStats, double dist)
 						entity->flags[INVISIBLE] = true;
 					}
 				}
-				entity->x -= 2.5 * cos(my->yaw + PI / 2) + .20 * cos(my->yaw);
-				entity->y -= 2.5 * sin(my->yaw + PI / 2) + .20 * sin(my->yaw);
+				entity->x -= 2.5 * yawQuarterCos + .20 * yawCos;
+				entity->y -= 2.5 * yawQuarterSin + .20 * yawSin;
 				entity->z += 2.5;
 				if ( entity->sprite == items[TOOL_LANTERN].index )
 				{
@@ -1883,24 +1889,24 @@ void shopkeeperMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				    {
 						if ( entity2 = spawnFlame(entity, SPRITE_FLAME) )
 						{
-							entity2->x += 2 * cos(my->yaw);
-							entity2->y += 2 * sin(my->yaw);
+							entity2->x += 2 * yawCos;
+							entity2->y += 2 * yawSin;
 							entity2->z -= 2;
 						}
 				    }
 				    else if ( entity->sprite == items[TOOL_CRYSTALSHARD].index )
 				    {
 					    /*entity2 = spawnFlame(entity, SPRITE_CRYSTALFLAME);
-					    entity2->x += 2 * cos(my->yaw);
-					    entity2->y += 2 * sin(my->yaw);
+					    entity2->x += 2 * yawCos;
+					    entity2->y += 2 * yawSin;
 					    entity2->z -= 2;*/
 				    }
 				    else if ( entity->sprite == items[TOOL_LANTERN].index )
 				    {
 						if ( entity2 = spawnFlame(entity, SPRITE_FLAME) )
 						{
-							entity2->x += 2 * cos(my->yaw);
-							entity2->y += 2 * sin(my->yaw);
+							entity2->x += 2 * yawCos;
+							entity2->y += 2 * yawSin;
 							entity2->z += 1;
 						}
 				    }
@@ -1910,7 +1916,7 @@ void shopkeeperMoveBodyparts(Entity* my, Stat* myStats, double dist)
 			case LIMB_HUMANOID_CLOAK:
 				if ( multiplayer != CLIENT )
 				{
-					if ( myStats->cloak == nullptr || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->cloak == nullptr || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}
@@ -1953,8 +1959,8 @@ void shopkeeperMoveBodyparts(Entity* my, Stat* myStats, double dist)
 						entity->flags[INVISIBLE] = true;
 					}
 				}
-				entity->x -= cos(my->yaw);
-				entity->y -= sin(my->yaw);
+				entity->x -= yawCos;
+				entity->y -= yawSin;
 				entity->yaw += PI / 2;
 				break;
 			// helm
@@ -1968,7 +1974,7 @@ void shopkeeperMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				if ( multiplayer != CLIENT )
 				{
 					entity->sprite = itemModel(myStats->helmet);
-					if ( myStats->helmet == nullptr || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->helmet == nullptr || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}
@@ -2021,7 +2027,7 @@ void shopkeeperMoveBodyparts(Entity* my, Stat* myStats, double dist)
 				entity->roll = PI / 2;
 				if ( multiplayer != CLIENT )
 				{
-					if ( myStats->mask == nullptr || myStats->getEffectActive(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
+					if ( myStats->mask == nullptr || myStats->getEffectActiveUnchecked(EFF_INVISIBLE) || wearingring ) //TODO: isInvisible()?
 					{
 						entity->flags[INVISIBLE] = true;
 					}

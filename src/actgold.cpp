@@ -268,7 +268,7 @@ void actGoldBag(Entity* my)
 
 		double result = clipMove(&my->x, &my->y, my->vel_x, my->vel_y, my);
 		my->yaw += result * .05;
-		if ( result != sqrt(my->vel_x * my->vel_x + my->vel_y * my->vel_y) )
+		if ( result < 0.0 || result * result != my->vel_x * my->vel_x + my->vel_y * my->vel_y )
 		{
 			if ( !hit.side )
 			{

@@ -3953,8 +3953,13 @@ bool getCustomDialogueQuestJournalEntries(
         return false;
     }
 
-    std::unordered_set<std::string>
+    static thread_local std::unordered_set<std::string>
         addedQuestIDs;
+    addedQuestIDs.clear();
+    if ( addedQuestIDs.bucket_count() == 0 )
+    {
+        addedQuestIDs.reserve(32);
+    }
 
     for ( const auto& cachedDefinition :
         customDialogueDefinitionCache )
@@ -4907,7 +4912,7 @@ void ShopkeeperPlayerHostility_t::resetPlayerHostility(const int player, bool cl
 		}
 		else
 		{
-			if ( stats[player]->mask && stats[player]->mask->type == MASK_BANDIT && !(players[player]->entity && players[player]->entity->isInvisible()) )
+			if ( stats[player]->mask && stats[player]->mask->type == MASK_BANDIT && !(players[player]->entity && players[player]->entity->isInvisible(stats[player])) )
 			{
 				equipment = 1 + (stats[player]->mask->appearance % items[MASK_BANDIT].variations);
 			}
@@ -4952,7 +4957,7 @@ bool ShopkeeperPlayerHostility_t::playerRaceCheckHostility(const int player, con
 	{
 		if ( stats[player] && stats[player]->mask && stats[player]->mask->type == MONOCLE )
 		{
-			if ( !stats[player]->getEffectActive(EFF_SHAPESHIFT) && !(players[player]->entity && players[player]->entity->isInvisible()) )
+			if ( !stats[player]->getEffectActiveUnchecked(EFF_SHAPESHIFT) && !(players[player]->entity && players[player]->entity->isInvisible(stats[player])) )
 			{
 				return true;
 			}
@@ -4961,7 +4966,6 @@ bool ShopkeeperPlayerHostility_t::playerRaceCheckHostility(const int player, con
 	}
 	return true;
 }
-
 ShopkeeperPlayerHostility_t::PlayerRaceHostility_t* ShopkeeperPlayerHostility_t::getPlayerHostility(const int player, Uint32 overrideType)
 {
 	if ( player < 0 || player >= MAXPLAYERS ) { return nullptr; }
@@ -4984,7 +4988,7 @@ ShopkeeperPlayerHostility_t::PlayerRaceHostility_t* ShopkeeperPlayerHostility_t:
 	}
 	else
 	{
-		if ( stats[player]->mask && stats[player]->mask->type == MASK_BANDIT && !(players[player]->entity && players[player]->entity->isInvisible()) )
+		if ( stats[player]->mask && stats[player]->mask->type == MASK_BANDIT && !(players[player]->entity && players[player]->entity->isInvisible(stats[player])) )
 		{
 			equipment = 1 + (stats[player]->mask->appearance % items[MASK_BANDIT].variations);
 		}
@@ -4996,26 +5000,28 @@ ShopkeeperPlayerHostility_t::PlayerRaceHostility_t* ShopkeeperPlayerHostility_t:
 		type = overrideType;
 	}
 
-	if ( playerHostility[player].find(type) == playerHostility[player].end() )
+	auto hostility = playerHostility[player].find(type);
+	if ( hostility == playerHostility[player].end() )
 	{
 		auto wantedLevel = NO_WANTED_LEVEL;
 		if ( equipment >= 1 && equipment <= 3 )
 		{
 			wantedLevel = FAILURE_TO_IDENTIFY;
 		}
-		playerHostility[player].emplace(std::make_pair(type, PlayerRaceHostility_t(type, wantedLevel, player)));
+		hostility = playerHostility[player].emplace(
+			type, PlayerRaceHostility_t(type, wantedLevel, player)).first;
 	}
 	else
 	{
-		if ( playerHostility[player][type].wantedLevel == NO_WANTED_LEVEL )
+		if ( hostility->second.wantedLevel == NO_WANTED_LEVEL )
 		{
 			if ( equipment >= 1 && equipment <= 3 )
 			{
-				playerHostility[player][type].wantedLevel = FAILURE_TO_IDENTIFY;
+				hostility->second.wantedLevel = FAILURE_TO_IDENTIFY;
 			}
 		}
 	}
-	return &playerHostility[player][type];
+	return &hostility->second;
 }
 
 ShopkeeperPlayerHostility_t::WantedLevel ShopkeeperPlayerHostility_t::getWantedLevel(const int player)
@@ -5119,14 +5125,15 @@ void ShopkeeperPlayerHostility_t::setWantedLevel(ShopkeeperPlayerHostility_t::Pl
 			{
 				monsterVisionRange = std::max(monsterVisionRange, 5 * 16.0);
 			}
-			int light = players[i]->entity->entityLightAfterReductions(*stats[i], shopkeeper);
-			double targetdist = sqrt(pow(shopkeeper->x - players[i]->entity->x, 2) + pow(shopkeeper->y - players[i]->entity->y, 2));
+			double targetDistanceSquared = (shopkeeper->x - players[i]->entity->x) * (shopkeeper->x - players[i]->entity->x)
+				+ (shopkeeper->y - players[i]->entity->y) * (shopkeeper->y - players[i]->entity->y);
 
-			if ( targetdist > monsterVisionRange )
+			if ( targetDistanceSquared > monsterVisionRange * monsterVisionRange )
 			{
 				continue;
 			}
-			if ( targetdist < light )
+			const int light = players[i]->entity->entityLightAfterReductions(*stats[i], shopkeeper);
+			if ( light > 0 && targetDistanceSquared < static_cast<double>(light) * light )
 			{
 				Entity* ohitentity = hit.entity;
 				real_t tangent = atan2(players[i]->entity->y - shopkeeper->y, players[i]->entity->x - shopkeeper->x);
@@ -5270,11 +5277,13 @@ bool Entity::monsterAlertBeforeHit(Entity* attacker)
 
 	if ( Stat* myStats = getStats() )
 	{
-		if ( myStats->getEffectActive(EFF_NUMBING_BOLT) )
+		if ( myStats->getEffectActiveUnchecked(EFF_NUMBING_BOLT) )
 		{
 			alertTarget = false;
-			spawnFloatingSpriteMisc(134, x + (-4 + local_rng.rand() % 9) + cos(yaw) * 2,
-				y + (-4 + local_rng.rand() % 9) + sin(yaw) * 2, z + local_rng.rand() % 4);
+			const real_t yawCos = cos(yaw);
+			const real_t yawSin = sin(yaw);
+			spawnFloatingSpriteMisc(134, x + (-4 + local_rng.rand() % 9) + yawCos * 2,
+				y + (-4 + local_rng.rand() % 9) + yawSin * 2, z + local_rng.rand() % 4);
 			setEffect(EFF_NUMBING_BOLT, false, 0, false);
 		}
 	}
@@ -5286,33 +5295,39 @@ void Entity::updateEntityOnHit(Entity* attacker, bool alertTarget)
 {
 	if ( !attacker ) return;
 	if ( attacker == this ) { return; }
+	const auto attackerBehavior = attacker->behavior;
 
 	if ( Stat* myStats = getStats() )
 	{
-		if ( Uint8 effectStrength = myStats->getEffectActive(EFF_PENANCE) )
+		const Uint8 penanceEffect = myStats->getEffectActiveUnchecked(EFF_PENANCE);
+		const Uint8 commandEffect = myStats->getEffectActiveUnchecked(EFF_COMMAND);
+		const bool attackerHasPlayerLeader = attackerBehavior == &actMonster
+			&& (penanceEffect || commandEffect)
+			&& attacker->monsterAllyGetPlayerLeader();
+		if ( penanceEffect )
 		{
 			if ( attacker )
 			{
-				if ( attacker->behavior == &actPlayer || attacker->monsterAllyGetPlayerLeader() )
+				if ( attackerBehavior == &actPlayer || attackerHasPlayerLeader )
 				{
-					if ( effectStrength >= 1 && effectStrength < 1 + MAXPLAYERS )
+					if ( penanceEffect >= 1 && penanceEffect < 1 + MAXPLAYERS )
 					{
 						setEffect(EFF_PENANCE, false, 0, true);
 					}
 				}
 			}
 		}
-		if ( myStats->getEffectActive(EFF_SEEK_CREATURE) )
+		if ( myStats->getEffectActiveUnchecked(EFF_SEEK_CREATURE) )
 		{
 			setEffect(EFF_SEEK_CREATURE, false, 0, true);
 		}
-		if ( Uint8 effectStrength = myStats->getEffectActive(EFF_COMMAND) )
+		if ( commandEffect )
 		{
-			if ( attacker && (attacker->behavior == &actPlayer || attacker->monsterAllyGetPlayerLeader()) )
+			if ( attacker && (attackerBehavior == &actPlayer || attackerHasPlayerLeader) )
 			{
-				if ( effectStrength >= 1 && effectStrength < 1 + MAXPLAYERS )
+				if ( commandEffect >= 1 && commandEffect < 1 + MAXPLAYERS )
 				{
-					players[effectStrength - 1]->mechanics.targetsRefuseCompel.insert(this->getUID());
+					players[commandEffect - 1]->mechanics.targetsRefuseCompel.insert(this->getUID());
 				}
 				setEffect(EFF_COMMAND, false, 0, true);
 			}
@@ -5325,7 +5340,7 @@ void Entity::updateEntityOnHit(Entity* attacker, bool alertTarget)
 		{
 			if ( alertTarget )
 			{
-				if ( attacker->behavior == &actPlayer )
+				if ( attackerBehavior == &actPlayer )
 				{
 					ShopkeeperPlayerHostility.onShopkeeperHit(this, myStats, attacker);
 				}
@@ -5358,7 +5373,12 @@ bool MonsterAllyFormation_t::getFollowLocation(Uint32 uid, Uint32 leaderUid, std
 	if ( !leader ) { return false; }
 	if ( leader->behavior != &actPlayer && leader->behavior != &actMonster ) { return false; }
 
-	auto& leaderUnits = units[leaderUid];
+	const auto leaderUnitsIt = units.find(leaderUid);
+	if ( leaderUnitsIt == units.end() )
+	{
+		return false;
+	}
+	const auto& leaderUnits = leaderUnitsIt->second;
 	auto findMelee = leaderUnits.meleeUnits.find(uid);
 	auto findRanged = leaderUnits.rangedUnits.find(uid);
 
@@ -5511,17 +5531,18 @@ void MonsterAllyFormation_t::updateOnFollowCommand(Uint32 uid, Entity* entity)
 
 int MonsterAllyFormation_t::getFollowerChaseLeaderInterval(Entity& my, Stat& myStats)
 {
+	const Uint32 myUid = my.getUID();
 	if ( myStats.leader_uid != 0 )
 	{
 		auto find = units.find(myStats.leader_uid);
 		if ( find != units.end() )
 		{
-			auto find2 = find->second.meleeUnits.find(my.getUID());
+			auto find2 = find->second.meleeUnits.find(myUid);
 			if ( find2 != find->second.meleeUnits.end() )
 			{
 				return find2->second.pathingDelay * TICKS_PER_SECOND + TICKS_PER_SECOND;
 			}
-			auto find3 = find->second.rangedUnits.find(my.getUID());
+			auto find3 = find->second.rangedUnits.find(myUid);
 			if ( find3 != find->second.rangedUnits.end() )
 			{
 				return find3->second.pathingDelay * TICKS_PER_SECOND + TICKS_PER_SECOND;
@@ -5533,17 +5554,18 @@ int MonsterAllyFormation_t::getFollowerChaseLeaderInterval(Entity& my, Stat& myS
 
 int MonsterAllyFormation_t::getFollowerPathingDelay(Entity& my, Stat& myStats)
 {
+	const Uint32 myUid = my.getUID();
 	if ( myStats.leader_uid != 0 )
 	{
 		auto find = units.find(myStats.leader_uid);
 		if ( find != units.end() )
 		{
-			auto find2 = find->second.meleeUnits.find(my.getUID());
+			auto find2 = find->second.meleeUnits.find(myUid);
 			if ( find2 != find->second.meleeUnits.end() )
 			{
 				return find2->second.pathingDelay;
 			}
-			auto find3 = find->second.rangedUnits.find(my.getUID());
+			auto find3 = find->second.rangedUnits.find(myUid);
 			if ( find3 != find->second.rangedUnits.end() )
 			{
 				return find3->second.pathingDelay;
@@ -5555,17 +5577,18 @@ int MonsterAllyFormation_t::getFollowerPathingDelay(Entity& my, Stat& myStats)
 
 int MonsterAllyFormation_t::getFollowerTryExtendedPathSearch(Entity& my, Stat& myStats)
 {
+	const Uint32 myUid = my.getUID();
 	if ( myStats.leader_uid != 0 )
 	{
 		auto find = units.find(myStats.leader_uid);
 		if ( find != units.end() )
 		{
-			auto find2 = find->second.meleeUnits.find(my.getUID());
+			auto find2 = find->second.meleeUnits.find(myUid);
 			if ( find2 != find->second.meleeUnits.end() )
 			{
 				return find2->second.tryExtendPath;
 			}
-			auto find3 = find->second.rangedUnits.find(my.getUID());
+			auto find3 = find->second.rangedUnits.find(myUid);
 			if ( find3 != find->second.rangedUnits.end() )
 			{
 				return find3->second.tryExtendPath;
@@ -5592,10 +5615,7 @@ void MonsterAllyFormation_t::updateFormation(Uint32 leaderUid, Uint32 monsterUpd
 	}
 	else if ( monsterUpdateUid != 0 ) // monster updated on behalf of leader
 	{
-		if ( leaderUnits.meleeUnits.find(monsterUpdateUid) == leaderUnits.meleeUnits.end() )
-		{
-			leaderUnits.meleeUnits[monsterUpdateUid] = MonsterAllies_t::FormationInfo_t(); // insert myself
-		}
+		leaderUnits.meleeUnits.try_emplace(monsterUpdateUid); // insert myself if needed
 		return;
 	}
 
@@ -5617,28 +5637,16 @@ void MonsterAllyFormation_t::updateFormation(Uint32 leaderUid, Uint32 monsterUpd
 					continue;
 				}
 
-				bool isRanged = ally->hasRangedWeapon();
+				bool isRanged = ally->hasRangedWeapon(false, stat);
 				if ( isRanged )
 				{
-					if ( leaderUnits.rangedUnits.find(allyUid) == leaderUnits.rangedUnits.end() )
-					{
-						leaderUnits.rangedUnits[allyUid] = MonsterAllies_t::FormationInfo_t();
-					}
-					if ( leaderUnits.meleeUnits.find(allyUid) != leaderUnits.meleeUnits.end() )
-					{
-						leaderUnits.meleeUnits.erase(allyUid);
-					}
+					leaderUnits.rangedUnits.try_emplace(allyUid);
+					leaderUnits.meleeUnits.erase(allyUid);
 				}
 				else
 				{
-					if ( leaderUnits.meleeUnits.find(allyUid) == leaderUnits.meleeUnits.end() )
-					{
-						leaderUnits.meleeUnits[allyUid] = MonsterAllies_t::FormationInfo_t();
-					}
-					if ( leaderUnits.rangedUnits.find(allyUid) != leaderUnits.rangedUnits.end() )
-					{
-						leaderUnits.rangedUnits.erase(allyUid);
-					}
+					leaderUnits.meleeUnits.try_emplace(allyUid);
+					leaderUnits.rangedUnits.erase(allyUid);
 				}
 			}
 		}
@@ -5648,6 +5656,14 @@ void MonsterAllyFormation_t::updateFormation(Uint32 leaderUid, Uint32 monsterUpd
 	{
 		leader = players[leader->skill[2]]->ghost.my;
 	}
+	const real_t leaderYawCos = cos(leader->yaw);
+	const real_t leaderYawSin = sin(leader->yaw);
+	const real_t leaderYawQuarterCos = -leaderYawSin;
+	const real_t leaderYawQuarterSin = leaderYawCos;
+	const real_t leaderYawPiCos = -leaderYawCos;
+	const real_t leaderYawPiSin = -leaderYawSin;
+	const real_t leaderX = leader->x;
+	const real_t leaderY = leader->y;
 
 	size_t formationIndex = 0;
 	for ( auto& unit : leaderUnits.meleeUnits )
@@ -5670,13 +5686,13 @@ void MonsterAllyFormation_t::updateFormation(Uint32 leaderUid, Uint32 monsterUpd
 			real_t offsetx = formationShape[formationIndex].second;
 			real_t offsety = formationShape[formationIndex].first;
 
-			real_t x = leader->x;
-			real_t y = leader->y;
-			x += (offsety * cos(leader->yaw + PI / 2) * 16.0);
-			y += (offsety * sin(leader->yaw + PI / 2) * 16.0);
+			real_t x = leaderX;
+			real_t y = leaderY;
+			x += (offsety * leaderYawQuarterCos * 16.0);
+			y += (offsety * leaderYawQuarterSin * 16.0);
 
-			x += (-offsetx * cos(leader->yaw + PI) * 16.0);
-			y += (-offsetx * sin(leader->yaw + PI) * 16.0);
+			x += (-offsetx * leaderYawPiCos * 16.0);
+			y += (-offsetx * leaderYawPiSin * 16.0);
 			/*messagePlayer(0, MESSAGE_DEBUG, "%.2f %.2f", x / 16, y / 16);
 
 			Entity* particle = spawnMagicParticle(leader);
@@ -5693,7 +5709,7 @@ void MonsterAllyFormation_t::updateFormation(Uint32 leaderUid, Uint32 monsterUpd
 			real_t oldy = ally->y;
 			ally->x = x;
 			ally->y = y;
-			double tangent = atan2(leader->y - ally->y, leader->x - ally->x);
+			double tangent = atan2(leaderY - ally->y, leaderX - ally->x);
 			bool oldPassable = leader->flags[PASSABLE]; // hack to linetrace ghosts
 			leader->flags[PASSABLE] = false;
 			lineTraceTarget(ally, ally->x, ally->y, tangent, 128, 0, false, leader);
@@ -5731,13 +5747,13 @@ void MonsterAllyFormation_t::updateFormation(Uint32 leaderUid, Uint32 monsterUpd
 			real_t offsetx = formationShape[formationIndex].second;
 			real_t offsety = formationShape[formationIndex].first;
 
-			real_t x = leader->x;
-			real_t y = leader->y;
-			x += (offsety * cos(leader->yaw + PI / 2) * 16.0);
-			y += (offsety * sin(leader->yaw + PI / 2) * 16.0);
+			real_t x = leaderX;
+			real_t y = leaderY;
+			x += (offsety * leaderYawQuarterCos * 16.0);
+			y += (offsety * leaderYawQuarterSin * 16.0);
 
-			x += (-offsetx * cos(leader->yaw + PI) * 16.0);
-			y += (-offsetx * sin(leader->yaw + PI) * 16.0);
+			x += (-offsetx * leaderYawPiCos * 16.0);
+			y += (-offsetx * leaderYawPiSin * 16.0);
 			/*messagePlayer(0, MESSAGE_DEBUG, "%.2f %.2f", x / 16, y / 16);
 
 			Entity* particle = spawnMagicParticle(leader);
@@ -5754,7 +5770,7 @@ void MonsterAllyFormation_t::updateFormation(Uint32 leaderUid, Uint32 monsterUpd
 			real_t oldy = ally->y;
 			ally->x = x;
 			ally->y = y;
-			double tangent = atan2(leader->y - ally->y, leader->x - ally->x);
+			double tangent = atan2(leaderY - ally->y, leaderX - ally->x);
 			bool oldPassable = leader->flags[PASSABLE]; // hack to linetrace ghosts
 			leader->flags[PASSABLE] = false;
 			lineTraceTarget(ally, ally->x, ally->y, tangent, 128, 0, false, leader);
@@ -6029,7 +6045,9 @@ bool monsterMoveAside(Entity* my, Entity* entity, bool ignoreMonsterState)
 	}
 
 	int x = 0, y = 0;
-	if ( cos(entity->yaw) > .4 )
+	const real_t entityYawCos = cos(entity->yaw);
+	const real_t entityYawSin = sin(entity->yaw);
+	if ( entityYawCos > .4 )
 	{
 		y += 16;
 		if ( checkObstacle(my->x, my->y + y, my, NULL) )
@@ -6042,7 +6060,7 @@ bool monsterMoveAside(Entity* my, Entity* entity, bool ignoreMonsterState)
 			}
 		}
 	}
-	else if ( cos(entity->yaw) < -.4 )
+	else if ( entityYawCos < -.4 )
 	{
 		y -= 16;
 		if ( checkObstacle(my->x, my->y + y, my, NULL) )
@@ -6055,7 +6073,7 @@ bool monsterMoveAside(Entity* my, Entity* entity, bool ignoreMonsterState)
 			}
 		}
 	}
-	if ( sin(entity->yaw) > .4 )
+	if ( entityYawSin > .4 )
 	{
 		x -= 16;
 		if ( checkObstacle(my->x + x, my->y, my, NULL) )
@@ -6068,7 +6086,7 @@ bool monsterMoveAside(Entity* my, Entity* entity, bool ignoreMonsterState)
 			}
 		}
 	}
-	else if ( sin(entity->yaw) < -.4 )
+	else if ( entityYawSin < -.4 )
 	{
 		x += 16;
 		if ( checkObstacle(my->x + x, my->y, my, NULL) )
@@ -6155,7 +6173,7 @@ bool makeFollower(int monsterclicked, bool ringconflict, char namesays[64],
 		return false;
 	}
 
-	Monster race = my->getRace();
+	const Monster race = myStats->type;
 
 	if ( myStats->leader_uid != 0 && uidToEntity(myStats->leader_uid) )
 	{
@@ -6163,7 +6181,7 @@ bool makeFollower(int monsterclicked, bool ringconflict, char namesays[64],
 		if ( myStats->leader_uid == players[monsterclicked]->entity->getUID() )
 		{
 			//Follows this player already!
-			if ( my->getINT() > -2 && race == HUMAN )
+			if ( statGetINT(myStats, my) > -2 && race == HUMAN )
 			{
 				//messagePlayer(monsterclicked, MESSAGE_INTERACTION | MESSAGE_WORLD, Language::get(535), namesays, stats[monsterclicked]->name);
 				players[monsterclicked]->worldUI.worldTooltipDialogue.createDialogueTooltip(my->getUID(),
@@ -6179,7 +6197,7 @@ bool makeFollower(int monsterclicked, bool ringconflict, char namesays[64],
 		else
 		{
 			//Follows somebody else.
-			if ( my->getINT() > -2 && race == HUMAN )
+			if ( statGetINT(myStats, my) > -2 && race == HUMAN )
 			{
 				//messagePlayer(monsterclicked, MESSAGE_INTERACTION | MESSAGE_WORLD, Language::get(536), namesays, stats[monsterclicked]->name);
 				players[monsterclicked]->worldUI.worldTooltipDialogue.createDialogueTooltip(my->getUID(),
@@ -6271,7 +6289,7 @@ bool makeFollower(int monsterclicked, bool ringconflict, char namesays[64],
 				{
 					canAlly = true;
 				}
-				else if ( race == HUMAN && (myStats->getEffectActive(EFF_DRUNK) || myStats->getEffectActive(EFF_CONFUSED))
+				else if ( race == HUMAN && (myStats->getEffectActiveUnchecked(EFF_DRUNK) || myStats->getEffectActiveUnchecked(EFF_CONFUSED))
 					&& stats[monsterclicked]->type != INCUBUS )
 				{
 					canAlly = true;
@@ -6279,7 +6297,7 @@ bool makeFollower(int monsterclicked, bool ringconflict, char namesays[64],
 					{
 						steamAchievementClient(monsterclicked, "BARONY_ACH_TEMPTRESS");
 					}
-					if ( myStats->getEffectActive(EFF_CONFUSED) )
+					if ( myStats->getEffectActiveUnchecked(EFF_CONFUSED) )
 					{
 						my->setEffect(EFF_CONFUSED, false, 0, true);
 					}
@@ -6370,8 +6388,8 @@ bool makeFollower(int monsterclicked, bool ringconflict, char namesays[64],
 				}
 			}
 			if ( myStats->monsterIsRecruitable()
-				|| (myStats->getEffectActive(EFF_PENANCE) >= 1 
-					&& myStats->getEffectActive(EFF_PENANCE) < 1 + MAXPLAYERS) )
+				|| (myStats->getEffectActiveUnchecked(EFF_PENANCE) >= 1
+					&& myStats->getEffectActiveUnchecked(EFF_PENANCE) < 1 + MAXPLAYERS) )
 			{
 				canAlly = true;
 			}
@@ -6395,7 +6413,7 @@ bool makeFollower(int monsterclicked, bool ringconflict, char namesays[64],
 		bool tryAlly = my->checkFriend(players[monsterclicked]->entity);
 		if ( stats[monsterclicked]->type == SUCCUBUS )
 		{
-			if ( race == HUMAN && (myStats->getEffectActive(EFF_DRUNK) || myStats->getEffectActive(EFF_CONFUSED)) )
+			if ( race == HUMAN && (myStats->getEffectActiveUnchecked(EFF_DRUNK) || myStats->getEffectActiveUnchecked(EFF_CONFUSED)) )
 			{
 				tryAlly = true;
 			}
@@ -6479,7 +6497,7 @@ bool makeFollower(int monsterclicked, bool ringconflict, char namesays[64],
 						{
 							canAlly = true;
 						}
-						else if ( race == HUMAN && (myStats->getEffectActive(EFF_DRUNK) || myStats->getEffectActive(EFF_CONFUSED))
+						else if ( race == HUMAN && (myStats->getEffectActiveUnchecked(EFF_DRUNK) || myStats->getEffectActiveUnchecked(EFF_CONFUSED))
 							&& stats[monsterclicked]->type != INCUBUS )
 						{
 							canAlly = true;
@@ -6487,7 +6505,7 @@ bool makeFollower(int monsterclicked, bool ringconflict, char namesays[64],
 							{
 								steamAchievementClient(monsterclicked, "BARONY_ACH_TEMPTRESS");
 							}
-							if ( myStats->getEffectActive(EFF_CONFUSED) )
+							if ( myStats->getEffectActiveUnchecked(EFF_CONFUSED) )
 							{
 								my->setEffect(EFF_CONFUSED, false, 0, true);
 							}
@@ -6582,8 +6600,8 @@ bool makeFollower(int monsterclicked, bool ringconflict, char namesays[64],
 						canAlly = true;
 					}
 					if ( myStats->monsterIsRecruitable()
-						|| (myStats->getEffectActive(EFF_PENANCE) >= 1
-							&& myStats->getEffectActive(EFF_PENANCE) < 1 + MAXPLAYERS) )
+						|| (myStats->getEffectActiveUnchecked(EFF_PENANCE) >= 1
+							&& myStats->getEffectActiveUnchecked(EFF_PENANCE) < 1 + MAXPLAYERS) )
 					{
 						canAlly = true;
 					}
@@ -6619,7 +6637,7 @@ bool makeFollower(int monsterclicked, bool ringconflict, char namesays[64],
 	if ( !canAlly )
 	{
 		//This one does not want to join your ever-enlarging cult.
-		if ( my->getINT() > -2 && race == HUMAN )
+		if ( statGetINT(myStats, my) > -2 && race == HUMAN )
 		{
 			//Human tells off the player.
 			//messagePlayer(monsterclicked, MESSAGE_INTERACTION | MESSAGE_WORLD, Language::get(530 + local_rng.rand() % 4), namesays);
@@ -6695,7 +6713,7 @@ bool makeFollower(int monsterclicked, bool ringconflict, char namesays[64],
 		}
     }
     
-	if ( my->getINT() > -2 && race == HUMAN )
+	if ( statGetINT(myStats, my) > -2 && race == HUMAN )
 	{
 		//messagePlayer(monsterclicked, MESSAGE_INTERACTION | MESSAGE_WORLD, Language::get(525 + local_rng.rand() % 4), namesays, stats[monsterclicked]->name);
 		players[monsterclicked]->worldUI.worldTooltipDialogue.createDialogueTooltip(my->getUID(),
@@ -6964,7 +6982,7 @@ void printFollowerTableForSkillsheet(int monsterclicked, Entity* my, Stat* mySta
 		for ( auto& playerRace : playerRaces )
 		{
 			stats[monsterclicked]->type = playerRace;
-			Monster originalRace = my->getRace();
+			const Monster originalRace = myStats->type;
 			for ( int j = 0; j < NUMMONSTERS; ++j )
 			{
 				myStats->type = (Monster)j;
@@ -7325,10 +7343,7 @@ static void authoredSquadUpdate(
 					squadmate->monsterTarget
 				);
 
-			if ( squadmateTarget
-				&& member->checkEnemy(
-					squadmateTarget
-				) )
+			if ( squadmateTarget && member->checkEnemy(squadmateTarget, memberStats) )
 			{
 				sharedTarget =
 					squadmateTarget;
@@ -7347,6 +7362,9 @@ static void authoredSquadUpdate(
 				& AUTHORED_SQUAD_ASSIST
 		) )
 	{
+		const Uint32 sharedTargetUid =
+			sharedTarget->getUID();
+
 		for ( node_t* node = map.creatures->first;
 			node;
 			node = node->next )
@@ -7389,7 +7407,7 @@ static void authoredSquadUpdate(
 			}
 
 			if ( squadmate->monsterTarget
-				!= sharedTarget->getUID() )
+				!= sharedTargetUid )
 			{
 				squadmate->monsterAcquireAttackTarget(
 					*sharedTarget,
@@ -7417,10 +7435,10 @@ static void authoredSquadUpdate(
 
 		if ( leader )
 		{
-			const real_t distance =
-				entityDist(member, leader);
+			const real_t distanceSquared =
+				entityDistSquared(member, leader);
 
-			if ( distance > 48.0 )
+			if ( distanceSquared > 48.0 * 48.0 )
 			{
 				member->monsterTargetX =
 					leader->x;
@@ -7429,7 +7447,7 @@ static void authoredSquadUpdate(
 				member->monsterState =
 					MONSTER_STATE_PATH;
 			}
-			else if ( distance < 28.0
+			else if ( distanceSquared < 28.0 * 28.0
 				&& member->monsterState
 					== MONSTER_STATE_PATH )
 			{
@@ -7464,11 +7482,29 @@ void actMonster(Entity* my)
 	bool hasrangedweapon = false;
 	bool myReflex;
 	Sint32 previousMonsterState = my->monsterState;
+	static thread_local std::vector<list_t*> nearbyTileLists;
+	static thread_local std::vector<std::pair<int, int>> possibleCoordinates;
+	static thread_local std::vector<int> alivePlayers;
+	const Uint32 myUid = my->getUID();
 
-	my->removeLightField();
-	if ( my->flags[BURNING] )
+	const bool isBurning = my->flags[BURNING];
+	const int lightX = my->x / 16;
+	const int lightY = my->y / 16;
+	const PlayableFloorId playableFloor = activeRuntimePlayableFloor();
+	const Sint32 lightLayer = activeRuntimeStructuralMapLayer();
+	if ( my->light != nullptr
+		&& ( !isBurning
+			|| my->light->sourceTag != LIGHT_SOURCE_NPC_BURNING
+			|| my->light->x != lightX
+			|| my->light->y != lightY
+			|| my->light->playableFloor != playableFloor
+			|| my->light->layer != lightLayer ) )
 	{
-		my->light = addLight(my->x / 16, my->y / 16, "npc_burning");
+		my->removeLightField();
+	}
+	if ( isBurning && my->light == nullptr )
+	{
+		my->light = addLight(lightX, lightY, "npc_burning");
 	}
 
 	// this is mostly a SERVER function.
@@ -7567,11 +7603,11 @@ void actMonster(Entity* my)
 		}
 
 		// request entity update (check if I've been deleted)
-		if ( my->ticks % TICKS_PER_SECOND == my->getUID() % TICKS_PER_SECOND )
+		if ( my->ticks % TICKS_PER_SECOND == myUid % TICKS_PER_SECOND )
 		{
 			strcpy((char*)net_packet->data, "ENTE");
 			net_packet->data[4] = clientnum;
-			SDLNet_Write32(my->getUID(), &net_packet->data[5]);
+			SDLNet_Write32(myUid, &net_packet->data[5]);
 			net_packet->address.host = net_server.host;
 			net_packet->address.port = net_server.port;
 			net_packet->len = 9;
@@ -7585,7 +7621,7 @@ void actMonster(Entity* my)
 		my->monsterExtraReflexTick = 0;
 		myReflex = true;
 	}
-	else if ( ticks % (TICKS_PER_SECOND) == my->getUID() % (TICKS_PER_SECOND / 2) )
+	else if ( ticks % (TICKS_PER_SECOND) == myUid % (TICKS_PER_SECOND / 2) )
 	{
 		my->monsterExtraReflexTick = 0;
 		myReflex = true;
@@ -7764,9 +7800,13 @@ void actMonster(Entity* my)
 	}
 	myStats->defending = false;
 	myStats->sneaking = 0;
+	const bool isSpiritWeapon = myStats->type == MONSTER_ADORCISED_WEAPON
+		&& myStats->hasAttribute("spirit_weapon");
+	const bool isImmobileTurret = myStats->type == SENTRYBOT
+		|| myStats->type == SPELLBOT || myStats->type == DUMMYBOT;
 
 	if ( ticks % 10
-		== my->getUID() % 10 )
+		== myUid % 10 )
 	{
 		authoredSquadUpdate(
 			my,
@@ -7775,7 +7815,7 @@ void actMonster(Entity* my)
 	}
 
 	// levitation
-	bool levitating = isLevitating(myStats);
+	bool levitating = isLevitating(myStats, my);
 
 	if ( myStats->type == MINOTAUR )
 	{
@@ -7789,9 +7829,10 @@ void actMonster(Entity* my)
 
 	if ( myStats->type == SHADOW && my->monsterTarget != 0 )
 	{
+		Entity* shadowTarget = uidToEntity(my->monsterTarget);
 		for ( int c = 0; c < MAXPLAYERS; ++c )
 		{
-			if ( players[c] && players[c]->entity && players[c]->entity->getUID() == my->monsterTarget )
+			if ( players[c] && players[c]->entity && players[c]->entity == shadowTarget )
 			{
 				assailant[c] = true; //Keeps combat music on as long as a shadow is hunting you down down down!
 				assailantTimer[c] = COMBAT_MUSIC_COOLDOWN;
@@ -7883,7 +7924,6 @@ void actMonster(Entity* my)
 							continue;
 						}
 
-						int mapIndex = (y) * MAPLAYERS + (x) * MAPLAYERS * map.height;
 						if ( !map.tileAt(x, y, OBSTACLELAYER, my->playableFloor) )
 						{
 							// wall has been broken, fights on
@@ -7970,7 +8010,7 @@ void actMonster(Entity* my)
 		{
 			if ( myStats->type == LICH_ICE )
 			{
-				numMonsterTypeAliveOnMap(LICH_FIRE, lichAlly);
+				numMonsterTypeAliveOnMap(LICH_FIRE, lichAlly, 1);
 				if ( lichAlly == nullptr )
 				{
 					//messagePlayer(0, "DEAD");
@@ -7999,7 +8039,7 @@ void actMonster(Entity* my)
 			}
 			else
 			{
-				numMonsterTypeAliveOnMap(LICH_ICE, lichAlly);
+				numMonsterTypeAliveOnMap(LICH_ICE, lichAlly, 1);
 				if ( lichAlly == nullptr )
 				{
 					//messagePlayer(0, "DEAD");
@@ -8027,8 +8067,10 @@ void actMonster(Entity* my)
 				}
 			}
 		}
-		real_t lichDist = 0.f;
-		Entity* target = uidToEntity(my->monsterTarget);
+		real_t lichDistSquared = 0.f;
+		Entity* target = my->monsterTarget != 0
+			? uidToEntity(my->monsterTarget)
+			: nullptr;
 
 		if ( myStats->OLDHP != myStats->HP && myStats->HP > 0 )
 		{
@@ -8093,7 +8135,7 @@ void actMonster(Entity* my)
 					}
 					if ( myStats->type == LICH_FIRE )
 					{
-						if ( !myStats->getEffectActive(EFF_VAMPIRICAURA) )
+		if ( !myStats->getEffectActiveUnchecked(EFF_VAMPIRICAURA) )
 						{
 							if ( (lichAlly && lichAlly->monsterState != MONSTER_STATE_LICH_CASTSPELLS)
 								|| my->monsterLichAllyStatus == LICH_ALLY_DEAD
@@ -8129,7 +8171,9 @@ void actMonster(Entity* my)
 			{
 				if ( target )
 				{
-					lichDist = sqrt(pow(my->x - target->x, 2) + pow(my->y - target->y, 2));
+					const real_t dx = my->x - target->x;
+					const real_t dy = my->y - target->y;
+					lichDistSquared = dx * dx + dy * dy;
 				}
 				if ( ticks % 30 == 0 )
 				{
@@ -8137,23 +8181,42 @@ void actMonster(Entity* my)
 					int sides = 0;
 					int my_x = static_cast<int>(my->x) >> 4;
 					int my_y = static_cast<int>(my->y) >> 4;
-					int mapIndex = (my_y) * MAPLAYERS + (my_x + 1) * MAPLAYERS * map.height;
-					if ( map.tileAt(my_x + 1, my_y, OBSTACLELAYER, my->playableFloor) )   // wall
+					const bool useAuthoredLayerStack =
+						map.playableFloorUsesAuthoredLayerStack(my->playableFloor);
+					const Sint32* lichFloorTiles = useAuthoredLayerStack
+						? map.tiles
+						: map.tilesForPlayableFloor(my->playableFloor);
+					const int lichObstacleLayer = OBSTACLELAYER
+						+ (useAuthoredLayerStack ? my->playableFloor : 0);
+					const bool lichObstacleLayerValid = lichObstacleLayer >= 0
+						&& lichObstacleLayer < MAPLAYERS;
+					const int lichColumnStride = static_cast<int>(map.height) * MAPLAYERS;
+					const auto lichObstacleAt = [&](const int x, const int y) -> bool
+					{
+						if ( x < 0 || x >= static_cast<int>(map.width)
+							|| y < 0 || y >= static_cast<int>(map.height)
+							|| !lichObstacleLayerValid || !lichFloorTiles )
+						{
+							return false;
+						}
+						const std::size_t tileIndex = static_cast<std::size_t>(y) * MAPLAYERS
+							+ static_cast<std::size_t>(x) * lichColumnStride
+							+ static_cast<std::size_t>(lichObstacleLayer);
+						return lichFloorTiles[tileIndex] != 0;
+					};
+					if ( lichObstacleAt(my_x + 1, my_y) )   // wall
 					{
 						++sides;
 					}
-					mapIndex = (my_y) * MAPLAYERS + (my_x - 1) * MAPLAYERS * map.height;
-					if ( map.tileAt(my_x - 1, my_y, OBSTACLELAYER, my->playableFloor) )   // wall
+					if ( lichObstacleAt(my_x - 1, my_y) )   // wall
 					{
 						++sides;
 					}
-					mapIndex = (my_y + 1) * MAPLAYERS + (my_x) * MAPLAYERS * map.height;
-					if ( map.tileAt(my_x, my_y + 1, OBSTACLELAYER, my->playableFloor) )   // wall
+					if ( lichObstacleAt(my_x, my_y + 1) )   // wall
 					{
 						++sides;
 					}
-					mapIndex = (my_y - 1) * MAPLAYERS + (my_x) * MAPLAYERS * map.height;
-					if ( map.tileAt(my_x, my_y - 1, OBSTACLELAYER, my->playableFloor) )   // wall
+					if ( lichObstacleAt(my_x, my_y - 1) )   // wall
 					{
 						++sides;
 					}
@@ -8221,7 +8284,7 @@ void actMonster(Entity* my)
 							my->monsterSpecialTimer = 20;
 						}
 					}
-					else if ( lichDist > 64 )
+					else if ( lichDistSquared > 64 * 64 )
 					{
 						if ( target && local_rng.rand() % 100 == 0 )
 						{
@@ -8271,7 +8334,7 @@ void actMonster(Entity* my)
 							}
 						}
 					}
-					else if ( (lichDist < 32) || (enemiesInMelee > 1) )
+					else if ( (lichDistSquared < 32 * 32) || (enemiesInMelee > 1) )
 					{
 						if ( (target && ticks % 10 == 0 && local_rng.rand() % 100 == 0) || (enemiesInMelee > 1 && local_rng.rand() % 8 == 0) )
 						{
@@ -8312,7 +8375,7 @@ void actMonster(Entity* my)
 							my->monsterLichIceCastSeq = LICH_ATK_CHARGE_AOE;
 						}
 					}
-					else if ( lichDist > 64 )
+					else if ( lichDistSquared > 64 * 64 )
 					{
 						// chance to dodge towards the target if distance is great enough.
 						if ( local_rng.rand() % 100 == 0 )
@@ -8324,7 +8387,7 @@ void actMonster(Entity* my)
 							if ( lichAlly && target )
 							{
 								// if ally is close to your target, then don't dodge towards.
-								if ( entityDist(lichAlly, target) > 48.0 )
+								if ( entityDistSquared(lichAlly, target) > 48.0 * 48.0 )
 								{
 									playSoundEntity(my, 180, 128);
 									tangent = atan2(target->y - my->y, target->x - my->x);
@@ -8408,15 +8471,21 @@ void actMonster(Entity* my)
 				my->monsterLichMagicCastCount = 0;
 				my->monsterLichFireMeleeSeq = 0;
 				// acquire a new target.
-				lichDist = 1024;
+				double closestDistanceSquared = 1024.0 * 1024.0;
 				for ( node = map.creatures->first; node != nullptr; node = node->next ) //Only creatures need to be targeted.
 				{
 					Entity* tempEntity = (Entity*)node->element;
-					if ( tempEntity->behavior == &actPlayer 
-						&& (sqrt(pow(my->x - tempEntity->x, 2) + pow(my->y - tempEntity->y, 2)) < lichDist)
+					if ( !tempEntity || tempEntity->behavior != &actPlayer )
+					{
+						continue;
+					}
+					const real_t dx = my->x - tempEntity->x;
+					const real_t dy = my->y - tempEntity->y;
+					const real_t candidateDistanceSquared = dx * dx + dy * dy;
+					if ( candidateDistanceSquared < closestDistanceSquared
 						)
 					{
-						lichDist = sqrt(pow(my->x - tempEntity->x, 2) + pow(my->y - tempEntity->y, 2));
+						closestDistanceSquared = candidateDistanceSquared;
 						target = tempEntity;
 					}
 				}
@@ -8436,15 +8505,25 @@ void actMonster(Entity* my)
 				my->monsterLichMagicCastCount = 0;
 				my->monsterLichFireMeleeSeq = 0;
 				// acquire a new target.
-				lichDist = 1024;
+				double closestDistanceSquared = 1024.0 * 1024.0;
 				for ( node = map.creatures->first; node != nullptr; node = node->next ) //Only creatures need to be targeted.
 				{
 					Entity* tempEntity = (Entity*)node->element;
-					if ( tempEntity && tempEntity->behavior == &actPlayer
-						&& (sqrt(pow(my->x - tempEntity->x, 2) + pow(my->y - tempEntity->y, 2)) < lichDist)
+					if ( !tempEntity )
+					{
+						continue;
+					}
+					if ( tempEntity->behavior != &actPlayer )
+					{
+						continue;
+					}
+					const real_t dx = my->x - tempEntity->x;
+					const real_t dy = my->y - tempEntity->y;
+					const real_t candidateDistanceSquared = dx * dx + dy * dy;
+					if ( candidateDistanceSquared < closestDistanceSquared
 						)
 					{
-						lichDist = sqrt(pow(my->x - tempEntity->x, 2) + pow(my->y - tempEntity->y, 2));
+						closestDistanceSquared = candidateDistanceSquared;
 						target = tempEntity;
 					}
 				}
@@ -8472,7 +8551,7 @@ void actMonster(Entity* my)
 		&& my->monsterState != MONSTER_STATE_LICHFIRE_DIE 
 		&& my->monsterState != MONSTER_STATE_LICHICE_DIE )
 	{
-		Uint8 cursedFlesh = myStats->getEffectActive(EFF_CURSE_FLESH);
+		Uint8 cursedFlesh = myStats->getEffectActiveUnchecked(EFF_CURSE_FLESH);
 		if ( cursedFlesh & (1 << 7) )
 		{
 			int player = -1;
@@ -8621,12 +8700,6 @@ void actMonster(Entity* my)
 		myStats->mask = NULL;
 		node_t* nextnode = NULL;
 
-		int mapIndex = 0;
-		if ( my->x >= 0 && my->y >= 0 && my->x < map.width << 4 && my->y < map.height << 4 )
-		{
-			mapIndex = (int)(my->y / 16)* MAPLAYERS + (int)(my->x / 16) * MAPLAYERS * map.height;
-		}
-
 		for ( node = myStats->inventory.first; node != NULL; node = nextnode )
 		{
 			nextnode = node->next;
@@ -8648,8 +8721,12 @@ void actMonster(Entity* my)
 					{
 						if ( myStats->getAttribute("gnome_type").find("gnome2") != std::string::npos )
 						{
-							if ( !(swimmingtiles[map.tileAt(static_cast<int>(my->x / 16), static_cast<int>(my->y / 16), FLOORLAYER, my->playableFloor)]
-									|| lavatiles[map.tileAt(static_cast<int>(my->x / 16), static_cast<int>(my->y / 16), FLOORLAYER, my->playableFloor)]) )
+							const Sint32 floorTile = map.tileAt(
+								static_cast<int>(my->x / 16),
+								static_cast<int>(my->y / 16),
+								FLOORLAYER,
+								my->playableFloor);
+							if ( !(swimmingtiles[floorTile] || lavatiles[floorTile]) )
 							{
 								item->isDroppable = false;
 								if ( item->type >= TOOL_BOMB && item->type <= TOOL_TELEPORT_BOMB )
@@ -8707,7 +8784,7 @@ void actMonster(Entity* my)
 					{
 						for ( node_t* allyNode = stats[c]->FOLLOWERS.first; allyNode != nullptr; allyNode = allyNode->next )
 						{
-							if ( *((Uint32*)allyNode->element) == my->getUID() )
+							if ( *((Uint32*)allyNode->element) == myUid )
 							{
 								list_RemoveNode(allyNode);
 								if ( myStats->monsterIsCharmed == 1 && client_classes[c] == CLASS_MESMER )
@@ -8716,12 +8793,12 @@ void actMonster(Entity* my)
 								}
 								if ( !players[c]->isLocalPlayer() )
 								{
-									serverRemoveClientFollower(c, my->getUID());
+									serverRemoveClientFollower(c, myUid);
 								}
 								else
 								{
 									if ( FollowerMenu[c].recentEntity && (FollowerMenu[c].recentEntity->getUID() == 0
-										|| FollowerMenu[c].recentEntity->getUID() == my->getUID()) )
+										|| FollowerMenu[c].recentEntity->getUID() == myUid) )
 									{
 										FollowerMenu[c].recentEntity = nullptr;
 									}
@@ -8740,7 +8817,7 @@ void actMonster(Entity* my)
 		}
 
 		bool skipObituary = false;
-		if ( myStats->getAttribute("skip_obituary") != "" )
+		if ( myStats->hasAttribute("skip_obituary") )
 		{
 			skipObituary = true;
 		}
@@ -8748,7 +8825,7 @@ void actMonster(Entity* my)
 		{
 			skipObituary = true;
 		}
-		else if ( myStats->type == MONSTER_ADORCISED_WEAPON && myStats->getAttribute("spirit_weapon") != "" )
+		else if ( isSpiritWeapon )
 		{
 			skipObituary = true;
 		}
@@ -9204,35 +9281,39 @@ void actMonster(Entity* my)
 	}
 
 	// calculate weight
-	real_t weightratio = my->monsterGetWeightRatio();
+	real_t weightratio = my->monsterGetWeightRatio(myStats);
 	// determine if I have a ranged weapon or not
-	hasrangedweapon = my->hasRangedWeapon();
+	hasrangedweapon = my->hasRangedWeapon(false, myStats);
 
 	// effect of a ring of conflict
 	bool ringconflict = false;
 	Entity* ringConflictHolder = nullptr;
 	if ( myStats->type != LICH_ICE && myStats->type != LICH_FIRE )
 	{
+		const real_t conflictRange = 5 * TOUCHRANGE;
+		const real_t conflictRangeSquared = conflictRange * conflictRange;
 		for ( node = map.creatures->first; node != nullptr; node = node->next ) //Only creatures can wear rings, so don't search map.entities.
 		{
 			Entity* tempentity = (Entity*)node->element;
 			if ( tempentity != nullptr && tempentity != my )
 			{
+				const real_t dx = my->x - tempentity->x;
+				const real_t dy = my->y - tempentity->y;
+				if ( dx * dx + dy * dy >= conflictRangeSquared )
+				{
+					continue;
+				}
 				Stat* tempstats = tempentity->getStats();
 				if ( tempstats && tempstats->ring && tempstats->ring->type == RING_CONFLICT )
 				{
-					int conflictRange = 5 * TOUCHRANGE;
-					if ( sqrt(pow(my->x - tempentity->x, 2) + pow(my->y - tempentity->y, 2)) < conflictRange )
+					tangent = atan2(tempentity->y - my->y, tempentity->x - my->x);
+					lineTrace(my, my->x, my->y, tangent, conflictRange, 0, false);
+					ringconflict = true;
+					if ( hit.entity == tempentity )
 					{
-						tangent = atan2(tempentity->y - my->y, tempentity->x - my->x);
-						lineTrace(my, my->x, my->y, tangent, conflictRange, 0, false);
-						ringconflict = true;
-						if ( hit.entity == tempentity )
-						{
-							ringConflictHolder = tempentity;
-						}
-						break;
+						ringConflictHolder = tempentity;
 					}
+					break;
 				}
 			}
 		}
@@ -9286,23 +9367,12 @@ void actMonster(Entity* my)
 	if ( handleinvisible )
 	{
 		//TODO: Should this use isInvisible()?
-		if ( myStats->getEffectActive(EFF_INVISIBLE) )
+		const bool invisible = myStats->getEffectActiveUnchecked(EFF_INVISIBLE) != 0;
+		my->flags[INVISIBLE] = invisible;
+		for ( node = list_Node(&my->children, 2); node != NULL; node = node->next )
 		{
-			my->flags[INVISIBLE] = true;
-			for ( node = list_Node(&my->children, 2); node != NULL; node = node->next )
-			{
-				Entity* entity = (Entity*)node->element;
-				entity->flags[INVISIBLE] = true;
-			}
-		}
-		else
-		{
-			my->flags[INVISIBLE] = false;
-			for ( node = list_Node(&my->children, 2); node != NULL; node = node->next )
-			{
-				Entity* entity = (Entity*)node->element;
-				entity->flags[INVISIBLE] = false;
-			}
+			Entity* entity = (Entity*)node->element;
+			entity->flags[INVISIBLE] = invisible;
 		}
 	}
 
@@ -9342,13 +9412,13 @@ void actMonster(Entity* my)
 	if ( monsterclicked >= 0 && monsterclicked < MAXPLAYERS
 		&& players[monsterclicked] && players[monsterclicked]->entity )
 	{
-		if ( !my->isMobile() )
+		if ( !my->isMobile(myStats) )
 		{
 			// message the player, "the %s doesn't respond"
 			if ( my->isInertMimic() )
 			{
 				// wake up
-				if ( myStats->getEffectActive(EFF_MIMIC_LOCKED) )
+				if ( myStats->getEffectActiveUnchecked(EFF_MIMIC_LOCKED) )
 				{
 					messagePlayer(monsterclicked, MESSAGE_INTERACTION, Language::get(462));
 					playSoundEntity(my, 152, 64);
@@ -9526,14 +9596,16 @@ void actMonster(Entity* my)
 				else
 				{
 					bool canTrade = true;
+					Entity* currentTarget = uidToEntity(my->monsterTarget);
 
 					for ( int i = 0; i < MAXPLAYERS; ++i )
 					{
 						if ( players[i] && players[i]->entity ) // check hostiles
 						{
-							if ( uidToEntity(my->monsterTarget) == players[i]->entity )
+							if ( currentTarget == players[i]->entity )
 							{
 								canTrade = false;
+								break;
 							}
 						}
 					}
@@ -9668,7 +9740,7 @@ void actMonster(Entity* my)
 		{
 			if ( my->ticks % 50 == 0 )
 			{
-				if ( myTarget->monsterTarget != my->getUID() )
+				if ( myTarget->monsterTarget != myUid )
 				{
 					switch ( myTarget->getRace() )
 					{
@@ -9684,7 +9756,7 @@ void actMonster(Entity* my)
 					}
 				}
 			}
-			if ( my->isMobile() && my->ticks > 10 )
+			if ( my->isMobile(myStats) && my->ticks > 10 )
 			{
 				if ( (my->monsterState != MONSTER_STATE_WAIT && my->monsterHitTime >= 30 && my->monsterHitTime <= 40)
 					|| (my->ticks >= 100 && my->monsterAttack == 0) )
@@ -9692,10 +9764,13 @@ void actMonster(Entity* my)
 					my->monsterReleaseAttackTarget();
 					my->attack(MONSTER_POSE_INCUBUS_TAUNT, 0, nullptr);
 				}
-				else if ( my->monsterState == MONSTER_STATE_WAIT )
-				{
-					my->monsterHitTime = HITRATE - 3;
-					if ( entityDist(my, myTarget) > STRIKERANGE * 1.5 )
+		else if ( my->monsterState == MONSTER_STATE_WAIT )
+		{
+			my->monsterHitTime = HITRATE - 3;
+			const real_t targetDeltaX = my->x - myTarget->x;
+			const real_t targetDeltaY = my->y - myTarget->y;
+			if ( my->playableFloor != myTarget->playableFloor
+				|| targetDeltaX * targetDeltaX + targetDeltaY * targetDeltaY > (STRIKERANGE * 1.5) * (STRIKERANGE * 1.5) )
 					{
 						my->monsterState = MONSTER_STATE_PATH;
 						my->monsterTarget = myTarget->getUID();
@@ -9718,7 +9793,7 @@ void actMonster(Entity* my)
 		}
 	}
 
-	if ( myStats->getEffectActive(EFF_SEEK_CREATURE) )
+		if ( myStats->getEffectActiveUnchecked(EFF_SEEK_CREATURE) )
 	{
 		if ( !(my->monsterState == MONSTER_STATE_HUNT || my->monsterState == MONSTER_STATE_PATH) )
 		{
@@ -9726,7 +9801,7 @@ void actMonster(Entity* my)
 		}
 	}
 
-	if ( my->getUID() % TICKS_PER_SECOND == ticks % TICKS_PER_SECOND )
+	if ( myUid % TICKS_PER_SECOND == ticks % TICKS_PER_SECOND )
 	{
 		if ( myStats && myStats->leader_uid != 0 )
 		{
@@ -9755,14 +9830,14 @@ void actMonster(Entity* my)
 			}
 			else if ( leader && leader->behavior == &actMonster )
 			{
-				monsterAllyFormations.updateFormation(myStats->leader_uid, my->getUID());
+				monsterAllyFormations.updateFormation(myStats->leader_uid, myUid);
 				monsterAllyFormations.updateFormation(myStats->leader_uid);
 			}
 		}
 	}
 
 	bool wasInsideEntity = false;
-	if ( my->isMobile() )
+	if ( my->isMobile(myStats) )
 	{
 		// ghouls rise out of the dirt :O
 		if ( myStats->type == GHOUL )
@@ -9785,8 +9860,28 @@ void actMonster(Entity* my)
 		}
 
 		// being bumped by someone friendly
-		std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1);
-		for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+		const auto setPushAwayVelocity = [my](const Entity* other)
+		{
+			const real_t deltaX = my->x - other->x;
+			const real_t deltaY = my->y - other->y;
+			const real_t distanceSquared = deltaX * deltaX + deltaY * deltaY;
+			if ( distanceSquared > 0.0 )
+			{
+				const real_t scale = 0.1 / sqrt(distanceSquared);
+				MONSTER_VELX = deltaX * scale;
+				MONSTER_VELY = deltaY * scale;
+			}
+			else
+			{
+				// atan2(0, 0) produces zero in the original implementation.
+				MONSTER_VELX = 0.1;
+			MONSTER_VELY = 0.0;
+			}
+		};
+		const bool myKnockbackEffect = (myStats->type == MONSTER_ADORCISED_WEAPON || myStats->type == EARTH_ELEMENTAL)
+			&& myStats->getEffectActiveUnchecked(EFF_KNOCKBACK);
+		TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1, nearbyTileLists);
+		for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 		{
 			list_t* currentList = *it;
 			for ( node2 = currentList->first; node2 != nullptr; node2 = node2->next ) //Can't convert to map.creatures because of doorframes.
@@ -9796,68 +9891,68 @@ void actMonster(Entity* my)
 				{
 					continue;
 				}
+				const auto entityBehavior = entity->behavior;
 
-				if ( entity->behavior == &actChest && myStats->type == EARTH_ELEMENTAL )
+				if ( entityBehavior == &actChest && myStats->type == EARTH_ELEMENTAL )
 				{
 					// check for spawning on chest
 				}
-				else if ( entity->behavior != &actMonster && entity->behavior != &actPlayer && entity->behavior != &actDoorFrame
-					&& !(entity->behavior == &actColliderDecoration 
+				else if ( entityBehavior != &actMonster && entityBehavior != &actPlayer && entityBehavior != &actDoorFrame
+					&& !(entityBehavior == &actColliderDecoration
 						&& ((entity->flags[PASSABLE] && entity->colliderHasCollision != 0)
 							|| (entity->isColliderPathableMonster(myStats->type))) ))
 				{
 					continue;
 				}
-				if ( entity->sprite == 1822 ) /* fire sprite */
-				{
-					continue;
-				}
+			if ( entity->sprite == 1822 ) /* fire sprite */
+			{
+				continue;
+			}
 
-				int sizex = my->sizex;
-				int sizey = my->sizey;
-				if ( entity->getRace() == BUGBEAR && myStats->type == BUGBEAR )
+			Stat* entityStats = (entityBehavior == &actMonster || entityBehavior == &actPlayer)
+				? entity->getStats() : nullptr;
+			const Monster entityRace = entityStats ? entityStats->type : NOTHING;
+			int sizex = my->sizex;
+			int sizey = my->sizey;
+			if ( entityRace == BUGBEAR && myStats->type == BUGBEAR )
+			{
+				my->sizex = 8;
+				my->sizey = 8;
+			}
+			bool entityInside = entityInsideEntity(my, entity);
+			my->sizex = sizex;
+			my->sizey = sizey;
+		if ( entityInside && entityRace != GYROBOT )
+			{
+				if ( entityBehavior == &actColliderDecoration )
 				{
-					my->sizex = 8;
-					my->sizey = 8;
+					setPushAwayVelocity(entity);
 				}
-				bool entityInside = entityInsideEntity(my, entity);
-				my->sizex = sizex;
-				my->sizey = sizey;
-				if ( entityInside && entity->getRace() != GYROBOT )
-				{
-					if ( entity->behavior == &actColliderDecoration )
-					{
-						double tangent = atan2(my->y - entity->y, my->x - entity->x);
-						MONSTER_VELX = cos(tangent) * .1;
-						MONSTER_VELY = sin(tangent) * .1;
-					}
-					else if ( entity->behavior != &actDoorFrame )
+					else if ( entityBehavior != &actDoorFrame )
 					{
 						bool skip = false;
-						if ( myStats->type == MONSTER_ADORCISED_WEAPON || entity->getRace() == MONSTER_ADORCISED_WEAPON )
+						if ( myStats->type == MONSTER_ADORCISED_WEAPON || entityRace == MONSTER_ADORCISED_WEAPON )
 						{
-							if ( myStats->getEffectActive(EFF_KNOCKBACK) )
+							if ( myKnockbackEffect )
 							{
 								skip = true;
 							}
-							else if ( entity->getStats() && entity->getStats()->getEffectActive(EFF_KNOCKBACK) )
+							else if ( entityStats && entityStats->getEffectActiveUnchecked(EFF_KNOCKBACK) )
 							{
 								skip = true;
 							}
 						}
-						if ( (myStats->type == EARTH_ELEMENTAL && (my->flags[PASSABLE] || myStats->getEffectActive(EFF_KNOCKBACK)) )
-							|| (entity->flags[PASSABLE] && entity->getRace() == EARTH_ELEMENTAL) )
+						if ( (myStats->type == EARTH_ELEMENTAL && (my->flags[PASSABLE] || myKnockbackEffect) )
+							|| (entity->flags[PASSABLE] && entityRace == EARTH_ELEMENTAL) )
 						{
 							skip = true;
 						}
 						if ( !skip )
 						{
-							double tangent = atan2(my->y - entity->y, my->x - entity->x);
-							MONSTER_VELX = cos(tangent) * .1;
-							MONSTER_VELY = sin(tangent) * .1;
+							setPushAwayVelocity(entity);
 						}
 					}
-					else if ( entity->behavior == &actDoorFrame && 
+					else if ( entityBehavior == &actDoorFrame &&
 						entity->flags[INVISIBLE] )
 					{
 						int mapx = (int)floor(entity->x / 16);
@@ -9865,12 +9960,11 @@ void actMonster(Entity* my)
 						if ( entity->yaw >= -0.1 && entity->yaw <= 0.1 )
 						{
 							// east/west doorway
-							if ( my->y < floor(entity->y / 16) * 16 + 8 )
+							if ( my->y < mapy * 16 + 8 )
 							{
 								bool slide = true;
 								if ( mapy - 1 > 0 )
 								{
-									int index = (mapy - 1) * MAPLAYERS + (mapx) * MAPLAYERS * map.height;
 									if ( !map.tileAt(mapx, mapy - 1, OBSTACLELAYER, my->playableFloor) )
 									{
 										// no effect, wall is missing
@@ -9890,7 +9984,6 @@ void actMonster(Entity* my)
 								bool slide = true;
 								if ( mapy + 1 < map.height )
 								{
-									int index = (mapy + 1) * MAPLAYERS + (mapx) * MAPLAYERS * map.height;
 									if ( !map.tileAt(mapx, mapy + 1, OBSTACLELAYER, my->playableFloor) )
 									{
 										// no effect, wall is missing
@@ -9909,12 +10002,11 @@ void actMonster(Entity* my)
 						else
 						{
 							// north/south doorway
-							if ( my->x < floor(entity->x / 16) * 16 + 8 )
+							if ( my->x < mapx * 16 + 8 )
 							{
 								bool slide = true;
 								if ( mapx - 1 > 0 )
 								{
-									int index = (mapy) * MAPLAYERS + (mapx - 1) * MAPLAYERS * map.height;
 									if ( !map.tileAt(mapx - 1, mapy, OBSTACLELAYER, my->playableFloor) )
 									{
 										// no effect, wall is missing
@@ -9934,7 +10026,6 @@ void actMonster(Entity* my)
 								bool slide = true;
 								if ( mapx + 1 < map.width )
 								{
-									int index = (mapy) * MAPLAYERS + (mapx + 1) * MAPLAYERS * map.height;
 									if ( !map.tileAt(mapx + 1, mapy, OBSTACLELAYER, my->playableFloor) )
 									{
 										// no effect, wall is missing
@@ -10029,7 +10120,11 @@ void actMonster(Entity* my)
 			}
 		}
 
-		if ( myStats->getEffectActive(EFF_PACIFY) || myStats->getEffectActive(EFF_FEAR) )
+		const Uint8 pacifyEffect = myStats->getEffectActiveUnchecked(EFF_PACIFY);
+		const Uint8 fearEffect = myStats->getEffectActiveUnchecked(EFF_FEAR);
+		const Uint8 disorientedEffect = myStats->getEffectActiveUnchecked(EFF_DISORIENTED);
+		const Uint8 rootedEffect = myStats->getEffectActiveUnchecked(EFF_ROOTED);
+		if ( pacifyEffect || fearEffect )
 		{
 			my->monsterHitTime = HITRATE / 2; // stop this incrementing to HITRATE but leave monster ready to strike shortly after.
 		}
@@ -10063,12 +10158,12 @@ void actMonster(Entity* my)
 			myStats->defending = false;
 		}
 
-		if ( myStats->getEffectActive(EFF_SPIN) )
+		if ( myStats->getEffectActiveUnchecked(EFF_SPIN) )
 		{
 			my->monsterLookTime = 1;
 			my->monsterLookDir += PI / 16;
 		}
-		if ( myStats->getEffectActive(EFF_DISORIENTED) == 2 )
+		if ( disorientedEffect == 2 )
 		{
 			if ( myStats->EFFECTS_TIMERS[EFF_DISORIENTED] == 1 )
 			{
@@ -10129,18 +10224,18 @@ void actMonster(Entity* my)
 		if (my->monsterAllyIndex >= 0
 			&& my->monsterAllyIndex < MAXPLAYERS
 			&& my->monsterAllyState == ALLY_STATE_DEFAULT
-			&& !myStats->getEffectActive(EFF_FEAR)
-			&& !myStats->getEffectActive(EFF_DISORIENTED)
-			&& !myStats->getEffectActive(EFF_ROOTED)
+			&& !fearEffect
+			&& !disorientedEffect
+			&& !rootedEffect
 			&& !isIllusionTaunt
-			&& !monsterIsImmobileTurret(my, myStats))
+			&& !isImmobileTurret)
 		{
 			const int refreshInterval = std::max(
 				1,
 				monsterAllyFormations.getFollowerChaseLeaderInterval(
 					*my, *myStats));
 			const bool refreshRoute =
-				my->getUID() % TICKS_PER_SECOND
+				myUid % TICKS_PER_SECOND
 					== ticks % refreshInterval;
 			const AutomatiaFollowerVerticalNavigationStatus verticalStatus =
 				updateAutomatiaFollowerVerticalNavigation(
@@ -10186,8 +10281,15 @@ void actMonster(Entity* my)
 			//my->monsterTarget = -1; //TODO: Setting it to -1 = Bug? -1 may not work properly for cases such as: if ( !my->monsterTarget )
 			if ( myStats->type == DUCK_SMALL )
 			{
-				Entity* target = uidToEntity(my->monsterTarget);
-				if ( target && entityDist(target, my) < 64.0 )
+				Entity* target = my->monsterTarget != 0
+					? uidToEntity(my->monsterTarget)
+					: nullptr;
+				const real_t targetDX = target ? target->x - my->x : 0.0;
+				const real_t targetDY = target ? target->y - my->y : 0.0;
+				const bool targetInRange = target
+					&& target->playableFloor == my->playableFloor
+					&& targetDX * targetDX + targetDY * targetDY < 64.0 * 64.0;
+				if ( targetInRange )
 				{
 					// don't release, try path again
 					if ( myReflex )
@@ -10210,7 +10312,7 @@ void actMonster(Entity* my)
 			{
 				my->monsterReleaseAttackTarget();
 			}
-			if ( !myStats->getEffectActive(EFF_KNOCKBACK) )
+			if ( !myStats->getEffectActiveUnchecked(EFF_KNOCKBACK) )
 			{
 				MONSTER_VELX = 0;
 				MONSTER_VELY = 0;
@@ -10226,25 +10328,38 @@ void actMonster(Entity* my)
 				}
 			}
 
+			const bool fearActive = myStats->getEffectActiveUnchecked(EFF_FEAR);
+			const bool disoriented = myStats->getEffectActiveUnchecked(EFF_DISORIENTED);
+			const bool knockbackActive = myStats->getEffectActiveUnchecked(EFF_KNOCKBACK);
 			Entity* scaryEntity = nullptr;
-			if ( myStats->getEffectActive(EFF_FEAR) && my->monsterFearfulOfUid != 0
-				&& !myStats->getEffectActive(EFF_DISORIENTED)
-				&& !myStats->getEffectActive(EFF_KNOCKBACK) && !isIllusionTaunt )
+			if ( fearActive && my->monsterFearfulOfUid != 0
+				&& !disoriented && !knockbackActive && !isIllusionTaunt )
 			{
 				scaryEntity = uidToEntity(my->monsterFearfulOfUid);
 				if ( scaryEntity && scaryEntity->behavior == &actRadiusMagic )
 				{
-					real_t tangent = atan2(scaryEntity->y - my->y, scaryEntity->x - my->x);
-					MONSTER_VELX = 0.25 * cos(tangent + PI);
-					MONSTER_VELY = 0.25 * sin(tangent + PI);
+					const real_t fearDeltaX = scaryEntity->x - my->x;
+					const real_t fearDeltaY = scaryEntity->y - my->y;
+					const real_t fearDistanceSquared = fearDeltaX * fearDeltaX + fearDeltaY * fearDeltaY;
+					if ( fearDistanceSquared > 0.0 )
+					{
+						const real_t fearScale = -0.25 / sqrt(fearDistanceSquared);
+						MONSTER_VELX = fearDeltaX * fearScale;
+						MONSTER_VELY = fearDeltaY * fearScale;
+					}
+					else
+					{
+						MONSTER_VELX = -0.25;
+						MONSTER_VELY = 0.0;
+					}
 					my->lookAtEntity(*scaryEntity);
 					clipMove(&my->x, &my->y, MONSTER_VELX, MONSTER_VELY, my);
 				}
 			}
 
-			if ( myReflex && !myStats->getEffectActive(EFF_DISORIENTED) && !isIllusionTaunt )
+			if ( myReflex && !disoriented && !isIllusionTaunt )
 			{
-				if ( myStats->getEffectActive(EFF_FEAR) && my->monsterFearfulOfUid != 0 )
+				if ( fearActive && my->monsterFearfulOfUid != 0 )
 				{
 					if ( scaryEntity && scaryEntity->behavior != &actRadiusMagic )
 					{
@@ -10256,27 +10371,135 @@ void actMonster(Entity* my)
 						}
 						return;
 					}
-				}
+			}
 
-				for ( node2 = map.creatures->first; node2 != nullptr; node2 = node2->next ) //So my concern is that this never explicitly checks for actMonster or actPlayer, instead it relies on there being stats. Now, only monsters and players have stats, so that's not a problem, except...actPlayerLimb can still return a stat from getStat()! D: Meh, if you can find the player's hand, you can find the actual player too, so it shouldn't be an issue.
+			const auto myPlayableFloor = my->playableFloor;
+			const auto myMonsterType = myStats->type;
+			const bool activeWorldInstance = worldState.activeInstance();
+			const bool myHasPlayerLeader = my->monsterAllyGetPlayerLeader() != nullptr;
+			const Entity* resolvedNoisemaker = my->monsterLastDistractedByNoisemaker > 0
+				? uidToEntity(my->monsterLastDistractedByNoisemaker)
+				: nullptr;
+			const bool myHasPlayerOwner = myHasPlayerLeader
+				|| achievementObserver.checkUidIsFromPlayer(myStats->leader_uid) >= 0;
+			const bool ignoresLightForInvisible = (myMonsterType >= LICH && myMonsterType < KOBOLD)
+				|| myMonsterType == LICH_FIRE || myMonsterType == LICH_ICE
+				|| myMonsterType == SHADOW || myMonsterType == MONSTER_ADORCISED_WEAPON;
+			const bool hasEnhancedLight = myMonsterType == SENTRYBOT || myMonsterType == SPELLBOT;
+			const bool seesInvisibleInLineTrace = (myMonsterType >= LICH && myMonsterType < KOBOLD)
+				|| myMonsterType == LICH_FIRE || myMonsterType == LICH_ICE || myMonsterType == SHADOW;
+			const bool isSpiritWeapon = myMonsterType == MONSTER_ADORCISED_WEAPON
+				&& myStats->hasAttribute("spirit_weapon");
+			const real_t baseVisionRange = sightranges[myMonsterType];
+			const real_t baseVisionRangeSquared = baseVisionRange * baseVisionRange;
+			const bool hasExpandedTargetVision = baseVisionRange < 96.0;
+			const real_t maximumTargetVisionRangeSquared = hasExpandedTargetVision
+				? 96.0 * 96.0
+				: baseVisionRangeSquared;
+			const real_t touchRangeSquared = TOUCHRANGE * TOUCHRANGE;
+			const real_t monsterX = my->x;
+			const real_t monsterY = my->y;
+
+			for ( node2 = map.creatures->first; node2 != nullptr; node2 = node2->next ) //So my concern is that this never explicitly checks for actMonster or actPlayer, instead it relies on there being stats. Now, only monsters and players have stats, so that's not a problem, except...actPlayerLimb can still return a stat from getStat()! D: Meh, if you can find the player's hand, you can find the actual player too, so it shouldn't be an issue.
+			{
+				entity = (Entity*)node2->element;
+				const bool entityIsPlayer = entity->behavior == &actPlayer;
+				const int entityPlayerIndex = entityIsPlayer ? entity->skill[2] : -1;
+				Player* entityPlayer = entityIsPlayer ? players[entityPlayerIndex] : nullptr;
+				if ( entity == my
+					|| entity->playableFloor != myPlayableFloor
+					|| (entityIsPlayer
+						&& activeWorldInstance
+						&& !worldState.playerSharesActiveInstance(entityPlayerIndex))
+					|| entity->flags[PASSABLE] )
 				{
-					entity = (Entity*)node2->element;
-					if ( entity == my
-						|| entity->playableFloor != my->playableFloor
-						|| (entity->behavior == &actPlayer
-							&& worldState.activeInstance()
-							&& !worldState.playerSharesActiveInstance(entity->skill[2]))
-						|| entity->flags[PASSABLE]
-						|| entity->isInertMimic() )
+					continue;
+				}
+				const double deltaX = monsterX - entity->x;
+				const double deltaY = monsterY - entity->y;
+				const double targetDistanceSquared = deltaX * deltaX + deltaY * deltaY;
+				if ( (hasExpandedTargetVision
+						&& targetDistanceSquared > maximumTargetVisionRangeSquared)
+					|| entity->isInertMimic() )
+				{
+					continue;
+				}
+				hitstats = entity->getStats();
+				if ( hitstats != nullptr )
+				{
+					const Uint32 entityUid = entity->getUID();
+					if ( (ringconflict || my->monsterTarget == entityUid || my->checkEnemy(entity, myStats, hitstats)) )
 					{
-						continue;
-					}
-					hitstats = entity->getStats();
-					if ( hitstats != nullptr )
-					{
-						if ( (my->checkEnemy(entity) || my->monsterTarget == entity->getUID() || ringconflict) )
-						{
-							tangent = atan2( entity->y - my->y, entity->x - my->x );
+							real_t monsterVisionRange = baseVisionRange;
+							if ( hitstats->type == DUMMYBOT || hitstats->type == HOLOGRAM )
+							{
+								monsterVisionRange = std::max(monsterVisionRange, 96.0);
+							}
+							if ( entityIsPlayer && entityPlayer->mechanics.ensemblePlaying >= 0 )
+							{
+								monsterVisionRange = std::max(monsterVisionRange, 5 * 16.0);
+							}
+
+							const real_t monsterVisionRangeSquared = monsterVisionRange == baseVisionRange
+								? baseVisionRangeSquared : monsterVisionRange * monsterVisionRange;
+							if ( targetDistanceSquared > monsterVisionRangeSquared )
+							{
+								continue;
+							}
+							// Touch-range targets bypass lighting rejection, so avoid the
+							// expensive query when it cannot affect acceptance.
+							const bool targetOutsideTouchRange = targetDistanceSquared > touchRangeSquared;
+							int light = targetOutsideTouchRange
+								? entity->entityLightAfterReductions(*hitstats, my, myStats, resolvedNoisemaker)
+								: 1;
+							if ( ignoresLightForInvisible )
+							{
+								//See invisible.
+								light = 1000;
+							}
+							else if ( hasEnhancedLight )
+							{
+								light += 150;
+							}
+							if ( targetOutsideTouchRange
+								&& (light <= 0 || targetDistanceSquared > static_cast<double>(light) * light) )
+							{
+								if ( !(myStats->leader_uid == entityUid)
+									&& !(hitstats->leader_uid == myUid)
+									&& !(myHasPlayerOwner && entityIsPlayer) )
+								{
+									tangent = atan2( entity->y - monsterY, entity->x - monsterX );
+									if ( !levitating )
+									{
+										lineTrace(my, monsterX, monsterY, tangent, monsterVisionRange, 0, true);
+									}
+									else
+									{
+										lineTrace(my, monsterX, monsterY, tangent, monsterVisionRange, 0, false);
+									}
+									if ( hit.entity == entity )
+									{
+										if ( entityIsPlayer && entity->isInvisible(hitstats) )
+										{
+										const real_t velocitySquared = entity->vel_x * entity->vel_x + entity->vel_y * entity->vel_y;
+										if ( velocitySquared > 0.05 * 0.05 )
+											{
+												entityPlayer->mechanics.updateSustainedSpellEvent(SPELL_INVISIBILITY, 1.0, 1.0, my);
+											}
+										}
+										if ( local_rng.rand() % 100 == 0 )
+										{
+							if ( entityIsPlayer && entityPlayer->mechanics.allowedRaiseStealthAgainstEntity(*my) )
+											{
+												entity->increaseSkill(PRO_STEALTH);
+																																												entityPlayer->mechanics.enemyRaisedStealthAgainst[myUid]++;
+											}
+										}
+									}
+								}
+								continue;
+							}
+							tangent = atan2( entity->y - monsterY, entity->x - monsterX );
 							dir = my->yaw - tangent;
 							while ( dir >= PI )
 							{
@@ -10286,77 +10509,12 @@ void actMonster(Entity* my)
 							{
 								dir += PI * 2;
 							}
-
-							// skip if light level is too low and distance is too high
-							int light = entity->entityLightAfterReductions(*hitstats, my);
-							if ( (myStats->type >= LICH && myStats->type < KOBOLD) || myStats->type == LICH_FIRE 
-								|| myStats->type == LICH_ICE || myStats->type == SHADOW || myStats->type == MONSTER_ADORCISED_WEAPON )
-							{
-								//See invisible.
-								light = 1000;
-							}
-							else if ( myStats->type == SENTRYBOT || myStats->type == SPELLBOT )
-							{
-								light += 150;
-							}
-							double targetdist = sqrt( pow(my->x - entity->x, 2) + pow(my->y - entity->y, 2) );
-
-							real_t monsterVisionRange = sightranges[myStats->type];
-							if ( hitstats->type == DUMMYBOT || hitstats->type == HOLOGRAM )
-							{
-								monsterVisionRange = std::max(monsterVisionRange, 96.0);
-							}
-							if ( entity->behavior == &actPlayer && players[entity->skill[2]]->mechanics.ensemblePlaying >= 0 )
-							{
-								monsterVisionRange = std::max(monsterVisionRange, 5 * 16.0);
-							}
-
-							if ( targetdist > monsterVisionRange )
-							{
-								continue;
-							}
-							if ( targetdist > TOUCHRANGE && targetdist > light )
-							{
-								if ( !(myStats->leader_uid == entity->getUID()) 
-									&& !(hitstats->leader_uid == my->getUID())
-									&& !((my->monsterAllyGetPlayerLeader() || achievementObserver.checkUidIsFromPlayer(myStats->leader_uid) >= 0) && entity->behavior == &actPlayer) )
-								{
-									if ( !levitating )
-									{
-										lineTrace(my, my->x, my->y, tangent, monsterVisionRange, 0, true);
-									}
-									else
-									{
-										lineTrace(my, my->x, my->y, tangent, monsterVisionRange, 0, false);
-									}
-									if ( hit.entity == entity )
-									{
-										if ( entity->behavior == &actPlayer && entity->isInvisible() )
-										{
-											real_t dist = sqrt(pow(entity->vel_x, 2) + pow(entity->vel_y, 2));
-											if ( dist > 0.05 )
-											{
-												players[entity->skill[2]]->mechanics.updateSustainedSpellEvent(SPELL_INVISIBILITY, 1.0, 1.0, my);
-											}
-										}
-										if ( local_rng.rand() % 100 == 0 )
-										{
-											if ( entity->behavior == &actPlayer && players[entity->skill[2]]->mechanics.allowedRaiseStealthAgainstEntity(*my) )
-											{
-												entity->increaseSkill(PRO_STEALTH);
-												players[entity->skill[2]]->mechanics.enemyRaisedStealthAgainst[my->getUID()]++;
-											}
-										}
-									}
-								}
-								continue;
-							}
 							bool visiontest = false;
-							if ( (myStats->type == MONSTER_ADORCISED_WEAPON && myStats->getAttribute("spirit_weapon") != "") )
+							if ( isSpiritWeapon )
 							{
 								visiontest = true;
 							}
-							else if ( hitstats->type == DUMMYBOT || hitstats->type == HOLOGRAM || myStats->type == SENTRYBOT || myStats->type == SPELLBOT
+							else if ( hitstats->type == DUMMYBOT || hitstats->type == HOLOGRAM || hasEnhancedLight
 								|| (ringConflictHolder && ringConflictHolder == entity) )
 							{
 								if ( dir >= -13 * PI / 16 && dir <= 13 * PI / 16 )
@@ -10381,18 +10539,18 @@ void actMonster(Entity* my)
 
 							if ( visiontest )   // vision cone
 							{
-								if ( (myStats->type >= LICH && myStats->type < KOBOLD) || myStats->type == LICH_FIRE || myStats->type == LICH_ICE || myStats->type == SHADOW )
+								if ( seesInvisibleInLineTrace )
 								{
 									//See invisible
-									lineTrace(my, my->x, my->y, tangent, monsterVisionRange, 0, false);
+									lineTrace(my, monsterX, monsterY, tangent, monsterVisionRange, 0, false);
 								}
 								else
 								{
-									lineTrace(my, my->x, my->y, tangent, monsterVisionRange, LINETRACE_IGNORE_ENTITIES | linetraceTargetEnemyFlags, false);
+									lineTrace(my, monsterX, monsterY, tangent, monsterVisionRange, LINETRACE_IGNORE_ENTITIES | linetraceTargetEnemyFlags, false);
 								}
 								if ( !hit.entity )
 								{
-									lineTrace(my, my->x, my->y, tangent, TOUCHRANGE, linetraceTargetEnemyFlags, false);
+									lineTrace(my, monsterX, monsterY, tangent, TOUCHRANGE, linetraceTargetEnemyFlags, false);
 								}
 								if ( hit.entity == entity )
 								{
@@ -10432,30 +10590,31 @@ void actMonster(Entity* my)
 
 									if ( entity != nullptr )
 									{
-										if ( entity->behavior == &actPlayer && myStats->type != DUMMYBOT )
-										{
-											assailant[entity->skill[2]] = true;  // as long as this is active, combat music doesn't turn off
-											assailantTimer[entity->skill[2]] = COMBAT_MUSIC_COOLDOWN;
+									if ( entityIsPlayer && myStats->type != DUMMYBOT )
+									{
+										assailant[entityPlayerIndex] = true;  // as long as this is active, combat music doesn't turn off
+										assailantTimer[entityPlayerIndex] = COMBAT_MUSIC_COOLDOWN;
 										}
 									}
 
 									// alert other monsters of this enemy's presence //TODO: Refactor into its own function.
-									for ( node = map.creatures->first; node != nullptr; node = node->next )
-									{
-										entity = (Entity*)node->element;
-										if ( entity->behavior == &actMonster && entity != my )
+					for ( node = map.creatures->first; node != nullptr; node = node->next )
+					{
+						entity = (Entity*)node->element;
+						const auto entityBehavior = entity->behavior;
+						if ( entityBehavior == &actMonster && entity != my )
 										{
 											Stat* buddystats = entity->getStats();
 											if ( buddystats != nullptr )
 											{
-												if ( entity->checkFriend(my) )
-												{
-													if ( entity->monsterState == MONSTER_STATE_WAIT )   // monster is waiting
-													{
-														if ( !entity->checkFriend(attackTarget) )
+								if ( entity->checkFriend(my, buddystats, myStats) )
+								{
+									if ( entity->monsterState == MONSTER_STATE_WAIT )   // monster is waiting
+									{
+										if ( !entity->checkFriend(attackTarget, buddystats, hitstats) )
 														{
-															tangent = atan2( entity->y - my->y, entity->x - my->x );
-															lineTrace(my, my->x, my->y, tangent, monsterVisionRange, linetraceTargetEnemyFlags, false);
+																tangent = atan2( entity->y - monsterY, entity->x - monsterX );
+																lineTrace(my, monsterX, monsterY, tangent, monsterVisionRange, linetraceTargetEnemyFlags, false);
 															if ( hit.entity == entity )
 															{
 																entity->monsterAcquireAttackTarget(*attackTarget, MONSTER_STATE_PATH);
@@ -10477,48 +10636,61 @@ void actMonster(Entity* my)
 			// minotaurs and liches chase players relentlessly.
 			if (myReflex)
 			{
-				if (myStats->type == MINOTAUR 
+				bool chasesPlayersRelentlessly = myStats->type == MINOTAUR
 					|| myStats->type == LICH 
 					|| myStats->type == LICH_FIRE 
 					|| myStats->type == LICH_ICE 
 					|| (myStats->type == CREATURE_IMP && strstr(map.name, "Boss") && !my->monsterAllyGetPlayerLeader())
-					|| (myStats->type == AUTOMATON && strstr(myStats->name, "corrupted automaton"))
-					|| (myStats->type == SHADOW && !strncmp(map.name, "Hell Boss", 9) && uidToEntity(my->parent) && uidToEntity(my->parent)->getRace() == DEVIL) )
+					|| (myStats->type == AUTOMATON && strstr(myStats->name, "corrupted automaton"));
+				if ( !chasesPlayersRelentlessly
+					&& myStats->type == SHADOW
+					&& !strncmp(map.name, "Hell Boss", 9) )
 				{
-					double distToPlayer = 0;
+					if ( Entity* parent = uidToEntity(my->parent) )
+					{
+						chasesPlayersRelentlessly = parent->getRace() == DEVIL;
+					}
+				}
+				if ( chasesPlayersRelentlessly )
+				{
+					double distToPlayerSquared = 0;
 					int c, playerToChase = -1;
+					const MapInstance* activeInstance = worldState.activeInstance();
+					const int myTileX = static_cast<int>(floor(my->x / 16));
+					const int myTileY = static_cast<int>(floor(my->y / 16));
 					for (c = 0; c < MAXPLAYERS; c++)
 					{
-						if (players[c]
-							&& players[c]->entity
-							&& (!worldState.activeInstance()
+						Entity* playerEntity = players[c] ? players[c]->entity : nullptr;
+						if ( playerEntity
+							&& (!activeInstance
 								|| worldState.playerSharesActiveInstance(c))
-							&& players[c]->entity->playableFloor == my->playableFloor
-							&& my->checkEnemy(players[c]->entity))
+							&& playerEntity->playableFloor == my->playableFloor
+							&& my->checkEnemy(playerEntity, myStats, stats[c]))
 						{
-							list_t* playerPath = generatePath((int)floor(my->x / 16), (int)floor(my->y / 16), 
-								(int)floor(players[c]->entity->x / 16), (int)floor(players[c]->entity->y / 16), my, players[c]->entity,
-								GeneratePathTypes::GENERATE_PATH_BOSS_TRACKING_IDLE);
-							if ( playerPath == NULL )
+							const double dx = my->x - playerEntity->x;
+							const double dy = my->y - playerEntity->y;
+							const double candidateDistanceSquared = dx * dx + dy * dy;
+							if ( distToPlayerSquared > 0
+								&& candidateDistanceSquared >= distToPlayerSquared )
 							{
 								continue;
 							}
-							else
+							if ( !generatePathExists(myTileX, myTileY,
+								(int)floor(playerEntity->x / 16), (int)floor(playerEntity->y / 16), my, playerEntity,
+								GeneratePathTypes::GENERATE_PATH_BOSS_TRACKING_IDLE) )
 							{
-								list_FreeAll(playerPath);
-								free(playerPath);
+								continue;
 							}
-							if (!distToPlayer)
+							if (!distToPlayerSquared)
 							{
-								distToPlayer = sqrt(pow(my->x - players[c]->entity->x, 2) + pow(my->y - players[c]->entity->y, 2));
+								distToPlayerSquared = candidateDistanceSquared;
 								playerToChase = c;
 							}
 							else
 							{
-								double newDistToPlayer = sqrt(pow(my->x - players[c]->entity->x, 2) + pow(my->y - players[c]->entity->y, 2));
-								if (newDistToPlayer < distToPlayer)
+								if (candidateDistanceSquared < distToPlayerSquared)
 								{
-									distToPlayer = newDistToPlayer;
+									distToPlayerSquared = candidateDistanceSquared;
 									playerToChase = c;
 								}
 							}
@@ -10552,15 +10724,19 @@ void actMonster(Entity* my)
 				}
 			}
 
+			const bool monsterFearActive = myStats->getEffectActiveUnchecked(EFF_FEAR);
+			const bool monsterDisoriented = myStats->getEffectActiveUnchecked(EFF_DISORIENTED);
+			const bool monsterRooted = myStats->getEffectActiveUnchecked(EFF_ROOTED);
+
 			// follow the leader :)
 			if ( myStats->leader_uid != 0
 				&& my->monsterAllyState == ALLY_STATE_DEFAULT 
-				&& !myStats->getEffectActive(EFF_FEAR)
-				&& !myStats->getEffectActive(EFF_DISORIENTED)
-				&& !myStats->getEffectActive(EFF_ROOTED)
+				&& !monsterFearActive
+				&& !monsterDisoriented
+				&& !monsterRooted
 				&& !isIllusionTaunt
-				&& !monsterIsImmobileTurret(my, myStats)
-				&& my->getUID() % TICKS_PER_SECOND == ticks % monsterAllyFormations.getFollowerChaseLeaderInterval(*my, *myStats)
+				&& !isImmobileTurret
+				&& myUid % TICKS_PER_SECOND == ticks % monsterAllyFormations.getFollowerChaseLeaderInterval(*my, *myStats)
 				 )
 			{
 				Entity* leader = uidToEntity(myStats->leader_uid);
@@ -10572,13 +10748,16 @@ void actMonster(Entity* my)
 					{
 						leader = players[leader->skill[2]]->ghost.my;
 					}
+					const real_t leaderX = leader->x;
+					const real_t leaderY = leader->y;
 
-					real_t followx = leader->x;
-					real_t followy = leader->y;
+					real_t followx = leaderX;
+					real_t followy = leaderY;
 
 					int followDist = WAIT_FOLLOWDIST;
-					if ( myStats->type == GYROBOT || myStats->type == DUCK_SMALL
-						|| (myStats->type == MOTH_SMALL && myStats->getAttribute("fire_sprite") != "") )
+					const bool isSpecialAllyFollower = myStats->type == GYROBOT || myStats->type == DUCK_SMALL
+						|| (myStats->type == MOTH_SMALL && myStats->hasAttribute("fire_sprite"));
+					if ( isSpecialAllyFollower )
 					{
 						if ( myStats->type == MOTH_SMALL || myStats->type == DUCK_SMALL )
 						{
@@ -10586,30 +10765,60 @@ void actMonster(Entity* my)
 						}
 
 						// follow ahead of the leader.
-						real_t startx = leader->x;
-						real_t starty = leader->y;
+						real_t startx = leaderX;
+						real_t starty = leaderY;
 						// draw line from the leaders direction until we hit a wall or 48 dist
 						real_t previousx = startx;
 						real_t previousy = starty;
-						std::unordered_set<int> checkedTiles;
+						int lastCheckedTile = 0;
+						bool haveCheckedTile = false;
+						const real_t leaderYawCos = cos(leader->yaw);
+						const real_t leaderYawSin = sin(leader->yaw);
+						const bool useAuthoredLayerStack =
+							map.playableFloorUsesAuthoredLayerStack(my->playableFloor);
+						const Sint32* followerFloorTiles = useAuthoredLayerStack
+							? map.tiles
+							: map.tilesForPlayableFloor(my->playableFloor);
+						const int followerObstacleLayer = OBSTACLELAYER
+							+ (useAuthoredLayerStack ? my->playableFloor : 0);
+						const bool followerObstacleLayerValid =
+							followerObstacleLayer >= 0
+							&& followerObstacleLayer < MAPLAYERS;
+						const int followerColumnStride =
+							static_cast<int>(map.height) * MAPLAYERS;
 						for ( int iterations = 0; iterations < 20; ++iterations)
 						{
-							startx += 4 * cos(leader->yaw);
-							starty += 4 * sin(leader->yaw);
+							startx += 4 * leaderYawCos;
+							starty += 4 * leaderYawSin;
 
 							int mapx = (static_cast<int>(startx) >> 4);
 							int mapy = (static_cast<int>(starty) >> 4);
-							int index = (mapy) * MAPLAYERS + (mapx) * MAPLAYERS * map.height;
-							if ( !map.tileAt(mapx, mapy, OBSTACLELAYER, my->playableFloor) )
+							const Sint32 obstacleTile =
+								mapx < 0 || mapy < 0
+								|| mapx >= static_cast<int>(map.width)
+								|| mapy >= static_cast<int>(map.height)
+								|| !followerFloorTiles
+								|| !followerObstacleLayerValid
+								? 0
+								: followerFloorTiles[
+									followerObstacleLayer
+									+ mapy * MAPLAYERS
+									+ mapx * followerColumnStride];
+							if ( !obstacleTile )
 							{
 								bool foundObstacle = false;
-								if ( checkedTiles.find(mapx + mapy * 10000) == checkedTiles.end() )
+								const int checkedTile = mapx + mapy * 10000;
+								// The sample advances along a straight line, so tile
+								// coordinates are monotonic and only the immediately
+								// preceding sample can be the same tile.
+								if ( !haveCheckedTile || checkedTile != lastCheckedTile )
 								{
+									haveCheckedTile = true;
+									lastCheckedTile = checkedTile;
 									if ( checkObstacle((mapx << 4) + 8, (mapy << 4) + 8, my, leader) )
 									{
 										foundObstacle = true;
 									}
-									checkedTiles.insert(mapx + mapy * 10000);
 								}
 								if ( foundObstacle )
 								{
@@ -10620,12 +10829,14 @@ void actMonster(Entity* my)
 								previousx = startx;
 								previousy = starty;
 							}
-							else if ( map.tileAt(mapx, mapy, OBSTACLELAYER, my->playableFloor) )
+							else
 							{
 								// hit a wall.
 								break;
 							}
-							if ( sqrt(pow(leader->x - previousx, 2) + pow(leader->y - previousy, 2)) > followDist )
+							const real_t leaderDx = leaderX - previousx;
+							const real_t leaderDy = leaderY - previousy;
+							if ( leaderDx * leaderDx + leaderDy * leaderDy > static_cast<real_t>(followDist) * followDist )
 							{
 								break;
 							}
@@ -10634,9 +10845,12 @@ void actMonster(Entity* my)
 						followy = previousy;
 						// createParticleFollowerCommand(previousx, previousy, 0, 174); debug particle
 					}
-					double dist = sqrt(pow(my->x - followx, 2) + pow(my->y - followy, 2));
+						const real_t followDistSquared = static_cast<real_t>(followDist) * followDist;
+						const real_t followDx = my->x - followx;
+						const real_t followDy = my->y - followy;
+						const real_t followDistanceSquared = followDx * followDx + followDy * followDy;
 
-					if ( dist > followDist )
+					if ( followDistanceSquared > followDistSquared )
 					{
 						bool doFollow = true;
 						if ( my->monsterTarget != 0 )
@@ -10648,8 +10862,7 @@ void actMonster(Entity* my)
 						{
 							my->monsterReleaseAttackTarget();
 							std::pair<int, int> followPos;
-							if ( myStats->type == GYROBOT || myStats->type == DUCK_SMALL
-								|| (myStats->type == MOTH_SMALL && myStats->getAttribute("fire_sprite") != "") )
+							if ( isSpecialAllyFollower )
 							{
 								if ( my->monsterSetPathToLocation(static_cast<int>(followx) / 16, static_cast<int>(followy) / 16, 0,
 									GeneratePathTypes::GENERATE_PATH_ALLY_FOLLOW) )
@@ -10658,7 +10871,7 @@ void actMonster(Entity* my)
 									my->monsterState = MONSTER_STATE_HUNT; // hunt state
 								}
 							}
-							else if ( monsterAllyFormations.getFollowLocation(my->getUID(), leaderUid, followPos) )
+							else if ( monsterAllyFormations.getFollowLocation(myUid, leaderUid, followPos) )
 							{
 								if ( my->monsterSetPathToLocation(followPos.first, followPos.second, 1,
 									GeneratePathTypes::GENERATE_PATH_ALLY_FOLLOW) )
@@ -10677,10 +10890,9 @@ void actMonster(Entity* my)
 							return;
 						}
 					}
-					else if ( !(myStats->type == GYROBOT || myStats->type == DUCK_SMALL
-						|| (myStats->type == MOTH_SMALL && myStats->getAttribute("fire_sprite") != "")) )
+					else if ( !isSpecialAllyFollower )
 					{
-						tangent = atan2( leader->y - my->y, leader->x - my->x );
+						tangent = atan2( leaderY - my->y, leaderX - my->x );
 						bool oldPassable = leader->flags[PASSABLE]; // hack for ghosts
 						leader->flags[PASSABLE] = false;
 						lineTrace(my, my->x, my->y, tangent, sightranges[myStats->type], 0, true);
@@ -10696,7 +10908,7 @@ void actMonster(Entity* my)
 							{
 								my->monsterReleaseAttackTarget();
 								std::pair<int, int> followPos;
-								if ( monsterAllyFormations.getFollowLocation(my->getUID(), leaderUid, followPos) )
+								if ( monsterAllyFormations.getFollowLocation(myUid, leaderUid, followPos) )
 								{
 									if ( my->monsterSetPathToLocation(followPos.first, followPos.second, 1,
 										GeneratePathTypes::GENERATE_PATH_ALLY_FOLLOW) )
@@ -10729,10 +10941,12 @@ void actMonster(Entity* my)
 			{
 				my->monsterLookTime = 0;
 				my->monsterMoveTime--;
-				if ( myStats->type != GHOUL && (myStats->type != SPIDER || (myStats->type == SPIDER && my->monsterAllyGetPlayerLeader()))
-					&& !myStats->getEffectActive(EFF_FEAR) && !isIllusionTaunt )
+				const bool monsterLookFeared = myStats->getEffectActiveUnchecked(EFF_FEAR);
+				const bool hasPlayerLeader = my->monsterAllyGetPlayerLeader() != nullptr;
+				if ( myStats->type != GHOUL && (myStats->type != SPIDER || hasPlayerLeader)
+					&& !monsterLookFeared && !isIllusionTaunt )
 				{
-					if ( monsterIsImmobileTurret(my, myStats) )
+					if ( isImmobileTurret )
 					{
 						if ( abs(my->monsterSentrybotLookDir) > 0.001 )
 						{
@@ -10752,50 +10966,58 @@ void actMonster(Entity* my)
 						my->monsterLookDir = (local_rng.rand() % 360) * PI / 180;
 					}
 				}
-				if ( !myStats->getEffectActive(EFF_FEAR) 
+				if ( !monsterLookFeared
 					&& my->monsterTarget == 0 
 					&& my->monsterState == MONSTER_STATE_WAIT 
-					&& (my->monsterAllyGetPlayerLeader() 
+					&& (hasPlayerLeader
 						|| achievementObserver.checkUidIsFromPlayer(myStats->leader_uid) >= 0
-						|| (myStats->type == MONSTER_ADORCISED_WEAPON && myStats->getAttribute("spirit_weapon") != "")) )
+						|| isSpiritWeapon) )
 				{
 					// allies should try intelligently scan for enemies in radius.
-					if ( monsterIsImmobileTurret(my, myStats) && myStats->LVL < 5 )
+					if ( isImmobileTurret && myStats->LVL < 5 )
 					{
 						// don't scan cause dumb robot.
 					}
 					else
 					{
 						real_t dist = sightranges[myStats->type];
-						if ( myStats->type == MONSTER_ADORCISED_WEAPON && myStats->getAttribute("spirit_weapon") != "" )
+						if ( isSpiritWeapon )
 						{
 							dist = 40;
 						}
+						const real_t sightRangeSquared = sightranges[myStats->type] * sightranges[myStats->type];
+						real_t distanceSquared = dist * dist;
 						for ( node = map.creatures->first; node != nullptr; node = node->next )
 						{
 							Entity* target = (Entity*)node->element;
-							if ( target->behavior == &actMonster && my->checkEnemy(target) )
+							if ( target->behavior == &actMonster )
 							{
-								real_t oldDist = dist;
-								dist = sqrt(pow(my->x - target->x, 2) + pow(my->y - target->y, 2));
-								if ( dist < sightranges[myStats->type] && dist <= oldDist )
+								Stat* targetStats = target->getStats();
+								if ( targetStats && my->checkEnemy(target, myStats, targetStats) )
 								{
-									double tangent = atan2(target->y - my->y, target->x - my->x);
-									lineTrace(my, my->x, my->y, tangent, sightranges[myStats->type], linetraceTargetEnemyFlags, false);
-									if ( hit.entity == target )
+									const real_t oldDistanceSquared = distanceSquared;
+									const real_t dx = my->x - target->x;
+									const real_t dy = my->y - target->y;
+									distanceSquared = dx * dx + dy * dy;
+									if ( distanceSquared < sightRangeSquared && distanceSquared <= oldDistanceSquared )
 									{
-										//my->monsterLookTime = 1;
-										//my->monsterMoveTime = local_rng.rand() % 10 + 1;
-										my->monsterLookDir = tangent;
-										if ( monsterIsImmobileTurret(my, myStats) )
+										double tangent = atan2(target->y - my->y, target->x - my->x);
+										lineTrace(my, my->x, my->y, tangent, sightranges[myStats->type], linetraceTargetEnemyFlags, false);
+										if ( hit.entity == target )
 										{
-											if ( myStats->LVL >= 10 )
+											//my->monsterLookTime = 1;
+											//my->monsterMoveTime = local_rng.rand() % 10 + 1;
+											my->monsterLookDir = tangent;
+										if ( isImmobileTurret )
 											{
-												my->monsterHitTime = HITRATE * 2 - 20;
+												if ( myStats->LVL >= 10 )
+												{
+													my->monsterHitTime = HITRATE * 2 - 20;
+												}
 											}
-										}
-										break;
+											break;
 									}
+								}
 								}
 							}
 						}
@@ -10807,7 +11029,7 @@ void actMonster(Entity* my)
 					{
 						if ( myStats->type != MINOTAUR )
 						{
-							if ( (local_rng.rand() % 3 == 0 && !my->monsterAllyGetPlayerLeader()) || (my->monsterAllyGetPlayerLeader() && local_rng.rand() % 8 == 0) || myStats->type == DUMMYBOT )
+							if ( (local_rng.rand() % 3 == 0 && !hasPlayerLeader) || (hasPlayerLeader && local_rng.rand() % 8 == 0) || myStats->type == DUMMYBOT )
 							{
 								// idle sounds. if player follower, reduce noise frequency by 66%.
 								bool doIdleSound = true;
@@ -10862,23 +11084,23 @@ void actMonster(Entity* my)
 				}
 			}
 			if ( my->monsterMoveTime == 0 
-				&& (uidToEntity(myStats->leader_uid) == NULL || my->monsterAllyState == ALLY_STATE_DEFEND)
-				&& !myStats->getEffectActive(EFF_FEAR) 
-				&& !myStats->getEffectActive(EFF_DISORIENTED)
-				&& !myStats->getEffectActive(EFF_ROOTED)
+				&& (myStats->leader_uid == 0 || uidToEntity(myStats->leader_uid) == NULL || my->monsterAllyState == ALLY_STATE_DEFEND)
+				&& !monsterFearActive
+				&& !monsterDisoriented
+				&& !monsterRooted
 				&& !isIllusionTaunt
-				&& !(monsterIsImmobileTurret(my, myStats))
+				&& !isImmobileTurret
 				&& myStats->type != DEVIL )
 			{
-				std::vector<std::pair<int, int>> possibleCoordinates;
+				possibleCoordinates.clear();
 				my->monsterMoveTime = local_rng.rand() % 30;
 				if ( myStats->type == MIMIC || myStats->type == BAT_SMALL )
 				{
 					my->monsterMoveTime = 2 + local_rng.rand() % 4;
 				}
 				int goodspots = 0;
-				int centerX = static_cast<int>(my->x / 16); // grab the coordinates in small form.
-				int centerY = static_cast<int>(my->y / 16); // grab the coordinates in small form.
+					const int centerX = static_cast<int>(floor(my->x / 16)); // grab the coordinates in small form.
+					const int centerY = static_cast<int>(floor(my->y / 16)); // grab the coordinates in small form.
 
 				int searchLimitX = (map.width / 2);
 				int searchLimitY = (map.height / 2);
@@ -10903,17 +11125,30 @@ void actMonster(Entity* my)
 				int lowerY = std::max<int>(0, centerY - searchLimitY); // assigned upper/lower y coords from entity start position.
 				int upperY = std::min<int>(centerY + searchLimitY, map.height);
 				//messagePlayer(0, "my x: %d, my y: %d, rangex: (%d-%d), rangey: (%d-%d)", centerX, centerY, lowerX, upperX, lowerY, upperY);
-				if ( myStats->type != SHOPKEEPER && !my->monsterCanTradeWith(-1)
-					&& (myStats->MISC_FLAGS[STAT_FLAG_NPC] == 0 && my->monsterAllyState == ALLY_STATE_DEFAULT) )
+				const bool searchWithinLocalBounds = myStats->type != SHOPKEEPER
+					&& !my->monsterCanTradeWith(-1)
+					&& (myStats->MISC_FLAGS[STAT_FLAG_NPC] == 0
+						&& my->monsterAllyState == ALLY_STATE_DEFAULT);
+				const std::size_t maxCandidateCount = searchWithinLocalBounds
+					? static_cast<std::size_t>(upperX - lowerX)
+						* static_cast<std::size_t>(upperY - lowerY)
+					: static_cast<std::size_t>(map.width)
+						* static_cast<std::size_t>(map.height);
+				if ( possibleCoordinates.capacity() < maxCandidateCount )
+				{
+					possibleCoordinates.reserve(maxCandidateCount);
+				}
+				if ( searchWithinLocalBounds )
 				{
 					for ( x = lowerX; x < upperX; x++ )
 					{
+						const long worldX = x << 4;
 						for ( y = lowerY; y < upperY; y++ )
 						{
-							if ( !checkObstacle(x << 4, y << 4, my, NULL) )
+							if ( !checkObstacle(worldX, y << 4, my, NULL) )
 							{
 								goodspots++;
-								possibleCoordinates.push_back(std::make_pair(x, y));
+								possibleCoordinates.emplace_back(x, y);
 							}
 						}
 					}
@@ -10922,14 +11157,16 @@ void actMonster(Entity* my)
 				{
 					for ( x = 0; x < map.width; x++ )
 					{
+						const long worldX = x << 4;
 						for ( y = 0; y < map.height; y++ )
 						{
-							if ( x << 4 >= my->monsterPathBoundaryXStart && x << 4 <= my->monsterPathBoundaryXEnd
-								&& y << 4 >= my->monsterPathBoundaryYStart && y << 4 <= my->monsterPathBoundaryYEnd )
-								if ( !checkObstacle(x << 4, y << 4, my, NULL) )
+							const long worldY = y << 4;
+							if ( worldX >= my->monsterPathBoundaryXStart && worldX <= my->monsterPathBoundaryXEnd
+								&& worldY >= my->monsterPathBoundaryYStart && worldY <= my->monsterPathBoundaryYEnd )
+								if ( !checkObstacle(worldX, worldY, my, NULL) )
 								{
 									goodspots++;
-									possibleCoordinates.push_back(std::make_pair(x, y));
+									possibleCoordinates.emplace_back(x, y);
 								}
 						}
 					}
@@ -10937,8 +11174,8 @@ void actMonster(Entity* my)
 				if ( goodspots )
 				{
 					int chosenspot = local_rng.rand() % goodspots;
-					x = possibleCoordinates.at(chosenspot).first;
-					y = possibleCoordinates.at(chosenspot).second;
+					x = possibleCoordinates[chosenspot].first;
+					y = possibleCoordinates[chosenspot].second;
 					//messagePlayer(0, "Chose distance: %.1fpercent", 100 * (sqrt(pow(my->x / 16 - (x), 2) + pow(my->y / 16 - (y), 2))) / sqrt(pow(map.height, 2) + pow(map.width, 2)));
 					/*for ( x = 0; x < map.width; x++ )
 					{
@@ -10962,7 +11199,7 @@ void actMonster(Entity* my)
 							break;
 						}
 					}*/
-					path = generatePath( (int)floor(my->x / 16), (int)floor(my->y / 16), x, y, my, NULL,
+					path = generatePath( centerX, centerY, x, y, my, NULL,
 						GeneratePathTypes::GENERATE_PATH_IDLE_WALK);
 					if ( my->children.first != NULL )
 					{
@@ -10978,7 +11215,7 @@ void actMonster(Entity* my)
 			// rotate monster
 			dir = my->monsterRotate();
 
-			if ( myStats->type == SHADOW && !uidToEntity(my->monsterTarget) && my->monsterSpecialTimer == 0 && my->monsterSpecialState == 0 && ticks%500 == 0 && local_rng.rand()%5 == 0 )
+			if ( myStats->type == SHADOW && (my->monsterTarget == 0 || !uidToEntity(my->monsterTarget)) && my->monsterSpecialTimer == 0 && my->monsterSpecialState == 0 && ticks%500 == 0 && local_rng.rand()%5 == 0 )
 			{
 				//Random chance for a shadow to teleport around the map if it has nothing better to do.
 				//messagePlayer(0, "Shadow idle telepotty.");
@@ -11016,13 +11253,16 @@ void actMonster(Entity* my)
 				}
 				return;
 			}
-			if ( entity != nullptr )
+			const auto attackTargetBehavior = entity->behavior;
+			const int attackTargetPlayerIndex = entity->skill[2];
+			Player* attackTargetPlayer = attackTargetBehavior == &actPlayer
+				? players[attackTargetPlayerIndex] : nullptr;
+			const Uint32 attackTargetUid = entity->getUID();
+			const Uint32 attackMonsterUid = myUid;
+			if ( attackTargetBehavior == &actPlayer && myStats->type != DUMMYBOT )
 			{
-				if ( entity->behavior == &actPlayer && myStats->type != DUMMYBOT )
-				{
-					assailant[entity->skill[2]] = true;  // as long as this is active, combat music doesn't turn off
-					assailantTimer[entity->skill[2]] = COMBAT_MUSIC_COOLDOWN;
-				}
+				assailant[attackTargetPlayerIndex] = true;  // as long as this is active, combat music doesn't turn off
+				assailantTimer[attackTargetPlayerIndex] = COMBAT_MUSIC_COOLDOWN;
 			}
 			my->monsterTargetX = entity->x;
 			my->monsterTargetY = entity->y;
@@ -11035,7 +11275,7 @@ void actMonster(Entity* my)
 				{
 					if ( players[c] && players[c]->entity )
 					{
-						if ( my->monsterTarget == players[c]->entity->getUID() )
+						if ( my->monsterTarget == attackTargetUid )
 						{
 							ShopkeeperPlayerHostility.updateShopkeeperActMonster(*my, *myStats, ringconflict);
 							break;
@@ -11046,38 +11286,30 @@ void actMonster(Entity* my)
 
 			if ( myStats->type != DEVIL )
 			{
-				// skip if light level is too low and distance is too high
-				int light = entity->entityLightAfterReductions(*hitstats, my);
-				if ( (myStats->type >= LICH && myStats->type < KOBOLD) || myStats->type == LICH_FIRE || myStats->type == LICH_ICE 
-					|| myStats->type == SHADOW || myStats->type == MONSTER_ADORCISED_WEAPON )
-				{
-					//See invisible.
-					light = 1000;
-				}
-				else if ( myStats->type == SENTRYBOT || myStats->type == SPELLBOT )
-				{
-					light += 150;
-				}
-				double targetdist = sqrt( pow(my->x - entity->x, 2) + pow(my->y - entity->y, 2) );
+			const bool monsterFeared = myStats->getEffectActiveUnchecked(EFF_FEAR);
+				const real_t targetDeltaX = my->x - entity->x;
+				const real_t targetDeltaY = my->y - entity->y;
+				double targetDistanceSquared = targetDeltaX * targetDeltaX
+					+ targetDeltaY * targetDeltaY;
 
 				real_t monsterVisionRange = sightranges[myStats->type];
 				if ( hitstats && (hitstats->type == DUMMYBOT || hitstats->type == HOLOGRAM) )
 				{
 					monsterVisionRange = std::max(monsterVisionRange, 96.0);
 				}
-				if ( entity->behavior == &actPlayer && players[entity->skill[2]]->mechanics.ensemblePlaying >= 0 )
+				if ( attackTargetBehavior == &actPlayer && attackTargetPlayer->mechanics.ensemblePlaying >= 0 )
 				{
 					monsterVisionRange = std::max(monsterVisionRange, 5 * 16.0);
 				}
-				if ( myStats->getEffectActive(EFF_FEAR) )
+				if ( monsterFeared )
 				{
-					targetdist = 0.0; // so we can always see our scary target.
+					targetDistanceSquared = 0.0; // so we can always see our scary target.
 				}
 
-				if ( targetdist > monsterVisionRange )
+				if ( targetDistanceSquared > monsterVisionRange * monsterVisionRange )
 				{
 					// if target has left my sight, decide whether or not to path or retreat (stay put).
-					if ( my->shouldRetreat(*myStats) && !myStats->getEffectActive(EFF_FEAR) )
+					if ( my->shouldRetreat(*myStats) && !monsterFeared )
 					{
 						my->monsterMoveTime = 0;
 						my->monsterState = MONSTER_STATE_WAIT; // wait state
@@ -11089,11 +11321,28 @@ void actMonster(Entity* my)
 				}
 				else
 				{
-					if ( targetdist > TOUCHRANGE && targetdist > light && myReflex )
+					// Touch-range targets bypass lighting rejection, so avoid the
+					// expensive query when it cannot affect acceptance.
+					const bool targetOutsideTouchRange = targetDistanceSquared > TOUCHRANGE * TOUCHRANGE;
+					int light = targetOutsideTouchRange
+						? entity->entityLightAfterReductions(*hitstats, my, myStats)
+						: 1;
+					if ( (myStats->type >= LICH && myStats->type < KOBOLD) || myStats->type == LICH_FIRE || myStats->type == LICH_ICE
+						|| myStats->type == SHADOW || myStats->type == MONSTER_ADORCISED_WEAPON )
 					{
-						if ( !(myStats->leader_uid == entity->getUID())
-							&& !(hitstats->leader_uid == my->getUID())
-							&& !((my->monsterAllyGetPlayerLeader() || achievementObserver.checkUidIsFromPlayer(myStats->leader_uid) >= 0) && entity->behavior == &actPlayer) )
+						//See invisible.
+						light = 1000;
+					}
+					else if ( myStats->type == SENTRYBOT || myStats->type == SPELLBOT )
+					{
+						light += 150;
+					}
+					if ( targetOutsideTouchRange
+						&& (light <= 0 || targetDistanceSquared > static_cast<double>(light) * light) && myReflex )
+					{
+						if ( !(myStats->leader_uid == attackTargetUid)
+							&& !(hitstats->leader_uid == attackMonsterUid)
+						&& !((my->monsterAllyGetPlayerLeader() || achievementObserver.checkUidIsFromPlayer(myStats->leader_uid) >= 0) && attackTargetBehavior == &actPlayer) )
 						{
 							tangent = atan2( my->monsterTargetY - my->y, my->monsterTargetX - my->x );
 							if ( !levitating )
@@ -11106,27 +11355,27 @@ void actMonster(Entity* my)
 							}
 							if ( hit.entity == entity )
 							{	
-								if ( entity->behavior == &actPlayer && entity->isInvisible() )
+								if ( attackTargetBehavior == &actPlayer && entity->isInvisible(hitstats) )
 								{
-									real_t dist = sqrt(pow(entity->vel_x, 2) + pow(entity->vel_y, 2));
-									if ( dist > 0.05 )
+										const real_t velocitySquared = entity->vel_x * entity->vel_x + entity->vel_y * entity->vel_y;
+										if ( velocitySquared > 0.05 * 0.05 )
 									{
-										players[entity->skill[2]]->mechanics.updateSustainedSpellEvent(SPELL_INVISIBILITY, 1.0, 1.0, my);
+										attackTargetPlayer->mechanics.updateSustainedSpellEvent(SPELL_INVISIBILITY, 1.0, 1.0, my);
 									}
 								}
 								if ( local_rng.rand() % 100 == 0 )
 								{
-									if ( entity->behavior == &actPlayer && players[entity->skill[2]]->mechanics.allowedRaiseStealthAgainstEntity(*my) )
+									if ( attackTargetBehavior == &actPlayer && attackTargetPlayer->mechanics.allowedRaiseStealthAgainstEntity(*my) )
 									{
 										entity->increaseSkill(PRO_STEALTH);
-										players[entity->skill[2]]->mechanics.enemyRaisedStealthAgainst[my->getUID()]++;
+										attackTargetPlayer->mechanics.enemyRaisedStealthAgainst[attackMonsterUid]++;
 									}
 								}
 							}
 						}
 						// if target is within sight range but light level is too low and out of melee range.
 						// decide whether or not to path or retreat (stay put).
-						if ( my->shouldRetreat(*myStats) && !myStats->getEffectActive(EFF_FEAR) )
+						if ( my->shouldRetreat(*myStats) && !monsterFeared )
 						{
 							my->monsterMoveTime = 0;
 							my->monsterState = MONSTER_STATE_WAIT; // wait state
@@ -11138,7 +11387,7 @@ void actMonster(Entity* my)
 					}
 					else
 					{
-						if ( myStats->getEffectActive(EFF_FEAR) )
+						if ( monsterFeared )
 						{
 							myReflex = false; // don't determine if you lost sight of the scary monster.
 						}
@@ -11175,19 +11424,21 @@ void actMonster(Entity* my)
 									{
 										Entity* ohitentity = hit.entity;
 										real_t odist = dist;
+										const real_t tangentQuarterCos = cos(tangent + PI / 2);
+										const real_t tangentQuarterSin = sin(tangent + PI / 2);
 
 										Entity* hitentity1 = nullptr;
 										{
-											real_t my1 = my->y + 2.5 * sin(tangent + PI / 2);
-											real_t mx1 = my->x + 2.5 * cos(tangent + PI / 2);
+											real_t my1 = my->y + 2.5 * tangentQuarterSin;
+											real_t mx1 = my->x + 2.5 * tangentQuarterCos;
 											real_t tangent1 = atan2(my->monsterTargetY - my1, my->monsterTargetX - mx1);
 											dist = lineTraceTarget(my, mx1, my1, tangent1, monsterVisionRange, linetraceTargetEnemyFlags, false, entity);
 											hitentity1 = hit.entity;
 										}
 										Entity* hitentity2 = nullptr;
 										{
-											real_t my2 = my->y - 2.5 * sin(tangent + PI / 2);
-											real_t mx2 = my->x - 2.5 * cos(tangent + PI / 2);
+											real_t my2 = my->y - 2.5 * tangentQuarterSin;
+											real_t mx2 = my->x - 2.5 * tangentQuarterCos;
 											real_t tangent2 = atan2(my->monsterTargetY - my2, my->monsterTargetX - mx2);
 											dist = lineTraceTarget(my, mx2, my2, tangent2, monsterVisionRange, linetraceTargetEnemyFlags, false, entity);
 											hitentity2 = hit.entity;
@@ -11215,14 +11466,14 @@ void actMonster(Entity* my)
 						}
 						else
 						{
-							dist = sqrt( pow(my->x - entity->x, 2) + pow(my->y - entity->y, 2) );
+						dist = sqrt(targetDistanceSquared);
 						}
 
 						if ( hit.entity != entity && myReflex )
 						{
 							// if I currently lost sight of my target in a straight line in front of me
 							// decide whether or not to path or retreat (stay put).
-							if ( my->shouldRetreat(*myStats) && !myStats->getEffectActive(EFF_FEAR) )
+							if ( my->shouldRetreat(*myStats) && !monsterFeared )
 							{
 								my->monsterMoveTime = 0;
 								my->monsterState = MONSTER_STATE_WAIT; // wait state
@@ -11230,7 +11481,7 @@ void actMonster(Entity* my)
 							else
 							{
 								my->monsterState = MONSTER_STATE_PATH; // path state
-								my->monsterExtraReflexTick = my->getUID() % (TICKS_PER_SECOND / 2) + 10;
+								my->monsterExtraReflexTick = myUid % (TICKS_PER_SECOND / 2) + 10;
 							}
 						}
 						else
@@ -11241,30 +11492,22 @@ void actMonster(Entity* my)
 
 							// get movement dir
 							int goAgain = 0;
+							const bool shouldRetreatForCharge =
+								targetDistanceSquared > (TOUCHRANGE * 1.5) * (TOUCHRANGE * 1.5)
+								&& !hasrangedweapon
+								? my->shouldRetreat(*myStats)
+								: false;
 timeToGoAgain:
-							if ( targetdist > TOUCHRANGE * 1.5 && !hasrangedweapon && !my->shouldRetreat(*myStats) && my->getINT() > -2 )
+							if ( targetDistanceSquared > (TOUCHRANGE * 1.5) * (TOUCHRANGE * 1.5)
+								&& !hasrangedweapon && !shouldRetreatForCharge && statGetINT(myStats, my) > -2 )
 							{
-								if ( MONSTER_FLIPPEDANGLE < 5 )
+								if ( (my->ticks + myUid) % (TICKS_PER_SECOND * 4) > TICKS_PER_SECOND * 2 )
 								{
-									if ( (my->ticks + my->getUID()) % (TICKS_PER_SECOND * 4) > TICKS_PER_SECOND * 2 )
-									{
-										tangent2 += PI / 6;
-									}
-									else
-									{
-										tangent2 -= PI / 6;
-									}
+									tangent2 += PI / 6;
 								}
 								else
 								{
-									if ( (my->ticks + my->getUID()) % (TICKS_PER_SECOND * 4) > TICKS_PER_SECOND * 2 )
-									{
-										tangent2 += PI / 6;
-									}
-									else
-									{
-										tangent2 -= PI / 6;
-									}
+									tangent2 -= PI / 6;
 								}
 
 								Entity* tempHitEntity = hit.entity;
@@ -11289,10 +11532,20 @@ timeToGoAgain:
 								tangent2 = tangent;
 							}
 
-							int myDex = my->monsterGetDexterityForMovement();
-							real_t maxVelX = cos(tangent2) * .045 * (myDex + 10) * weightratio;
-							real_t maxVelY = sin(tangent2) * .045 * (myDex + 10) * weightratio;
-							if ( !myStats->getEffectActive(EFF_KNOCKBACK) )
+					const int myDex = my->monsterGetDexterityForMovement(myStats);
+					const real_t tangentCos = cos(tangent);
+					const real_t tangentSin = sin(tangent);
+					const bool tangent2MatchesTangent = tangent2 == tangent;
+					const real_t tangent2Cos = tangent2MatchesTangent
+						? tangentCos
+						: cos(tangent2);
+					const real_t tangent2Sin = tangent2MatchesTangent
+						? tangentSin
+						: sin(tangent2);
+					real_t maxVelX = tangent2Cos * .045 * (myDex + 10) * weightratio;
+					real_t maxVelY = tangent2Sin * .045 * (myDex + 10) * weightratio;
+			const bool knockbackActive = myStats->getEffectActiveUnchecked(EFF_KNOCKBACK);
+							if ( !knockbackActive )
 							{
 								MONSTER_VELX = maxVelX;
 								MONSTER_VELY = maxVelY;
@@ -11301,7 +11554,8 @@ timeToGoAgain:
 							int rangedWeaponDistance = 160;
 							if ( hasrangedweapon )
 							{
-								int effectiveDistance = my->getMonsterEffectiveDistanceOfRangedWeapon(myStats->weapon);
+				int effectiveDistance = my->getMonsterEffectiveDistanceOfRangedWeapon(
+					myStats->weapon, myStats);
 								if ( effectiveDistance < rangedWeaponDistance )
 								{
 									// shorter range xbows etc should advance at a little less than the extremity.
@@ -11327,10 +11581,10 @@ timeToGoAgain:
 								chaseRange = TOUCHRANGE;
 							}
 
-							if ( monsterIsImmobileTurret(my, myStats) || myStats->getEffectActive(EFF_ROOTED) )
+			if ( isImmobileTurret || myStats->getEffectActiveUnchecked(EFF_ROOTED) )
 							{
 								// this is just so that the monster rotates. it doesn't actually move
-								if ( !myStats->getEffectActive(EFF_KNOCKBACK) )
+								if ( !knockbackActive )
 								{
 									MONSTER_VELX = maxVelX * 0.01;
 									MONSTER_VELY = maxVelY * 0.01;
@@ -11339,7 +11593,7 @@ timeToGoAgain:
 								{
 									my->monsterHandleKnockbackVelocity(my->monsterKnockbackTangentDir + PI, weightratio);
 									bool flag = my->flags[PASSABLE];
-									if ( (myStats->type == MONSTER_ADORCISED_WEAPON && myStats->getAttribute("spirit_weapon") != "") )
+								if ( isSpiritWeapon )
 									{
 										my->flags[PASSABLE] = true; // hack to zoom through stuff
 									}
@@ -11348,11 +11602,11 @@ timeToGoAgain:
 									my->flags[PASSABLE] = flag;
 								}
 							}
-							else if ( !myStats->getEffectActive(EFF_KNOCKBACK) && 
+							else if ( !knockbackActive &&
 								((dist > chaseRange && !hasrangedweapon && !my->shouldRetreat(*myStats))
 									|| (hasrangedweapon && dist > rangedWeaponDistance)) )
 							{
-								if ( my->shouldRetreat(*myStats) )
+								if ( hasrangedweapon && my->shouldRetreat(*myStats) )
 								{
 									MONSTER_VELX *= -.5;
 									MONSTER_VELY *= -.5;
@@ -11378,8 +11632,10 @@ timeToGoAgain:
 											my->setBugbearStrafeDir(true);
 											//my->monsterStrafeDirection *= -1;
 										}
-										real_t maxVelX = cos(strafeTangent) * .045 * (myDex + 10) * weightratio * -.5;
-										real_t maxVelY = sin(strafeTangent) * .045 * (myDex + 10) * weightratio * -.5;
+										const real_t strafeTangentCos = cos(strafeTangent);
+										const real_t strafeTangentSin = sin(strafeTangent);
+										real_t maxVelX = strafeTangentCos * .045 * (myDex + 10) * weightratio * -.5;
+										real_t maxVelY = strafeTangentSin * .045 * (myDex + 10) * weightratio * -.5;
 										MONSTER_VELX = maxVelX;
 										MONSTER_VELY = maxVelY;
 									}
@@ -11388,10 +11644,11 @@ timeToGoAgain:
 								}
 								if ( hit.entity != NULL )
 								{
-									if ( hit.entity->behavior == &actDoor || hit.entity->behavior == &actIronDoor )
+									const auto collisionHitEntityBehavior = hit.entity->behavior;
+									if ( collisionHitEntityBehavior == &actDoor || collisionHitEntityBehavior == &actIronDoor )
 									{
 										// opens the door if unlocked and monster can do it
-										if ( !hit.entity->doorLocked && my->getINT() > -2 )
+						if ( !hit.entity->doorLocked && statGetINT(myStats, my) > -2 )
 										{
 											if ( !hit.entity->doorDir && !hit.entity->doorStatus )
 											{
@@ -11404,12 +11661,12 @@ timeToGoAgain:
 												playSoundEntity(hit.entity, 21, 96);
 											}
 										}
-										else if ( hit.entity->behavior == &actIronDoor )
+										else if ( collisionHitEntityBehavior == &actIronDoor )
 										{
 											if ( myStats->type == MINOTAUR )
 											{
 												hit.entity->doorHealth = 0;    // minotaurs smash doors instantly
-												my->monsterAttack = my->getAttackPose(); // random attack motion
+								my->monsterAttack = my->getAttackPose(myStats); // random attack motion
 												my->monsterAttackTime = 0;
 												my->monsterHitTime = 0;
 
@@ -11429,7 +11686,7 @@ timeToGoAgain:
 											}
 											else
 											{
-												if ( my->shouldRetreat(*myStats) && !myStats->getEffectActive(EFF_FEAR) )
+												if ( my->shouldRetreat(*myStats) && !monsterFeared )
 												{
 													my->monsterMoveTime = 0;
 													my->monsterState = MONSTER_STATE_WAIT; // wait state
@@ -11446,7 +11703,7 @@ timeToGoAgain:
 											my->monsterHitTime++;
 											if ( my->monsterHitTime >= HITRATE )
 											{
-												my->monsterAttack = my->getAttackPose(); // random attack motion
+								my->monsterAttack = my->getAttackPose(myStats); // random attack motion
 												my->monsterHitTime = 0;
 												my->monsterAttackTime = 0;
 												hit.entity->doorHealth--; // decrease door health
@@ -11459,7 +11716,7 @@ timeToGoAgain:
 												{
 													hit.entity->doorHealth = 0;    // minotaurs smash doors instantly
 												}
-												updateEnemyBar(my, hit.entity, hit.entity->behavior == &actIronDoor ? Language::get(6414) : Language::get(674), 
+														updateEnemyBar(my, hit.entity, collisionHitEntityBehavior == &actIronDoor ? Language::get(6414) : Language::get(674),
 													hit.entity->doorHealth, hit.entity->doorMaxHealth, false, DamageGib::DMG_DEFAULT);
 												playSoundEntity(hit.entity, 28, 64);
 												if ( hit.entity->doorHealth <= 0 )
@@ -11477,12 +11734,12 @@ timeToGoAgain:
 											}
 										}
 									}
-									else if ( hit.entity->behavior == &actFurniture && myStats->type == MINOTAUR )
+									else if ( collisionHitEntityBehavior == &actFurniture && myStats->type == MINOTAUR )
 									{
 										hit.entity->furnitureHealth = 0;
 										playSoundEntity(hit.entity, 28, 64);
 									}
-									else if ( hit.entity->behavior == &actChest && myStats->type == MINOTAUR )
+									else if ( collisionHitEntityBehavior == &actChest && myStats->type == MINOTAUR )
 									{
 										hit.entity->skill[3] = 0; // chestHealth
 										playSoundEntity(hit.entity, 28, 64);
@@ -11493,13 +11750,13 @@ timeToGoAgain:
 										hit.entity->colliderKillerUid = 0;
 										playSoundEntity(hit.entity, 28, 64);
 									}
-									else if ( hit.entity->behavior == &actFurniture )
+									else if ( collisionHitEntityBehavior == &actFurniture )
 									{
 										// break it down!
 										my->monsterHitTime++;
 										if ( my->monsterHitTime >= HITRATE )
 										{
-											my->monsterAttack = my->getAttackPose(); // random attack motion
+								my->monsterAttack = my->getAttackPose(myStats); // random attack motion
 											my->monsterHitTime = HITRATE / 4;
 											my->monsterAttackTime = 0;
 											hit.entity->furnitureHealth--; // decrease door health
@@ -11519,7 +11776,7 @@ timeToGoAgain:
 										{
 											if ( !hasrangedweapon )
 											{
-												my->monsterAttack = my->getAttackPose(); // random attack motion
+								my->monsterAttack = my->getAttackPose(myStats); // random attack motion
 											}
 											my->monsterHitTime = HITRATE / 4;
 											my->monsterAttackTime = 0;
@@ -11537,7 +11794,7 @@ timeToGoAgain:
 											playSoundEntity(hit.entity, sound, 64);
 										}
 									}
-									else if ( (hit.entity->behavior == &actBoulder || hit.entity->behavior == &::actDaedalusShrine) && !hit.entity->flags[PASSABLE] && myStats->type == MINOTAUR )
+									else if ( (collisionHitEntityBehavior == &actBoulder || collisionHitEntityBehavior == &::actDaedalusShrine) && !hit.entity->flags[PASSABLE] && myStats->type == MINOTAUR )
 									{
 										// asplode the rock
 										magicDig(nullptr, nullptr, 0, 1);
@@ -11545,7 +11802,7 @@ timeToGoAgain:
 									}
 									else
 									{
-										if ( my->shouldRetreat(*myStats) && !myStats->getEffectActive(EFF_FEAR) )
+										if ( my->shouldRetreat(*myStats) && !monsterFeared )
 										{
 											my->monsterMoveTime = 0;
 											my->monsterState = MONSTER_STATE_WAIT; // wait state
@@ -11558,7 +11815,7 @@ timeToGoAgain:
 								}
 								else
 								{
-									if ( my->shouldRetreat(*myStats) && !myStats->getEffectActive(EFF_FEAR) )
+										if ( my->shouldRetreat(*myStats) && !monsterFeared )
 									{
 										my->monsterMoveTime = 0;
 										my->monsterState = MONSTER_STATE_WAIT; // wait state
@@ -11607,15 +11864,16 @@ timeToGoAgain:
 											// move sideways (dist between 64 and 100 from backupWithRangedWeapon)
 											strafeTangent -= ((PI / 2) * my->monsterStrafeDirection);
 										}
-										MONSTER_VELX = cos(strafeTangent) * .045 * (my->getDEX() + 10) * weightratio * -.5;
-										MONSTER_VELY = sin(strafeTangent) * .045 * (my->getDEX() + 10) * weightratio * -.5;
+										const real_t strafeTangentCos = cos(strafeTangent);
+										const real_t strafeTangentSin = sin(strafeTangent);
+										MONSTER_VELX = strafeTangentCos * .045 * (myDex + 10) * weightratio * -.5;
+										MONSTER_VELY = strafeTangentSin * .045 * (myDex + 10) * weightratio * -.5;
 									}
 									else
 									{
-										int myDex = my->monsterGetDexterityForMovement();
-										real_t maxVelX = cos(tangent2) * .045 * (myDex + 10) * weightratio * -.5;
-										real_t maxVelY = sin(tangent2) * .045 * (myDex + 10) * weightratio * -.5;
-										if ( myStats->getEffectActive(EFF_KNOCKBACK) )
+										real_t maxVelX = tangent2Cos * .045 * (myDex + 10) * weightratio * -.5;
+										real_t maxVelY = tangent2Sin * .045 * (myDex + 10) * weightratio * -.5;
+										if ( knockbackActive )
 										{
 											my->monsterHandleKnockbackVelocity(tangent2, weightratio);
 										}
@@ -11642,8 +11900,10 @@ timeToGoAgain:
 													my->setBugbearStrafeDir(true);
 													//my->monsterStrafeDirection *= -1;
 												}
-												real_t maxVelX = cos(strafeTangent) * .045 * (myDex + 10) * weightratio * -.5;
-												real_t maxVelY = sin(strafeTangent) * .045 * (myDex + 10) * weightratio * -.5;
+												const real_t strafeTangentCos = cos(strafeTangent);
+												const real_t strafeTangentSin = sin(strafeTangent);
+												real_t maxVelX = strafeTangentCos * .045 * (myDex + 10) * weightratio * -.5;
+												real_t maxVelY = strafeTangentSin * .045 * (myDex + 10) * weightratio * -.5;
 												MONSTER_VELX = maxVelX;
 												MONSTER_VELY = maxVelY;
 											}
@@ -11679,8 +11939,10 @@ timeToGoAgain:
 											my->setBugbearStrafeDir(true);
 											//my->monsterStrafeDirection *= -1;
 										}
-										real_t maxVelX = cos(strafeTangent) * .045 * (myDex + 10) * weightratio * -.5;
-										real_t maxVelY = sin(strafeTangent) * .045 * (myDex + 10) * weightratio * -.5;
+										const real_t strafeTangentCos = cos(strafeTangent);
+										const real_t strafeTangentSin = sin(strafeTangent);
+										real_t maxVelX = strafeTangentCos * .045 * (myDex + 10) * weightratio * -.5;
+										real_t maxVelY = strafeTangentSin * .045 * (myDex + 10) * weightratio * -.5;
 										MONSTER_VELX = maxVelX;
 										MONSTER_VELY = maxVelY;
 
@@ -11689,9 +11951,8 @@ timeToGoAgain:
 									else
 									{
 										// this is just so that the monster rotates. it doesn't actually move
-										int myDex = my->monsterGetDexterityForMovement();
-										MONSTER_VELX = cos(tangent) * .02 * .045 * (myDex + 10) * weightratio;
-										MONSTER_VELY = sin(tangent) * .02 * .045 * (myDex + 10) * weightratio;
+										MONSTER_VELX = tangentCos * .02 * .045 * (myDex + 10) * weightratio;
+										MONSTER_VELY = tangentSin * .02 * .045 * (myDex + 10) * weightratio;
 									}
 								}
 							}
@@ -11710,31 +11971,31 @@ timeToGoAgain:
 								}
 							}*/
 
-							hasrangedweapon = my->hasRangedWeapon(); // re-update this status check if weapon was consumed/stowed away
+							hasrangedweapon = my->hasRangedWeapon(false, myStats); // re-update this status check if weapon was consumed/stowed away
 
 							// rotate monster
 							if ( myStats->type == BUGBEAR && previousStrafeDirection != 0 )
 							{
-								real_t tempVelX = cos(tangent2) * .045 * (myDex + 10) * weightratio;
-								real_t tempVelY = sin(tangent2) * .045 * (myDex + 10) * weightratio;
+								real_t tempVelX = tangent2Cos * .045 * (myDex + 10) * weightratio;
+								real_t tempVelY = tangent2Sin * .045 * (myDex + 10) * weightratio;
 								// override if we're strafing, keep facing the target
 								dir = my->yaw - atan2(tempVelY, tempVelX);
 							}
 							else if ( previousBackupWithRangedWeapon || previousShouldRetreat )
 							{
-								int myDex = my->getDEX();
+								int myDex = statGetDEX(myStats, my);
 								if ( my->monsterAllyGetPlayerLeader() )
 								{
 									myDex = std::min(myDex, MONSTER_ALLY_DEXTERITY_SPEED_CAP);
 								}
-								real_t tempVelX = cos(tangent2) * .045 * (myDex + 10) * weightratio * -.5;
-								real_t tempVelY = sin(tangent2) * .045 * (myDex + 10) * weightratio * -.5;
+								real_t tempVelX = tangent2Cos * .045 * (myDex + 10) * weightratio * -.5;
+								real_t tempVelY = tangent2Sin * .045 * (myDex + 10) * weightratio * -.5;
 								if ( myStats->type == LICH_ICE )
 								{
 									// override if we're strafing, keep facing the target
 									dir = my->yaw - atan2(-tempVelY, -tempVelX);
 								}
-								else if ( myStats->getEffectActive(EFF_KNOCKBACK) )
+				else if ( myStats->getEffectActiveUnchecked(EFF_KNOCKBACK) )
 								{
 									// in knockback, the velocitys change sign from negative/positive or positive/negative.
 									// this makes monsters moonwalk if the direction to rotate is assumed the same.
@@ -11742,7 +12003,7 @@ timeToGoAgain:
 
 									int multX = 1;
 									int multY = 1;
-									if ( cos(tangent2) >= 0 == MONSTER_VELX > 0 )
+									if ( tangent2Cos >= 0 == MONSTER_VELX > 0 )
 									{
 										// same sign.
 										multX = 1;
@@ -11752,7 +12013,7 @@ timeToGoAgain:
 										// opposite signed.
 										multX = -1;
 									}
-									if ( sin(tangent2) >= 0 == MONSTER_VELY > 0 )
+									if ( tangent2Sin >= 0 == MONSTER_VELY > 0 )
 									{
 										// same sign.
 										multY = 1;
@@ -11774,7 +12035,7 @@ timeToGoAgain:
 								dir = my->yaw - atan2( MONSTER_VELY, MONSTER_VELX );
 							}
 
-							if ( myStats->getEffectActive(EFF_SPIN) )
+							if ( myStats->getEffectActiveUnchecked(EFF_SPIN) )
 							{
 								dir += my->monsterLookDir;
 							}
@@ -11905,22 +12166,22 @@ timeToGoAgain:
 				{
 					// throw fireballs
 					my->yaw = my->yaw + MONSTER_WEAPONYAW;
-					castSpell(my->getUID(), &spell_fireball, true, false);
+					castSpell(myUid, &spell_fireball, true, false);
 					my->yaw = my->yaw - MONSTER_WEAPONYAW;
 
 					// let's throw one specifically aimed at our players to be mean.
 					if ( MONSTER_ATTACKTIME == 10 )
 					{
 						real_t oldYaw = my->yaw;
-						tangent = atan2(entity->y - my->y, entity->x - my->x);
+						const real_t targetTangent = atan2(entity->y - my->y, entity->x - my->x);
+						tangent = targetTangent;
 						my->yaw = tangent;
-						(void)castSpell(my->getUID(), &spell_fireball, true, false);
+						(void)castSpell(myUid, &spell_fireball, true, false);
 						for ( int c = 0; c < MAXPLAYERS; ++c )
 						{
 							if ( players[c] && players[c]->entity && entity != players[c]->entity )
 							{
-								tangent = atan2(entity->y - my->y, entity->x - my->x);
-								real_t dir = oldYaw - tangent;
+								real_t dir = oldYaw - targetTangent;
 								while ( dir >= PI )
 								{
 									dir -= PI * 2;
@@ -11931,8 +12192,8 @@ timeToGoAgain:
 								}
 								if ( dir >= -7 * PI / 16 && dir <= 7 * PI / 16 )
 								{
-									my->yaw = tangent;
-                                    (void)castSpell(my->getUID(), &spell_fireball, true, false);
+									my->yaw = targetTangent;
+                                    (void)castSpell(myUid, &spell_fireball, true, false);
 								}
 							}
 						}
@@ -11942,9 +12203,11 @@ timeToGoAgain:
 
 				// rotate monster
 				tangent = atan2( entity->y - my->y, entity->x - my->x );
-				MONSTER_VELX = cos(tangent);
-				MONSTER_VELY = sin(tangent);
-				dir = my->yaw - atan2( MONSTER_VELY, MONSTER_VELX );
+				const real_t tangentCos = cos(tangent);
+				const real_t tangentSin = sin(tangent);
+				MONSTER_VELX = tangentCos;
+				MONSTER_VELY = tangentSin;
+				dir = my->yaw - tangent;
 				while ( dir >= PI )
 				{
 					dir -= PI * 2;
@@ -11987,7 +12250,7 @@ timeToGoAgain:
 				my->monsterMoveTime = 0;
 				return;
 			}
-			else if ( monsterIsImmobileTurret(my, myStats) )
+			else if ( isImmobileTurret )
 			{
 				my->monsterState = MONSTER_STATE_WAIT;
 				if ( previousMonsterState != my->monsterState )
@@ -12023,7 +12286,7 @@ timeToGoAgain:
 			}
 			x = ((int)floor(my->monsterTargetX)) >> 4;
 			y = ((int)floor(my->monsterTargetY)) >> 4;
-			path = generatePath( (int)floor(my->x / 16), (int)floor(my->y / 16), x, y, my, uidToEntity(my->monsterTarget),
+			path = generatePath( (int)floor(my->x / 16), (int)floor(my->y / 16), x, y, my, entity,
 				GeneratePathTypes::GENERATE_PATH_TO_HUNT_MONSTER_TARGET);
 			if ( my->children.first != nullptr )
 			{
@@ -12043,6 +12306,10 @@ timeToGoAgain:
 		} //End path state.
 		else if ( my->monsterState == MONSTER_STATE_HUNT ) //Begin hunt state
 		{
+			Entity* myPlayerLeader = my->monsterAllyGetPlayerLeader();
+			Entity* currentTarget = nullptr;
+			const bool myHasPlayerOwner = myPlayerLeader != nullptr
+				|| achievementObserver.checkUidIsFromPlayer(myStats->leader_uid) >= 0;
 			if ( myStats->type == SHADOW && my->monsterSpecialState == SHADOW_TELEPORT_ONLY )
 			{
 				//messagePlayer(0, "Shadow in special state teleport only! Aborting hunt state.");
@@ -12082,8 +12349,10 @@ timeToGoAgain:
 				{
 					int specialRoll = local_rng.rand() % 50;
 					//messagePlayer(0, "roll %d", specialRoll);
-					double targetdist = sqrt(pow(my->x - target->x, 2) + pow(my->y - target->y, 2));
-					if ( specialRoll <= (2 + (targetdist > 80 ? 4 : 0)) )
+					const real_t targetDX = my->x - target->x;
+					const real_t targetDY = my->y - target->y;
+					const real_t targetDistanceSquared = targetDX * targetDX + targetDY * targetDY;
+					if ( specialRoll <= (2 + (targetDistanceSquared > 80 * 80 ? 4 : 0)) )
 					{
 						passiveTeleport = true;
 					}
@@ -12109,15 +12378,47 @@ timeToGoAgain:
 				&& !my->hostileVerticalNavigationActive
 				&& (myStats->type != LICH || my->monsterSpecialTimer <= 0) )
 			{
+				const bool activeWorldInstance = worldState.activeInstance();
+				const Entity* resolvedNoisemaker = my->monsterLastDistractedByNoisemaker > 0
+					? uidToEntity(my->monsterLastDistractedByNoisemaker)
+					: nullptr;
+				const bool ignoresLightForInvisible = (myStats->type >= LICH && myStats->type < KOBOLD)
+					|| myStats->type == LICH_FIRE || myStats->type == LICH_ICE
+					|| myStats->type == SHADOW || myStats->type == MONSTER_ADORCISED_WEAPON;
+				const bool isSpiritWeapon = myStats->type == MONSTER_ADORCISED_WEAPON
+					&& myStats->hasAttribute("spirit_weapon");
+				const bool hasEnhancedLight = myStats->type == SENTRYBOT || myStats->type == SPELLBOT;
+				const bool isSpider = myStats->type == SPIDER;
+				const real_t baseVisionRange = sightranges[myStats->type];
+				const real_t baseVisionRangeSquared = baseVisionRange * baseVisionRange;
+				const bool hasExpandedTargetVision = baseVisionRange < 96.0;
+				const real_t maximumTargetVisionRangeSquared = hasExpandedTargetVision
+					? 96.0 * 96.0
+					: baseVisionRangeSquared;
+				const real_t touchRangeSquared = TOUCHRANGE * TOUCHRANGE;
+				const real_t monsterX = my->x;
+				const real_t monsterY = my->y;
+				const PlayableFloorId monsterPlayableFloor = my->playableFloor;
 				for ( node2 = map.creatures->first; node2 != nullptr; node2 = node2->next ) //Stats only exist on a creature, so don't iterate all map.entities.
 				{
 					entity = (Entity*)node2->element;
+					const bool entityIsPlayer = entity->behavior == &actPlayer;
+					const int entityPlayerIndex = entityIsPlayer ? entity->skill[2] : -1;
+					Player* entityPlayer = entityIsPlayer ? players[entityPlayerIndex] : nullptr;
 					if ( entity == my
-						|| entity->playableFloor != my->playableFloor
-						|| (entity->behavior == &actPlayer
-							&& worldState.activeInstance()
-							&& !worldState.playerSharesActiveInstance(entity->skill[2]))
-						|| entity->flags[PASSABLE]
+						|| entity->playableFloor != monsterPlayableFloor
+						|| (entityIsPlayer
+							&& activeWorldInstance
+							&& !worldState.playerSharesActiveInstance(entityPlayerIndex))
+						|| entity->flags[PASSABLE] )
+					{
+						continue;
+					}
+					const double deltaX = monsterX - entity->x;
+					const double deltaY = monsterY - entity->y;
+					const double targetDistanceSquared = deltaX * deltaX + deltaY * deltaY;
+					if ( (hasExpandedTargetVision
+							&& targetDistanceSquared > maximumTargetVisionRangeSquared)
 						|| entity->isInertMimic() )
 					{
 						continue;
@@ -12125,9 +12426,75 @@ timeToGoAgain:
 					hitstats = entity->getStats();
 					if ( hitstats != nullptr )
 					{
-						if ( (my->checkEnemy(entity) || my->monsterTarget == entity->getUID() || ringconflict) )
+						const Uint32 entityUid = entity->getUID();
+						if ( (ringconflict || my->monsterTarget == entityUid || my->checkEnemy(entity, myStats, hitstats)) )
 						{
-							tangent = atan2( entity->y - my->y, entity->x - my->x );
+							real_t monsterVisionRange = baseVisionRange;
+							if ( hitstats->type == DUMMYBOT || hitstats->type == HOLOGRAM )
+							{
+								monsterVisionRange = std::max(monsterVisionRange, 96.0);
+							}
+							if ( entityIsPlayer && entityPlayer->mechanics.ensemblePlaying >= 0 )
+							{
+								monsterVisionRange = std::max(monsterVisionRange, 5 * 16.0);
+							}
+
+							const real_t monsterVisionRangeSquared = monsterVisionRange == baseVisionRange
+								? baseVisionRangeSquared : monsterVisionRange * monsterVisionRange;
+							if ( targetDistanceSquared > monsterVisionRangeSquared )
+							{
+								continue;
+							}
+							// Targets in touch range bypass lighting rejection, so defer this
+							// expensive query until it can actually affect acceptance.
+							if ( targetDistanceSquared > touchRangeSquared )
+							{
+								int light = entity->entityLightAfterReductions(
+									*hitstats, my, myStats, resolvedNoisemaker);
+								if ( ignoresLightForInvisible )
+								{
+									//See invisible.
+									light = 1000;
+								}
+								if ( light <= 0 || targetDistanceSquared > static_cast<double>(light) * light )
+								{
+									if ( !(myStats->leader_uid == entityUid)
+										&& !(hitstats->leader_uid == myUid)
+											&& !(myHasPlayerOwner && entityIsPlayer) )
+									{
+																						tangent = atan2( entity->y - monsterY, entity->x - monsterX );
+										if ( !levitating )
+										{
+																		lineTrace(my, monsterX, monsterY, tangent, monsterVisionRange, 0, true);
+										}
+										else
+										{
+																		lineTrace(my, monsterX, monsterY, tangent, monsterVisionRange, 0, false);
+										}
+										if ( hit.entity == entity )
+										{
+											if ( entityIsPlayer && entity->isInvisible(hitstats) )
+											{
+																						const real_t velocitySquared = entity->vel_x * entity->vel_x + entity->vel_y * entity->vel_y;
+												if ( velocitySquared > 0.05 * 0.05 )
+												{
+																						entityPlayer->mechanics.updateSustainedSpellEvent(SPELL_INVISIBILITY, 1.0, 1.0, my);
+												}
+											}
+											if ( local_rng.rand() % 100 == 0 )
+											{
+												if ( entityIsPlayer && entityPlayer->mechanics.allowedRaiseStealthAgainstEntity(*my) )
+												{
+																										entity->increaseSkill(PRO_STEALTH);
+																										entityPlayer->mechanics.enemyRaisedStealthAgainst[myUid]++;
+													}
+											}
+										}
+									}
+									continue;
+								}
+							}
+								tangent = atan2( entity->y - monsterY, entity->x - monsterX );
 							dir = my->yaw - tangent;
 							while ( dir >= PI )
 							{
@@ -12137,82 +12504,21 @@ timeToGoAgain:
 							{
 								dir += PI * 2;
 							}
-
-							// skip if light level is too low and distance is too high
-							int light = entity->entityLightAfterReductions(*hitstats, my);
-							if ( (myStats->type >= LICH && myStats->type < KOBOLD) || myStats->type == LICH_FIRE || myStats->type == LICH_ICE || myStats->type == SHADOW
-								|| myStats->type == MONSTER_ADORCISED_WEAPON )
-							{
-								//See invisible.
-								light = 1000;
-							}
-							double targetdist = sqrt( pow(my->x - entity->x, 2) + pow(my->y - entity->y, 2) );
-
-							real_t monsterVisionRange = sightranges[myStats->type];
-							if ( hitstats->type == DUMMYBOT || hitstats->type == HOLOGRAM )
-							{
-								monsterVisionRange = std::max(monsterVisionRange, 96.0);
-							}
-							if ( entity->behavior == &actPlayer && players[entity->skill[2]]->mechanics.ensemblePlaying >= 0 )
-							{
-								monsterVisionRange = std::max(monsterVisionRange, 5 * 16.0);
-							}
-
-							if ( targetdist > monsterVisionRange )
-							{
-								continue;
-							}
-							if ( targetdist > TOUCHRANGE && targetdist > light )
-							{
-								if ( !(myStats->leader_uid == entity->getUID())
-									&& !(hitstats->leader_uid == my->getUID())
-									&& !((my->monsterAllyGetPlayerLeader() || achievementObserver.checkUidIsFromPlayer(myStats->leader_uid) >= 0) && entity->behavior == &actPlayer) )
-								{
-									if ( !levitating )
-									{
-										lineTrace(my, my->x, my->y, tangent, monsterVisionRange, 0, true);
-									}
-									else
-									{
-										lineTrace(my, my->x, my->y, tangent, monsterVisionRange, 0, false);
-									}
-									if ( hit.entity == entity )
-									{
-										if ( entity->behavior == &actPlayer && entity->isInvisible() )
-										{
-											real_t dist = sqrt(pow(entity->vel_x, 2) + pow(entity->vel_y, 2));
-											if ( dist > 0.05 )
-											{
-												players[entity->skill[2]]->mechanics.updateSustainedSpellEvent(SPELL_INVISIBILITY, 1.0, 1.0, my);
-											}
-										}
-										if ( local_rng.rand() % 100 == 0 )
-										{
-											if ( entity->behavior == &actPlayer && players[entity->skill[2]]->mechanics.allowedRaiseStealthAgainstEntity(*my) )
-											{
-												entity->increaseSkill(PRO_STEALTH);
-												players[entity->skill[2]]->mechanics.enemyRaisedStealthAgainst[my->getUID()]++;
-											}
-										}
-									}
-								}
-								continue;
-							}
 							bool visiontest = false;
-							if ( (myStats->type == MONSTER_ADORCISED_WEAPON && myStats->getAttribute("spirit_weapon") != "") )
+							if ( isSpiritWeapon )
 							{
 								visiontest = true;
 							}
-							else if ( hitstats->type == DUMMYBOT || hitstats->type == HOLOGRAM || myStats->type == SENTRYBOT || myStats->type == SPELLBOT )
+							else if ( hitstats->type == DUMMYBOT || hitstats->type == HOLOGRAM || hasEnhancedLight )
 							{
 								if ( dir >= -13 * PI / 16 && dir <= 13 * PI / 16 )
 								{
 									visiontest = true;
 								}
 							}
-							else if ( myStats->type != SPIDER )
+							else if ( !isSpider )
 							{
-								if ( my->monsterAllyGetPlayerLeader() || achievementObserver.checkUidIsFromPlayer(myStats->leader_uid) >= 0 )
+								if ( myHasPlayerOwner )
 								{
 									if ( dir >= -13 * PI / 16 && dir <= 13 * PI / 16 )
 									{
@@ -12236,21 +12542,21 @@ timeToGoAgain:
 							}
 							if ( visiontest )   // vision cone
 							{
-								lineTrace(my, my->x + 1, my->y, tangent, monsterVisionRange, linetraceTargetEnemyFlags, (levitating == false));
+								lineTrace(my, monsterX + 1, monsterY, tangent, monsterVisionRange, linetraceTargetEnemyFlags, (levitating == false));
 								if ( hit.entity == entity )
 								{
-									lineTrace(my, my->x - 1, my->y, tangent, monsterVisionRange, linetraceTargetEnemyFlags, (levitating == false));
+									lineTrace(my, monsterX - 1, monsterY, tangent, monsterVisionRange, linetraceTargetEnemyFlags, (levitating == false));
 									if ( hit.entity == entity )
 									{
-										lineTrace(my, my->x, my->y + 1, tangent, monsterVisionRange, linetraceTargetEnemyFlags, (levitating == false));
+										lineTrace(my, monsterX, monsterY + 1, tangent, monsterVisionRange, linetraceTargetEnemyFlags, (levitating == false));
 										if ( hit.entity == entity )
 										{
-											lineTrace(my, my->x, my->y - 1, tangent, monsterVisionRange, linetraceTargetEnemyFlags, (levitating == false));
+											lineTrace(my, monsterX, monsterY - 1, tangent, monsterVisionRange, linetraceTargetEnemyFlags, (levitating == false));
 											if ( hit.entity == entity )
 											{
 												Entity& attackTarget = *hit.entity;
 												// charge state
-												if ( my->monsterTarget == entity->getUID() )
+														if ( my->monsterTarget == entityUid )
 												{
 													// this is when a monster is chasing it's known target.
 													// let's to be ready to strike.
@@ -12323,7 +12629,7 @@ timeToGoAgain:
 
 												if ( entity != nullptr )
 												{
-													if ( entity->behavior == &actPlayer && myStats->type != DUMMYBOT && myStats->type != DUCK_SMALL )
+													if ( entityIsPlayer && myStats->type != DUMMYBOT && myStats->type != DUCK_SMALL )
 													{
 														assailant[entity->skill[2]] = true;  // as long as this is active, combat music doesn't turn off
 														assailantTimer[entity->skill[2]] = COMBAT_MUSIC_COOLDOWN;
@@ -12346,57 +12652,50 @@ timeToGoAgain:
 				&& (myStats->type == MINOTAUR
 				|| (myStats->type == LICH && my->monsterSpecialTimer <= 0)
 				|| ((myStats->type == LICH_FIRE || myStats->type == LICH_ICE) && my->monsterSpecialTimer <= 0 )
-				|| (myStats->type == CREATURE_IMP && strstr(map.name, "Boss") && !my->monsterAllyGetPlayerLeader())
-				|| (myStats->type == AUTOMATON && strstr(myStats->name, "corrupted automaton")) ))
+				|| (myStats->type == CREATURE_IMP && strstr(map.name, "Boss") && !myPlayerLeader)
+				|| (myStats->type == AUTOMATON && strstr(myStats->name, "corrupted automaton")) )
+				&& ticks % 180 == 0)
 			{
-				bool shouldHuntPlayer = false;
 				Entity* playerOrNot = uidToEntity(my->monsterTarget);
-				if (playerOrNot)
+				if (!playerOrNot || playerOrNot->behavior == &actPlayer)
 				{
-					if (ticks % 180 == 0 && playerOrNot->behavior == &actPlayer)
-					{
-						shouldHuntPlayer = true;
-					}
-				}
-				else if (ticks % 180 == 0)
-				{
-					shouldHuntPlayer = true;
-				}
-				if (shouldHuntPlayer)
-				{
-					double distToPlayer = 0;
+					double distToPlayerSquared = 0;
 					int playerToChase = -1;
+					const bool activeWorldInstance = worldState.activeInstance();
+					const int myTileX = static_cast<int>(floor(my->x / 16));
+					const int myTileY = static_cast<int>(floor(my->y / 16));
 					for ( int c = 0; c < MAXPLAYERS; c++)
 					{
-						if (players[c]
-							&& players[c]->entity
-							&& (!worldState.activeInstance()
+						Entity* playerEntity = players[c] ? players[c]->entity : nullptr;
+						if ( playerEntity
+							&& (!activeWorldInstance
 								|| worldState.playerSharesActiveInstance(c))
-							&& players[c]->entity->playableFloor == my->playableFloor)
+							&& playerEntity->playableFloor == my->playableFloor)
 						{
-							list_t* playerPath = generatePath((int)floor(my->x / 16), (int)floor(my->y / 16),
-								(int)floor(players[c]->entity->x / 16), (int)floor(players[c]->entity->y / 16), my, players[c]->entity,
-								GeneratePathTypes::GENERATE_PATH_BOSS_TRACKING_HUNT);
-							if ( playerPath == NULL )
+							const double dx = my->x - playerEntity->x;
+							const double dy = my->y - playerEntity->y;
+							const double candidateDistanceSquared = dx * dx + dy * dy;
+							if ( distToPlayerSquared > 0
+								&& candidateDistanceSquared >= distToPlayerSquared )
 							{
 								continue;
 							}
-							else
+							if ( !generatePathExists(myTileX, myTileY,
+								(int)floor(playerEntity->x / 16), (int)floor(playerEntity->y / 16), my, playerEntity,
+								GeneratePathTypes::GENERATE_PATH_BOSS_TRACKING_HUNT) )
 							{
-								list_FreeAll(playerPath);
-								free(playerPath);
+								continue;
 							}
-							if (!distToPlayer)
+							if (!distToPlayerSquared)
 							{
-								distToPlayer = sqrt(pow(my->x - players[c]->entity->x, 2) + pow(my->y - players[c]->entity->y, 2));
+								distToPlayerSquared = candidateDistanceSquared;
 								playerToChase = c;
 							}
 							else
 							{
-								double newDistToPlayer = sqrt(pow(my->x - players[c]->entity->x, 2) + pow(my->y - players[c]->entity->y, 2));
-								if (newDistToPlayer < distToPlayer)
+								if (candidateDistanceSquared < distToPlayerSquared)
 								{
-									distToPlayer = newDistToPlayer;
+									distToPlayerSquared = candidateDistanceSquared;
 									playerToChase = c;
 								}
 							}
@@ -12449,14 +12748,17 @@ timeToGoAgain:
 			}
 
 			// follow the leader :)
-			if ( uidToEntity(my->monsterTarget) == nullptr
+			currentTarget = my->monsterTarget != 0
+				? uidToEntity(my->monsterTarget)
+				: nullptr;
+			if ( currentTarget == nullptr
 				&& !my->followerVerticalNavigationActive
 				&& !my->hostileVerticalNavigationActive
 				&& myStats->leader_uid != 0 
 				&& my->monsterAllyState == ALLY_STATE_DEFAULT 
-				&& !monsterIsImmobileTurret(my, myStats)
-				&& !myStats->getEffectActive(EFF_ROOTED)
-				&& my->getUID() % TICKS_PER_SECOND == ticks % monsterAllyFormations.getFollowerChaseLeaderInterval(*my, *myStats)
+				&& !isImmobileTurret
+				&& !myStats->getEffectActiveUnchecked(EFF_ROOTED)
+				&& myUid % TICKS_PER_SECOND == ticks % monsterAllyFormations.getFollowerChaseLeaderInterval(*my, *myStats)
 				 )
 			{
 				Entity* leader = uidToEntity(myStats->leader_uid);
@@ -12467,11 +12769,14 @@ timeToGoAgain:
 					{
 						leader = players[leader->skill[2]]->ghost.my;
 					}
+					const real_t leaderX = leader->x;
+					const real_t leaderY = leader->y;
 					int followDist = HUNT_FOLLOWDIST;
-					real_t followx = leader->x;
-					real_t followy = leader->y;
-					if ( myStats->type == GYROBOT || myStats->type == DUCK_SMALL
-						|| (myStats->type == MOTH_SMALL && myStats->getAttribute("fire_sprite") != "") )
+					const bool isSpecialAllyFollower = myStats->type == GYROBOT || myStats->type == DUCK_SMALL
+						|| (myStats->type == MOTH_SMALL && myStats->hasAttribute("fire_sprite"));
+					real_t followx = leaderX;
+					real_t followy = leaderY;
+					if ( isSpecialAllyFollower )
 					{
 						if ( myStats->type == MOTH_SMALL || myStats->type == DUCK_SMALL )
 						{
@@ -12479,30 +12784,60 @@ timeToGoAgain:
 						}
 
 						// follow ahead of the leader.
-						real_t startx = leader->x;
-						real_t starty = leader->y;
+						real_t startx = leaderX;
+						real_t starty = leaderY;
 						// draw line from the leaders direction until we hit a wall or 48 dist
 						real_t previousx = startx;
 						real_t previousy = starty;
-						std::unordered_set<int> checkedTiles;
+						int lastCheckedTile = 0;
+						bool haveCheckedTile = false;
+						const real_t leaderYawCos = cos(leader->yaw);
+						const real_t leaderYawSin = sin(leader->yaw);
+						const bool useAuthoredLayerStack =
+							map.playableFloorUsesAuthoredLayerStack(my->playableFloor);
+						const Sint32* followerFloorTiles = useAuthoredLayerStack
+							? map.tiles
+							: map.tilesForPlayableFloor(my->playableFloor);
+						const int followerObstacleLayer = OBSTACLELAYER
+							+ (useAuthoredLayerStack ? my->playableFloor : 0);
+						const bool followerObstacleLayerValid =
+							followerObstacleLayer >= 0
+							&& followerObstacleLayer < MAPLAYERS;
+						const int followerColumnStride =
+							static_cast<int>(map.height) * MAPLAYERS;
 						for ( int iterations = 0; iterations < 20; ++iterations )
 						{
-							startx += 4 * cos(leader->yaw);
-							starty += 4 * sin(leader->yaw);
+							startx += 4 * leaderYawCos;
+							starty += 4 * leaderYawSin;
 
 							int mapx = (static_cast<int>(startx) >> 4);
 							int mapy = (static_cast<int>(starty) >> 4);
-							int index = (mapy) * MAPLAYERS + (mapx) * MAPLAYERS * map.height;
-							if ( !map.tileAt(mapx, mapy, OBSTACLELAYER, my->playableFloor) )
+							const Sint32 obstacleTile =
+								mapx < 0 || mapy < 0
+								|| mapx >= static_cast<int>(map.width)
+								|| mapy >= static_cast<int>(map.height)
+								|| !followerFloorTiles
+								|| !followerObstacleLayerValid
+								? 0
+								: followerFloorTiles[
+									followerObstacleLayer
+									+ mapy * MAPLAYERS
+									+ mapx * followerColumnStride];
+							if ( !obstacleTile )
 							{
 								bool foundObstacle = false;
-								if ( checkedTiles.find(mapx + mapy * 10000) == checkedTiles.end() )
+								const int checkedTile = mapx + mapy * 10000;
+								// The sample advances along a straight line, so tile
+								// coordinates are monotonic and only the immediately
+								// preceding sample can be the same tile.
+								if ( !haveCheckedTile || checkedTile != lastCheckedTile )
 								{
+									haveCheckedTile = true;
+									lastCheckedTile = checkedTile;
 									if ( checkObstacle((mapx << 4) + 8, (mapy << 4) + 8, my, leader) )
 									{
 										foundObstacle = true;
 									}
-									checkedTiles.insert(mapx + mapy * 10000);
 								}
 								if ( foundObstacle )
 								{
@@ -12513,11 +12848,13 @@ timeToGoAgain:
 								previousx = startx;
 								previousy = starty;
 							}
-							else if ( map.tileAt(mapx, mapy, OBSTACLELAYER, my->playableFloor) )
+							else
 							{
 								break;
 							}
-							if ( sqrt(pow(leader->x - previousx, 2) + pow(leader->y - previousy, 2)) > followDist )
+							const real_t leaderDx = leaderX - previousx;
+							const real_t leaderDy = leaderY - previousy;
+							if ( leaderDx * leaderDx + leaderDy * leaderDy > static_cast<real_t>(followDist) * followDist )
 							{
 								break;
 							}
@@ -12526,19 +12863,21 @@ timeToGoAgain:
 						followy = previousy;
 						//createParticleFollowerCommand(previousx, previousy, 0, 175); debug particle
 					}
-					double dist = sqrt(pow(my->x - followx, 2) + pow(my->y - followy, 2));
-					if ( dist > followDist )
+					const real_t followDistSquared = static_cast<real_t>(followDist) * followDist;
+					const real_t followDx = my->x - followx;
+					const real_t followDy = my->y - followy;
+					const real_t followDistanceSquared = followDx * followDx + followDy * followDy;
+					if ( followDistanceSquared > followDistSquared )
 					{
 						bool doFollow = true;
 						if ( my->monsterTarget != 0 )
 						{
-							doFollow = my->isFollowerFreeToPathToPlayer(myStats);
+							doFollow = my->isFollowerFreeToPathToPlayer(myStats, currentTarget);
 						}
 
 						if ( doFollow )
 						{
-							if ( myStats->type == GYROBOT || myStats->type == DUCK_SMALL
-								|| (myStats->type == MOTH_SMALL && myStats->getAttribute("fire_sprite") != "") )
+							if ( isSpecialAllyFollower )
 							{
 								my->monsterSetPathToLocation(static_cast<int>(followx) / 16, static_cast<int>(followy) / 16, 0,
 									GeneratePathTypes::GENERATE_PATH_ALLY_FOLLOW2);
@@ -12546,7 +12885,7 @@ timeToGoAgain:
 							else
 							{
 								std::pair<int, int> followPos;
-								if ( monsterAllyFormations.getFollowLocation(my->getUID(), leaderUid, followPos) )
+								if ( monsterAllyFormations.getFollowLocation(myUid, leaderUid, followPos) )
 								{
 									my->monsterSetPathToLocation(followPos.first, followPos.second, 2,
 										GeneratePathTypes::GENERATE_PATH_ALLY_FOLLOW2);
@@ -12560,18 +12899,17 @@ timeToGoAgain:
 							return;
 						}
 					}
-					else if ( !(myStats->type == GYROBOT || myStats->type == DUCK_SMALL
-						|| (myStats->type == MOTH_SMALL && myStats->getAttribute("fire_sprite") != "")) )
+					else if ( !isSpecialAllyFollower )
 					{
 						bool doFollow = true;
 						if ( my->monsterTarget != 0 )
 						{
-							doFollow = my->isFollowerFreeToPathToPlayer(myStats);
+							doFollow = my->isFollowerFreeToPathToPlayer(myStats, currentTarget);
 						}
 
 						if ( doFollow )
 						{
-							double tangent = atan2( leader->y - my->y, leader->x - my->x );
+							double tangent = atan2( leaderY - my->y, leaderX - my->x );
 							Entity* ohitentity = hit.entity;
 							bool oldPassable = leader->flags[PASSABLE]; // hack for ghosts
 							leader->flags[PASSABLE] = false;
@@ -12581,7 +12919,7 @@ timeToGoAgain:
 							{
 								my->monsterReleaseAttackTarget();
 								std::pair<int, int> followPos;
-								if ( monsterAllyFormations.getFollowLocation(my->getUID(), leaderUid, followPos) )
+								if ( monsterAllyFormations.getFollowLocation(myUid, leaderUid, followPos) )
 								{
 									if ( my->monsterSetPathToLocation(followPos.first, followPos.second, 1,
 										GeneratePathTypes::GENERATE_PATH_ALLY_FOLLOW) )
@@ -12605,7 +12943,7 @@ timeToGoAgain:
 				}
 			}
 
-			entity = uidToEntity(my->monsterTarget);
+			entity = currentTarget;
 			if ( entity != NULL )
 			{
 				if ( entity->behavior == &actPlayer && myStats->type != DUMMYBOT )
@@ -12619,11 +12957,12 @@ timeToGoAgain:
 				if ( my->children.first->element != NULL )
 				{
 					path = (list_t*)my->children.first->element;
-					if ( path->first != NULL && !myStats->getEffectActive(EFF_ROOTED) )
+					if ( path->first != NULL && !myStats->getEffectActiveUnchecked(EFF_ROOTED) )
 					{
 						auto pathnode = (pathnode_t*)path->first->element;
-						dist = sqrt( pow(pathnode->y * 16 + 8 - my->y, 2) + pow(pathnode->x * 16 + 8 - my->x, 2) );
-						if ( dist <= 2 )
+					const real_t pathDx = pathnode->y * 16 + 8 - my->y;
+					const real_t pathDy = pathnode->x * 16 + 8 - my->x;
+					if ( pathDx * pathDx + pathDy * pathDy <= 2 * 2 )
 						{
 							list_RemoveNode(path->first);
 							if ( local_rng.rand() % 8 == 0 )
@@ -12632,7 +12971,7 @@ timeToGoAgain:
 								{
 									if ( myStats->type != MINOTAUR )
 									{
-										if ( !my->monsterAllyGetPlayerLeader() || (my->monsterAllyGetPlayerLeader() && local_rng.rand() % 3 == 0) )
+							if ( !myPlayerLeader || (myPlayerLeader && local_rng.rand() % 3 == 0) )
 										{
 											MONSTER_SOUND = playSoundEntity(my, MONSTER_IDLESND + (local_rng.rand() % MONSTER_IDLEVAR), 128);
 										}
@@ -12658,14 +12997,19 @@ timeToGoAgain:
 						{
 							// move monster
 							tangent = atan2( pathnode->y * 16 + 8 - my->y, pathnode->x * 16 + 8 - my->x );
-							int myDex = my->getDEX();
-							if ( my->monsterAllyGetPlayerLeader() || achievementObserver.checkUidIsFromPlayer(myStats->leader_uid) >= 0 )
+							const real_t pathTangentCos = cos(tangent);
+							const real_t pathTangentSin = sin(tangent);
+							int myDex = statGetDEX(myStats, my);
+							if ( myHasPlayerOwner )
 							{
 								if ( myStats->type == DUCK_SMALL )
 								{
 									if ( entity )
 									{
-										if ( entityDist(my, entity) > TOUCHRANGE )
+										const real_t entityDX = my->x - entity->x;
+										const real_t entityDY = my->y - entity->y;
+										if ( entity->playableFloor != my->playableFloor
+											|| entityDX * entityDX + entityDY * entityDY > TOUCHRANGE * TOUCHRANGE )
 										{
 											myDex += 2;
 										}
@@ -12673,9 +13017,9 @@ timeToGoAgain:
 								}
 								myDex = std::min(myDex, MONSTER_ALLY_DEXTERITY_SPEED_CAP);
 							}
-							real_t maxVelX = cos(tangent) * .045 * (myDex + 10) * weightratio;
-							real_t maxVelY = sin(tangent) * .045 * (myDex + 10) * weightratio;
-							if ( myStats->getEffectActive(EFF_KNOCKBACK) )
+							real_t maxVelX = pathTangentCos * .045 * (myDex + 10) * weightratio;
+							real_t maxVelY = pathTangentSin * .045 * (myDex + 10) * weightratio;
+							if ( myStats->getEffectActiveUnchecked(EFF_KNOCKBACK) )
 							{
 								my->monsterHandleKnockbackVelocity(tangent, weightratio);
 							}
@@ -12686,12 +13030,14 @@ timeToGoAgain:
 							}
 							dist2 = clipMove(&my->x, &my->y, MONSTER_VELX, MONSTER_VELY, my);
 							my->handleKnockbackDamage(*myStats, hit.entity);
-							if ( hit.entity != NULL )
-							{
-								if ( hit.entity->behavior == &actDoor || hit.entity->behavior == &actIronDoor )
+			if ( hit.entity != NULL )
+			{
+				const auto pathCollisionHitEntityBehavior = hit.entity->behavior;
+				const Uint32 pathCollisionHitEntityUid = hit.entity->getUID();
+								if ( pathCollisionHitEntityBehavior == &actDoor || pathCollisionHitEntityBehavior == &actIronDoor )
 								{
 									// opens the door if unlocked and monster can do it
-									if ( !hit.entity->doorLocked && my->getINT() > -2 )
+					if ( !hit.entity->doorLocked && statGetINT(myStats, my) > -2 )
 									{
 										if ( !hit.entity->doorDir && !hit.entity->doorStatus )
 										{
@@ -12704,12 +13050,12 @@ timeToGoAgain:
 											playSoundEntity(hit.entity, 21, 96);
 										}
 									}
-									else if ( hit.entity->behavior == &actIronDoor )
+									else if ( pathCollisionHitEntityBehavior == &actIronDoor )
 									{
 										if ( myStats->type == MINOTAUR )
 										{
 											hit.entity->doorHealth = 0;    // minotaurs smash doors instantly
-											my->monsterAttack = my->getAttackPose(); // random attack motion
+								my->monsterAttack = my->getAttackPose(myStats); // random attack motion
 											my->monsterAttackTime = 0;
 											my->monsterHitTime = 0;
 
@@ -12744,7 +13090,7 @@ timeToGoAgain:
 										my->monsterHitTime++;
 										if ( my->monsterHitTime >= HITRATE )
 										{
-											my->monsterAttack = my->getAttackPose(); // random attack motion
+								my->monsterAttack = my->getAttackPose(myStats); // random attack motion
 											my->monsterAttackTime = 0;
 											my->monsterHitTime = 0;
 											hit.entity->doorHealth--; // decrease door health
@@ -12757,7 +13103,7 @@ timeToGoAgain:
 											{
 												hit.entity->doorHealth = 0;    // minotaurs smash doors instantly
 											}
-											updateEnemyBar(my, hit.entity, hit.entity->behavior == &actIronDoor ? Language::get(6414) : Language::get(674), 
+												updateEnemyBar(my, hit.entity, pathCollisionHitEntityBehavior == &actIronDoor ? Language::get(6414) : Language::get(674),
 												hit.entity->doorHealth, hit.entity->doorMaxHealth,
 												false, DamageGib::DMG_DEFAULT);
 											playSoundEntity(hit.entity, 28, 64);
@@ -12776,13 +13122,13 @@ timeToGoAgain:
 										}
 									}
 								}
-								else if ( hit.entity->behavior == &actFurniture )
+								else if ( pathCollisionHitEntityBehavior == &actFurniture )
 								{
 									// break it down!
 									my->monsterHitTime++;
 									if ( my->monsterHitTime >= HITRATE )
 									{
-										my->monsterAttack = my->getAttackPose(); // random attack motion
+								my->monsterAttack = my->getAttackPose(myStats); // random attack motion
 										my->monsterAttackTime = 0;
 										my->monsterHitTime = HITRATE / 4;
 										hit.entity->furnitureHealth--; // decrease door health
@@ -12806,7 +13152,7 @@ timeToGoAgain:
 									{
 										if ( !hasrangedweapon )
 										{
-											my->monsterAttack = my->getAttackPose(); // random attack motion
+								my->monsterAttack = my->getAttackPose(myStats); // random attack motion
 										}
 										my->monsterHitTime = HITRATE / 4;
 										my->monsterAttackTime = 0;
@@ -12824,14 +13170,14 @@ timeToGoAgain:
 										playSoundEntity(hit.entity, sound, 64);
 									}
 								}
-								else if ( hit.entity->behavior == &actChest && myStats->type == MINOTAUR )
+								else if ( pathCollisionHitEntityBehavior == &actChest && myStats->type == MINOTAUR )
 								{
 									hit.entity->skill[3] = 0; // chestHealth
 								}
-								else if ( hit.entity->behavior == &actChest )
+								else if ( pathCollisionHitEntityBehavior == &actChest )
 								{
 									Entity* ohitentity = hit.entity;
-									real_t slipFactor = sqrt(pow(my->vel_x, 2) + pow(my->vel_y, 2));
+										real_t slipFactor = sqrt(my->vel_x * my->vel_x + my->vel_y * my->vel_y);
 									if ( hit.side == VERTICAL )
 									{
 										if ( my->vel_x > 0.0 )
@@ -12868,16 +13214,16 @@ timeToGoAgain:
 									hit.entity->colliderCurrentHP = 0;
 									hit.entity->colliderKillerUid = 0;
 								}
-								else if ( (hit.entity->behavior == &actBoulder || hit.entity->behavior == &::actDaedalusShrine) && !hit.entity->flags[PASSABLE] && myStats->type == MINOTAUR )
+								else if ( (pathCollisionHitEntityBehavior == &actBoulder || pathCollisionHitEntityBehavior == &::actDaedalusShrine) && !hit.entity->flags[PASSABLE] && myStats->type == MINOTAUR )
 								{
 									// asplode the rock
 									magicDig(nullptr, nullptr, 0, 1);
 									hit.entity = nullptr;
 								}
-								else if ( hit.entity->behavior == &actMonster )
+								else if ( pathCollisionHitEntityBehavior == &actMonster )
 								{
 									Stat* yourStats = hit.entity->getStats();
-									if ( hit.entity->getUID() == my->monsterTarget )
+					if ( pathCollisionHitEntityUid == my->monsterTarget )
 									{
 										//TODO: Refactor with setMonsterStateAttack().
 										my->monsterState = MONSTER_STATE_ATTACK; // charge state
@@ -12918,7 +13264,7 @@ timeToGoAgain:
 									}
 									else if ( yourStats )
 									{
-										if ( !my->checkEnemy(hit.entity) )
+									if ( !my->checkEnemy(hit.entity, myStats, yourStats) )
 										{
 											// would you kindly move out of the way, sir?
 											if ( !monsterMoveAside(hit.entity, my) )
@@ -12933,7 +13279,7 @@ timeToGoAgain:
 												my->monsterMoveBackwardsAndPath();
 											}
 										}
-										else if ( my->checkEnemy(hit.entity) )
+									else
 										{
 											// charge state
 											Entity& attackTarget = *hit.entity;
@@ -12941,13 +13287,13 @@ timeToGoAgain:
 										}
 									}
 								}
-								else if ( hit.entity->behavior == &actPlayer )
+				else if ( pathCollisionHitEntityBehavior == &actPlayer )
 								{
-									if ( my->checkEnemy(hit.entity) )
+								if ( my->checkEnemy(hit.entity) )
 									{
 										// charge state
 										Entity& attackTarget = *hit.entity;
-										if ( my->monsterTarget == hit.entity->getUID() )
+						if ( my->monsterTarget == pathCollisionHitEntityUid )
 										{
 											// this is when a monster is bumps into it's known target.
 											// let's to be ready to strike.
@@ -12995,11 +13341,11 @@ timeToGoAgain:
 									my->monsterState = MONSTER_STATE_PATH; // remake path
 									if ( myStats->type != LICH_FIRE && myStats->type != LICH_ICE )
 									{
-										if ( hit.entity->behavior == &actGate || hit.entity->behavior == &actBoulder
-											 )
-										{
-											++my->monsterPathCount;
-											if ( hit.entity->behavior == &actBoulder )
+						if ( pathCollisionHitEntityBehavior == &actGate || pathCollisionHitEntityBehavior == &actBoulder
+							 )
+						{
+							++my->monsterPathCount;
+							if ( pathCollisionHitEntityBehavior == &actBoulder )
 											{
 												my->monsterPathCount += 5;
 											}
@@ -13027,7 +13373,7 @@ timeToGoAgain:
 							}
 
 							// rotate monster
-							if ( myStats->getEffectActive(EFF_KNOCKBACK) )
+							if ( myStats->getEffectActiveUnchecked(EFF_KNOCKBACK) )
 							{
 								// in knockback, the velocitys change sign from negative/positive or positive/negative.
 								// this makes monsters moonwalk if the direction to rotate is assumed the same.
@@ -13035,7 +13381,7 @@ timeToGoAgain:
 
 								int multX = 1;
 								int multY = 1;
-								if ( cos(tangent) >= 0 == MONSTER_VELX > 0 )
+								if ( pathTangentCos >= 0 == MONSTER_VELX > 0 )
 								{
 									// same sign.
 									multX = 1;
@@ -13045,7 +13391,7 @@ timeToGoAgain:
 									// opposite signed.
 									multX = -1;
 								}
-								if ( sin(tangent) >= 0 == MONSTER_VELY > 0 )
+								if ( pathTangentSin >= 0 == MONSTER_VELY > 0 )
 								{
 									// same sign.
 									multY = 1;
@@ -13062,7 +13408,7 @@ timeToGoAgain:
 								dir = my->yaw - atan2(MONSTER_VELY, MONSTER_VELX);
 							}
 
-							if ( myStats->getEffectActive(EFF_SPIN) )
+							if ( myStats->getEffectActiveUnchecked(EFF_SPIN) )
 							{
 								dir += my->monsterLookDir;
 							}
@@ -13097,7 +13443,7 @@ timeToGoAgain:
 							}*/
 						}
 
-						if ( path->first != NULL && myStats->getEffectActive(EFF_ROOTED) )
+						if ( path->first != NULL && myStats->getEffectActiveUnchecked(EFF_ROOTED) )
 						{
 							// keep path while rooted
 						}
@@ -13105,12 +13451,16 @@ timeToGoAgain:
 						{
 							my->monsterState = MONSTER_STATE_WAIT; // no path, return to wait state
 
-							if ( target && ((target->getStats() && target->getStats()->type == DUCK_SMALL) || target->behavior == &actDeathGhost)
-								&& myStats->getEffectActive(EFF_DISORIENTED) )
-							{
-								if ( entityDist(my, target) < STRIKERANGE )
+							Stat* targetStats = (target && target->behavior != &actDeathGhost) ? target->getStats() : nullptr;
+			if ( target && ((targetStats && targetStats->type == DUCK_SMALL) || target->behavior == &actDeathGhost)
+				&& myStats->getEffectActiveUnchecked(EFF_DISORIENTED) )
+			{
+				const real_t targetDeltaX = my->x - target->x;
+				const real_t targetDeltaY = my->y - target->y;
+				if ( my->playableFloor == target->playableFloor
+					&& targetDeltaX * targetDeltaX + targetDeltaY * targetDeltaY < STRIKERANGE * STRIKERANGE )
 								{
-									if ( target->getStats() && target->getStats()->type == DUCK_SMALL )
+									if ( targetStats && targetStats->type == DUCK_SMALL )
 									{
 										if ( target->monsterAttack == 0 )
 										{
@@ -13122,7 +13472,7 @@ timeToGoAgain:
 										}
 									}
 
-									my->monsterAttack = my->getAttackPose(); // random attack motion
+									my->monsterAttack = my->getAttackPose(myStats); // random attack motion
 									my->monsterAttackTime = 0;
 									my->monsterHitTime = std::max(my->monsterHitTime, HITRATE / 4);
 									serverUpdateEntitySkill(my, 9);
@@ -13178,20 +13528,27 @@ timeToGoAgain:
 							}
 							else
 							{
-								//messagePlayer(0, "Sent a move to command, defending here!");
-								// scan for enemies after reaching move point.
-								real_t dist = sightranges[myStats->type];
-								for ( node = map.creatures->first; node != nullptr; node = node->next )
-								{
-									Entity* target = (Entity*)node->element;
-									if ( target && target->behavior == &actMonster && !target->isInertMimic() && my->checkEnemy(target) )
-									{
-										real_t oldDist = dist;
-										dist = sqrt(pow(my->x - target->x, 2) + pow(my->y - target->y, 2));
-										if ( dist < sightranges[myStats->type] && dist <= oldDist )
-										{
-											double tangent = atan2(target->y - my->y, target->x - my->x);
-											lineTrace(my, my->x, my->y, tangent, sightranges[myStats->type], linetraceTargetEnemyFlags, false);
+				//messagePlayer(0, "Sent a move to command, defending here!");
+				// scan for enemies after reaching move point.
+				const real_t sightRange = sightranges[myStats->type];
+				const real_t sightRangeSquared = sightRange * sightRange;
+				real_t distanceSquared = sightRangeSquared;
+				for ( node = map.creatures->first; node != nullptr; node = node->next )
+				{
+					Entity* target = (Entity*)node->element;
+					if ( target && target->behavior == &actMonster && !target->isInertMimic() )
+					{
+						const real_t oldDistanceSquared = distanceSquared;
+						const real_t dx = my->x - target->x;
+						const real_t dy = my->y - target->y;
+						const real_t candidateDistanceSquared = dx * dx + dy * dy;
+						if ( candidateDistanceSquared < sightRangeSquared
+							&& candidateDistanceSquared <= oldDistanceSquared
+							&& my->checkEnemy(target, myStats) )
+						{
+							distanceSquared = candidateDistanceSquared;
+							double tangent = atan2(target->y - my->y, target->x - my->x);
+											lineTrace(my, my->x, my->y, tangent, sightRange, linetraceTargetEnemyFlags, false);
 											if ( hit.entity == target )
 											{
 												my->monsterLookTime = 1;
@@ -13218,21 +13575,28 @@ timeToGoAgain:
 								serverUpdateEntitySkill(my, 43); // update monsterAllyState
 							}
 						}
-						else if ( !target && (my->monsterAllyGetPlayerLeader() || achievementObserver.checkUidIsFromPlayer(myStats->leader_uid) >= 0) )
+						else if ( !target && myHasPlayerOwner )
 						{
 							// scan for enemies after reaching move point.
-							real_t dist = sightranges[myStats->type];
-							for ( node = map.creatures->first; node != nullptr; node = node->next )
+							const real_t sightRange = sightranges[myStats->type];
+							const real_t sightRangeSquared = sightRange * sightRange;
+							real_t distanceSquared = sightRangeSquared;
+						for ( node = map.creatures->first; node != nullptr; node = node->next )
+						{
+							Entity* target = (Entity*)node->element;
+							if ( target && target->behavior == &actMonster && !target->isInertMimic() )
 							{
-								Entity* target = (Entity*)node->element;
-								if ( target && target->behavior == &actMonster && !target->isInertMimic() && my->checkEnemy(target) )
+								const real_t oldDistanceSquared = distanceSquared;
+								const real_t dx = my->x - target->x;
+								const real_t dy = my->y - target->y;
+								const real_t candidateDistanceSquared = dx * dx + dy * dy;
+								if ( candidateDistanceSquared < sightRangeSquared
+									&& candidateDistanceSquared <= oldDistanceSquared
+									&& my->checkEnemy(target, myStats) )
 								{
-									real_t oldDist = dist;
-									dist = sqrt(pow(my->x - target->x, 2) + pow(my->y - target->y, 2));
-									if ( dist < sightranges[myStats->type] && dist <= oldDist )
-									{
-										double tangent = atan2(target->y - my->y, target->x - my->x);
-										lineTrace(my, my->x, my->y, tangent, sightranges[myStats->type], linetraceTargetEnemyFlags, false);
+									distanceSquared = candidateDistanceSquared;
+									double tangent = atan2(target->y - my->y, target->x - my->x);
+										lineTrace(my, my->x, my->y, tangent, sightRange, linetraceTargetEnemyFlags, false);
 										if ( hit.entity == target )
 										{
 											my->monsterLookTime = 1;
@@ -13333,18 +13697,22 @@ timeToGoAgain:
 						{
 							//messagePlayer(0, "Issued move command, defending here.");
 							// scan for enemies after reaching move point.
-							real_t dist = sightranges[myStats->type];
+							const real_t sightRange = sightranges[myStats->type];
+							const real_t sightRangeSquared = sightRange * sightRange;
+							real_t distanceSquared = sightRangeSquared;
 							for ( node = map.creatures->first; node != nullptr; node = node->next )
 							{
 								Entity* target = (Entity*)node->element;
-								if ( target && target->behavior == &actMonster && !target->isInertMimic() && my->checkEnemy(target) )
+								if ( target && target->behavior == &actMonster && !target->isInertMimic() && my->checkEnemy(target, myStats) )
 								{
-									real_t oldDist = dist;
-									dist = sqrt(pow(my->x - target->x, 2) + pow(my->y - target->y, 2));
-									if ( dist < sightranges[myStats->type] && dist <= oldDist )
+								const real_t oldDistanceSquared = distanceSquared;
+								const real_t dx = my->x - target->x;
+								const real_t dy = my->y - target->y;
+								distanceSquared = dx * dx + dy * dy;
+								if ( distanceSquared < sightRangeSquared && distanceSquared <= oldDistanceSquared )
 									{
 										double tangent = atan2(target->y - my->y, target->x - my->x);
-										lineTrace(my, my->x, my->y, tangent, sightranges[myStats->type], linetraceTargetEnemyFlags, false);
+										lineTrace(my, my->x, my->y, tangent, sightRange, linetraceTargetEnemyFlags, false);
 										if ( hit.entity == target )
 										{
 											my->monsterLookTime = 1;
@@ -13403,7 +13771,7 @@ timeToGoAgain:
 					dir += PI * 2;
 				}
 
-				if ( myStats->getEffectActive(EFF_SPIN) )
+				if ( myStats->getEffectActiveUnchecked(EFF_SPIN) )
 				{
 					dir += my->monsterLookDir;
 				}
@@ -13439,7 +13807,7 @@ timeToGoAgain:
 					{
 						// inform client of abandonment
 						strcpy((char*)net_packet->data, "SHPC");
-						SDLNet_Write32(my->getUID(), &net_packet->data[4]);
+						SDLNet_Write32(myUid, &net_packet->data[4]);
 						net_packet->address.host = net_clients[player - 1].host;
 						net_packet->address.port = net_clients[player - 1].port;
 						net_packet->len = 8;
@@ -13458,7 +13826,7 @@ timeToGoAgain:
 		{
 			double dist = 0;
 			dist = clipMove(&my->x, &my->y, MONSTER_VELX, MONSTER_VELY, my);
-			if ( dist != sqrt(MONSTER_VELX * MONSTER_VELX + MONSTER_VELY * MONSTER_VELY) )   // hit obstacle
+			if ( dist * dist != MONSTER_VELX * MONSTER_VELX + MONSTER_VELY * MONSTER_VELY )   // hit obstacle
 			{
 				my->monsterSpecialTimer = 60;
 				if ( local_rng.rand() % 2 )
@@ -13531,7 +13899,7 @@ timeToGoAgain:
 							}
 							else
 							{
-								int numSummons = std::stoi(myStats->getAttribute("lich_num_summons"));
+								int numSummons = std::stoi(lich_num_summons);
 								if ( numSummons >= 25 )
 								{
 									summonStats->MISC_FLAGS[STAT_FLAG_XP_PERCENT_AWARD] = 1;
@@ -13557,7 +13925,7 @@ timeToGoAgain:
 						}
 						else
 						{
-							int numSummons = std::stoi(myStats->getAttribute("lich_num_summons"));
+							int numSummons = std::stoi(lich_num_summons);
 							if ( numSummons >= 25 )
 							{
 								summonStats->MISC_FLAGS[STAT_FLAG_XP_PERCENT_AWARD] = 1;
@@ -13686,22 +14054,26 @@ timeToGoAgain:
 				for( c=0; c<MAXPLAYERS; c++ )
 					playSoundPlayer(c,186,128);
 			}*/
+			const real_t devilDeathYawCos = cos(my->yaw);
+			const real_t devilDeathYawSin = sin(my->yaw);
+			const real_t devilDeathYawQuarterCos = -devilDeathYawSin;
+			const real_t devilDeathYawQuarterSin = devilDeathYawCos;
 			if ( my->monsterSpecialTimer == 0 )
 			{
 				serverUpdateEntitySkill(my, 8);
 				serverUpdateEntitySkill(my, 9);
-				my->x += cos(my->yaw + PI / 2) * 2;
-				my->y += sin(my->yaw + PI / 2) * 2;
+				my->x += devilDeathYawQuarterCos * 2;
+				my->y += devilDeathYawQuarterSin * 2;
 			}
 			else if ( my->monsterSpecialTimer % 2 == 0 )
 			{
-				my->x += cos(my->yaw + PI / 2) * 4;
-				my->y += sin(my->yaw + PI / 2) * 4;
+				my->x += devilDeathYawQuarterCos * 4;
+				my->y += devilDeathYawQuarterSin * 4;
 			}
 			else
 			{
-				my->x -= cos(my->yaw + PI / 2) * 4;
-				my->y -= sin(my->yaw + PI / 2) * 4;
+				my->x -= devilDeathYawQuarterCos * 4;
+				my->y -= devilDeathYawQuarterSin * 4;
 			}
 			if ( my->monsterSpecialTimer % 10 == 0 )
 			{
@@ -13736,7 +14108,7 @@ timeToGoAgain:
 			if ( my->z >= 64 )
 			{
 				node_t* node;
-				int c = 0;
+				std::vector<Entity*> eligibleTeleportTargets;
 				for ( node = map.entities->first; node != nullptr; node = node->next )
 				{
 					Entity* entity = (Entity*)node->element;
@@ -13751,19 +14123,19 @@ timeToGoAgain:
 							case 72:
 								if ( devilstate == 74 )
 								{
-									c++;
+									eligibleTeleportTargets.push_back(entity);
 								}
 								continue;
 							case 73:
 								if ( devilstate == 0 || devilstate == 72 )
 								{
-									c++;
+									eligibleTeleportTargets.push_back(entity);
 								}
 								continue;
 							case 74:
 								if ( devilstate == 73 )
 								{
-									c++;
+									eligibleTeleportTargets.push_back(entity);
 								}
 								continue;
 							default:
@@ -13771,73 +14143,15 @@ timeToGoAgain:
 						}
 					}
 				}
-				if ( c )
+				if ( !eligibleTeleportTargets.empty() )
 				{
-					int i = local_rng.rand() % c;
-					c = 0;
-					for ( node = map.entities->first; node != nullptr; node = node->next )
-					{
-						Entity* entity = (Entity*)node->element;
-						if ( entity->behavior == &actDevilTeleport )
-						{
-							if ( entity->x == my->x && entity->y == my->y )
-							{
-								continue;
-							}
-							switch ( entity->sprite )
-							{
-								case 72:
-									if ( devilstate == 74 )
-									{
-										if ( c == i )
-										{
-											break;
-										}
-										else
-										{
-											c++;
-											continue;
-										}
-									}
-									continue;
-								case 73:
-									if ( devilstate == 0 || devilstate == 72 )
-									{
-										if ( c == i )
-										{
-											break;
-										}
-										else
-										{
-											c++;
-											continue;
-										}
-									}
-									continue;
-								case 74:
-									if ( devilstate == 73 )
-									{
-										if ( c == i )
-										{
-											break;
-										}
-										else
-										{
-											c++;
-											continue;
-										}
-									}
-									continue;
-								default:
-									continue;
-							}
-							my->x = entity->x;
-							my->y = entity->y;
-							devilstate = entity->sprite;
-							devilacted = 0;
-							break;
-						}
-					}
+					const int targetIndex = local_rng.rand()
+						% static_cast<int>(eligibleTeleportTargets.size());
+					Entity* target = eligibleTeleportTargets[targetIndex];
+					my->x = target->x;
+					my->y = target->y;
+					devilstate = target->sprite;
+					devilacted = 0;
 				}
 				my->monsterSpecialTimer = 30;
 				my->monsterState = MONSTER_STATE_DEVIL_RISING;
@@ -13912,14 +14226,16 @@ timeToGoAgain:
 			{
 				node_t* tempNode;
 				Entity* playertotrack = nullptr;
+				constexpr real_t lowestDistSquared = 5000.0 * 5000.0;
 				for ( tempNode = map.creatures->first; tempNode != nullptr; tempNode = tempNode->next ) //Only inspects players, so don't iterate map.entities.
 				{
 					Entity* tempEntity = (Entity*)tempNode->element;
-					double lowestdist = 5000;
 					if ( tempEntity->behavior == &actPlayer )
 					{
-						double disttoplayer = entityDist(my, tempEntity);
-						if ( disttoplayer < lowestdist )
+						const real_t deltaX = my->x - tempEntity->x;
+						const real_t deltaY = my->y - tempEntity->y;
+						if ( tempEntity->playableFloor == my->playableFloor
+							&& deltaX * deltaX + deltaY * deltaY < lowestDistSquared )
 						{
 							playertotrack = tempEntity;
 						}
@@ -13993,7 +14309,7 @@ timeToGoAgain:
 			{
 				int numToSpawn = 2;
 				int numPlayers = 0;
-				std::vector<int> alivePlayers;
+				alivePlayers.clear();
 				for ( int c = 0; c < MAXPLAYERS; ++c )
 				{
 					if ( !client_disconnected[c] )
@@ -14055,14 +14371,16 @@ timeToGoAgain:
 				my->monsterState = MONSTER_STATE_ATTACK;
 				node_t* tempNode;
 				Entity* playertotrack = nullptr;
+				constexpr real_t lowestDistSquared = 5000.0 * 5000.0;
 				for ( tempNode = map.creatures->first; tempNode != nullptr; tempNode = tempNode->next ) //Only inspects players, so don't iterate map.entities. Technically, only needs to iterate through the players[] array, eh?
 				{
 					Entity* tempEntity = (Entity*)tempNode->element;
-					double lowestdist = 5000;
 					if ( tempEntity->behavior == &actPlayer )
 					{
-						double disttoplayer = entityDist(my, tempEntity);
-						if ( disttoplayer < lowestdist )
+						const real_t deltaX = my->x - tempEntity->x;
+						const real_t deltaY = my->y - tempEntity->y;
+						if ( tempEntity->playableFloor == my->playableFloor
+							&& deltaX * deltaX + deltaY * deltaY < lowestDistSquared )
 						{
 							playertotrack = tempEntity;
 						}
@@ -14095,8 +14413,13 @@ timeToGoAgain:
 			{
 				angle = 3;
 			}
-			std::unordered_set<int> lavalLocationsXY = { 22,23,24,31,32,33,40,41,42 };
 			int numLavaBoulders = 0;
+			const auto isLavaLane = [](const int tile)
+			{
+				return (tile >= 22 && tile <= 24)
+					|| (tile >= 31 && tile <= 33)
+					|| (tile >= 40 && tile <= 42);
+			};
 
 			my->yaw = angle * PI / 2;
 			my->monsterSpecialTimer++;
@@ -14120,7 +14443,7 @@ timeToGoAgain:
 				for ( c = 0; c < 12; c++ )
 				{
 					my->yaw = ((double)c + ((local_rng.rand() % 100) / 100.f)) * (PI * 2) / 12.f;
-					castSpell(my->getUID(), &spell_fireball, true, false);
+					castSpell(myUid, &spell_fireball, true, false);
 				}
 				my->yaw = oyaw;
 				for ( c = 0; c < 7; ++c )
@@ -14130,7 +14453,7 @@ timeToGoAgain:
 						continue;
 					}
 					Entity* entity = newEntityWithSpatialContext(245, 1, map.entities, nullptr, my); // boulder
-					entity->parent = my->getUID();
+					entity->parent = myUid;
 					if ( angle == 0 )
 					{
 						entity->x = (20 << 4) + 8;
@@ -14152,8 +14475,16 @@ timeToGoAgain:
 						entity->y = (44 << 4) + 8;
 					}
 
-					if ( lavalLocationsXY.find(static_cast<int>(entity->x / 16)) != lavalLocationsXY.end()
-						|| lavalLocationsXY.find(static_cast<int>(entity->y / 16)) != lavalLocationsXY.end()
+					const int entityTileX = static_cast<int>(entity->x / 16);
+					const int entityTileY = static_cast<int>(entity->y / 16);
+					const bool entityOnLavaLane =
+						(entityTileX >= 22 && entityTileX <= 24)
+						|| (entityTileX >= 31 && entityTileX <= 33)
+						|| (entityTileX >= 40 && entityTileX <= 42)
+						|| (entityTileY >= 22 && entityTileY <= 24)
+						|| (entityTileY >= 31 && entityTileY <= 33)
+						|| (entityTileY >= 40 && entityTileY <= 42);
+					if ( entityOnLavaLane
 						|| myStats->HP < myStats->MAXHP * 0.5 )
 					{
 						// will roll over lava or Baphy < 50% HP
@@ -14201,7 +14532,7 @@ timeToGoAgain:
 				for ( c = 0; c < 12; ++c )
 				{
 					my->yaw = ((double)c + ((local_rng.rand() % 100) / 100.f)) * (PI * 2) / 12.f;
-					castSpell(my->getUID(), &spell_fireball, true, false);
+					castSpell(myUid, &spell_fireball, true, false);
 				}
 				for ( c = 0; c < MAXPLAYERS; ++c )
 				{
@@ -14216,7 +14547,7 @@ timeToGoAgain:
 						continue;
 					}
 					Entity* entity = newEntityWithSpatialContext(245, 1, map.entities, nullptr, my); // boulder
-					entity->parent = my->getUID();
+					entity->parent = myUid;
 					if ( angle == 0 )
 					{
 						entity->x = (20 << 4) + 8;
@@ -14238,8 +14569,8 @@ timeToGoAgain:
 						entity->y = (44 << 4) + 8;
 					}
 
-					if ( lavalLocationsXY.find(static_cast<int>(entity->x / 16)) != lavalLocationsXY.end()
-						|| lavalLocationsXY.find(static_cast<int>(entity->y / 16)) != lavalLocationsXY.end() 
+					if ( isLavaLane(static_cast<int>(entity->x / 16))
+						|| isLavaLane(static_cast<int>(entity->y / 16))
 						|| myStats->HP < myStats->MAXHP * 0.5 )
 					{
 						// will roll over lava or Baphy < 50% HP
@@ -14287,7 +14618,7 @@ timeToGoAgain:
 				for ( c = 0; c < 12; ++c )
 				{
 					my->yaw = ((double)c + ((local_rng.rand() % 100) / 100.f)) * (PI * 2) / 12.f;
-					castSpell(my->getUID(), &spell_fireball, true, false);
+					castSpell(myUid, &spell_fireball, true, false);
 				}
 				for ( c = 0; c < MAXPLAYERS; ++c )
 				{
@@ -14297,7 +14628,7 @@ timeToGoAgain:
 				for ( c = 0; c < 12; ++c )
 				{
 					Entity* entity = newEntityWithSpatialContext(245, 1, map.entities, nullptr, my); // boulder
-					entity->parent = my->getUID();
+					entity->parent = myUid;
 					if ( angle == 0 )
 					{
 						entity->x = (20 << 4) + 8;
@@ -14319,8 +14650,8 @@ timeToGoAgain:
 						entity->y = (44 << 4) + 8;
 					}
 
-					if ( lavalLocationsXY.find(static_cast<int>(entity->x / 16)) != lavalLocationsXY.end()
-						|| lavalLocationsXY.find(static_cast<int>(entity->y / 16)) != lavalLocationsXY.end()
+					if ( isLavaLane(static_cast<int>(entity->x / 16))
+						|| isLavaLane(static_cast<int>(entity->y / 16))
 						|| myStats->HP < myStats->MAXHP * 0.5 )
 					{
 						// will roll over lava or Baphy < 50% HP
@@ -14364,14 +14695,16 @@ timeToGoAgain:
 				my->monsterState = MONSTER_STATE_ATTACK;
 				node_t* tempNode;
 				Entity* playertotrack = nullptr;
+				constexpr real_t lowestDistSquared = 5000.0 * 5000.0;
 				for ( tempNode = map.creatures->first; tempNode != nullptr; tempNode = tempNode->next ) //Iterate map.creatures, since only inspecting players, not all entities. Technically should just iterate over players[]?
 				{
 					Entity* tempEntity = (Entity*)tempNode->element;
-					double lowestdist = 5000;
 					if ( tempEntity->behavior == &actPlayer )
 					{
-						double disttoplayer = entityDist(my, tempEntity);
-						if ( disttoplayer < lowestdist )
+						const real_t deltaX = my->x - tempEntity->x;
+						const real_t deltaY = my->y - tempEntity->y;
+						if ( tempEntity->playableFloor == my->playableFloor
+							&& deltaX * deltaX + deltaY * deltaY < lowestDistSquared )
 						{
 							playertotrack = tempEntity;
 						}
@@ -14390,7 +14723,7 @@ timeToGoAgain:
 			dist = clipMove(&my->x, &my->y, MONSTER_VELX, MONSTER_VELY, my);
 
 			Entity* target = uidToEntity(my->monsterTarget);
-			if ( dist != sqrt(MONSTER_VELX * MONSTER_VELX + MONSTER_VELY * MONSTER_VELY) )
+			if ( dist * dist != MONSTER_VELX * MONSTER_VELX + MONSTER_VELY * MONSTER_VELY )
 			{
 				my->monsterSpecialTimer = 0; // hit obstacle
 			}
@@ -14407,7 +14740,10 @@ timeToGoAgain:
 				{
 					my->monsterAcquireAttackTarget(*target, MONSTER_STATE_PATH);
 					my->monsterHitTime = HITRATE * 2;
-					if ( sqrt(pow(my->x - target->x, 2) + pow(my->y - target->y, 2)) < STRIKERANGE )
+					const real_t targetDX = my->x - target->x;
+					const real_t targetDY = my->y - target->y;
+					if ( targetDX * targetDX + targetDY * targetDY
+						< STRIKERANGE * STRIKERANGE )
 					{
 						if ( local_rng.rand() % 2 == 0 )
 						{
@@ -14436,7 +14772,15 @@ timeToGoAgain:
 				}
 			}
 
-			dir = my->yaw - atan2(sin(tangent), cos(tangent));
+			while ( tangent > PI )
+			{
+				tangent -= PI * 2;
+			}
+			while ( tangent < -PI )
+			{
+				tangent += PI * 2;
+			}
+			dir = my->yaw - tangent;
 			while ( dir >= PI )
 			{
 				dir -= PI * 2;
@@ -14446,7 +14790,7 @@ timeToGoAgain:
 				dir += PI * 2;
 			}
 
-			if ( myStats->getEffectActive(EFF_SPIN) )
+			if ( myStats->getEffectActiveUnchecked(EFF_SPIN) )
 			{
 				dir += my->monsterLookDir;
 			}
@@ -14460,16 +14804,18 @@ timeToGoAgain:
 				my->yaw -= 2 * PI;
 			}
 
-			int myDex = my->monsterGetDexterityForMovement() + 30;
-			real_t maxVelX = cos(my->yaw) * .045 * (myDex + 10) * weightratio;
-			real_t maxVelY = sin(my->yaw) * .045 * (myDex + 10) * weightratio;
+			int myDex = my->monsterGetDexterityForMovement(myStats) + 30;
+			const real_t chargeYawCos = cos(my->yaw);
+			const real_t chargeYawSin = sin(my->yaw);
+			real_t maxVelX = chargeYawCos * .045 * (myDex + 10) * weightratio;
+			real_t maxVelY = chargeYawSin * .045 * (myDex + 10) * weightratio;
 			MONSTER_VELX = maxVelX;
 			MONSTER_VELY = maxVelY;
 
 			dist = clipMove(&my->x, &my->y, MONSTER_VELX, MONSTER_VELY, my);
 
 			bool stopPath = false;
-			if ( dist != sqrt(MONSTER_VELX * MONSTER_VELX + MONSTER_VELY * MONSTER_VELY) )
+			if ( dist * dist != MONSTER_VELX * MONSTER_VELX + MONSTER_VELY * MONSTER_VELY )
 			{
 				my->monsterSpecialTimer = 0; // hit obstacle
 			}
@@ -14482,7 +14828,10 @@ timeToGoAgain:
 				if ( target )
 				{
 					my->monsterHitTime = HITRATE * 2;
-					if ( sqrt(pow(my->x - target->x, 2) + pow(my->y - target->y, 2)) < TOUCHRANGE )
+					const real_t targetDX = my->x - target->x;
+					const real_t targetDY = my->y - target->y;
+					if ( targetDX * targetDX + targetDY * targetDY
+						< TOUCHRANGE * TOUCHRANGE )
 					{
 						my->monsterAcquireAttackTarget(*target, MONSTER_STATE_ATTACK);
 					}
@@ -14498,14 +14847,16 @@ timeToGoAgain:
 		{
 			dist = clipMove(&my->x, &my->y, MONSTER_VELX, MONSTER_VELY, my);
 			Entity* target = uidToEntity(my->monsterTarget);
-			if ( dist != sqrt(MONSTER_VELX * MONSTER_VELX + MONSTER_VELY * MONSTER_VELY) )
+			if ( dist * dist != MONSTER_VELX * MONSTER_VELX + MONSTER_VELY * MONSTER_VELY )
 			{
 				my->monsterSpecialTimer = 0; // hit obstacle
 			}
 			if ( target && my->monsterSpecialTimer != 0 && myStats->type == LICH_FIRE )
 			{
-				dist = sqrt(pow(my->x - target->x, 2) + pow(my->y - target->y, 2));
-				if ( dist < STRIKERANGE && local_rng.rand() % 20 == 0 )
+				const real_t targetDX = my->x - target->x;
+				const real_t targetDY = my->y - target->y;
+				if ( targetDX * targetDX + targetDY * targetDY
+					< STRIKERANGE * STRIKERANGE && local_rng.rand() % 20 == 0 )
 				{
 					my->monsterSpecialTimer = 0; // close enough to target, chance to stop early
 				}
@@ -14521,7 +14872,10 @@ timeToGoAgain:
 					if ( myStats->type == LICH_FIRE )
 					{
 						my->monsterHitTime = HITRATE * 2;
-						if ( sqrt(pow(my->x - target->x, 2) + pow(my->y - target->y, 2)) < STRIKERANGE )
+						const real_t targetDX = my->x - target->x;
+						const real_t targetDY = my->y - target->y;
+						if ( targetDX * targetDX + targetDY * targetDY
+							< STRIKERANGE * STRIKERANGE )
 						{
 							if ( local_rng.rand() % 2 == 0 )
 							{
@@ -14537,7 +14891,10 @@ timeToGoAgain:
 					else if ( myStats->type == LICH_ICE )
 					{
 						my->monsterHitTime = HITRATE * 2;
-						if ( sqrt(pow(my->x - target->x, 2) + pow(my->y - target->y, 2)) < STRIKERANGE * 2 )
+						const real_t targetDX = my->x - target->x;
+						const real_t targetDY = my->y - target->y;
+						if ( targetDX * targetDX + targetDY * targetDY
+							< (STRIKERANGE * 2) * (STRIKERANGE * 2) )
 						{
 							my->monsterLichIceCastSeq = LICH_ATK_CHARGE_AOE;
 							my->handleMonsterAttack(myStats, target, 0.f);
@@ -14595,23 +14952,27 @@ timeToGoAgain:
 						}
 						else
 						{
-							real_t distToPlayer = 0.f;
+							real_t distToPlayerSquared = 0.f;
 							int playerToChase = -1;
 							for ( int c = 0; c < MAXPLAYERS; c++ )
 							{
 								if ( players[c] && players[c]->entity )
 								{
-									if ( !distToPlayer )
+									if ( !distToPlayerSquared )
 									{
-										distToPlayer = sqrt(pow(my->x - players[c]->entity->x, 2) + pow(my->y - players[c]->entity->y, 2));
+										const real_t dx = my->x - players[c]->entity->x;
+										const real_t dy = my->y - players[c]->entity->y;
+										distToPlayerSquared = dx * dx + dy * dy;
 										playerToChase = c;
 									}
 									else
 									{
-										double newDistToPlayer = sqrt(pow(my->x - players[c]->entity->x, 2) + pow(my->y - players[c]->entity->y, 2));
-										if ( newDistToPlayer < distToPlayer )
+										const real_t dx = my->x - players[c]->entity->x;
+										const real_t dy = my->y - players[c]->entity->y;
+										const real_t newDistToPlayerSquared = dx * dx + dy * dy;
+										if ( newDistToPlayerSquared < distToPlayerSquared )
 										{
-											distToPlayer = newDistToPlayer;
+											distToPlayerSquared = newDistToPlayerSquared;
 											playerToChase = c;
 										}
 									}
@@ -14639,10 +15000,12 @@ timeToGoAgain:
 							}
 							else
 							{
-								Entity* spell = castSpell(my->getUID(), getSpellFromID(SPELL_FIREBALL), true, false);
+								Entity* spell = castSpell(myUid, getSpellFromID(SPELL_FIREBALL), true, false);
 								spell->yaw += (PI / 64) * (-1 + local_rng.rand() % 3);
-								spell->vel_x = cos(spell->yaw) * 4;
-								spell->vel_y = sin(spell->yaw) * 4;
+								const real_t yawCos = cos(spell->yaw);
+								const real_t yawSin = sin(spell->yaw);
+								spell->vel_x = yawCos * 4;
+								spell->vel_y = yawSin * 4;
 							}
 							++my->monsterLichMagicCastCount;
 						}
@@ -14662,15 +15025,19 @@ timeToGoAgain:
 							}
 							else
 							{
-								Entity* spell = castSpell(my->getUID(), getSpellFromID(SPELL_FIREBALL), true, false);
+								Entity* spell = castSpell(myUid, getSpellFromID(SPELL_FIREBALL), true, false);
 								spell->yaw += PI / 16;
-								spell->vel_x = cos(spell->yaw) * 4;
-								spell->vel_y = sin(spell->yaw) * 4;
-								spell = castSpell(my->getUID(), getSpellFromID(SPELL_FIREBALL), true, false);
+								const real_t firstYawCos = cos(spell->yaw);
+								const real_t firstYawSin = sin(spell->yaw);
+								spell->vel_x = firstYawCos * 4;
+								spell->vel_y = firstYawSin * 4;
+								spell = castSpell(myUid, getSpellFromID(SPELL_FIREBALL), true, false);
 								spell->yaw -= PI / 16;
-								spell->vel_x = cos(spell->yaw) * 4;
-								spell->vel_y = sin(spell->yaw) * 4;
-								spell = castSpell(my->getUID(), getSpellFromID(SPELL_FIREBALL), true, false);
+								const real_t secondYawCos = cos(spell->yaw);
+								const real_t secondYawSin = sin(spell->yaw);
+								spell->vel_x = secondYawCos * 4;
+								spell->vel_y = secondYawSin * 4;
+								spell = castSpell(myUid, getSpellFromID(SPELL_FIREBALL), true, false);
 							}
 							++my->monsterLichMagicCastCount;
 						}
@@ -14704,7 +15071,7 @@ timeToGoAgain:
 									if ( my->monsterLichAllyStatus == LICH_ALLY_DEAD )
 									{
 										Entity* dummyEntity = nullptr;
-										if ( numMonsterTypeAliveOnMap(AUTOMATON, dummyEntity) <= 1 )
+										if ( numMonsterTypeAliveOnMap(AUTOMATON, dummyEntity, 2) <= 1 )
 										{
 											my->monsterLichIceCastSeq = LICH_ATK_SUMMON;
 										}
@@ -14726,23 +15093,27 @@ timeToGoAgain:
 						}
 						else
 						{
-							real_t distToPlayer = 0.f;
+							real_t distToPlayerSquared = 0.f;
 							int playerToChase = -1;
 							for ( int c = 0; c < MAXPLAYERS; c++ )
 							{
 								if ( players[c] && players[c]->entity )
 								{
-									if ( !distToPlayer )
+									if ( !distToPlayerSquared )
 									{
-										distToPlayer = sqrt(pow(my->x - players[c]->entity->x, 2) + pow(my->y - players[c]->entity->y, 2));
+										const real_t dx = my->x - players[c]->entity->x;
+										const real_t dy = my->y - players[c]->entity->y;
+										distToPlayerSquared = dx * dx + dy * dy;
 										playerToChase = c;
 									}
 									else
 									{
-										double newDistToPlayer = sqrt(pow(my->x - players[c]->entity->x, 2) + pow(my->y - players[c]->entity->y, 2));
-										if ( newDistToPlayer < distToPlayer )
+										const real_t dx = my->x - players[c]->entity->x;
+										const real_t dy = my->y - players[c]->entity->y;
+										const real_t newDistToPlayerSquared = dx * dx + dy * dy;
+										if ( newDistToPlayerSquared < distToPlayerSquared )
 										{
-											distToPlayer = newDistToPlayer;
+											distToPlayerSquared = newDistToPlayerSquared;
 											playerToChase = c;
 										}
 									}
@@ -14773,7 +15144,7 @@ timeToGoAgain:
 						{
 							if ( my->monsterLichMagicCastCount == 0 )
 							{
-								my->attack(my->getAttackPose(), 0, nullptr);
+								my->attack(my->getAttackPose(myStats), 0, nullptr);
 							}
 							else
 							{
@@ -14783,18 +15154,19 @@ timeToGoAgain:
 								}
 								else
 								{
-									Entity* spell = castSpell(my->getUID(), getSpellFromID(SPELL_MAGICMISSILE), true, false);
+									Entity* spell = castSpell(myUid, getSpellFromID(SPELL_MAGICMISSILE), true, false);
 									real_t horizontalSpeed = 4.0;
 									Entity* target = uidToEntity(my->monsterTarget);
 									if ( target )
 									{
-										real_t spellDistance = sqrt(pow(spell->x - target->x, 2) + pow(spell->y - target->y, 2));
-										spell->vel_z = 22.0 / (spellDistance / horizontalSpeed);
-										if ( local_rng.rand() % 3 >= 1 )
-										{
-											// spells will track the velocity of the target.
-											real_t ticksToHit = (spellDistance / horizontalSpeed);
-											real_t predictx = target->x + (target->vel_x * ticksToHit);
+										real_t spellDistance = sqrt((spell->x - target->x) * (spell->x - target->x)
+										+ (spell->y - target->y) * (spell->y - target->y));
+									const real_t ticksToHit = spellDistance / horizontalSpeed;
+									spell->vel_z = 22.0 / ticksToHit;
+									if ( local_rng.rand() % 3 >= 1 )
+									{
+										// spells will track the velocity of the target.
+										real_t predictx = target->x + (target->vel_x * ticksToHit);
 											real_t predicty = target->y + (target->vel_y * ticksToHit);
 											tangent = atan2(predicty - spell->y, predictx - spell->x); // assume target will be here when spell lands.
 											//messagePlayer(0, "x: %f->%f, y: %f->%f, angle offset: %f", target->x, predictx, target->y, predicty, spell->yaw - tangent);
@@ -14812,8 +15184,10 @@ timeToGoAgain:
 										// do some minor variations in spell angle
 										spell->yaw += ((PI * (-4 + local_rng.rand() % 9)) / 100);
 									}
-									spell->vel_x = horizontalSpeed * cos(spell->yaw);
-									spell->vel_y = horizontalSpeed * sin(spell->yaw);
+								const real_t yawCos = cos(spell->yaw);
+								const real_t yawSin = sin(spell->yaw);
+								spell->vel_x = horizontalSpeed * yawCos;
+								spell->vel_y = horizontalSpeed * yawSin;
 									spell->actmagicIsVertical = MAGIC_ISVERTICAL_XYZ;
 									spell->z = -22.0;
 									spell->pitch = atan2(spell->vel_z, horizontalSpeed);
@@ -14864,7 +15238,8 @@ timeToGoAgain:
 					Stat* hitstats = entity->getStats();
 					if ( hitstats != nullptr )
 					{
-						if ( (my->checkEnemy(entity) || my->monsterTarget == entity->getUID() || ringconflict) )
+						const Uint32 entityUid = entity->getUID();
+						if ( (ringconflict || my->monsterTarget == entityUid || my->checkEnemy(entity, myStats, hitstats)) )
 						{
 							tangent = atan2(entity->y - my->y, entity->x - my->x);
 							dir = my->yaw - tangent;
@@ -14900,15 +15275,21 @@ timeToGoAgain:
 									continue; // random chance to ignore
 								}
 
-								// skip if light level is too low and distance is too high
-								int light = entity->entityLightAfterReductions(*hitstats, my);
-								double targetdist = sqrt(pow(my->x - entity->x, 2) + pow(my->y - entity->y, 2));
+								double targetDistanceSquared = (my->x - entity->x) * (my->x - entity->x)
+									+ (my->y - entity->y) * (my->y - entity->y);
 
-								if ( targetdist > monsterVisionRange )
+								if ( targetDistanceSquared > monsterVisionRange * monsterVisionRange )
 								{
 									continue;
 								}
-								if ( targetdist > TOUCHRANGE && targetdist > light )
+								// Touch-range targets bypass lighting rejection, so avoid the
+								// expensive query when it cannot affect acceptance.
+								const bool targetOutsideTouchRange = targetDistanceSquared > TOUCHRANGE * TOUCHRANGE;
+								const int light = targetOutsideTouchRange
+									? entity->entityLightAfterReductions(*hitstats, my, myStats)
+									: 1;
+								if ( targetOutsideTouchRange
+									&& (light <= 0 || targetDistanceSquared > static_cast<double>(light) * light) )
 								{
 									continue;
 								}
@@ -14957,7 +15338,7 @@ timeToGoAgain:
 				}
 			}
 		}
-		else if ( myStats && myStats->type == MIMIC && myStats->getEffectActive(EFF_MIMIC_LOCKED) && !my->isInertMimic() )
+		else if ( myStats && myStats->type == MIMIC && myStats->getEffectActiveUnchecked(EFF_MIMIC_LOCKED) && !my->isInertMimic() )
 		{
 			my->monsterHitTime++;
 			if ( my->monsterHitTime >= HITRATE )
@@ -14965,7 +15346,7 @@ timeToGoAgain:
 				my->attack(MONSTER_POSE_MIMIC_LOCKED, 0, nullptr);
 				my->monsterHitTime = 0;
 				
-				if ( !uidToEntity(my->monsterTarget) && myStats->monsterMimicLockedBy != 0 )
+				if ( (my->monsterTarget == 0 || !uidToEntity(my->monsterTarget)) && myStats->monsterMimicLockedBy != 0 )
 				{
 					if ( Entity* lockedMe = uidToEntity(myStats->monsterMimicLockedBy) )
 					{
@@ -14976,7 +15357,7 @@ timeToGoAgain:
 		}
 		else if ( myStats && myStats->type == MIMIC && !my->isInertMimic() )
 		{
-			if ( myStats->getEffectActive(EFF_ASLEEP) || myStats->getEffectActive(EFF_PARALYZED) )
+			if ( myStats->getEffectActiveUnchecked(EFF_ASLEEP) || myStats->getEffectActiveUnchecked(EFF_PARALYZED) )
 			{
 				if ( my->monsterSpecialState != MIMIC_STATUS_IMMOBILE )
 				{
@@ -14998,14 +15379,16 @@ timeToGoAgain:
 					{
 						continue;
 					}
-					if ( entity->behavior != &actPlayer )
+					const auto entityBehavior = entity->behavior;
+					if ( entityBehavior != &actPlayer )
 					{
 						continue;
 					}
 					Stat* hitstats = entity->getStats();
 					if ( hitstats != nullptr )
 					{
-						if ( (my->checkEnemy(entity) || my->monsterTarget == entity->getUID() || ringconflict) )
+						const Uint32 entityUid = entity->getUID();
+						if ( (ringconflict || my->monsterTarget == entityUid || my->checkEnemy(entity, myStats, hitstats)) )
 						{
 							tangent = atan2(entity->y - my->y, entity->x - my->x);
 							dir = my->yaw - tangent;
@@ -15018,21 +15401,27 @@ timeToGoAgain:
 								dir += PI * 2;
 							}
 
-							// skip if light level is too low and distance is too high
-							int light = entity->entityLightAfterReductions(*hitstats, my);
-							double targetdist = sqrt(pow(my->x - entity->x, 2) + pow(my->y - entity->y, 2));
+								double targetDistanceSquared = (my->x - entity->x) * (my->x - entity->x)
+									+ (my->y - entity->y) * (my->y - entity->y);
 
 							real_t monsterVisionRange = 24.0; //sightranges[myStats->type];
-							if ( entity->behavior == &actPlayer && players[entity->skill[2]]->mechanics.ensemblePlaying >= 0 )
+							if ( entityBehavior == &actPlayer && players[entity->skill[2]]->mechanics.ensemblePlaying >= 0 )
 							{
 								monsterVisionRange = std::max(monsterVisionRange, 3 * 16.0);
 							}
 
-							if ( targetdist > monsterVisionRange )
+							if ( targetDistanceSquared > monsterVisionRange * monsterVisionRange )
 							{
 								continue;
 							}
-							if ( targetdist > TOUCHRANGE && targetdist > light )
+							// Touch-range targets bypass lighting rejection, so avoid the
+							// expensive query when it cannot affect acceptance.
+							const bool targetOutsideTouchRange = targetDistanceSquared > TOUCHRANGE * TOUCHRANGE;
+							const int light = targetOutsideTouchRange
+								? entity->entityLightAfterReductions(*hitstats, my, myStats)
+								: 1;
+							if ( targetOutsideTouchRange
+								&& (light <= 0 || targetDistanceSquared > static_cast<double>(light) * light) )
 							{
 								continue;
 							}
@@ -15090,8 +15479,10 @@ timeToGoAgain:
 
 				// center on tile
 				real_t tangent = atan2(centery - my->y, centerx - my->x);
-				MONSTER_VELX = 0.1 * cos(tangent);
-				MONSTER_VELY = 0.1 * sin(tangent);
+				const real_t tangentCos = cos(tangent);
+				const real_t tangentSin = sin(tangent);
+				MONSTER_VELX = 0.1 * tangentCos;
+				MONSTER_VELY = 0.1 * tangentSin;
 				clipMove(&my->x, &my->y, MONSTER_VELX, MONSTER_VELY, my);
 				MONSTER_VELX = 0.0;
 				MONSTER_VELY = 0.0;
@@ -15106,7 +15497,7 @@ timeToGoAgain:
 					myStats->getAttribute("duck_run") == "1";
 				if ( brokenDuckRunsAway || (!leader && durableOwnerPlayer < 0) )
 				{
-					int dir = my->getUID() % 4;
+					int dir = myUid % 4;
 					int mapx = 1;
 					int mapy = 1;
 					switch ( dir )
@@ -15133,8 +15524,10 @@ timeToGoAgain:
 
 					real_t tangent = atan2((mapy * 16.0 + 8.0) - my->y, (mapx * 16.0 + 8.0) - my->x);
 					my->monsterLookDir = tangent;
-					MONSTER_VELX = cos(tangent);
-					MONSTER_VELY = sin(tangent);
+					const real_t tangentCos = cos(tangent);
+					const real_t tangentSin = sin(tangent);
+					MONSTER_VELX = tangentCos;
+					MONSTER_VELY = tangentSin;
 					clipMove(&my->x, &my->y, MONSTER_VELX, MONSTER_VELY, my);
 					if ( static_cast<int>(my->x / 16) == mapx && static_cast<int>(my->y / 16) == mapy )
 					{
@@ -15168,8 +15561,10 @@ timeToGoAgain:
 				{
 					real_t tangent = atan2(leader->y - my->y, leader->x - my->x);
 					my->monsterLookDir = tangent;
-					MONSTER_VELX = cos(tangent);
-					MONSTER_VELY = sin(tangent);
+					const real_t tangentCos = cos(tangent);
+					const real_t tangentSin = sin(tangent);
+					MONSTER_VELX = tangentCos;
+					MONSTER_VELY = tangentSin;
 					clipMove(&my->x, &my->y, MONSTER_VELX, MONSTER_VELY, my);
 					if ( entityInsideEntity(my, leader) )
 					{
@@ -15179,12 +15574,12 @@ timeToGoAgain:
 							{
 								int player = leader->skill[2];
 								int appearance = 0;
-								if ( myStats->getAttribute("duck_type") != "" )
+								if ( myStats->hasAttribute("duck_type") )
 								{
 									appearance = std::stoi(myStats->getAttribute("duck_type"));
 								}
 								int bless = 0;
-								if ( myStats->getAttribute("duck_bless") != "" )
+								if ( myStats->hasAttribute("duck_bless") )
 								{
 									bless = std::stoi(myStats->getAttribute("duck_bless"));
 								}
@@ -15218,7 +15613,7 @@ timeToGoAgain:
 			}
 			my->monsterRotate();
 		}
-		else if ( myStats->getEffectActive(EFF_KNOCKBACK) )
+		else if ( myStats->getEffectActiveUnchecked(EFF_KNOCKBACK) )
 		{
 			my->monsterHandleKnockbackVelocity(my->monsterKnockbackTangentDir + PI, weightratio);
 			if ( abs(MONSTER_VELX) > 0.01 || abs(MONSTER_VELY) > 0.01 )
@@ -15250,7 +15645,7 @@ timeToGoAgain:
 		{
 			for ( int i = 0; i < MAXPLAYERS; ++i )
 			{
-				if ( players[i]->isLocalPlayer() && shopkeeper[i] == my->getUID() )
+				if ( players[i]->isLocalPlayer() && shopkeeper[i] == myUid )
 				{
 					players[i]->closeAllGUIs(CLOSEGUI_ENABLE_SHOOTMODE, CLOSEGUI_CLOSE_ALL);
 				}
@@ -15258,7 +15653,7 @@ timeToGoAgain:
 				{
 					// inform client of abandonment
 					strcpy((char*)net_packet->data, "SHPC");
-					SDLNet_Write32(my->getUID(), &net_packet->data[4]);
+					SDLNet_Write32(myUid, &net_packet->data[4]);
 					net_packet->address.host = net_clients[i - 1].host;
 					net_packet->address.port = net_clients[i - 1].port;
 					net_packet->len = 8;
@@ -15269,11 +15664,11 @@ timeToGoAgain:
 	}
 
 	// move body parts
-	myStats = my->getStats();
 	if ( myStats != NULL )
 	{
-	    const auto dist = sqrt(MONSTER_VELX * MONSTER_VELX + MONSTER_VELY * MONSTER_VELY);
-		if ( myStats->getAttribute("monster_portrait") != "" )
+		const real_t velocitySquared = MONSTER_VELX * MONSTER_VELX + MONSTER_VELY * MONSTER_VELY;
+		const real_t dist = velocitySquared == 0.0 ? 0.0 : sqrt(velocitySquared);
+		if ( myStats->hasAttribute("monster_portrait") )
 		{
 			my->yaw = 0.0;
 		}
@@ -15343,7 +15738,7 @@ void Entity::handleMonsterAttack(Stat* myStats, Entity* target, double dist)
 
 	//TODO: I don't like this function getting called every frame. Find a better place to put it.
 	chooseWeapon(target, dist);
-	bool hasrangedweapon = this->hasRangedWeapon(true);
+	bool hasrangedweapon = this->hasRangedWeapon(true, myStats);
 
 	bool lichRangeCheckOverride = false;
 	if ( myStats->type == SLIME )
@@ -15363,7 +15758,7 @@ void Entity::handleMonsterAttack(Stat* myStats, Entity* target, double dist)
 			lichRangeCheckOverride = true;
 		}
 
-		if ( (myStats->type == MONSTER_ADORCISED_WEAPON && myStats->getAttribute("spirit_weapon") != "") )
+		if ( myStats->type == MONSTER_ADORCISED_WEAPON && myStats->hasAttribute("spirit_weapon") )
 		{
 			lichRangeCheckOverride = true;
 		}
@@ -15452,7 +15847,7 @@ void Entity::handleMonsterAttack(Stat* myStats, Entity* target, double dist)
 
 	int meleeDist = STRIKERANGE;
 	int strikeRange = STRIKERANGE;
-	if ( myStats->getEffectActive(EFF_ROOTED) || (shouldRetreat(*myStats) && myStats->getEffectActive(EFF_COWARDICE)) )
+	if ( myStats->getEffectActiveUnchecked(EFF_ROOTED) || (shouldRetreat(*myStats) && myStats->getEffectActiveUnchecked(EFF_COWARDICE)) )
 	{
 		meleeDist = TOUCHRANGE - 1; // so you can't melee range-cheese
 	}
@@ -15472,7 +15867,7 @@ void Entity::handleMonsterAttack(Stat* myStats, Entity* target, double dist)
 	}
 
 	// check the range to the target, depending on ranged weapon or melee.
-	if ( (dist < meleeDist && !hasrangedweapon) || (hasrangedweapon && dist < getMonsterEffectiveDistanceOfRangedWeapon(myStats->weapon)) || lichRangeCheckOverride )
+	if ( (dist < meleeDist && !hasrangedweapon) || (hasrangedweapon && dist < getMonsterEffectiveDistanceOfRangedWeapon(myStats->weapon, myStats)) || lichRangeCheckOverride )
 	{
 		// increment the hit time, don't attack until this reaches the hitrate of the weapon
 		this->monsterHitTime++;
@@ -15527,7 +15922,7 @@ void Entity::handleMonsterAttack(Stat* myStats, Entity* target, double dist)
 		}
 		else if ( myStats->type == MOTH_SMALL )
 		{
-			if ( myStats->getAttribute("fire_sprite") != "" )
+			if ( myStats->hasAttribute("fire_sprite") )
 			{
 				bow = 2.0;
 			}
@@ -15611,7 +16006,7 @@ void Entity::handleMonsterAttack(Stat* myStats, Entity* target, double dist)
 				tracedist = 160;
 				if ( myStats->weapon )
 				{
-					tracedist = getMonsterEffectiveDistanceOfRangedWeapon(myStats->weapon);
+					tracedist = getMonsterEffectiveDistanceOfRangedWeapon(myStats->weapon, myStats);
 				}
 			}
 			else
@@ -15644,7 +16039,7 @@ void Entity::handleMonsterAttack(Stat* myStats, Entity* target, double dist)
 				if ( hitstats != nullptr )
 				{
 					// prepare attack, set the animation of the attack based on the current weapon.
-					int pose = this->getAttackPose();
+					int pose = this->getAttackPose(myStats);
 
 					int oldDefend = monsterDefend;
 					monsterDefend = shouldMonsterDefend(*myStats, *hit.entity, *hitstats, dist, hasrangedweapon);
@@ -15738,23 +16133,31 @@ void Entity::handleMonsterAttack(Stat* myStats, Entity* target, double dist)
 			if ( myStats->type == BUGBEAR )
 			{
 				int oldDefend = monsterDefend;
+				Stat* targetStats = target ? target->getStats() : nullptr;
 				if ( monsterSpecialState == BUGBEAR_DEFENSE )
 				{
-					monsterDefend = shouldMonsterDefend(*myStats, *target, *target->getStats(), dist, hasrangedweapon);
+					if ( targetStats )
+					{
+						monsterDefend = shouldMonsterDefend(*myStats, *target, *targetStats, dist, hasrangedweapon);
+					}
 				}
-				else if ( !hasrangedweapon && dist > TOUCHRANGE && target )
+				else if ( !hasrangedweapon && dist > TOUCHRANGE && target && targetStats )
 				{
-					monsterDefend = shouldMonsterDefend(*myStats, *target, *target->getStats(), dist, hasrangedweapon);
+					monsterDefend = shouldMonsterDefend(*myStats, *target, *targetStats, dist, hasrangedweapon);
 				}
 				if ( oldDefend != monsterDefend )
 				{
 					serverUpdateEntitySkill(this, 47);
 				}
 			}
-			else if ( !hasrangedweapon && dist > TOUCHRANGE && target && target->hasRangedWeapon() )
+			else if ( !hasrangedweapon && dist > TOUCHRANGE && target )
 			{
 				int oldDefend = monsterDefend;
-				monsterDefend = shouldMonsterDefend(*myStats, *target, *target->getStats(), dist, hasrangedweapon);
+				Stat* targetStats = target->getStats();
+				if ( targetStats && target->hasRangedWeapon(false, targetStats) )
+				{
+					monsterDefend = shouldMonsterDefend(*myStats, *target, *targetStats, dist, hasrangedweapon);
+				}
 				if ( oldDefend != monsterDefend )
 				{
 					serverUpdateEntitySkill(this, 47);
@@ -16319,7 +16722,7 @@ bool Entity::handleMonsterSpecialAttack(Stat* myStats, Entity* target, double di
 	node_t* node = nullptr;
 	int enemiesNearby = 0;
 	int bonusFromHP = 0;
-	bool hasrangedweapon = this->hasRangedWeapon();
+	bool hasrangedweapon = this->hasRangedWeapon(false, myStats);
 
 	if ( myStats != nullptr )
 	{
@@ -16333,13 +16736,16 @@ bool Entity::handleMonsterSpecialAttack(Stat* myStats, Entity* target, double di
 			return true;
 		}
 
+		const bool weaponIsSpellbook = myStats->weapon
+			&& itemCategory(myStats->weapon) == SPELLBOOK;
+
 		if ( this->monsterSpecialTimer == 0 && !forceDeinit )
 		{
 			if ( myStats->MISC_FLAGS[STAT_FLAG_MONSTER_CAST_INVENTORY_SPELLBOOKS] > 0 
 				&& (monsterSpecialState == MONSTER_SPELLCAST_GENERIC || monsterSpecialState == MONSTER_SPELLCAST_GENERIC2) )
 			{
 				monsterSpecialState = 0;
-				if ( myStats->weapon && itemCategory(myStats->weapon) == SPELLBOOK )
+				if ( weaponIsSpellbook )
 				{
 					node = itemNodeInInventory(myStats, -1, WEAPON); // find weapon to re-equip
 					if ( node != nullptr )
@@ -16366,7 +16772,7 @@ bool Entity::handleMonsterSpecialAttack(Stat* myStats, Entity* target, double di
 				case BUGBEAR:
 					break;
 				case KOBOLD:
-					if ( (hasrangedweapon && !(myStats->weapon && itemCategory(myStats->weapon) == SPELLBOOK)) || myStats->weapon == nullptr )
+					if ( (hasrangedweapon && !weaponIsSpellbook) || myStats->weapon == nullptr )
 					{
 						specialRoll = local_rng.rand() % 20;
 						//messagePlayer(0, "Rolled: %d", specialRoll);
@@ -16598,7 +17004,7 @@ bool Entity::handleMonsterSpecialAttack(Stat* myStats, Entity* target, double di
 						specialRoll = local_rng.rand() % 20;
 						enemiesNearby = std::min(numTargetsAroundEntity(this, STRIKERANGE * 2, PI, MONSTER_TARGET_ENEMY), 4);
 						//messagePlayer(0, "spider roll %d", specialRoll);
-						if ( myStats->getAttribute("special_npc") != "" )
+						if ( myStats->hasAttribute("special_npc") )
 						{
 							if ( myStats->HP <= myStats->MAXHP * 0.4 )
 							{
@@ -16632,7 +17038,7 @@ bool Entity::handleMonsterSpecialAttack(Stat* myStats, Entity* target, double di
 							}
 							else
 							{
-								if ( myStats->weapon && itemCategory(myStats->weapon) == SPELLBOOK )
+								if ( weaponIsSpellbook )
 								{
 									monsterSpecialState = SPIDER_CAST;
 									this->monsterSpecialTimer = MONSTER_SPECIAL_COOLDOWN_SPIDER_CAST;
@@ -16672,7 +17078,7 @@ bool Entity::handleMonsterSpecialAttack(Stat* myStats, Entity* target, double di
 							}
 							else
 							{
-								if ( myStats->weapon && itemCategory(myStats->weapon) == SPELLBOOK )
+								if ( weaponIsSpellbook )
 								{
 									monsterSpecialState = INSECTOID_ACID;
 									this->monsterSpecialTimer = MONSTER_SPECIAL_COOLDOWN_INSECTOID_ACID;
@@ -17126,65 +17532,108 @@ bool Entity::handleMonsterSpecialAttack(Stat* myStats, Entity* target, double di
 	return true;
 }
 
-void getTargetsAroundEntity(Entity* my, Entity* originalTarget, double distToFind, real_t angleToSearch, int searchType, list_t** list)
+void getTargetsAroundEntity(Entity* my, Entity* originalTarget, double distToFind, real_t angleToSearch, int searchType, list_t** list, int* count)
 {
 	Entity* entity = nullptr;
 	node_t* node = nullptr;
 	node_t* node2 = nullptr;
+	const double distanceSquaredLimit = distToFind * distToFind;
+	const bool unrestrictedAngle = angleToSearch >= PI;
+	const bool useDotAngleCheck = !unrestrictedAngle
+		&& angleToSearch >= 0.0
+		&& angleToSearch <= PI / 2;
+	const real_t angleCos = useDotAngleCheck ? cos(angleToSearch) : 0.0;
+	const real_t originX = my->x;
+	const real_t originY = my->y;
+	const real_t myYaw = my->yaw;
+	const real_t yawCos = useDotAngleCheck ? cos(myYaw) : 0.0;
+	const real_t yawSin = useDotAngleCheck ? sin(myYaw) : 0.0;
+	const bool searchEnemies = searchType == MONSTER_TARGET_ENEMY;
+	const bool searchFriends = searchType == MONSTER_TARGET_FRIEND;
+	const bool searchPlayers = searchType == MONSTER_TARGET_PLAYER;
+	Stat* myStats = (searchEnemies || searchFriends)
+		? my->getStats() : nullptr;
 
 	// aoe
 	for ( node = map.creatures->first; node != nullptr; node = node->next ) //Only looks at monsters and players, don't iterate all entities (map.entities).
 	{
 		entity = (Entity*)node->element;
-		if ( (entity->behavior == &actMonster || entity->behavior == &actPlayer) && entity != originalTarget && entity != my )
+		const auto entityBehavior = entity->behavior;
+		if ( (entityBehavior == &actMonster || entityBehavior == &actPlayer) && entity != originalTarget && entity != my )
 		{
-			if ( searchType == MONSTER_TARGET_ENEMY )
+			const real_t entityX = entity->x;
+			const real_t entityY = entity->y;
+			const real_t dx = originX - entityX;
+			const real_t dy = originY - entityY;
+			const real_t distanceSquared = dx * dx + dy * dy;
+			if ( distanceSquared >= distanceSquaredLimit )
 			{
-				if ( !my->checkEnemy(entity) )
-				{
-					continue;
-				}
-			}
-			else if ( searchType == MONSTER_TARGET_FRIEND )
-			{
-				if ( !my->checkFriend(entity) )
-				{
-					continue;
-				}
-			}
-			else if ( searchType == MONSTER_TARGET_PLAYER )
-			{
-				if ( !(entity->behavior == &actPlayer) )
-				{
-					continue;
-				}
-			}
-			else if ( searchType == MONSTER_TARGET_ALL )
-			{
+				continue;
 			}
 
-			double aoeTangent = atan2(entity->y - my->y, entity->x - my->x);
-			real_t angle = my->yaw - aoeTangent;
-			while ( angle >= PI )
+			if ( searchEnemies )
 			{
-				angle -= PI * 2;
-			}
-			while ( angle < -PI )
-			{
-				angle += PI * 2;
-			}
-			if ( abs(angle) <= angleToSearch ) // searches in 2x the given angle, +/- from yaw.
-			{
-				double dist = sqrt(pow(my->x - entity->x, 2) + pow(my->y - entity->y, 2));
-				if ( dist < distToFind )
+				Stat* entityStats = entity->getStats();
+				if ( !my->checkEnemy(entity, myStats, entityStats) )
 				{
-					//If this is the first entity found, the list needs to be created.
-					if ( !(*list) )
+					continue;
+				}
+			}
+			else if ( searchFriends )
+			{
+				Stat* entityStats = entity->getStats();
+				if ( !my->checkFriend(entity, myStats, entityStats) )
+				{
+					continue;
+				}
+			}
+			else if ( searchPlayers )
+			{
+				if ( entityBehavior != &actPlayer )
+				{
+					continue;
+				}
+			}
+				bool withinAngle = unrestrictedAngle;
+				if ( useDotAngleCheck )
+				{
+					const real_t forwardDot = (entityX - originX) * yawCos
+						+ (entityY - originY) * yawSin;
+					withinAngle = forwardDot >= 0.0
+						&& forwardDot * forwardDot >= distanceSquared * angleCos * angleCos;
+				}
+				else if ( !unrestrictedAngle )
+				{
+					double aoeTangent = atan2(entityY - originY, entityX - originX);
+					real_t angle = myYaw - aoeTangent;
+					while ( angle >= PI )
 					{
-						*list = (list_t*)malloc(sizeof(list_t));
-						(*list)->first = nullptr;
-						(*list)->last = nullptr;
+						angle -= PI * 2;
 					}
+					while ( angle < -PI )
+					{
+						angle += PI * 2;
+					}
+					withinAngle = abs(angle) <= angleToSearch;
+				}
+				if ( withinAngle ) // searches in 2x the given angle, +/- from yaw.
+			{
+				// Distance was checked before the angle calculation so distant
+				// creatures do not pay for atan2().
+				if ( count )
+				{
+					++(*count);
+					continue;
+				}
+				//If this is the first entity found, the list needs to be created.
+				if ( list && !(*list) )
+				{
+					*list = (list_t*)malloc(sizeof(list_t));
+					(*list)->first = nullptr;
+					(*list)->last = nullptr;
+				}
+				if ( list )
+				{
 					node2 = list_AddNodeLast(*list);
 					node2->element = entity;
 					node2->deconstructor = &emptyDeconstructor;
@@ -17198,17 +17647,8 @@ void getTargetsAroundEntity(Entity* my, Entity* originalTarget, double distToFin
 
 int numTargetsAroundEntity(Entity* my, double distToFind, real_t angleToSearch, int searchType)
 {
-	list_t* aoeTargets = nullptr;
 	int count = 0;
-	getTargetsAroundEntity(my, nullptr, distToFind, angleToSearch, searchType, &aoeTargets);
-	if ( aoeTargets )
-	{
-		count = list_Size(aoeTargets);
-		//messagePlayer(0, "found %d targets", count);
-		//Free the list.
-		list_FreeAll(aoeTargets);
-		free(aoeTargets);
-	}
+	getTargetsAroundEntity(my, nullptr, distToFind, angleToSearch, searchType, nullptr, &count);
 	return count;
 }
 bool handleCustomMonsterDialogue(
@@ -18539,11 +18979,12 @@ bool handleCustomMonsterDialogueChoice(
 
 	if ( choice.recruitNPC )
 	{
+		Stat* npcStats = npc ? npc->getStats() : nullptr;
 		if ( !players[player]
 			|| !players[player]->entity
 			|| !npc
 			|| npc->behavior != &actMonster
-			|| !npc->getStats() )
+			|| !npcStats )
 		{
 			return false;
 		}
@@ -18583,8 +19024,8 @@ bool handleCustomMonsterDialogueChoice(
 			player,
 			MESSAGE_INTERACTION,
 			"%s has joined you.",
-			npc->getStats()->name[0]
-				? npc->getStats()->name
+			npcStats->name[0]
+				? npcStats->name
 				: "The NPC"
 		);
 
@@ -18640,10 +19081,12 @@ bool handleCustomMonsterDialogueChoice(
 		 * Dialogue payments are real transfers. Keep the paid gold on the
 		 * receiving NPC instead of deleting it from the world economy.
 		 */
-		if ( npc && npc->getStats() )
+		if ( npc )
 		{
-			npc->getStats()->GOLD +=
-				choice.removeGold;
+			if ( Stat* npcStats = npc->getStats() )
+			{
+				npcStats->GOLD += choice.removeGold;
+			}
 		}
 
 		messagePlayer(
@@ -18696,17 +19139,20 @@ bool handleCustomMonsterDialogueChoice(
 		 * player's stack is consumed. This preserves status, beatitude,
 		 * appearance, identification state, and the authored quantity.
 		 */
-		if ( npc && npc->getStats() )
+		if ( npc )
 		{
-			newItem(
-				removeItemPointer->type,
-				removeItemPointer->status,
-				removeItemPointer->beatitude,
-				choice.removeItemCount,
-				removeItemPointer->appearance,
-				removeItemPointer->identified,
-				&npc->getStats()->inventory
-			);
+			if ( Stat* npcStats = npc->getStats() )
+			{
+				newItem(
+					removeItemPointer->type,
+					removeItemPointer->status,
+					removeItemPointer->beatitude,
+					choice.removeItemCount,
+					removeItemPointer->appearance,
+					removeItemPointer->identified,
+					&npcStats->inventory
+				);
+			}
 		}
 
 		consumeCustomDialoguePlayerItem(
@@ -19090,7 +19536,7 @@ bool handleMonsterChatter(int monsterclicked, bool ringconflict, char namesays[6
 	return true;
 }
 
-int numMonsterTypeAliveOnMap(Monster creature, Entity*& lastMonster)
+int numMonsterTypeAliveOnMap(Monster creature, Entity*& lastMonster, int stopAfter)
 {
 	node_t* node = nullptr;
 	Entity* entity = nullptr;
@@ -19104,6 +19550,10 @@ int numMonsterTypeAliveOnMap(Monster creature, Entity*& lastMonster)
 			{
 				lastMonster = entity;
 				++monsterCount;
+				if ( stopAfter > 0 && monsterCount >= stopAfter )
+				{
+					return monsterCount;
+				}
 			}
 		}
 	}
@@ -19123,7 +19573,12 @@ void Entity::monsterMoveBackwardsAndPath(bool trySidesFirst)
 	int x1 = ((int)floor(x)) >> 4;
 	int y1 = ((int)floor(y)) >> 4;
 	int u, v;
-	std::vector<std::pair<int, int>> areaToTry;
+	static thread_local std::vector<std::pair<int, int>> areaToTry;
+	areaToTry.clear();
+	if ( areaToTry.capacity() < 7 )
+	{
+		areaToTry.reserve(7);
+	}
 	if ( yaw <= PI / 4 || yaw > 7 * PI / 4 )
 	{
 		areaToTry.push_back(std::pair<int, int>(x1 - 1, y1));
@@ -19167,7 +19622,12 @@ void Entity::monsterMoveBackwardsAndPath(bool trySidesFirst)
 
 	if ( trySidesFirst )
 	{
-		std::vector<std::pair<int, int>> sidesToTry;
+		static thread_local std::vector<std::pair<int, int>> sidesToTry;
+		sidesToTry.clear();
+		if ( sidesToTry.capacity() < 4 )
+		{
+			sidesToTry.reserve(4);
+		}
 		sidesToTry.push_back(areaToTry[1]);
 		areaToTry.erase(areaToTry.begin() + 1);
 		sidesToTry.push_back(areaToTry[1]);
@@ -19260,9 +19720,10 @@ void Entity::monsterAllySendCommand(int command, int destX, int destY, Uint32 ui
 
 	int playerLeader = monsterAllyIndex;
 	bool compelSpell = false;
-	if ( myStats->getEffectActive(EFF_COMMAND) >= 1 && myStats->getEffectActive(EFF_COMMAND) < MAXPLAYERS + 1 )
+	const Uint8 commandEffect = myStats->getEffectActiveUnchecked(EFF_COMMAND);
+	if ( commandEffect >= 1 && commandEffect < MAXPLAYERS + 1 )
 	{
-		playerLeader = myStats->getEffectActive(EFF_COMMAND) - 1;
+		playerLeader = commandEffect - 1;
 		compelSpell = true;
 	}
 
@@ -19285,10 +19746,10 @@ void Entity::monsterAllySendCommand(int command, int destX, int destY, Uint32 ui
 		return;
 	}
 
-	if ( !isMobile() )
+	if ( !isMobile(myStats) )
 	{
 		// doesn't respond.
-		if ( monsterAllySpecial == ALLY_SPECIAL_CMD_REST && myStats->getEffectActive(EFF_ASLEEP)
+		if ( monsterAllySpecial == ALLY_SPECIAL_CMD_REST && myStats->getEffectActiveUnchecked(EFF_ASLEEP)
 			&& (command == ALLY_CMD_MOVETO_CONFIRM || command == ALLY_CMD_ATTACK_CONFIRM
 				|| command == ALLY_CMD_MOVEASIDE) )
 		{
@@ -19363,7 +19824,7 @@ void Entity::monsterAllySendCommand(int command, int destX, int destY, Uint32 ui
 				setHP(0);
 				setObituary(Language::get(6803));
 			}
-			else if ( myStats->type == MONSTER_ADORCISED_WEAPON && myStats->getAttribute("adorcised_weapon") != "" )
+			else if ( myStats->type == MONSTER_ADORCISED_WEAPON && myStats->hasAttribute("adorcised_weapon") )
 			{
 				setHP(0);
 				setObituary(Language::get(6619));
@@ -19566,7 +20027,7 @@ void Entity::monsterAllySendCommand(int command, int destX, int destY, Uint32 ui
 		}
 		case ALLY_CMD_DROP_EQUIP:
 			if ( strcmp(myStats->name, "") 
-				&& myStats->getAttribute("special_npc") != ""
+				&& myStats->hasAttribute("special_npc")
 				&& myStats->type == HUMAN )
 			{
 				// named humans refuse to drop equipment.
@@ -19838,12 +20299,16 @@ void Entity::monsterAllySendCommand(int command, int destX, int destY, Uint32 ui
 				{
 					if ( monsterY >= 0 && monsterY < map.height )
 					{
-						int index = (monsterY) * MAPLAYERS + (monsterX) * MAPLAYERS * map.height;
 						noground = !map.tileAt(monsterX, monsterY, FLOORLAYER, playableFloor);
 					}
 				}
 
-				if ( entityDist(this, players[playerLeader]->entity) < STRIKERANGE
+				const Entity* playerEntity = players[playerLeader]->entity;
+				const real_t playerDeltaX = x - playerEntity->x;
+				const real_t playerDeltaY = y - playerEntity->y;
+				if ( playerEntity
+					&& playableFloor == playerEntity->playableFloor
+					&& playerDeltaX * playerDeltaX + playerDeltaY * playerDeltaY < STRIKERANGE * STRIKERANGE
 					&& !noground )
 				{
 					monsterSpecialState = GYRO_RETURN_LANDING;
@@ -19880,7 +20345,7 @@ void Entity::monsterAllySendCommand(int command, int destX, int destY, Uint32 ui
 		{
 			if ( monsterAllySpecialCooldown == 0 )
 			{
-				if ( myStats->getEffectActive(EFF_COMMAND) )
+				if ( commandEffect )
 				{
 					messagePlayerMonsterEvent(playerLeader, 0xFFFFFFFF, *myStats, Language::get(514), Language::get(515), MSG_COMBAT);
 				}
@@ -19946,7 +20411,8 @@ bool Entity::monsterAllySetInteract()
 		return false;
 	}
 	// check distance to interactable.
-	double range = pow(y - target->y, 2) + pow(x - target->x, 2);
+	double range = (y - target->y) * (y - target->y)
+		+ (x - target->x) * (x - target->x);
 	if ( range < 576 ) // 24 squared
 	{
 		if ( getMonsterTypeFromSprite() == GYROBOT 
@@ -20018,10 +20484,13 @@ bool Entity::monsterSetPathToLocation(int destX, int destY, int adjacentTilesToC
 	bool foundplace = false;
 	int pathToX = destX;
 	int pathToY = destY;
+	const int currentTileX = static_cast<int>(x / 16);
+	const int currentTileY = static_cast<int>(y / 16);
+	Stat* pathStats = nullptr;
 
-	if ( static_cast<int>(x / 16) == destX && static_cast<int>(y / 16) == destY )
+	if ( currentTileX == destX && currentTileY == destY )
 	{
-		if ( getStats() && getStats()->type == DUCK_SMALL && tryRandomSpot )
+		if ( tryRandomSpot && (pathStats = getStats()) && pathStats->type == DUCK_SMALL )
 		{
 			// allow small movements
 		}
@@ -20039,7 +20508,20 @@ bool Entity::monsterSetPathToLocation(int destX, int destY, int adjacentTilesToC
 		}
 	}
 
-	std::vector<std::pair<int, std::pair<int, int>>> possibleDestinations; // store distance and the x, y coordinates in each element.
+	static thread_local std::vector<std::pair<int, std::pair<int, int>>> possibleDestinations; // store distance and the x, y coordinates in each element.
+	possibleDestinations.clear();
+	const std::size_t adjacentSearchSide = adjacentTilesToCheck >= 0
+		? static_cast<std::size_t>(adjacentTilesToCheck) * 2 + 1
+		: 0;
+	const std::size_t mapTileCount = static_cast<std::size_t>(map.width)
+		* static_cast<std::size_t>(map.height);
+	const std::size_t destinationCapacity = std::max<std::size_t>(
+		16,
+		std::min(adjacentSearchSide * adjacentSearchSide, mapTileCount));
+	if ( possibleDestinations.capacity() < destinationCapacity )
+	{
+		possibleDestinations.reserve(destinationCapacity);
+	}
 
 	if ( !foundplace )
 	{
@@ -20047,13 +20529,14 @@ bool Entity::monsterSetPathToLocation(int destX, int destY, int adjacentTilesToC
 		{
 			for ( v = destY - adjacentTilesToCheck; v <= destY + adjacentTilesToCheck; v++ )
 			{
-				if ( static_cast<int>(x / 16) == u && static_cast<int>(y / 16) == v )
+				if ( currentTileX == u && currentTileY == v )
 				{
 					// we're trying to move to the spot we're already at!
 				}
 				else if ( !checkObstacle((u << 4) + 8, (v << 4) + 8, this, nullptr) )
 				{
-					int distance = pow(x / 16 - u, 2) + pow(y / 16 - v, 2);
+					int distance = (currentTileX - u) * (currentTileX - u)
+						+ (currentTileY - v) * (currentTileY - v);
 					possibleDestinations.push_back(std::make_pair(distance, std::make_pair(u, v)));
 				}
 			}
@@ -20065,16 +20548,20 @@ bool Entity::monsterSetPathToLocation(int destX, int destY, int adjacentTilesToC
 		// sort by distance from monster, first result is shortest path.
 		if ( shortByShortest )
 		{
-			std::sort(possibleDestinations.begin(), possibleDestinations.end());
-			pathToX = possibleDestinations.at(0).second.first;
-			pathToY = possibleDestinations.at(0).second.second;
+			const auto shortest = std::min_element(possibleDestinations.begin(), possibleDestinations.end());
+			pathToX = shortest->second.first;
+			pathToY = shortest->second.second;
 		}
 		else
 		{
 			int pick = local_rng.rand() % possibleDestinations.size();
-			pathToX = possibleDestinations.at(pick).second.first;
-			pathToY = possibleDestinations.at(pick).second.second;
-			if ( getStats() && getStats()->type == DUCK_SMALL )
+			pathToX = possibleDestinations[pick].second.first;
+			pathToY = possibleDestinations[pick].second.second;
+			if ( !pathStats )
+			{
+				pathStats = getStats();
+			}
+			if ( pathStats && pathStats->type == DUCK_SMALL )
 			{
 				if ( pathToX == destX && pathToY == destY )
 				{
@@ -20082,8 +20569,8 @@ bool Entity::monsterSetPathToLocation(int destX, int destY, int adjacentTilesToC
 					if ( local_rng.rand() % 4 > 0 )
 					{
 						pick = local_rng.rand() % possibleDestinations.size();
-						pathToX = possibleDestinations.at(pick).second.first;
-						pathToY = possibleDestinations.at(pick).second.second;
+						pathToX = possibleDestinations[pick].second.first;
+						pathToY = possibleDestinations[pick].second.second;
 					}
 				}
 			}
@@ -20114,21 +20601,35 @@ bool Entity::gyrobotSetPathToReturnLocation(int destX, int destY, int adjacentTi
 	bool foundplace = false;
 	int pathToX = destX;
 	int pathToY = destY;
+	const int currentTileX = static_cast<int>(x / 16);
+	const int currentTileY = static_cast<int>(y / 16);
 
-	if ( static_cast<int>(x / 16) == destX && static_cast<int>(y / 16) == destY )
+	if ( currentTileX == destX && currentTileY == destY )
 	{
 		return true; // we're trying to move to the spot we're already at!
 	}
 	else if ( !checkObstacle((destX << 4) + 8, (destY << 4) + 8, this, nullptr) )
 	{
-		int index = (destY)* MAPLAYERS + (destX)* MAPLAYERS * map.height;
 		if ( !tryRandomSpot && map.tileAt(destX, destY, FLOORLAYER, playableFloor) )
 		{
 			foundplace = true; // we can path directly to the destination specified.
 		}
 	}
 
-	std::vector<std::pair<int, std::pair<int, int>>> possibleDestinations; // store distance and the x, y coordinates in each element.
+	static thread_local std::vector<std::pair<int, std::pair<int, int>>> possibleDestinations; // store distance and the x, y coordinates in each element.
+	possibleDestinations.clear();
+	const std::size_t adjacentSearchSide = adjacentTilesToCheck >= 0
+		? static_cast<std::size_t>(adjacentTilesToCheck) * 2 + 1
+		: 0;
+	const std::size_t mapTileCount = static_cast<std::size_t>(map.width)
+		* static_cast<std::size_t>(map.height);
+	const std::size_t destinationCapacity = std::max<std::size_t>(
+		16,
+		std::min(adjacentSearchSide * adjacentSearchSide, mapTileCount));
+	if ( possibleDestinations.capacity() < destinationCapacity )
+	{
+		possibleDestinations.reserve(destinationCapacity);
+	}
 
 	if ( !foundplace )
 	{
@@ -20136,18 +20637,18 @@ bool Entity::gyrobotSetPathToReturnLocation(int destX, int destY, int adjacentTi
 		{
 			for ( v = destY - adjacentTilesToCheck; v <= destY + adjacentTilesToCheck; v++ )
 			{
-				if ( static_cast<int>(x / 16) == u && static_cast<int>(y / 16) == v )
+				if ( currentTileX == u && currentTileY == v )
 				{
 					// we're trying to move to the spot we're already at!
 				}
 				else if ( !checkObstacle((u << 4) + 8, (v << 4) + 8, this, nullptr) )
 				{
-					int index = (v) * MAPLAYERS + (u) * MAPLAYERS * map.height;
 					if ( !map.tileAt(u, v, FLOORLAYER, playableFloor) )
 					{
 						continue; // bad spot to land
 					}
-					int distance = pow(destX - u, 2) + pow(destY - v, 2);
+					int distance = (destX - u) * (destX - u)
+						+ (destY - v) * (destY - v);
 					possibleDestinations.push_back(std::make_pair(distance, std::make_pair(u, v)));
 				}
 			}
@@ -20157,9 +20658,9 @@ bool Entity::gyrobotSetPathToReturnLocation(int destX, int destY, int adjacentTi
 	if ( !possibleDestinations.empty() )
 	{
 		// sort by distance from monster, first result is shortest path.
-		std::sort(possibleDestinations.begin(), possibleDestinations.end());
-		pathToX = possibleDestinations.at(0).second.first;
-		pathToY = possibleDestinations.at(0).second.second;
+		const auto shortest = std::min_element(possibleDestinations.begin(), possibleDestinations.end());
+		pathToX = shortest->second.first;
+		pathToY = shortest->second.second;
 		foundplace = true;
 	}
 
@@ -20186,16 +20687,17 @@ void Entity::handleNPCInteractDialogue(Stat& myStats, AllyNPCChatter event)
 	{
 		return;
 	}
-	if ( !isMobile() )
+	if ( !isMobile(&myStats) )
 	{
 		return;
 	}
 
 	int playerLeader = monsterAllyIndex;
 	bool compelSpell = false;
-	if ( myStats.getEffectActive(EFF_COMMAND) >= 1 && myStats.getEffectActive(EFF_COMMAND) < MAXPLAYERS + 1 )
+	const Uint8 commandEffect = myStats.getEffectActiveUnchecked(EFF_COMMAND);
+	if ( commandEffect >= 1 && commandEffect < MAXPLAYERS + 1 )
 	{
-		playerLeader = myStats.getEffectActive(EFF_COMMAND) - 1;
+		playerLeader = commandEffect - 1;
 		compelSpell = true;
 	}
 
@@ -20638,13 +21140,13 @@ int Entity::shouldMonsterDefend(Stat& myStats, const Entity& target, const Stat&
 	}
 	
 	int blockChance = 2; // 10%
-	bool targetHasRangedWeapon = target.hasRangedWeapon();
+	const bool targetHasRangedWeapon = target.hasRangedWeapon(false, &targetStats);
 
 	if ( isPlayerAlly )
 	{
 		if ( stats[monsterAllyIndex] && players[monsterAllyIndex] && players[monsterAllyIndex]->entity )
 		{
-			int leaderSkill = std::max(players[monsterAllyIndex]->entity->getCHR(), 0) + stats[monsterAllyIndex]->getModifiedProficiency(PRO_LEADERSHIP);
+			int leaderSkill = std::max(statGetCHR(stats[monsterAllyIndex], players[monsterAllyIndex]->entity), 0) + stats[monsterAllyIndex]->getModifiedProficiency(PRO_LEADERSHIP);
 			blockChance += std::max(0, (leaderSkill / 20) * 2); // 0-25% bonus to blockchance.
 		}
 	}
@@ -21168,11 +21670,11 @@ bool Entity::monsterAllyEquipmentInClass(const Item& item) const
 
 bool Entity::monsterIsTinkeringCreation()
 {
-	int race = this->getMonsterTypeFromSprite();
 	if ( behavior != &actMonster )
 	{
 		return false;
 	}
+	int race = this->getMonsterTypeFromSprite();
 	if ( race == GYROBOT || race == DUMMYBOT || race == SENTRYBOT || race == SPELLBOT )
 	{
 		return true;
@@ -21184,9 +21686,11 @@ void Entity::monsterHandleKnockbackVelocity(real_t monsterFacingTangent, real_t 
 {
 	// this function makes the monster accelerate to running forwards or 0 movement speed after being knocked back.
 	// vel_x, vel_y are set on knockback impact and this slowly accumulates speed from the knocked back movement by a factor of monsterKnockbackVelocity.
-	real_t maxVelX = cos(monsterFacingTangent) * .045 * (std::max(0, monsterGetDexterityForMovement()) + 10) * weightratio;
-	real_t maxVelY = sin(monsterFacingTangent) * .045 * (std::max(0, monsterGetDexterityForMovement()) + 10) * weightratio;
-	bool mobile = ((monsterState == MONSTER_STATE_WAIT) || isMobile()); // if immobile, the intended max speed is 0 (stopped).
+	Stat* myStats = getStats();
+	const real_t maxSpeed = .045 * (std::max(0, monsterGetDexterityForMovement(myStats)) + 10) * weightratio;
+	real_t maxVelX = cos(monsterFacingTangent) * maxSpeed;
+	real_t maxVelY = sin(monsterFacingTangent) * maxSpeed;
+	bool mobile = ((monsterState == MONSTER_STATE_WAIT) || isMobile(myStats)); // if immobile, the intended max speed is 0 (stopped).
 	
 	if ( maxVelX > 0 )
 	{
@@ -21204,7 +21708,7 @@ void Entity::monsterHandleKnockbackVelocity(real_t monsterFacingTangent, real_t 
 	{
 		this->vel_y = std::max(this->vel_y + (this->monsterKnockbackVelocity * maxVelY), mobile ? maxVelY : 0.0);
 	}
-	if ( getStats() && getStats()->getEffectActive(EFF_MAGIC_GREASE) )
+	if ( myStats && myStats->getEffectActiveUnchecked(EFF_MAGIC_GREASE) )
 	{
 		//this->monsterKnockbackVelocity *= 1.005;
 	}
@@ -21214,17 +21718,17 @@ void Entity::monsterHandleKnockbackVelocity(real_t monsterFacingTangent, real_t 
 	}
 }
 
-int Entity::monsterGetDexterityForMovement()
+int Entity::monsterGetDexterityForMovement(Stat* suppliedStats)
 {
-	int myDex = this->getDEX();
+	Stat* myStats = suppliedStats ? suppliedStats : getStats();
+	int myDex = myStats ? statGetDEX(myStats, this) : 0;
 	if ( this->monsterAllyGetPlayerLeader() )
 	{
 		myDex = std::min(myDex, MONSTER_ALLY_DEXTERITY_SPEED_CAP);
 	}
-	Stat* myStats = getStats();
 	if ( myStats )
 	{
-		if ( myStats->getEffectActive(EFF_DASH) )
+		if ( myStats->getEffectActiveUnchecked(EFF_DASH) )
 		{
 			myDex += 30;
 		}
@@ -21479,10 +21983,10 @@ void Entity::monsterGenerateQuiverItem(Stat* myStats, bool lesserMonster)
 	}
 }
 
-int Entity::getMonsterEffectiveDistanceOfRangedWeapon(Item* weapon)
+int Entity::getMonsterEffectiveDistanceOfRangedWeapon(Item* weapon, const Stat* suppliedStats)
 {
 	int distance = 160;
-	if ( Stat* myStats = getStats() )
+	if ( const Stat* myStats = suppliedStats ? suppliedStats : getStats() )
 	{
 		if ( myStats->type == DRYAD )
 		{
@@ -21503,13 +22007,10 @@ int Entity::getMonsterEffectiveDistanceOfRangedWeapon(Item* weapon)
 		return distance;
 	}
 
-	if ( getMonsterTypeFromSprite() == SENTRYBOT )
+	const Monster monsterType = getMonsterTypeFromSprite();
+	if ( monsterType == SENTRYBOT || monsterType == SPELLBOT )
 	{
-		return sightranges[SENTRYBOT];
-	}
-	else if ( getMonsterTypeFromSprite() == SPELLBOT )
-	{
-		return sightranges[SPELLBOT];
+		return sightranges[monsterType];
 	}
 
 	switch ( weapon->type )
@@ -21531,9 +22032,11 @@ int Entity::getMonsterEffectiveDistanceOfRangedWeapon(Item* weapon)
 	return distance;
 }
 
-bool Entity::isFollowerFreeToPathToPlayer(Stat* myStats)
+bool Entity::isFollowerFreeToPathToPlayer(Stat* myStats, const Entity* suppliedTarget)
 {
-	Entity* currentTarget = uidToEntity(monsterTarget);
+	const Entity* currentTarget = suppliedTarget
+		? suppliedTarget
+		: (monsterTarget != 0 ? uidToEntity(monsterTarget) : nullptr);
 	if ( currentTarget )
 	{
 		if ( monsterState == MONSTER_STATE_ATTACK )
@@ -21541,10 +22044,16 @@ bool Entity::isFollowerFreeToPathToPlayer(Stat* myStats)
 			// fighting something.
 			return false;
 		}
-		else if ( entityDist(this, currentTarget) < TOUCHRANGE * 2 )
+		else
 		{
-			// in the vicinity of our target
-			return false;
+			const real_t dx = this->x - currentTarget->x;
+			const real_t dy = this->y - currentTarget->y;
+			if ( currentTarget->playableFloor == this->playableFloor
+				&& dx * dx + dy * dy < (TOUCHRANGE * 2) * (TOUCHRANGE * 2) )
+			{
+				// in the vicinity of our target
+				return false;
+			}
 		}
 	}
 	return true;
@@ -21552,14 +22061,12 @@ bool Entity::isFollowerFreeToPathToPlayer(Stat* myStats)
 
 bool Entity::isInertMimic() const
 {
-	if ( behavior == &actMonster && getMonsterTypeFromSprite() == MIMIC )
+	if ( behavior != &actMonster
+		|| (monsterSpecialState != MIMIC_INERT && monsterSpecialState != MIMIC_INERT_SECOND) )
 	{
-		if ( monsterSpecialState == MIMIC_INERT || monsterSpecialState == MIMIC_INERT_SECOND )
-		{
-			return true;
-		}
+		return false;
 	}
-	return false;
+	return getMonsterTypeFromSprite() == MIMIC;
 }
 
 bool Entity::isUntargetableBat(real_t* outDist) const
@@ -21582,36 +22089,46 @@ bool Entity::isUntargetableBat(real_t* outDist) const
 	return false;
 }
 
-bool Entity::monsterIsTargetable(bool targetInertMimics) const
+bool Entity::monsterIsTargetable(bool targetInertMimics, Stat* suppliedStats,
+	Monster suppliedMonsterType) const
 {
 	if ( flags[PASSABLE] )
 	{
 		return false;
 	}
-	if ( behavior == &actPlayer )
+	const auto entityBehavior = behavior;
+	if ( entityBehavior == &actPlayer )
 	{
 		return true;
 	}
-	else if ( behavior == &actMonster ) 
+	else if ( entityBehavior == &actMonster )
 	{ 
-		Monster type = getMonsterTypeFromSprite();
+		const Monster type = suppliedMonsterType != NOTHING
+			? suppliedMonsterType
+			: getMonsterTypeFromSprite();
 		if ( type == GYROBOT )
 		{
 			return false;
 		}
-		else if ( type == BAT_SMALL && isUntargetableBat() )
+		else if ( type == BAT_SMALL
+			&& bodyparts.size() >= 1
+			&& bodyparts[0]->z < -7.5 )
 		{
 			return false;
 		}
-		else if ( type == MOTH_SMALL && getStats() && getStats()->getAttribute("fire_sprite") != "" )
+		else if ( type == MOTH_SMALL )
 		{
-			return false;
+			if ( Stat* stats = suppliedStats ? suppliedStats : getStats(); stats && stats->hasAttribute("fire_sprite") )
+			{
+				return false;
+			}
 		}
 		else if ( type == DUCK_SMALL )
 		{
 			return false;
 		}
-		else if ( type == MIMIC && !targetInertMimics && isInertMimic() )
+		else if ( type == MIMIC && !targetInertMimics
+			&& (monsterSpecialState == MIMIC_INERT || monsterSpecialState == MIMIC_INERT_SECOND) )
 		{
 			return false;
 		}
@@ -21625,9 +22142,10 @@ void batResetIdle(Entity* my)
 	// reset to inert after wandering with no target
 
 	bool canRest = true;
-	int x = my->x / 16;
-	int y = my->y / 16;
-	std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2);
+	const int x = static_cast<int>(my->x) >> 4;
+	const int y = static_cast<int>(my->y) >> 4;
+	static thread_local std::vector<list_t*> entLists;
+	TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2, entLists);
 	for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end() && canRest; ++it )
 	{
 		list_t* currentList = *it;
@@ -21638,14 +22156,15 @@ void batResetIdle(Entity* my)
 			{
 				continue;
 			}
-			if ( entity->behavior == &actCeilingTile 
-				|| entity->behavior == &actColliderDecoration 
-				|| entity->behavior == &actFurniture
-				|| entity->behavior == &actBell
-				|| entity->behavior == &actStalagCeiling )
+			const auto entityBehavior = entity->behavior;
+			if ( entityBehavior == &actCeilingTile
+				|| entityBehavior == &actColliderDecoration
+				|| entityBehavior == &actFurniture
+				|| entityBehavior == &actBell
+				|| entityBehavior == &actStalagCeiling )
 			{
-				int x2 = entity->x / 16;
-				int y2 = entity->y / 16;
+				const int x2 = static_cast<int>(entity->x) >> 4;
+				const int y2 = static_cast<int>(entity->y) >> 4;
 				if ( x == x2 && y == y2 )
 				{
 					canRest = false;
@@ -21677,11 +22196,9 @@ void mimicResetIdle(Entity* my)
 	int y = (static_cast<int>(my->y) >> 4);
 	// look for a wall to turn against
 
-	std::vector<std::pair<int, int>> tilesToCheck;
-	tilesToCheck.push_back(std::make_pair(x + 1, y));
-	tilesToCheck.push_back(std::make_pair(x - 1, y));
-	tilesToCheck.push_back(std::make_pair(x, y + 1));
-	tilesToCheck.push_back(std::make_pair(x, y - 1));
+	const std::array<std::pair<int, int>, 4> tilesToCheck = {{
+		{ x + 1, y }, { x - 1, y }, { x, y + 1 }, { x, y - 1 }
+	}};
 
 	bool foundWall = false;
 	for ( auto& pair : tilesToCheck )
@@ -21773,7 +22290,7 @@ bool monsterDebugModels(Entity* my, real_t* dist)
 	if ( keystatus[SDLK_KP_6] )
 	{
 		keystatus[SDLK_KP_6] = 0;
-		myStats->setEffectValueUnsafe(EFF_STUNNED, myStats->getEffectActive(EFF_STUNNED) ? 0 : 1);
+		myStats->setEffectValueUnsafe(EFF_STUNNED, myStats->getEffectActiveUnchecked(EFF_STUNNED) ? 0 : 1);
 	}
 	if ( keystatus[SDLK_KP_PLUS] )
 	{
@@ -21811,7 +22328,7 @@ bool monsterDebugModels(Entity* my, real_t* dist)
 	if ( keystatus[SDLK_KP_7] )
 	{
 		keystatus[SDLK_KP_7] = 0;
-		my->attack(my->getAttackPose(), 0, nullptr);
+		my->attack(my->getAttackPose(myStats), 0, nullptr);
 	}
 
 	if ( keystatus[SDLK_6] )
@@ -22225,24 +22742,3 @@ bool monsterDebugModels(Entity* my, real_t* dist)
 	return true;
 }
 
-bool Entity::monsterCanTradeWith(int player)  const
-{
-	if ( behavior == &actMonster )
-	{
-		Monster type = NOTHING;
-		if ( Stat* myStats = getStats() )
-		{
-			type = myStats->type;
-		}
-		else
-		{
-			type = getMonsterTypeFromSprite();
-		}
-
-		/*if ( type == AUTOMATON || type == KOBOLD )
-		{
-			return true;
-		}*/
-	}
-	return false;
-}

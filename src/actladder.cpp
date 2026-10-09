@@ -44,7 +44,6 @@ Uint32 mpPokeCooldown[MAXPLAYERS] = { 0 };
 void actLadder(Entity* my)
 {
 	int playercount = 0;
-	double dist;
 	int i, c;
 
 	if ( my->ticks == 1 )
@@ -97,8 +96,8 @@ void actLadder(Entity* my)
 						{
 							playercount++;
 						}
-						dist = sqrt(pow(my->x - players[c]->entity->x, 2) + pow(my->y - players[c]->entity->y, 2));
-						if (dist > TOUCHRANGE)
+						if ( (my->x - players[c]->entity->x) * (my->x - players[c]->entity->x)
+							+ (my->y - players[c]->entity->y) * (my->y - players[c]->entity->y) > TOUCHRANGE * TOUCHRANGE )
 						{
 							sendMinimapPing(i, my->x / 16.0, my->y / 16.0);
 							messagePlayer(i, MESSAGE_INTERACTION, Language::get(505)); // "you must assemble your party"
@@ -467,7 +466,6 @@ void actPlayableFloorTransition(Entity* my)
 void actPortal(Entity* my)
 {
 	int playercount = 0;
-	double dist;
 	int i, c;
 
 	if ( !my->portalInit )
@@ -590,8 +588,8 @@ void actPortal(Entity* my)
 					{
 						playercount++;
 					}
-					dist = sqrt(pow(my->x - players[c]->entity->x, 2) + pow(my->y - players[c]->entity->y, 2));
-					if (dist > TOUCHRANGE)
+					if ( (my->x - players[c]->entity->x) * (my->x - players[c]->entity->x)
+						+ (my->y - players[c]->entity->y) * (my->y - players[c]->entity->y) > TOUCHRANGE * TOUCHRANGE )
 					{
 						sendMinimapPing(i, my->x / 16.0, my->y / 16.0);
 						messagePlayer(i, MESSAGE_INTERACTION, Language::get(505)); // "you must assemble your party"
@@ -694,7 +692,6 @@ void actPortal(Entity* my)
 void actWinningPortal(Entity* my)
 {
 	int playercount = 0;
-	double dist;
 	int i, c;
 
 	if ( my->ticks == 1 )
@@ -806,8 +803,8 @@ void actWinningPortal(Entity* my)
 					{
 						playercount++;
 					}
-					dist = sqrt( pow(my->x - players[c]->entity->x, 2) + pow(my->y - players[c]->entity->y, 2));
-					if (dist > TOUCHRANGE)
+					if ( (my->x - players[c]->entity->x) * (my->x - players[c]->entity->x)
+						+ (my->y - players[c]->entity->y) * (my->y - players[c]->entity->y) > TOUCHRANGE * TOUCHRANGE )
 					{
 						sendMinimapPing(i, my->x / 16.0, my->y / 16.0);
 						messagePlayer(i, MESSAGE_INTERACTION, Language::get(505)); // "you must assemble your party"
@@ -960,7 +957,6 @@ void actExpansionEndGamePortal(Entity* my)
 void Entity::actExpansionEndGamePortal()
 {
 	int playercount = 0;
-	double dist;
 	int i, c;
 
 	if ( this->ticks == 1 )
@@ -1056,8 +1052,8 @@ void Entity::actExpansionEndGamePortal()
 					{
 						playercount++;
 					}
-					dist = sqrt(pow(x - players[c]->entity->x, 2) + pow(y - players[c]->entity->y, 2));
-					if ( dist > TOUCHRANGE )
+					if ( (x - players[c]->entity->x) * (x - players[c]->entity->x)
+						+ (y - players[c]->entity->y) * (y - players[c]->entity->y) > TOUCHRANGE * TOUCHRANGE )
 					{
 						sendMinimapPing(i, this->x / 16.0, this->y / 16.0);
 						messagePlayer(i, MESSAGE_INTERACTION, Language::get(505)); // "you must assemble your party"
@@ -1199,7 +1195,6 @@ void actMidGamePortal(Entity* my)
 void Entity::actMidGamePortal()
 {
 	int playercount = 0;
-	double dist;
 	int i, c;
 
 	if ( this->ticks == 1 )
@@ -1314,8 +1309,8 @@ void Entity::actMidGamePortal()
 					{
 						playercount++;
 					}
-					dist = sqrt(pow(x - players[c]->entity->x, 2) + pow(y - players[c]->entity->y, 2));
-					if ( dist > TOUCHRANGE )
+					if ( (x - players[c]->entity->x) * (x - players[c]->entity->x)
+						+ (y - players[c]->entity->y) * (y - players[c]->entity->y) > TOUCHRANGE * TOUCHRANGE )
 					{
 						sendMinimapPing(i, this->x / 16.0, this->y / 16.0);
 						messagePlayer(i, MESSAGE_INTERACTION, Language::get(505)); // "you must assemble your party"
@@ -1668,7 +1663,6 @@ static bool customExitPlayerMeetsRequirements(
 void actCustomPortal(Entity* my)
 {
 	int playercount = 0;
-	double dist;
 	int i, c;
 
 	if ( my->ticks == 1 )
@@ -1785,7 +1779,7 @@ if ( my->portalCustomActivateOnPower )
 
 	if ( activatedByPower )
 	{
-		double nearestDistance = TOUCHRANGE + 1.0;
+		double nearestDistanceSquared = (TOUCHRANGE + 1.0) * (TOUCHRANGE + 1.0);
 
 		for ( int player = 0; player < MAXPLAYERS; ++player )
 		{
@@ -1796,16 +1790,15 @@ if ( my->portalCustomActivateOnPower )
 				continue;
 			}
 
-			const double playerDistance = sqrt(
-				pow(my->x - players[player]->entity->x, 2)
-				+ pow(my->y - players[player]->entity->y, 2)
-			);
+			const double dx = my->x - players[player]->entity->x;
+			const double dy = my->y - players[player]->entity->y;
+			const double playerDistanceSquared = dx * dx + dy * dy;
 
-			if ( playerDistance <= TOUCHRANGE
-	&& playerDistance < nearestDistance
+			if ( playerDistanceSquared <= TOUCHRANGE * TOUCHRANGE
+	&& playerDistanceSquared < nearestDistanceSquared
 	&& customExitPlayerMeetsRequirements(my, player) )
 {
-	nearestDistance = playerDistance;
+			nearestDistanceSquared = playerDistanceSquared;
 	powerActivator = player;
 }
 
@@ -1880,8 +1873,8 @@ const bool activatedByInteraction =
 					{
 						playercount++;
 					}
-					dist = sqrt(pow(my->x - players[c]->entity->x, 2) + pow(my->y - players[c]->entity->y, 2));
-					if ( dist > TOUCHRANGE )
+					if ( (my->x - players[c]->entity->x) * (my->x - players[c]->entity->x)
+						+ (my->y - players[c]->entity->y) * (my->y - players[c]->entity->y) > TOUCHRANGE * TOUCHRANGE )
 					{
 						sendMinimapPing(i, my->x / 16.0, my->y / 16.0);
 						messagePlayer(i, MESSAGE_INTERACTION, Language::get(505)); // "you must assemble your party"

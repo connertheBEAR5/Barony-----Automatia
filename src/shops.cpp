@@ -513,6 +513,7 @@ bool isItemSellableToShop(const int player, Item* item)
 	{
 		return false;
 	}
+	const Category itemCategoryValue = itemCategory(item);
 
 	if ( items[item->type].hasAttribute("UNSELLABLE") )
 	{
@@ -533,37 +534,37 @@ bool isItemSellableToShop(const int player, Item* item)
 		switch ( shopkeepertype[player] )
 		{
 			case 0: // arms & armor
-				if ( itemCategory(item) != WEAPON && itemCategory(item) != ARMOR && itemCategory(item) != THROWN )
+				if ( itemCategoryValue != WEAPON && itemCategoryValue != ARMOR && itemCategoryValue != THROWN )
 				{
 					deal = false;
 				}
 				break;
 			case 1: // hats
-				if ( itemCategory(item) != ARMOR )
+				if ( itemCategoryValue != ARMOR )
 				{
 					deal = false;
 				}
 				break;
 			case 2: // jewelry
-				if ( itemCategory(item) != RING && itemCategory(item) != AMULET && itemCategory(item) != GEM )
+				if ( itemCategoryValue != RING && itemCategoryValue != AMULET && itemCategoryValue != GEM )
 				{
 					deal = false;
 				}
 				break;
 			case 3: // bookstore
-				if ( itemCategory(item) != SPELLBOOK && itemCategory(item) != SCROLL && itemCategory(item) != BOOK && itemCategory(item) != TOME_SPELL )
+				if ( itemCategoryValue != SPELLBOOK && itemCategoryValue != SCROLL && itemCategoryValue != BOOK && itemCategoryValue != TOME_SPELL )
 				{
 					deal = false;
 				}
 				break;
 			case 4: // potion shop
-				if ( item->type != TOOL_ALEMBIC && itemCategory(item) != POTION )
+				if ( item->type != TOOL_ALEMBIC && itemCategoryValue != POTION )
 				{
 					deal = false;
 				}
 				break;
 			case 5: // magicstaffs
-				if ( itemCategory(item) != MAGICSTAFF )
+				if ( itemCategoryValue != MAGICSTAFF )
 				{
 					deal = false;
 				}
@@ -573,13 +574,13 @@ bool isItemSellableToShop(const int player, Item* item)
 				}
 				break;
 			case 6: // food
-				if ( itemCategory(item) != FOOD )
+				if ( itemCategoryValue != FOOD )
 				{
 					deal = false;
 				}
 				break;
 			case 7: // tools
-				if ( itemCategory(item) != TOOL && itemCategory(item) != THROWN )
+				if ( itemCategoryValue != TOOL && itemCategoryValue != THROWN )
 				{
 					deal = false;
 				}
@@ -589,8 +590,8 @@ bool isItemSellableToShop(const int player, Item* item)
 				}
 				break;
 			case 8: // hunting
-				if ( itemCategory(item) != WEAPON
-					&& itemCategory(item) != THROWN
+				if ( itemCategoryValue != WEAPON
+					&& itemCategoryValue != THROWN
 					&& !itemTypeIsQuiver(item->type)
 					&& item->type != BRASS_KNUCKLES
 					&& item->type != IRON_KNUCKLES
@@ -663,38 +664,39 @@ bool sellItemToShop(const int player, Item* item)
 
 	if ( itemIsEquipped(item, player) )
 	{
-		if ( itemCategory(item) == GEM
-			|| itemCategory(item) == RING
-			|| itemCategory(item) == AMULET )
+		const Category itemCategoryValue = itemCategory(item);
+		if ( itemCategoryValue == GEM
+			|| itemCategoryValue == RING
+			|| itemCategoryValue == AMULET )
 		{
 			shopspeech[player] = Language::get(3914);
 		}
-		else if ( itemCategory(item) == SPELLBOOK 
-			|| itemCategory(item) == BOOK
-			|| itemCategory(item) == SCROLL
-			|| itemCategory(item) == TOME_SPELL )
+		else if ( itemCategoryValue == SPELLBOOK
+			|| itemCategoryValue == BOOK
+			|| itemCategoryValue == SCROLL
+			|| itemCategoryValue == TOME_SPELL )
 		{
 			shopspeech[player] = Language::get(3915);
 		}
-		else if ( itemCategory(item) == WEAPON 
-			|| itemCategory(item) == MAGICSTAFF
-			|| itemCategory(item) == THROWN )
+		else if ( itemCategoryValue == WEAPON
+			|| itemCategoryValue == MAGICSTAFF
+			|| itemCategoryValue == THROWN )
 		{
 			shopspeech[player] = Language::get(3911);
 		}
-		else if ( itemCategory(item) == ARMOR )
+		else if ( itemCategoryValue == ARMOR )
 		{
 			shopspeech[player] = Language::get(3910);
 		}
-		else if ( itemCategory(item) == TOOL )
+		else if ( itemCategoryValue == TOOL )
 		{
 			shopspeech[player] = Language::get(3912);
 		}
-		else if ( itemCategory(item) == POTION )
+		else if ( itemCategoryValue == POTION )
 		{
 			shopspeech[player] = Language::get(3913);
 		}
-		else if ( itemCategory(item) == FOOD )
+		else if ( itemCategoryValue == FOOD )
 		{
 			shopspeech[player] = Language::get(3916);
 		}

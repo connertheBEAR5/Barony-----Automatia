@@ -79,6 +79,7 @@ void actWallBuster(Entity* my)
 
 void actWallBuilder(Entity* my)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	int c;
 
 	if ( !my->skill[28] )
@@ -90,18 +91,23 @@ void actWallBuilder(Entity* my)
 	if ( my->skill[28] == 2)
 	{
 		bool somebodyinside = false;
-		std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1);
-		for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end() && !somebodyinside; ++it )
+		TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1, nearbyTileLists);
+		for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end() && !somebodyinside; ++it )
 		{
 			list_t* currentList = *it;
 			for ( node_t* node = currentList->first; node != nullptr; node = node->next )
 			{
 				Entity* entity = (Entity*)node->element;
-				if ( entity == my || (entity->flags[PASSABLE] && entity->behavior != &actDeathGhost)
-					|| entity->behavior == &actDoorFrame 
-					|| (entity->behavior != &actMonster 
-						&& entity->behavior != &actPlayer
-						&& entity->behavior != &actDeathGhost) )
+				if ( !entity )
+				{
+					continue;
+				}
+				const auto entityBehavior = entity->behavior;
+				if ( entity == my || (entity->flags[PASSABLE] && entityBehavior != &actDeathGhost)
+					|| entityBehavior == &actDoorFrame
+					|| (entityBehavior != &actMonster
+						&& entityBehavior != &actPlayer
+						&& entityBehavior != &actDeathGhost) )
 				{
 					continue;
 				}
@@ -114,7 +120,7 @@ void actWallBuilder(Entity* my)
 							if ( my->y - 8 < entity->y + entity->sizey )
 							{
 								somebodyinside = true;
-								if ( entity->behavior == &actMonster )
+								if ( entityBehavior == &actMonster )
 								{
 									if ( !strncmp(map.name, "Sanctum", 7)
 										|| !strncmp(map.name, "Boss", 4) )

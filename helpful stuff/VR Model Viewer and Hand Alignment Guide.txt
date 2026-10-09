@@ -1,0 +1,283 @@
+BARONY AUTOMATIA - VR MODEL VIEWER AND HAND ALIGNMENT GUIDE
+============================================================
+
+PURPOSE
+-------
+
+The VR Model Viewer is an in-headset authoring tool for Barony-format .vox
+models. It previews a model at a stable point in the VR world, attaches that
+model to either live OpenXR grip pose, and edits the same position, rotation,
+and scale values used by Automatia's held-item renderer.
+
+The tool is presentation-only. It does not create map entities, collision,
+projectile blockers, or gameplay-authoritative objects.
+
+
+OPENING THE VIEWER
+------------------
+
+1. Start the game with:
+
+       barony.exe --vr
+
+2. In the main menu, open Modding / Play Modded Game.
+3. Load or select a mod in the existing mod list.
+4. Select View Model beside Play Modded Game.
+
+View Model is shown only in an active VR run. It is disabled until a mounted
+mod is selected. Desktop modding and Play Modded Game retain their existing
+behavior.
+
+
+SELECTING A .VOX MODEL
+----------------------
+
+The left side of the viewer is an in-headset content browser rooted in the
+selected mounted mod. It lists folders and .vox files only. Use Up to move to
+the parent folder. The path at the top and the Model field identify the current
+portable virtual path.
+
+The browser never persists an absolute Windows path. A saved identity looks
+like:
+
+    models/weapons/crystal_sword.vox
+
+The selected file must resolve to the selected mod's mount, not another mod or
+the base game. Unsafe parent traversal and absolute paths are rejected.
+
+This loader accepts Barony's slab .vox format. A MagicaVoxel VOX file must be
+exported/converted to Barony's format first. Invalid dimensions, truncated
+data, and unrenderable models produce an error instead of entering the normal
+model loader's assertion path.
+
+
+STANDALONE VIEW AND RECENTERING
+-------------------------------
+
+After selection, the model appears at a comfortable fixed point in front of
+the player. The preview is anchored in viewer/world space: normal head motion
+creates parallax and does not drag the model with the headset.
+
+Standalone View detaches the model from a hand. Recenter places the standalone
+preview in front of the current head yaw again. The temporary viewer anchor is
+separate from the model's saved hand transform, so recentering never changes
+JSON values.
+
+Reload Model rereads the .vox after an external edit while retaining the
+current unsaved hand transform. It rebuilds only the transient preview mesh;
+it does not replace the game's loaded model array.
+
+
+HAND ALIGNMENT
+--------------
+
+Attach Left Hand and Attach Right Hand bind the preview to the corresponding
+live OpenXR grip pose used by normal Automatia hand rendering. Move and rotate
+the real controller while tuning the fields. Standalone View detaches it.
+
+The default profile is generic: one transform is previewed on either selected
+hand and is saved once. This avoids hard-coding Quest, Index, Vive, WMR, or Pico
+controller geometry. The JSON shape already permits explicit left/right data
+and named future controller-family profiles; those fields are preserved and
+resolved by the runtime, but this first UI edits the generic default profile.
+Rotation is not blindly mirrored between hands.
+
+
+POSITION, ROTATION, AND SCALE
+-----------------------------
+
+Position values are meters in the OpenXR grip's local coordinate space:
+
+    +X = controller-local right / palm-normal direction
+    +Y = controller-local up
+    -Z = controller-local forward through the grip
+
+The renderer converts meters to Barony render units internally. Do not put
+Barony tile units in the JSON.
+
+Rotation values are degrees and are composed in controller-local order:
+
+    X (pitch), then Y (yaw), then Z (roll)
+
+The correction is applied to the model basis before the OpenXR grip
+orientation is transformed into world space. It is not added to camera Euler
+angles.
+
+Scale is a uniform multiplier on Automatia's existing held-item model scale.
+1.0 preserves that current base scale. Valid authored values are 0.05 through
+4.0.
+
+Step sizes are:
+
+                 Fine       Normal      Coarse
+    Position     0.001 m     0.005 m     0.025 m
+    Rotation     0.5 deg     2.5 deg     10.0 deg
+    Scale        0.01        0.05        0.25
+
+Reset Position, Reset Rotation, Reset Scale, and Reset All restore zero
+position, zero XYZ rotation, and scale 1.0 as applicable.
+
+
+SAVING, LOADING, AND EXPORTING
+-------------------------------
+
+Load Existing reloads the selected model's generic default profile. Selecting
+a model also loads it automatically when present.
+
+Save JSON updates:
+
+    <selected mod>/vr/held_models.json
+
+The save validates identity and numbers, preserves unrelated models, profiles,
+and unknown future fields, writes a temporary file, reads it back as valid
+JSON, then atomically replaces the destination.
+
+Save As / Export writes a standalone copy under:
+
+    <Barony writable output>/vr_exports/
+
+Workshop archives and other read-only mounts are never modified in place. For
+those mods, Save JSON reports that export is required; use Save As / Export and
+copy the resulting JSON into the mod's source package.
+
+A successful export becomes the current saved baseline, so closing the viewer
+does not immediately ask for an impossible write back into a read-only archive.
+
+Unsaved Changes appears after an edit. Closing the viewer or selecting another
+model presents Save, Discard, and Cancel. A failed save does not silently close
+or discard the edited values.
+
+
+JSON FORMAT
+-----------
+
+The mod-local authoring format is versioned and uses the same Transform fields
+as the existing vr_hand_items.json resolver:
+
+{
+  "schema_version": 1,
+  "models": {
+    "models/weapons/crystal_sword.vox": {
+      "model": "models/weapons/crystal_sword.vox",
+      "profiles": {
+        "default": {
+          "position_meters": [0.000, -0.035, 0.115],
+          "rotation_degrees": [90.0, 0.0, 180.0],
+          "scale": 1.0
+        }
+      }
+    }
+  }
+}
+
+The model key is a mod-relative virtual path, never a transient numeric cache
+index. During gameplay, Automatia matches that path against the active
+models/models.txt and applies the authored transform to the corresponding
+loaded model. A raw preview file does not affect gameplay until the mod lists it
+in models/models.txt and an item uses that model.
+
+Runtime precedence for an equipped model is:
+
+    built-in defaults
+    vr_hand_items.json category
+    vr_hand_items.json numeric model entry
+    vr/held_models.json path-based authored model entry
+    vr_hand_items.json item entry
+    active interaction-profile overrides
+
+PhysicsFS resolves one highest-priority vr/held_models.json from the active mod
+stack. Separate authored profile files at that same virtual path are not merged
+across multiple simultaneously mounted mods in this first version. Put the
+profiles needed by the active model list in the highest-priority content mod.
+
+The format reserves additional names under profiles for future controller
+families such as quest_touch, index, vive_wand, windows_mr, and pico. Unknown
+profiles and fields are left intact by a save. A profile may also contain left
+and right objects for explicit handedness overrides.
+
+
+RIGHT-THUMBSTICK MENU SCROLLING
+-------------------------------
+
+While a VR tablet/menu owns input, right-stick Y scrolls the one usable
+scrollable frame selected by pointer/focus traversal. The input uses a 0.25
+deadzone and analog magnitude, clamps at the top and bottom, and does not emit
+scroll sounds.
+
+Outside UI ownership, the semantic scroll value is zero. Normal gameplay keeps
+right-stick turning, the ten-slot hotwheel, and right-stick-click behavior.
+The model viewer does not secretly rotate the preview with the scroll stick.
+
+
+TROUBLESHOOTING
+---------------
+
+View Model is disabled:
+    Load/select a mod first and confirm Barony was launched with --vr.
+
+A file does not appear:
+    It must end in .vox and resolve from the selected mod's mounted content.
+    A same-named higher-priority mount may hide a file; use a unique virtual
+    path in the mod.
+
+"MagicaVoxel .vox is unsupported":
+    Convert/export the file to Barony slab .vox format.
+
+Model previews but does not affect gameplay:
+    Add the same virtual path to the active models/models.txt and make the item
+    use that loaded model. Then reload the mod/game content.
+
+Save says export is required:
+    The selected mod is an archive, Workshop item, or not writable. Use Save As
+    / Export and add the JSON to the source package.
+
+Alignment appears wrong:
+    Confirm the correct hand, reset all, tune coarse rotation first, then
+    position, then scale. The runtime log reports loaded authored profiles.
+
+
+MANUAL VR ACCEPTANCE CHECKLIST
+------------------------------
+
+[ ] Launch barony.exe --vr with SteamVR active.
+[ ] Open Modding, select a mod, and confirm View Model is enabled.
+[ ] Browse folders entirely in the headset and select a Barony .vox file.
+[ ] Scroll the mod list and .vox browser with the right thumbstick.
+[ ] Confirm tiny right-stick drift does not scroll.
+[ ] Confirm the standalone model is stable and has correct head parallax.
+[ ] Recenter and confirm the numeric transform does not change.
+[ ] Attach to the right hand and physically move/rotate the controller.
+[ ] Repeat on the left hand; confirm no unexpected mirrored rotation.
+[ ] Exercise every XYZ position and rotation control at all three step sizes.
+[ ] Exercise scale and all four reset controls.
+[ ] Save, close, reopen, and confirm the generic profile reloads.
+[ ] Inspect JSON: valid schema, virtual path, no personal absolute path.
+[ ] Confirm unrelated JSON fields and other model entries remain.
+[ ] Test a read-only/archive mod and use Save As / Export.
+[ ] Modify a transform, then close/change models and test Save/Discard/Cancel.
+[ ] Return to gameplay and confirm turning, hotwheel, and stick click unchanged.
+[ ] For a model in models/models.txt, confirm saved placement is used in play.
+
+These headset checks must be performed by a person with an active OpenXR
+runtime and tracked controllers. A successful compiler or automated test does
+not prove headset comfort, tracking alignment, or controller ergonomics.
+
+
+SUPERVISOR / PACKAGE STATUS (2026-09-25)
+========================================
+
+The implementation, focused tests, normal Release executable, installer, and
+staged package validator all complete successfully. The exact commands,
+current hashes, file map, review order, and known limitations are recorded in:
+
+  helpful stuff/Barony Automatia VR Supervisor Catch-Up 2026-09-25.txt
+
+The source handoff archive is:
+
+  build/supervisor-catch-up/
+  Barony-Automatia-VR-Supervisor-Catch-Up-2026-09-25.zip
+
+No headset acceptance session was performed for this documentation/package
+pass. A supervisor should review the data-flow and safety sections first, then
+run the headset checklist above before treating the default placement or UI
+ergonomics as final.

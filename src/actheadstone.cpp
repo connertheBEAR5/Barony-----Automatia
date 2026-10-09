@@ -39,6 +39,7 @@
 
 void actHeadstone(Entity* my)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	if ( my->flags[INVISIBLE] )
 	{
 		HEADSTONE_WAS_INVISIBLE = 1;
@@ -157,8 +158,8 @@ void actHeadstone(Entity* my)
 		if ( HEADSTONE_WAS_INVISIBLE )
 		{
 			bool somebodyinside = false;
-			auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1);
-			for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end() && !somebodyinside; ++it )
+			TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1, nearbyTileLists);
+			for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end() && !somebodyinside; ++it )
 			{
 				list_t* currentList = *it;
 				for ( node_t* node = currentList->first; node != nullptr; node = node->next )

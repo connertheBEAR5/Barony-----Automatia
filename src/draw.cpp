@@ -28,6 +28,9 @@
 #include "ui/GameUI.hpp"
 #ifndef EDITOR
 #include "magic/illusion_magic.hpp"
+#ifdef AUTOMATIA_OPENXR
+#include "vr/openxr_backend.hpp"
+#endif
 #endif
 #include <cmath>
 #include <cassert>
@@ -93,7 +96,41 @@ struct RendererVisibilityState
 	int width = 0;
 	int height = 0;
 	bool textureAllocated = false;
+	bool visibilityDirty = true;
+	bool visibilityAllLayers = false;
 };
+
+static bool rendererLayerIsVisible(
+	const RendererVisibilityState* state,
+	const map_t& map,
+	int x,
+	int y,
+	int layer
+)
+{
+	if ( x < 0
+		|| y < 0
+		|| x >= map.width
+		|| y >= map.height )
+	{
+		// Preserve the original behavior for entities outside the map.
+		return true;
+	}
+
+	if ( !state )
+	{
+		// Conservative fallback: do not hide entities if the layered
+		// visibility map has not been generated.
+		return true;
+	}
+
+	layer = std::max(0, std::min(layer, MAPLAYERS - 1));
+	const size_t visibilityIndex =
+		static_cast<size_t>(y)
+			+ static_cast<size_t>(x) * map.height;
+	const Uint32 layerBit = static_cast<Uint32>(1u) << layer;
+	return (state->visibleLayers[visibilityIndex] & layerBit) != 0;
+}
 
 static std::unordered_map<
 	const view_t*,
@@ -102,6 +139,40 @@ static std::unordered_map<
 
 namespace
 {
+Image* getCachedDrawImage(const char* path, Image*& cachedImage,
+	std::size_t& cachedGeneration)
+{
+	const std::size_t imageCacheGeneration = Image::cacheGeneration();
+	if ( cachedGeneration != imageCacheGeneration || !cachedImage )
+	{
+		cachedImage = Image::get(path);
+		cachedGeneration = Image::cacheGeneration();
+	}
+	return cachedImage;
+}
+
+Image* getCachedWhiteImage()
+{
+	static Image* whiteImage = nullptr;
+	static std::size_t whiteImageGeneration = 0;
+	return getCachedDrawImage(
+		"images/system/white.png",
+		whiteImage,
+		whiteImageGeneration
+	);
+}
+
+Image* getCachedFancyWindowImage()
+{
+	static Image* fancyWindowImage = nullptr;
+	static std::size_t fancyWindowImageGeneration = 0;
+	return getCachedDrawImage(
+		"images/system/fancyWindow.png",
+		fancyWindowImage,
+		fancyWindowImageGeneration
+	);
+}
+
 bool resetViewVisibilityBuffer(
 	view_t& camera,
 	const size_t tileCount
@@ -147,6 +218,8 @@ bool resetViewVisibilityBuffer(
 		stateIterator->second.width = 0;
 		stateIterator->second.height = 0;
 		stateIterator->second.textureAllocated = false;
+		stateIterator->second.visibilityDirty = true;
+		stateIterator->second.visibilityAllLayers = false;
 	}
 
 	return tileCount == 0 || camera.vismap != nullptr;
@@ -230,6 +303,13 @@ PlayableFloorId getCameraPlayableFloor(const view_t* camera)
 		return DEFAULT_PLAYABLE_FLOOR;
 	}
 #ifndef EDITOR
+	if ( camera->renderPlayer >= 0
+		&& camera->renderPlayer < MAXPLAYERS
+		&& players[camera->renderPlayer]
+		&& players[camera->renderPlayer]->entity )
+	{
+		return players[camera->renderPlayer]->entity->playableFloor;
+	}
 	for ( int player = 0; player < MAXPLAYERS; ++player )
 	{
 		if ( camera == &cameras[player]
@@ -1952,7 +2032,7 @@ int drawRect( SDL_Rect* src, Uint32 color, Uint8 alpha )
 		src = &secondsrc;
 	}
 	Uint32 c = (color & 0x00ffffff) | ((Uint32)alpha << 24);
-	auto image = Image::get("images/system/white.png");
+	auto image = getCachedWhiteImage();
 	image->drawColor(nullptr, *src, SDL_Rect{0, 0, xres, yres}, c);
 	return 0;
 }
@@ -2344,9 +2424,9 @@ void raycast(const view_t& camera, Sint8 (*minimap)[MINIMAP_MAX_DIMENSION], bool
     static ConsoleVariable<bool> cvar_writeOutsSequentially("/raycast_write_outs_sequentially", false);
     
     static int NumRays;
-    NumRays = *cvar_numRays;
+    NumRays = std::max(0, *cvar_numRays);
     static int NumRaysPerJob;
-    NumRaysPerJob = *cvar_numRaysPerJob;
+    NumRaysPerJob = std::max(1, *cvar_numRaysPerJob);
     static bool DoRaysInParallel;
     DoRaysInParallel = *cvar_parallelRays;
     static bool WriteOutsSequentially;
@@ -2367,6 +2447,7 @@ void raycast(const view_t& camera, Sint8 (*minimap)[MINIMAP_MAX_DIMENSION], bool
     };
     struct ins_t {
         const int sx;
+        const int rayCount;
         const int mw;
         const int mh;
         const view_t camera;
@@ -2374,9 +2455,14 @@ void raycast(const view_t& camera, Sint8 (*minimap)[MINIMAP_MAX_DIMENSION], bool
         const vec4_t* lights;
         Sint8 (*minimap)[MINIMAP_MAX_DIMENSION];
 		bool fillWithColor;
-    };
-    auto shoot_ray = [](const ins_t&& ins) -> std::vector<outs_t>{
-        std::vector<outs_t> result;
+		const Uint8* closedBaseColumns;
+	};
+	    auto shoot_ray = [](const ins_t& ins, std::vector<outs_t>& result) {
+	        result.clear();
+	        if ( result.capacity() < static_cast<size_t>(ins.rayCount) )
+	        {
+	            result.reserve(static_cast<size_t>(ins.rayCount));
+	        }
         
         const int& mw = ins.mw;
         const int& mh = ins.mh;
@@ -2388,27 +2474,39 @@ void raycast(const view_t& camera, Sint8 (*minimap)[MINIMAP_MAX_DIMENSION], bool
         const int posx = (int)camera.x;
         const int posy = (int)camera.y; // integer coordinates
         const int cameraLayer = cameraStructuralLayer(camera);
+        const int clampedCameraLayer = std::max(
+            0,
+            std::min(cameraLayer, MAPLAYERS - 1)
+        );
         const int activeFloorLayer = std::min(
             MAPLAYERS - 1, cameraLayer + FLOORLAYER);
         const int activeObstacleLayer = std::min(
             MAPLAYERS - 1, cameraLayer + OBSTACLELAYER);
-		if ( posx == 0 && posy == 0 ) { return result; } // camera not initialized
+		const bool activeObstacleLayerCanBeTransparent = activeObstacleLayer > 0;
+		const bool cameraAboveBaseLayer = cameraLayer > 0;
+		if ( posx == 0 && posy == 0 ) { return; } // camera not initialized
         const real_t fracx = camera.x - posx;
         const real_t fracy = camera.y - posy; // fraction coordinates
+        const int mapLayerStride = mh * MAPLAYERS;
+        const size_t lightmapLayerBase = static_cast<size_t>(clampedCameraLayer)
+            * static_cast<size_t>(mw) * static_cast<size_t>(mh);
 
         const real_t wfov = (fov * camera.winw / camera.winh) * PI / 180.f;
+        const real_t rayStep = wfov / NumRays;
+        const real_t rayStepCos = cos(rayStep);
+        const real_t rayStepSin = sin(rayStep);
         constexpr real_t dstart = CLIPNEAR / 16.0;
         constexpr real_t dend = CLIPFAR / 16;
-        
-        for (int sx = ins.sx; sx < ins.sx + NumRaysPerJob; ++sx) {
+
+        real_t rx = cos(camera.ang - wfov / 2.f + rayStep * ins.sx);
+        real_t ry = sin(camera.ang - wfov / 2.f + rayStep * ins.sx);
+        for (int sx = ins.sx; sx < ins.sx + ins.rayCount; ++sx) {
             int inx = posx;
             int iny = posy;
             int inx2 = inx;
             int iny2 = iny;
             
             // new ray vector for next column
-            const real_t rx = cos(camera.ang - wfov / 2.f + (wfov / NumRays) * sx);
-            const real_t ry = sin(camera.ang - wfov / 2.f + (wfov / NumRays) * sx);
             const real_t arx = rx ? 1.0 / fabs(rx) : 0.0;
             const real_t ary = ry ? 1.0 / fabs(ry) : 0.0;
             
@@ -2459,108 +2557,107 @@ void raycast(const view_t& camera, Sint8 (*minimap)[MINIMAP_MAX_DIMENSION], bool
                     // out of map bounds
                     break;
                 }
-                
-                // check against tiles in each map layer
-                for (int z = 0; z < MAPLAYERS; z++) {
-                    if (tiles[z + iny * MAPLAYERS + inx * MAPLAYERS * mh]
-						&& !(z > 0 && tiles[z + iny * MAPLAYERS + inx * MAPLAYERS * mh] == TRANSPARENT_TILE)
-						&& d > dstart) { // hit something solid
-                        
-                        // collect light information
-                        if (tiles[z + iny2 * MAPLAYERS + inx2 * MAPLAYERS * mh]
-							&& !(z > 0 && tiles[z + iny2 * MAPLAYERS + inx2 * MAPLAYERS * mh] == TRANSPARENT_TILE)) {
-                            continue;
-                        }
-                        auto& l = lights[lightmapIndex3D(
-                            inx2, iny2, cameraLayer, mw, mh)];
-                        const auto light = std::max({0.f, l.x, l.y, l.z});
-						bool visible = light > 1.f;
-						if ( !visible && !ins.fillWithColor )
-						{
-							// remote players fill in the map within 3x3 area, as they do not have ambient light
-							real_t dist = pow(posx - inx2, 2) + pow(posy - iny2, 2);
-							if ( dist < 10.0 )
-							{
-								visible = true;
-							}
-						}
-                        
-                        // update minimap
-                        if (d < raycastMaxDist && z == activeObstacleLayer) {
-                            if ( visible ) {
-                                // wall space
-                                if (WriteOutsSequentially) {
-									if ( ins.fillWithColor )
-									{
-										result.push_back({inx, iny, 2});
-									}
-									else if ( minimap[iny][inx] != 2 )
-									{
-										result.push_back({inx, iny, 4});
-									}
-                                } else {
-									if ( ins.fillWithColor )
-									{
-										minimap[iny][inx] = 2;
-									}
-									else if ( minimap[iny][inx] != 2 )
-									{
-										minimap[iny][inx] = 4;
-									}
-                                }
-                            }
-                        }
-                    } else if (z == activeObstacleLayer) {
-                        // update minimap to show empty region
-                        auto& l = lights[lightmapIndex3D(
-                            inx2, iny2, cameraLayer, mw, mh)];
-                        const auto light = std::max({0.f, l.x, l.y, l.z});
-						bool visible = light > 1.f;
-						if ( !visible && !ins.fillWithColor )
-						{
-							// remote players fill in the map within 3x3 area, as they do not have ambient light
-							real_t dist = pow(posx - inx2, 2) + pow(posy - iny2, 2);
-							if ( dist < 10.0 )
-							{
-								visible = true;
-							}
-						}
 
-                        if (d < raycastMaxDist ) {
-                            if ( visible && 
-								tiles[activeFloorLayer + iny * MAPLAYERS + inx * MAPLAYERS * mh] ) {
-                                // walkable space
-                                if (WriteOutsSequentially) {
-									if ( ins.fillWithColor )
-									{
-										result.push_back({inx, iny, 1});
-									}
-									else if ( minimap[iny][inx] != 1 )
-									{
-										result.push_back({inx, iny, 3});
-									}
-                                } else {
-									if ( ins.fillWithColor )
-									{
-										minimap[iny][inx] = 1;
-									}
-									else if ( minimap[iny][inx] != 1 )
-									{
-										minimap[iny][inx] = 3;
-									}
-                                }
-                            } else if (tiles[z + iny * MAPLAYERS + inx * MAPLAYERS * mh]
-								&& tiles[z + iny * MAPLAYERS + inx * MAPLAYERS * mh] != TRANSPARENT_TILE) {
-                                // no floor
-                                /*if (WriteOutsSequentially) {
-                                    result.push_back({inx, iny, 0});
-                                } else {
-                                    minimap[iny][inx] = 0;
-                                }*/
-                            }
-                        }
-                    }
-                }
+                const int tileIndex = iny * MAPLAYERS + inx * mapLayerStride;
+                const int previousTileIndex =
+                    iny2 * MAPLAYERS + inx2 * mapLayerStride;
+                const auto& lightData = lights[
+                    static_cast<size_t>(iny2)
+                    + static_cast<size_t>(inx2) * static_cast<size_t>(mh)
+                    + lightmapLayerBase];
+				const auto light = std::max(0.f,
+					std::max(lightData.x, std::max(lightData.y, lightData.z)));
+				bool visible = light > 1.f;
+				if ( !visible && !ins.fillWithColor )
+				{
+					// remote players fill in the map within 3x3 area, as they do not have ambient light
+					const real_t dx = posx - inx2;
+					const real_t dy = posy - iny2;
+					const real_t dist = dx * dx + dy * dy;
+					if ( dist < 10.0 )
+					{
+						visible = true;
+					}
+				}
+                
+				// Only the active obstacle layer affects the minimap here. The old
+				// MAPLAYERS loop checked every layer but had no observable work for
+				// any other z value.
+			const Sint32 tile = tiles[tileIndex + activeObstacleLayer];
+			const bool activeTileIsSolid = tile
+					&& !(activeObstacleLayerCanBeTransparent && tile == TRANSPARENT_TILE);
+				if ( activeTileIsSolid && d > dstart )
+				{ // hit something solid
+					const Sint32 previousTile =
+						tiles[previousTileIndex + activeObstacleLayer];
+					const bool previousTileIsSolid = previousTile
+						&& !(activeObstacleLayerCanBeTransparent && previousTile == TRANSPARENT_TILE);
+					if ( !previousTileIsSolid && d < raycastMaxDist && visible )
+					{
+						// wall space
+						if ( WriteOutsSequentially )
+						{
+							if ( ins.fillWithColor )
+							{
+								result.push_back({inx, iny, 2});
+							}
+							else if ( minimap[iny][inx] != 2 )
+							{
+								result.push_back({inx, iny, 4});
+							}
+						}
+						else
+						{
+							if ( ins.fillWithColor )
+							{
+								minimap[iny][inx] = 2;
+							}
+							else if ( minimap[iny][inx] != 2 )
+							{
+								minimap[iny][inx] = 4;
+							}
+						}
+					}
+				}
+				else if ( d < raycastMaxDist )
+				{
+					// update minimap to show empty region
+					if ( visible && tiles[tileIndex + activeFloorLayer] )
+					{
+						// walkable space
+						if ( WriteOutsSequentially )
+						{
+							if ( ins.fillWithColor )
+							{
+								result.push_back({inx, iny, 1});
+							}
+							else if ( minimap[iny][inx] != 1 )
+							{
+								result.push_back({inx, iny, 3});
+							}
+						}
+						else
+						{
+							if ( ins.fillWithColor )
+							{
+								minimap[iny][inx] = 1;
+							}
+							else if ( minimap[iny][inx] != 1 )
+							{
+								minimap[iny][inx] = 3;
+							}
+						}
+					}
+					else if ( tile && tile != TRANSPARENT_TILE )
+					{
+						// no floor
+						/*if (WriteOutsSequentially) {
+							result.push_back({inx, iny, 0});
+						} else {
+							minimap[iny][inx] = 0;
+						}*/
+					}
+				}
                 
                 /*
                  * Stop at the closed room column used by ordinary dungeon
@@ -2569,57 +2666,51 @@ void raycast(const view_t& camera, Sint8 (*minimap)[MINIMAP_MAX_DIMENSION], bool
                  * layers to be occupied made a normal wall transparent to the
                  * minimap ray, allowing a full 360-degree scan through rooms.
                  */
-                const int wallIndex =
-                    iny * MAPLAYERS
-                    + inx * MAPLAYERS * mh;
-                const Sint32 floorTile = tiles[wallIndex];
-                const Sint32 obstacleTile =
-                    tiles[wallIndex + OBSTACLELAYER];
-                const Sint32 ceilingTile =
-                    tiles[wallIndex + OBSTACLELAYER + 1];
-                const bool closedBaseColumn =
-                    floorTile != 0
-                    && obstacleTile != 0
-                    && ceilingTile != 0
-                    && floorTile != TRANSPARENT_TILE
-                    && obstacleTile != TRANSPARENT_TILE
-                    && ceilingTile != TRANSPARENT_TILE;
-                const int activeObstacleLayer =
-                    std::min(
-                        MAPLAYERS - 1,
-                        cameraLayer + OBSTACLELAYER
-                    );
-                const Sint32 activeLayerTile =
-                    tiles[wallIndex + activeObstacleLayer];
-                const bool closedActiveLayer =
-                    cameraLayer > 0
+                const Sint32 activeLayerTile = tile;
+				const bool closedActiveLayer =
+					cameraAboveBaseLayer
                     && activeLayerTile != 0
                     && activeLayerTile != TRANSPARENT_TILE;
                 const bool wallhit =
-                    closedBaseColumn || closedActiveLayer;
+					ins.closedBaseColumns[
+						static_cast<size_t>(iny)
+							* static_cast<size_t>(mw)
+						+ static_cast<size_t>(inx)]
+					|| closedActiveLayer;
                 if ( wallhit )
                 {
                     break;
                 }
             }
             while (d < dend);
+
+            const real_t nextRx = rx * rayStepCos - ry * rayStepSin;
+            ry = rx * rayStepSin + ry * rayStepCos;
+            rx = nextRx;
         }
-        return result;
-    };
+	    };
     
     auto t = std::chrono::high_resolution_clock::now();
 
     // shoot the rays
 	const PlayableFloorId renderFloor = getCameraPlayableFloor(&camera);
-	int player = -1;
+	int player = camera.renderPlayer;
+	if ( player < 0 || player >= MAXPLAYERS )
+	{
+		player = -1;
+	}
 	int lightmapIndex = 0;
     for (int c = 0; c < MAXPLAYERS; ++c) {
-        if (&camera == &cameras[c]) {
+        if (player < 0 && &camera == &cameras[c]) {
 			lightmapIndex = c + 1;
 			player = c;
             break;
         }
     }
+	if ( player >= 0 && player < MAXPLAYERS && lightmapIndex == 0 )
+	{
+		lightmapIndex = player + 1;
+	}
 	auto& rayLightmap = lightmapForPlayableFloor(
 		lightmapIndex, renderFloor, map.width, map.height);
 	const vec4_t* lightmap = rayLightmap.data();
@@ -2628,6 +2719,54 @@ void raycast(const view_t& camera, Sint8 (*minimap)[MINIMAP_MAX_DIMENSION], bool
 	if ( !renderTiles )
 	{
 		return;
+	}
+	static thread_local std::vector<Uint8> closedBaseColumns;
+	static thread_local const map_t* closedBaseColumnCacheMap = nullptr;
+	static thread_local const Sint32* closedBaseColumnCacheTiles = nullptr;
+	static thread_local Uint32 closedBaseColumnCacheTick = 0;
+	static thread_local unsigned int closedBaseColumnCacheWidth = 0;
+	static thread_local unsigned int closedBaseColumnCacheHeight = 0;
+	static thread_local bool closedBaseColumnCacheInitialized = false;
+	const bool closedBaseColumnCacheValid =
+		closedBaseColumnCacheInitialized
+		&& closedBaseColumnCacheMap == &map
+		&& closedBaseColumnCacheTiles == renderTiles
+		&& closedBaseColumnCacheTick == ticks
+		&& closedBaseColumnCacheWidth == map.width
+		&& closedBaseColumnCacheHeight == map.height;
+	if ( !closedBaseColumnCacheValid )
+	{
+		closedBaseColumns.resize(
+			static_cast<size_t>(map.width)
+			* static_cast<size_t>(map.height));
+		const int mapLayerStride = map.height * MAPLAYERS;
+		for ( int x = 0; x < map.width; ++x )
+		{
+			for ( int y = 0; y < map.height; ++y )
+			{
+				const int wallIndex = y * MAPLAYERS + x * mapLayerStride;
+				const Sint32 floorTile = renderTiles[wallIndex];
+				const Sint32 obstacleTile =
+					renderTiles[wallIndex + OBSTACLELAYER];
+				const Sint32 ceilingTile =
+					renderTiles[wallIndex + OBSTACLELAYER + 1];
+				closedBaseColumns[
+					static_cast<size_t>(y) * static_cast<size_t>(map.width)
+						+ static_cast<size_t>(x)] =
+					floorTile != 0
+					&& obstacleTile != 0
+					&& ceilingTile != 0
+					&& floorTile != TRANSPARENT_TILE
+					&& obstacleTile != TRANSPARENT_TILE
+					&& ceilingTile != TRANSPARENT_TILE;
+			}
+		}
+		closedBaseColumnCacheMap = &map;
+		closedBaseColumnCacheTiles = renderTiles;
+		closedBaseColumnCacheTick = ticks;
+		closedBaseColumnCacheWidth = map.width;
+		closedBaseColumnCacheHeight = map.height;
+		closedBaseColumnCacheInitialized = true;
 	}
 
 #ifndef EDITOR
@@ -2646,22 +2785,44 @@ void raycast(const view_t& camera, Sint8 (*minimap)[MINIMAP_MAX_DIMENSION], bool
 #endif
 
     if (DoRaysInParallel) {
-        std::vector<std::future<std::vector<outs_t>>> tasks;
-        for (int x = 0; x < NumRays; x += NumRaysPerJob) {
+        static thread_local std::vector<std::future<void>> tasks;
+        static thread_local std::vector<std::vector<outs_t>> rayResults;
+        tasks.clear();
+        static const unsigned int reportedCores = std::thread::hardware_concurrency();
+        const unsigned int workerLimit = std::max(
+            1u,
+            std::min(4u, reportedCores)
+        );
+        const int workerCount = std::min(
+            static_cast<int>(workerLimit),
+            std::max(1, NumRays)
+        );
+        const int raysPerWorker = std::max(
+            NumRaysPerJob,
+            (NumRays + workerCount - 1) / workerCount
+        );
+        rayResults.resize(static_cast<size_t>(workerCount));
+        tasks.reserve(static_cast<size_t>(workerCount));
+        for (int x = 0; x < NumRays; x += raysPerWorker) {
+            const int rayCount = std::min(raysPerWorker, NumRays - x);
+            const size_t workerIndex = tasks.size();
             tasks.emplace_back(std::async(std::launch::async, shoot_ray,
-                ins_t{x, (int)map.width, (int)map.height, camera, renderTiles, lightmap, minimap, fillWithColor}));
+                ins_t{x, rayCount, (int)map.width, (int)map.height, camera, renderTiles, lightmap, minimap, fillWithColor, closedBaseColumns.data()},
+                std::ref(rayResults[workerIndex])));
         }
         for (int x = (int)tasks.size() - 1; x >= 0; --x) {
-            auto out_list = tasks[x].get();
-            for (auto& it : out_list) {
+            tasks[x].get();
+            for (auto& it : rayResults[x]) {
                 minimap[it.y][it.x] = it.value;
             }
-            tasks.pop_back();
         }
+        tasks.clear();
     } else {
+        static thread_local std::vector<outs_t> outList;
         for (int x = 0; x < NumRays; x += NumRaysPerJob) {
-            auto out_list = shoot_ray(ins_t{x, (int)map.width, (int)map.height, camera, renderTiles, lightmap, minimap, fillWithColor});
-            for (auto& it : out_list) {
+            const int rayCount = std::min(NumRaysPerJob, NumRays - x);
+            shoot_ray(ins_t{x, rayCount, (int)map.width, (int)map.height, camera, renderTiles, lightmap, minimap, fillWithColor, closedBaseColumns.data()}, outList);
+            for (auto& it : outList) {
                 minimap[it.y][it.x] = it.value;
             }
         }
@@ -2710,18 +2871,90 @@ void drawEntities3D(view_t* camera, int mode)
 		SPRITE_HPBAR,
 		SPRITE_DIALOGUE
 	};
-	std::vector<std::tuple<real_t, void*, SpriteTypes>> spritesToDraw;
-
-	int currentPlayerViewport = -1;
-	for ( int c = 0; c < MAXPLAYERS; ++c )
+	static thread_local std::vector<std::tuple<real_t, void*, SpriteTypes>> spritesToDraw;
+	spritesToDraw.clear();
+	const std::size_t entityCount = static_cast<std::size_t>(map.entities->size);
+	const std::size_t desiredSpriteCapacity = std::max<std::size_t>(
+		128,
+		entityCount);
+	if ( spritesToDraw.capacity() < desiredSpriteCapacity )
 	{
-		if ( &cameras[c] == camera )
+		spritesToDraw.reserve(desiredSpriteCapacity);
+	}
+
+	int currentPlayerViewport = camera->renderPlayer;
+	if ( currentPlayerViewport < 0 || currentPlayerViewport >= MAXPLAYERS )
+	{
+		currentPlayerViewport = -1;
+		for ( int c = 0; c < MAXPLAYERS; ++c )
 		{
-			currentPlayerViewport = c;
-			break;
+			if ( &cameras[c] == camera )
+			{
+				currentPlayerViewport = c;
+				break;
+			}
 		}
 	}
+	const Entity* currentPlayerEntity =
+		currentPlayerViewport >= 0 && players[currentPlayerViewport]
+			? players[currentPlayerViewport]->entity
+			: nullptr;
+	const bool currentPlayerTelepath =
+		currentPlayerViewport >= 0
+			&& stats[currentPlayerViewport]
+			&& stats[currentPlayerViewport]->getEffectActiveUnchecked(EFF_TELEPATH);
 	const PlayableFloorId cameraFloor = getCameraPlayableFloor(camera);
+	const auto cameraVisibilityStateIterator =
+		rendererVisibilityStates.find(camera);
+	const RendererVisibilityState* cameraVisibilityState =
+		cameraVisibilityStateIterator == rendererVisibilityStates.end()
+		? nullptr
+		: &cameraVisibilityStateIterator->second;
+	std::array<Sint8, MAX_PLAYABLE_FLOORS_PER_MAP> entityFloorVisibility;
+	entityFloorVisibility.fill(-1);
+	const auto entitySharesRenderedWorld = [&](const PlayableFloorId entityFloor)
+	{
+		if ( entityFloor == cameraFloor )
+		{
+			return true;
+		}
+		if ( entityFloor >= 0
+			&& entityFloor < static_cast<PlayableFloorId>(MAX_PLAYABLE_FLOORS_PER_MAP) )
+		{
+			Sint8& cachedVisibility =
+				entityFloorVisibility[static_cast<std::size_t>(entityFloor)];
+			if ( cachedVisibility < 0 )
+			{
+				cachedVisibility = map.playableFloorsShareRenderedWorld(
+					cameraFloor,
+					entityFloor) ? 1 : 0;
+			}
+			return cachedVisibility != 0;
+		}
+		return map.playableFloorsShareRenderedWorld(cameraFloor, entityFloor);
+	};
+	const real_t cameraWorldX = camera->x * 16.0;
+	const real_t cameraWorldY = camera->y * 16.0;
+	const auto cameraDistanceSquared = [cameraWorldX, cameraWorldY](real_t x, real_t y) {
+		const real_t dx = cameraWorldX - x;
+		const real_t dy = cameraWorldY - y;
+		return dx * dx + dy * dy;
+	};
+	static thread_local std::string localizedSlimeName;
+	static thread_local std::string localizedSlimeSpriteName;
+	static thread_local bool localizedSlimeNameResolved = false;
+	localizedSlimeName.clear();
+	localizedSlimeSpriteName.clear();
+	localizedSlimeNameResolved = false;
+	const auto isLocalizedSlimeName = [](const char* name)
+	{
+		if ( !localizedSlimeNameResolved )
+		{
+			localizedSlimeName = getMonsterLocalizedName(SLIME);
+			localizedSlimeNameResolved = true;
+		}
+		return strcmp(name, localizedSlimeName.c_str()) == 0;
+	};
     
     const bool ditheringDisabled = ticks - ditherDisabledTime < TICKS_PER_SECOND;
 
@@ -2730,6 +2963,28 @@ void drawEntities3D(view_t* camera, int mode)
     {
         Entity* entity = (Entity*)node->element;
         nextnode = node->next;
+        const auto entityBehavior = entity->behavior;
+        const bool entityOverdraw = entity->flags[OVERDRAW];
+        const real_t entityWorldX = entity->x;
+        const real_t entityWorldY = entity->y;
+#if defined(AUTOMATIA_OPENXR) && !defined(EDITOR)
+        // The OpenXR path renders controller-tracked hands and equipped items
+        // after the world pass. Suppress only the legacy camera-attached
+        // first-person models, which otherwise appear as a second giant weapon.
+        if (automatiaVRModeRequested && AutomatiaVR::isActive() && entityOverdraw
+            && (entityBehavior == &actHudWeapon
+                || entityBehavior == &actHudArm
+                || entityBehavior == &actHudShield
+                || entityBehavior == &actHudAdditional
+                || entityBehavior == &actHudAdditional2
+                || entityBehavior == &actHudArrowModel
+                || entityBehavior == &actFlame
+                || entityBehavior == &actLeftHandMagic
+                || entityBehavior == &actRightHandMagic))
+        {
+            continue;
+        }
+#endif
         if ( node->next == nullptr && node->list == map.entities )
         {
             if ( map.worldUI && map.worldUI->first )
@@ -2743,18 +2998,17 @@ void drawEntities3D(view_t* camera, int mode)
 		if ( currentPlayerViewport >= 0 )
 		{
 			const bool entityVisibleOnCameraFloor =
-				map.playableFloorsShareRenderedWorld(
-					cameraFloor, entity->playableFloor);
+				entitySharesRenderedWorld(entity->playableFloor);
 			if ( !entityVisibleOnCameraFloor )
 			{
-				const bool viewportGlobal = entity->flags[OVERDRAW]
-					|| entity->behavior == &actHudWeapon
-					|| entity->behavior == &actHudShield
-					|| entity->behavior == &actHudAdditional
-					|| entity->behavior == &actHudAdditional2
-					|| entity->behavior == &actHudArrowModel
-					|| entity->behavior == &actLeftHandMagic
-					|| entity->behavior == &actRightHandMagic;
+				const bool viewportGlobal = entityOverdraw
+					|| entityBehavior == &actHudWeapon
+					|| entityBehavior == &actHudShield
+					|| entityBehavior == &actHudAdditional
+					|| entityBehavior == &actHudAdditional2
+					|| entityBehavior == &actHudArrowModel
+					|| entityBehavior == &actLeftHandMagic
+					|| entityBehavior == &actRightHandMagic;
 				if ( !viewportGlobal )
 				{
 					continue;
@@ -2784,11 +3038,11 @@ void drawEntities3D(view_t* camera, int mode)
         {
 			// genius entities are not drawn when the camera is inside their bounding box
 #ifndef EDITOR
-			if ( entity->behavior == &actDeathGhost )
+			if ( entityBehavior == &actDeathGhost )
 			{
 				// ghost have small collision box
-				if ( camera->x >= (entity->x - std::max(4, entity->sizex)) / 16 && camera->x <= (entity->x + std::max(4, entity->sizex)) / 16 )
-					if ( camera->y >= (entity->y - std::max(4, entity->sizey)) / 16 && camera->y <= (entity->y + std::max(4, entity->sizey)) / 16 )
+				if ( camera->x >= (entityWorldX - std::max(4, entity->sizex)) / 16 && camera->x <= (entityWorldX + std::max(4, entity->sizex)) / 16 )
+					if ( camera->y >= (entityWorldY - std::max(4, entity->sizey)) / 16 && camera->y <= (entityWorldY + std::max(4, entity->sizey)) / 16 )
 					{
 						continue;
 					}
@@ -2796,24 +3050,24 @@ void drawEntities3D(view_t* camera, int mode)
 			else
 #endif
 			{
-				if ( camera->x >= (entity->x - entity->sizex) / 16 && camera->x <= (entity->x + entity->sizex) / 16 )
-					if ( camera->y >= (entity->y - entity->sizey) / 16 && camera->y <= (entity->y + entity->sizey) / 16 )
+				if ( camera->x >= (entityWorldX - entity->sizex) / 16 && camera->x <= (entityWorldX + entity->sizex) / 16 )
+					if ( camera->y >= (entityWorldY - entity->sizey) / 16 && camera->y <= (entityWorldY + entity->sizey) / 16 )
 					{
 						continue;
 					}
 			}
         }
-        if ( entity->flags[OVERDRAW] && splitscreen )
+        if ( entityOverdraw && splitscreen )
         {
             // need to skip some HUD models in splitscreen.
             if ( currentPlayerViewport >= 0 )
             {
-                if ( entity->behavior == &actHudWeapon
-                    || entity->behavior == &actHudArm
-                    || entity->behavior == &actGib
-                    || entity->behavior == &actFlame
-					|| entity->behavior == &actHUDMagicParticle
-					|| entity->behavior == &actHUDMagicParticleCircling )
+                if ( entityBehavior == &actHudWeapon
+                    || entityBehavior == &actHudArm
+                    || entityBehavior == &actGib
+                    || entityBehavior == &actFlame
+					|| entityBehavior == &actHUDMagicParticle
+					|| entityBehavior == &actHUDMagicParticleCircling )
                 {
                     // the gibs are from casting magic in the HUD
                     if ( entity->skill[11] != currentPlayerViewport )
@@ -2821,13 +3075,13 @@ void drawEntities3D(view_t* camera, int mode)
                         continue;
                     }
                 }
-                else if ( entity->behavior == &actHudAdditional
-						 || entity->behavior == &actHudAdditional2
-                         || entity->behavior == &actHudArrowModel
-                         || entity->behavior == &actHudShield
-                         || entity->behavior == &actLeftHandMagic
-                         || entity->behavior == &actRightHandMagic
-						 || entity->behavior == &actMagicRangefinder)
+                else if ( entityBehavior == &actHudAdditional
+						 || entityBehavior == &actHudAdditional2
+                         || entityBehavior == &actHudArrowModel
+                         || entityBehavior == &actHudShield
+                         || entityBehavior == &actLeftHandMagic
+                         || entityBehavior == &actRightHandMagic
+						 || entityBehavior == &actMagicRangefinder)
                 {
                     if ( entity->skill[2] != currentPlayerViewport )
                     {
@@ -2840,24 +3094,22 @@ void drawEntities3D(view_t* camera, int mode)
 #ifndef EDITOR
 		if ( currentPlayerViewport >= 0 )
 		{
-			if ( entity->behavior == &actTouchCastThirdPersonParticle )
+			if ( entityBehavior == &actTouchCastThirdPersonParticle )
 			{
 				if ( entity->skill[11] == currentPlayerViewport )
 				{
-					if ( !players[currentPlayerViewport]->entity
-						|| (players[currentPlayerViewport]->entity && !players[currentPlayerViewport]->entity->skill[3]) )
+					if ( !currentPlayerEntity || !currentPlayerEntity->skill[3] )
 					{
 						// gib don't draw for local player, if not third person
 						continue;
 					}
 				}
 			}
-			else if ( (entity->behavior == &actGib && entity->actGibDisableDrawForLocalPlayer > 0) )
+			else if ( (entityBehavior == &actGib && entity->actGibDisableDrawForLocalPlayer > 0) )
 			{
 				if ( (entity->actGibDisableDrawForLocalPlayer - 1) == currentPlayerViewport )
 				{
-					if ( !players[currentPlayerViewport]->entity
-						|| (players[currentPlayerViewport]->entity && !players[currentPlayerViewport]->entity->skill[3]) )
+					if ( !currentPlayerEntity || !currentPlayerEntity->skill[3] )
 					{
 						// gib don't draw for local player, if not third person
 						continue;
@@ -2872,10 +3124,12 @@ void drawEntities3D(view_t* camera, int mode)
         if (ticks != dither.lastUpdateTick) {
             dither.lastUpdateTick = ticks;
             bool decrease = false;
-            if ( !entity->flags[OVERDRAW] && !entity->flags[ENTITY_SKIP_CULLING] )
+            if ( !entityOverdraw && !entity->flags[ENTITY_SKIP_CULLING] )
             {
-                const int x = entity->x / 16;
-                const int y = entity->y / 16;
+				const real_t entityX = entityWorldX / 16.0;
+				const real_t entityY = entityWorldY / 16.0;
+				const int x = entityX;
+				const int y = entityY;
 				const int entityLayer = entity->structuralLightmapLayer();
 if ( x >= 0
 	&& y >= 0
@@ -2884,7 +3138,7 @@ if ( x >= 0
 {
 	const bool spriteVisibleForCulling =
 	rendererLayerIsVisible(
-		*camera,
+		cameraVisibilityState,
 		map,
 		x,
 		y,
@@ -2895,23 +3149,21 @@ if ( x >= 0
 		!spriteVisibleForCulling
 		&& entity->monsterEntityRenderAsTelepath == 0
 #ifndef EDITOR
-						&& !(!intro && entity->goldTelepathy > 0 && entity->behavior == &actGoldBag 
+						&& !(!intro && entity->goldTelepathy > 0 && entityBehavior == &actGoldBag
 							&& currentPlayerViewport >= 0 && currentPlayerViewport < MAXPLAYERS
 							&& entity->goldTelepathy & (1 << currentPlayerViewport))
-						&& !(!intro && entity->colliderTelepathy > 0 && entity->behavior == &actColliderDecoration
+						&& !(!intro && entity->colliderTelepathy > 0 && entityBehavior == &actColliderDecoration
 							&& currentPlayerViewport >= 0 && currentPlayerViewport < MAXPLAYERS
 							&& entity->colliderTelepathy & (1 << currentPlayerViewport))
 #endif
-						&& !(entity->behavior == &actSpriteNametag && entity->ditheringDisabled) )
+						&& !(entityBehavior == &actSpriteNametag && entity->ditheringDisabled) )
                     {
                         decrease = true;
                         goto end;
                     }
                 }
 
-				const real_t rx = entity->x / 16.0;
-				const real_t ry = entity->y / 16.0;
-				if ( behindCamera(*camera, rx, ry) )
+				if ( behindCamera(*camera, entityX, entityY) )
 				{
 					decrease = true;
 					goto end;
@@ -2963,10 +3215,8 @@ if ( x >= 0
         }
 
 		// don't draw hud weapons if we're being a telepath. they get in the way of world models
-		if (entity->flags[OVERDRAW] && currentPlayerViewport >= 0) {
-			if (stats[currentPlayerViewport]->getEffectActive(EFF_TELEPATH)) {
+		if ( entity->flags[OVERDRAW] && currentPlayerTelepath ) {
 				continue;
-			}
 		}
         
 		if ( entity->flags[SPRITE] == false )
@@ -2975,42 +3225,13 @@ if ( x >= 0
 		}
 		else
 		{
-			if ( entity->behavior == &actSpriteNametag )
+			if ( entityBehavior == &actDamageGib
+				&& currentPlayerViewport == entity->skill[1] ) // skill[1] is player num, don't draw gibs on me
 			{
-                real_t camDist = (pow(camera->x * 16.0 - entity->x, 2)
-                    + pow(camera->y * 16.0 - entity->y, 2));
-                spritesToDraw.push_back(std::make_tuple(camDist, entity, SPRITE_ENTITY));
+				continue;
 			}
-			else if ( entity->behavior == &actSpriteWorldTooltip )
-			{
-				real_t camDist = (pow(camera->x * 16.0 - entity->x, 2)
-					+ pow(camera->y * 16.0 - entity->y, 2));
-				spritesToDraw.push_back(std::make_tuple(camDist, entity, SPRITE_ENTITY));
-			}
-			else if ( entity->behavior == &actDamageGib )
-			{
-				if ( currentPlayerViewport != entity->skill[1] ) // skill[1] is player num, don't draw gibs on me
-				{
-					real_t camDist = (pow(camera->x * 16.0 - entity->x, 2)
-						+ pow(camera->y * 16.0 - entity->y, 2));
-					spritesToDraw.push_back(std::make_tuple(camDist, entity, SPRITE_ENTITY));
-				}
-			}
-			else
-			{
-				if ( !entity->flags[OVERDRAW] )
-				{
-					real_t camDist = (pow(camera->x * 16.0 - entity->x, 2)
-						+ pow(camera->y * 16.0 - entity->y, 2));
-					spritesToDraw.push_back(std::make_tuple(camDist, entity, SPRITE_ENTITY));
-				}
-				else
-				{
-					real_t camDist = (pow(camera->x * 16.0 - entity->x, 2)
-						+ pow(camera->y * 16.0 - entity->y, 2));
-					spritesToDraw.push_back(std::make_tuple(camDist, entity, SPRITE_ENTITY));
-				}
-			}
+			real_t camDist = cameraDistanceSquared(entityWorldX, entityWorldY);
+			spritesToDraw.emplace_back(camDist, entity, SPRITE_ENTITY);
 		}
 	}
 
@@ -3019,54 +3240,58 @@ if ( x >= 0
 	{
 		for ( auto& enemybar : enemyHPDamageBarHandler[i].HPBars )
 		{
-			real_t camDist = (pow(camera->x * 16.0 - enemybar.second.worldX, 2)
-				+ pow(camera->y * 16.0 - enemybar.second.worldY, 2));
-			spritesToDraw.push_back(std::make_tuple(camDist, &enemybar, SPRITE_HPBAR));
+			real_t camDist = cameraDistanceSquared(enemybar.second.worldX, enemybar.second.worldY);
+			spritesToDraw.emplace_back(camDist, &enemybar, SPRITE_HPBAR);
+		}
+		if ( i != currentPlayerViewport )
+		{
+			continue;
 		}
 		if ( players[i]->worldUI.worldTooltipDialogue.playerDialogue.init && players[i]->worldUI.worldTooltipDialogue.playerDialogue.draw )
 		{
-			if ( i == currentPlayerViewport )
-			{
-				real_t camDist = (pow(camera->x * 16.0 - players[i]->worldUI.worldTooltipDialogue.playerDialogue.x, 2)
-					+ pow(camera->y * 16.0 - players[i]->worldUI.worldTooltipDialogue.playerDialogue.y, 2));
-				spritesToDraw.push_back(std::make_tuple(camDist, &players[i]->worldUI.worldTooltipDialogue.playerDialogue, SPRITE_DIALOGUE));
-			}
+			real_t camDist = cameraDistanceSquared(
+				players[i]->worldUI.worldTooltipDialogue.playerDialogue.x,
+				players[i]->worldUI.worldTooltipDialogue.playerDialogue.y);
+			spritesToDraw.emplace_back(camDist, &players[i]->worldUI.worldTooltipDialogue.playerDialogue, SPRITE_DIALOGUE);
 		}
 		for ( auto it = players[i]->worldUI.worldTooltipDialogue.sharedDialogues.begin();
 			it != players[i]->worldUI.worldTooltipDialogue.sharedDialogues.end(); ++it )
 		{
 			if ( it->second.init && it->second.draw )
 			{
-				if ( i == currentPlayerViewport )
-				{
-					real_t camDist = (pow(camera->x * 16.0 - it->second.x, 2)
-						+ pow(camera->y * 16.0 - it->second.y, 2));
-					spritesToDraw.push_back(std::make_tuple(camDist, &it->second, SPRITE_DIALOGUE));
-				}
+				real_t camDist = cameraDistanceSquared(it->second.x, it->second.y);
+			spritesToDraw.emplace_back(camDist, &it->second, SPRITE_DIALOGUE);
 			}
 		}
 	}
 #endif
 
-	std::sort(spritesToDraw.begin(), spritesToDraw.end(), 
-		[](const std::tuple<real_t, void*, SpriteTypes>& lhs, const std::tuple<real_t, void*, SpriteTypes>& rhs) {
-		return lhs > rhs;
-	});
+	if ( spritesToDraw.size() > 1 )
+	{
+		std::sort(spritesToDraw.begin(), spritesToDraw.end(), 
+			[](const std::tuple<real_t, void*, SpriteTypes>& lhs, const std::tuple<real_t, void*, SpriteTypes>& rhs) {
+			return lhs > rhs;
+		});
+	}
 	for ( auto& distSpriteType : spritesToDraw )
 	{
 		if ( std::get<2>(distSpriteType) == SpriteTypes::SPRITE_ENTITY )
 		{
 			Entity* entity = (Entity*)std::get<1>(distSpriteType);
-			if ( entity->behavior == &actSpriteNametag )
+			const auto entityBehavior = entity->behavior;
+			if ( entityBehavior == &actSpriteNametag )
 			{
 				if ( intro ) { continue; } // don't draw on main menu
 #ifndef EDITOR
-                auto parent = uidToEntity(entity->parent);
+                auto parent = entity->parent != 0
+                    ? uidToEntity(entity->parent)
+                    : nullptr;
                 if (parent) {
+                    const auto parentBehavior = parent->behavior;
                     if (multiplayer == CLIENT) {
 #ifdef USE_FMOD
 #ifndef EDITOR
-						if ( parent->behavior == &actPlayer || parent->behavior == &actDeathGhost )
+						if ( parentBehavior == &actPlayer || parentBehavior == &actDeathGhost )
 						{
 							auto voiceState = VoiceChat.getVoiceState(parent->skill[2]);
 							real_t prevZ = entity->z;
@@ -3092,10 +3317,10 @@ if ( x >= 0
 #endif
 						if ( entity->skill[3] != 0 ) { continue; }
 
-                        auto stats = parent->behavior == &actPlayer ?
+                        auto stats = parentBehavior == &actPlayer ?
                             parent->getStats() : (parent->clientsHaveItsStats ? parent->clientStats : nullptr);
                         if (stats && stats->name[0]) {
-							if ( parent->behavior == &actMonster && entity->skill[0] == clientnum && (!players[clientnum]->entity || parent->monsterAllyIndex != clientnum) )
+							if ( parentBehavior == &actMonster && entity->skill[0] == clientnum && (!players[clientnum]->entity || parent->monsterAllyIndex != clientnum) )
 							{
 								// previous ally but we are dead (lost the ally) or someone stole our mon
 							}
@@ -3103,11 +3328,11 @@ if ( x >= 0
 							{
 								if ( parent->getMonsterTypeFromSprite() == SLIME )
 								{
-									if ( !strcmp(stats->name, getMonsterLocalizedName(SLIME).c_str()) )
-									{
-										std::string name = stats->name;
-										camelCaseString(name);
-										glDrawSpriteFromImage(camera, entity, name.c_str(), mode);
+									if ( isLocalizedSlimeName(stats->name) )
+								{
+										localizedSlimeSpriteName = stats->name;
+										camelCaseString(localizedSlimeSpriteName);
+										glDrawSpriteFromImage(camera, entity, localizedSlimeSpriteName.c_str(), mode);
 									}
 									else
 									{
@@ -3123,7 +3348,7 @@ if ( x >= 0
                     } else {
 #ifdef USE_FMOD
 #ifndef EDITOR
-						if ( parent->behavior == &actPlayer || parent->behavior == &actDeathGhost )
+						if ( parentBehavior == &actPlayer || parentBehavior == &actDeathGhost )
 						{
 							auto voiceState = VoiceChat.getVoiceState(parent->skill[2]);
 							real_t prevZ = entity->z;
@@ -3157,11 +3382,11 @@ if ( x >= 0
                             if (player >= 0 && (!stats->leader_uid || camera == &players[player]->camera())) {
 								if ( stats->type == SLIME )
 								{
-									if ( !strcmp(stats->name, getMonsterLocalizedName(SLIME).c_str()) )
+								if ( isLocalizedSlimeName(stats->name) )
 									{
-										std::string name = stats->name;
-										camelCaseString(name);
-										glDrawSpriteFromImage(camera, entity, name.c_str(), mode);
+										localizedSlimeSpriteName = stats->name;
+										camelCaseString(localizedSlimeSpriteName);
+										glDrawSpriteFromImage(camera, entity, localizedSlimeSpriteName.c_str(), mode);
 									}
 									else
 									{
@@ -3180,12 +3405,12 @@ if ( x >= 0
                 glDrawSpriteFromImage(camera, entity, entity->string ? entity->string : "", mode);
 #endif
 			}
-			else if ( entity->behavior == &actSpriteWorldTooltip )
+			else if ( entityBehavior == &actSpriteWorldTooltip )
 			{
 				if ( intro ) { continue; } // don't draw on main menu
 				glDrawWorldUISprite(camera, entity, mode);
 			}
-			else if ( entity->behavior == &actDamageGib )
+			else if ( entityBehavior == &actDamageGib )
 			{
 				if ( intro ) { continue; } // don't draw on main menu
 				char buf[16];
@@ -3497,14 +3722,14 @@ void drawEntities2D(long camx, long camy)
 					{
 						case 1: //monsters
 							pady += 10;
-							if ( entity->getStats() != nullptr ) {
+							if ( Stat* entityStats = entity->getStats() ) {
 								strcpy(tmpStr, spriteEditorNameStrings[selectedEntity[0]->sprite]);
 								ttfPrintText(ttf8, padx, pady - 10, tmpStr);
-								snprintf(tmpStr, sizeof(entity->getStats()->name), "Name: %s", entity->getStats()->name);
+								snprintf(tmpStr, sizeof(entityStats->name), "Name: %s", entityStats->name);
 								ttfPrintText(ttf8, padx, pady, tmpStr);
-								snprintf(tmpStr, 10, "HP: %d", entity->getStats()->MAXHP);
+								snprintf(tmpStr, 10, "HP: %d", entityStats->MAXHP);
 								ttfPrintText(ttf8, padx, pady + 10, tmpStr);
-								snprintf(tmpStr, 10, "Level: %d", entity->getStats()->LVL);
+								snprintf(tmpStr, 10, "Level: %d", entityStats->LVL);
 								ttfPrintText(ttf8, padx, pady + 20, tmpStr);
 							}
 							break;
@@ -4130,8 +4355,8 @@ void drawDepressed(int x1, int y1, int x2, int y2)
 
 void drawWindowFancy(int x1, int y1, int x2, int y2)
 {
-    auto white = Image::get("images/system/white.png");
-    auto backdrop = Image::get("images/system/fancyWindow.png");
+    auto white = getCachedWhiteImage();
+    auto backdrop = getCachedFancyWindowImage();
     
     white->drawColor(nullptr, SDL_Rect{x1, y1, x2 - x1, y2 - y1},
          SDL_Rect{0, 0, xres, yres}, makeColorRGB(63, 63, 63));
@@ -4519,38 +4744,115 @@ void getColor(Uint32 color, uint8_t* r, uint8_t* g, uint8_t* b, uint8_t* a) {
 	a ? (*a = (color & 0xff000000) >> 24) : 0;
 }
 
-bool behindCamera(const view_t& camera, real_t x, real_t y)
+struct BehindCameraFrustum
 {
-    const float dx = x - camera.x;
-    const float dy = y - camera.y;
+	real_t cameraX = 0.0;
+	real_t cameraY = 0.0;
+	float forwardX = 1.f;
+	float forwardY = 0.f;
+	float fovCosine = 0.f;
+	float fovCosineSquared = 0.f;
+};
+
+static BehindCameraFrustum makeBehindCameraFrustum(const view_t& camera)
+{
+	const float a = camera.ang;
+	const float aspect = (float)camera.winw / (float)camera.winh;
+	// VR renders each eye from a moving head pose. Keep more neighboring
+	// columns available so turning or leaning does not expose CPU-culling gaps;
+	// retain the existing desktop margin and behavior exactly.
+	// A headset can expose neighboring world columns while the player turns or
+	// leans, and this legacy solver has no vertical/roll component. Keep the VR
+	// cone deliberately conservative; depth testing still removes geometry that
+	// is actually behind walls. Desktop retains the historical margin below.
+	// A VR eye can look anywhere around the body during one frame sequence.
+	// Do not discard map columns solely because they fall outside the legacy
+	// horizontal camera cone; the structural ray/visibility tests below still
+	// perform occlusion, while this prevents head turns from exposing holes.
+	const float occlusionFovDegrees = camera.externalRenderTarget
+		? 360.f
+		: std::max(150.f, ((float)fov + 30.f) * aspect);
+	const float wfov = occlusionFovDegrees * ((float)PI) / 180.f;
+
+	BehindCameraFrustum frustum;
+	frustum.cameraX = camera.x;
+	frustum.cameraY = camera.y;
+	frustum.forwardX = cosf(a);
+	frustum.forwardY = sinf(a);
+	frustum.fovCosine = cosf(wfov * 0.5f);
+	frustum.fovCosineSquared = frustum.fovCosine * frustum.fovCosine;
+	return frustum;
+}
+
+static bool behindCamera(const BehindCameraFrustum& frustum, real_t x, real_t y)
+{
+    const float dx = x - frustum.cameraX;
+    const float dy = y - frustum.cameraY;
     const float len2 = dx*dx + dy*dy;
     if (len2 < 4) {
         return false;
     }
-    const float alen = 1.0f / sqrtf(len2); // normalize direction to x/y
 
-	// camera direction vector
-	const float a = camera.ang;
-    const float v0x = cosf(a);
-    const float v0y = sinf(a);
+	// Compare the unnormalized dot product against the FOV boundary without
+	// normalizing every tile direction. The sign branches preserve the result
+	// for both normal and unusually wide FOVs.
+	const float dotNumerator = frustum.forwardX * dx + frustum.forwardY * dy;
+	if ( frustum.fovCosine > 0.0f )
+	{
+		if ( dotNumerator <= 0.0f )
+		{
+			return true;
+		}
+		return dotNumerator * dotNumerator
+			< frustum.fovCosineSquared * len2;
+	}
+	if ( frustum.fovCosine < 0.0f )
+	{
+		if ( dotNumerator >= 0.0f )
+		{
+			return false;
+		}
+		return dotNumerator * dotNumerator
+			> frustum.fovCosineSquared * len2;
+	}
+	return dotNumerator < 0.0f;
+}
 
-	// direction vector to x/y
-    const float v1x = dx * alen;
-    const float v1y = dy * alen;
-
-	// dot product of camera direction and normalized direction vector to x/y
-    const float dot = v0x * v1x + v0y * v1y;
-
-	// cosine of FOV lets us see if the object is outside the view frustum.
-	// however, there is an inaccuracy: the above algorithm only operates in
-	// 2D, so when the camera tilts up or down, broadening the WFOV, this is
-	// unaccounted for. therefore a margin of error of 30* is added to fov
-	const uint32_t error = 30;
-    const float aspect = (float)camera.winw / (float)camera.winh;
-    const float wfov = std::max(90.f, (float)(fov + error) * aspect) * ((float)PI) / 180.f;
-    const float c = cosf(wfov * 0.5f);
-
-    return dot < c;
+bool behindCamera(const view_t& camera, real_t x, real_t y)
+{
+	// Entity and tile culling query the same camera many times per render pass.
+	// Cache the frustum inputs so repeated queries do not recompute sin/cos for
+	// every entity or map column. The camera pointer is part of the key because
+	// split-screen and VR passes use distinct view objects.
+	static thread_local const view_t* cachedCamera = nullptr;
+	static thread_local real_t cachedCameraX = 0.0;
+	static thread_local real_t cachedCameraY = 0.0;
+	static thread_local real_t cachedAngle = 0.0;
+	static thread_local int cachedWindowWidth = 0;
+	static thread_local int cachedWindowHeight = 0;
+	static thread_local real_t cachedFov = 0.0;
+	static thread_local bool cachedExternalRenderTarget = false;
+	static thread_local BehindCameraFrustum cachedFrustum;
+	if ( cachedCamera != &camera
+		|| cachedCameraX != camera.x
+		|| cachedCameraY != camera.y
+		|| cachedAngle != camera.ang
+		|| cachedWindowWidth != camera.winw
+		|| cachedWindowHeight != camera.winh
+		|| cachedFov != fov
+		|| cachedExternalRenderTarget != camera.externalRenderTarget )
+	{
+		cachedCamera = &camera;
+		cachedCameraX = camera.x;
+		cachedCameraY = camera.y;
+		cachedAngle = camera.ang;
+		cachedWindowWidth = camera.winw;
+		cachedWindowHeight = camera.winh;
+		cachedFov = fov;
+		cachedExternalRenderTarget = camera.externalRenderTarget;
+		cachedFrustum = makeBehindCameraFrustum(camera);
+	}
+	return behindCamera(cachedFrustum, x, y);
 }
 
 static constexpr int LEGACY_OCCLUSION_LAYER_COUNT = 3;
@@ -4588,10 +4890,10 @@ static inline Uint32 rendererLegacyBandMask(
 static inline bool testTileOccludes(
     const map_t& map,
     int index,
-    PlayableFloorId playableFloor = DEFAULT_PLAYABLE_FLOOR)
+    const Sint32* floorTiles,
+    const int firstLayer)
 {
     assert(index >= 0 && index <= map.width * map.height * MAPLAYERS - MAPLAYERS);
-    const Sint32* floorTiles = map.tilesForPlayableFloorRendering(playableFloor);
     if ( !floorTiles )
     {
         return true;
@@ -4602,7 +4904,6 @@ static inline bool testTileOccludes(
      * structural band. Floor N views authored layers N/N+1/N+2 as its
      * floor/wall/ceiling instead of permanently testing 0/1/2.
      */
-    const int firstLayer = rendererLegacyBandStart(map, playableFloor);
     const Sint32 floorTile = floorTiles[index + firstLayer + FLOORLAYER];
     const Sint32 obstacleTile = floorTiles[index + firstLayer + OBSTACLELAYER];
     const Sint32 ceilingTile = floorTiles[index + firstLayer + CEILINGLAYER];
@@ -4616,15 +4917,15 @@ static inline bool testTileOccludes(
 }
 
 static Uint32 rendererColumnOcclusionMask(
-    const map_t& map,
-    int x,
-    int y,
-    PlayableFloorId playableFloor
+	const map_t& map,
+	int x,
+	int y,
+	const Uint32 legacyBandMask,
+	const Uint32 layeredMask,
+	const Sint32* floorTiles
 )
 {
-    const Uint32 legacyBandMask = rendererLegacyBandMask(map, playableFloor);
-    const Uint32 layeredMask = ~legacyBandMask;
-    if ( x < 0
+	if ( x < 0
         || y < 0
         || x >= map.width
         || y >= map.height )
@@ -4635,47 +4936,46 @@ static Uint32 rendererColumnOcclusionMask(
     const int baseIndex =
         y * MAPLAYERS
         + x * MAPLAYERS * map.height;
-    const Sint32* floorTiles = map.tilesForPlayableFloorRendering(playableFloor);
-    if ( !floorTiles )
+	if ( !floorTiles )
     {
         return layeredMask;
     }
 
-    Uint32 mask = 0;
-
-    /*
-     * camera.vismap owns the active three-layer band. Every other absolute
-     * authored layer keeps the exact height-aware ray mask, including lower
-     * structure that remains visible beneath an upstairs player.
-     */
-    for ( int layer = 0; layer < MAPLAYERS; ++layer )
+    Uint32 solidLayers = 0;
+    for ( int groupStart = 0; groupStart < MAPLAYERS; groupStart += 4 )
     {
-        const Uint32 layerBit = static_cast<Uint32>(1u) << layer;
-        if ( legacyBandMask & layerBit )
+        const Uint32 groupMask =
+            (layeredMask >> groupStart) & 0x0fu;
+        if ( groupMask == 0 )
         {
             continue;
         }
-
-        const Sint32 tile = floorTiles[baseIndex + layer];
-        if ( tile == 0 || tile == TRANSPARENT_TILE )
+        for ( int offset = 0; offset < 4; ++offset )
         {
-            continue;
-        }
-
-        mask |= layerBit;
-
-        const int lowerBand = layer - 1;
-        if ( lowerBand >= 0 )
-        {
-            const Uint32 lowerBit = static_cast<Uint32>(1u) << lowerBand;
-            if ( !(legacyBandMask & lowerBit) )
+            const Uint32 layerBit =
+                static_cast<Uint32>(1u) << (groupStart + offset);
+            if ( !(groupMask & (static_cast<Uint32>(1u) << offset)) )
             {
-                mask |= lowerBit;
+                continue;
+            }
+            const Sint32 tile = floorTiles[baseIndex + groupStart + offset];
+            if ( tile != 0 && tile != TRANSPARENT_TILE )
+            {
+                solidLayers |= layerBit;
             }
         }
     }
 
-    return mask & layeredMask;
+    /*
+     * camera.vismap owns the active three-layer band. Every other absolute
+     * authored layer keeps the exact height-aware ray mask, including lower
+     * structure that remains visible beneath an upstairs player. A solid
+     * layered tile also exposes the layer immediately below it, matching the
+     * per-layer expansion used by the original loop.
+     */
+    const Uint32 nonLegacySolidLayers = solidLayers & layeredMask;
+    return (nonLegacySolidLayers | (nonLegacySolidLayers >> 1))
+        & layeredMask;
 }
 
 static Uint32 rendererVisibilityRay(
@@ -4684,7 +4984,8 @@ static Uint32 rendererVisibilityRay(
 	int startY,
 	int destinationX,
 	int destinationY,
-	PlayableFloorId playableFloor
+	const Uint32 layeredBandMask,
+	const Uint32* columnOcclusionMasks
 )
 {
 	int x = startX;
@@ -4736,13 +5037,14 @@ static Uint32 rendererVisibilityRay(
 			break;
 		}
 
-		blockedLayers |=
-			rendererColumnOcclusionMask(
-				map,
-				x,
-				y,
-				playableFloor
-			);
+		blockedLayers |= columnOcclusionMasks[
+			static_cast<size_t>(y)
+				+ static_cast<size_t>(x) * map.height
+		];
+		if ( blockedLayers == layeredBandMask )
+		{
+			break;
+		}
 	}
 
 	return ~blockedLayers;
@@ -4763,20 +5065,41 @@ static void updateRendererVisibilityMap(
 		static_cast<size_t>(map.width)
 		* static_cast<size_t>(map.height);
 
+	const bool visibilitySizeChanged = state.visibleLayers.size() != tileCount;
 	state.visibleLayers.resize(
 		tileCount
 	);
+	if ( visibilitySizeChanged )
+	{
+		state.visibilityDirty = true;
+	}
 
 	if ( cullingDisabled )
 	{
-		std::fill(
-			state.visibleLayers.begin(),
-			state.visibleLayers.end(),
-			0xffffffffu
-		);
+		if ( state.visibilityAllLayers
+			&& state.visibleLayers.size() == tileCount )
+		{
+			return;
+		}
+
+		bool visibilityChanged = visibilitySizeChanged;
+		for ( size_t index = 0; index < state.visibleLayers.size(); ++index )
+		{
+			if ( state.visibleLayers[index] != 0xffffffffu )
+			{
+				visibilityChanged = true;
+				state.visibleLayers[index] = 0xffffffffu;
+			}
+		}
+		if ( visibilityChanged )
+		{
+			state.visibilityDirty = true;
+		}
+		state.visibilityAllLayers = true;
 
 		return;
 	}
+	state.visibilityAllLayers = false;
 
 	const int cameraX =
 		std::min(
@@ -4796,25 +5119,81 @@ static void updateRendererVisibilityMap(
 			static_cast<int>(map.height) - 1
 		);
 
+	const Uint32 legacyBandMask =
+		rendererLegacyBandMask(map, playableFloor);
+	const Uint32 layeredBandMask = ~legacyBandMask;
+	const Sint32* floorTiles = map.tilesForPlayableFloorRendering(playableFloor);
+	const BehindCameraFrustum frustum = makeBehindCameraFrustum(camera);
+	static thread_local std::vector<Uint32> columnOcclusionMasks;
+	static thread_local const map_t* columnOcclusionCacheMap = nullptr;
+	static thread_local const Sint32* columnOcclusionCacheTiles = nullptr;
+	static thread_local Uint32 columnOcclusionCacheTick = 0;
+	static thread_local unsigned int columnOcclusionCacheWidth = 0;
+	static thread_local unsigned int columnOcclusionCacheHeight = 0;
+	static thread_local PlayableFloorId columnOcclusionCacheFloor =
+		DEFAULT_PLAYABLE_FLOOR;
+	static thread_local Uint32 columnOcclusionCacheLegacyMask = 0;
+	static thread_local bool columnOcclusionCacheInitialized = false;
+	const bool columnOcclusionCacheValid =
+		columnOcclusionCacheInitialized
+		&& columnOcclusionCacheMap == &map
+		&& columnOcclusionCacheTiles == floorTiles
+		&& columnOcclusionCacheTick == ticks
+		&& columnOcclusionCacheWidth == map.width
+		&& columnOcclusionCacheHeight == map.height
+		&& columnOcclusionCacheFloor == playableFloor
+		&& columnOcclusionCacheLegacyMask == legacyBandMask;
+	if ( !columnOcclusionCacheValid )
+	{
+		columnOcclusionMasks.resize(tileCount);
+		for ( int x = 0; x < map.width; ++x )
+		{
+			const size_t columnBase = static_cast<size_t>(x) * map.height;
+			for ( int y = 0; y < map.height; ++y )
+			{
+				columnOcclusionMasks[
+					columnBase + static_cast<size_t>(y)
+				] = rendererColumnOcclusionMask(
+					map,
+					x,
+					y,
+					legacyBandMask,
+					layeredBandMask,
+					floorTiles
+				);
+			}
+		}
+		columnOcclusionCacheMap = &map;
+		columnOcclusionCacheTiles = floorTiles;
+		columnOcclusionCacheTick = ticks;
+		columnOcclusionCacheWidth = map.width;
+		columnOcclusionCacheHeight = map.height;
+		columnOcclusionCacheFloor = playableFloor;
+		columnOcclusionCacheLegacyMask = legacyBandMask;
+		columnOcclusionCacheInitialized = true;
+	}
+
 	for ( int x = 0;
 		x < map.width;
 		++x )
 	{
+		const size_t columnBase = static_cast<size_t>(x) * map.height;
 		for ( int y = 0;
 			y < map.height;
 			++y )
 		{
-			const size_t index =
-				static_cast<size_t>(y)
-				+ static_cast<size_t>(x)
-					* map.height;
+			const size_t index = columnBase + static_cast<size_t>(y);
 
 			if ( behindCamera(
-				camera,
+				frustum,
 				static_cast<real_t>(x) + 0.5,
 				static_cast<real_t>(y) + 0.5
 			) )
 			{
+				if ( state.visibleLayers[index] != 0u )
+				{
+					state.visibilityDirty = true;
+				}
 				state.visibleLayers[index] = 0;
 				continue;
 			}
@@ -4828,10 +5207,6 @@ static void updateRendererVisibilityMap(
 			 * This restores long-hallway floor/wall/ceiling rendering without
 			 * allowing a ground-floor wall to cull a tower above it.
 			 */
-			const Uint32 legacyBandMask =
-				rendererLegacyBandMask(map, playableFloor);
-			const Uint32 layeredBandMask = ~legacyBandMask;
-
 			const Uint32 legacyVisibility =
 				camera.vismap[index]
 					? legacyBandMask
@@ -4844,13 +5219,19 @@ static void updateRendererVisibilityMap(
 					cameraY,
 					x,
 					y,
-					playableFloor
+					layeredBandMask,
+					columnOcclusionMasks.data()
 				)
 				& layeredBandMask;
 
-			state.visibleLayers[index] =
+			const Uint32 visibility =
 				legacyVisibility
 					| layeredVisibility;
+			if ( state.visibleLayers[index] != visibility )
+			{
+				state.visibilityDirty = true;
+			}
+			state.visibleLayers[index] = visibility;
 		}
 	}
 
@@ -4902,52 +5283,10 @@ void bindRendererVisibilityMap(
 		tileCount
 		* static_cast<size_t>(MAPLAYERS);
 
-	state.texturePixels.resize(
-		atlasPixelCount
-	);
-
-	for ( int layer = 0;
-		layer < MAPLAYERS;
-		++layer )
-	{
-		const Uint32 layerBit =
-			static_cast<Uint32>(1u)
-				<< layer;
-
-		for ( int y = 0;
-			y < map.height;
-			++y )
-		{
-			for ( int x = 0;
-				x < map.width;
-				++x )
-			{
-				const size_t visibilityIndex =
-					static_cast<size_t>(y)
-					+ static_cast<size_t>(x)
-						* map.height;
-
-				const size_t textureIndex =
-					static_cast<size_t>(x)
-					+ static_cast<size_t>(y)
-						* map.width
-					+ static_cast<size_t>(layer)
-						* map.width
-						* map.height;
-
-				state.texturePixels[
-					textureIndex
-				] =
-					(
-						state.visibleLayers[
-							visibilityIndex
-						] & layerBit
-					)
-					? 255
-					: 0;
-			}
-		}
-	}
+	const bool dimensionsChanged =
+		!state.textureAllocated
+		|| state.width != map.width
+		|| state.height != map.height;
 
 	if ( state.texture == 0 )
 	{
@@ -4972,6 +5311,57 @@ void bindRendererVisibilityMap(
 		)
 	);
 
+	if ( !state.visibilityDirty && !dimensionsChanged )
+	{
+		GL_CHECK_ERR(
+			glActiveTexture(
+				GL_TEXTURE0
+			)
+		);
+		return;
+	}
+
+	state.texturePixels.resize(
+		atlasPixelCount
+	);
+
+	for ( int layer = 0;
+		layer < MAPLAYERS;
+		++layer )
+	{
+		const Uint32 layerBit =
+			static_cast<Uint32>(1u)
+				<< layer;
+		const size_t layerOffset =
+			static_cast<size_t>(layer)
+				* map.width
+				* map.height;
+
+		for ( int y = 0;
+			y < map.height;
+			++y )
+		{
+			size_t visibilityIndex = static_cast<size_t>(y);
+			size_t textureIndex = layerOffset
+			+ static_cast<size_t>(y) * map.width;
+			for ( int x = 0;
+				x < map.width;
+				++x, visibilityIndex += map.height, ++textureIndex )
+			{
+				state.texturePixels[
+					textureIndex
+				] =
+					(
+						state.visibleLayers[
+							visibilityIndex
+						] & layerBit
+					)
+					? 255
+					: 0;
+			}
+		}
+	}
+
 	// GL_R8 has one byte per pixel. Alignment 1 is required for
 	// maps whose width is not divisible by four.
 	GL_CHECK_ERR(
@@ -4980,11 +5370,6 @@ void bindRendererVisibilityMap(
 			1
 		)
 	);
-
-	const bool dimensionsChanged =
-		!state.textureAllocated
-		|| state.width != map.width
-		|| state.height != map.height;
 
 	if ( dimensionsChanged )
 	{
@@ -5064,6 +5449,7 @@ void bindRendererVisibilityMap(
 			)
 		);
 	}
+	state.visibilityDirty = false;
 
 	GL_CHECK_ERR(
 		glPixelStorei(
@@ -5079,8 +5465,9 @@ void bindRendererVisibilityMap(
 	);
 }
 bool rendererColumnHasVisibleGeometry(
-	const view_t& camera,
+	const Uint32* visibleLayers,
 	const map_t& map,
+	const Sint32* floorTiles,
 	int x,
 	int y
 )
@@ -5093,13 +5480,7 @@ bool rendererColumnHasVisibleGeometry(
 		return false;
 	}
 
-	const auto stateIterator =
-		rendererVisibilityStates.find(
-			&camera
-		);
-
-	if ( stateIterator
-		== rendererVisibilityStates.end() )
+	if ( !visibleLayers )
 	{
 		// Do not hide a chunk if visibility has not been generated.
 		return true;
@@ -5110,45 +5491,71 @@ bool rendererColumnHasVisibleGeometry(
 		+ static_cast<size_t>(x)
 			* map.height;
 
-	const Uint32 visibleLayers =
-		stateIterator->second.visibleLayers[
-			visibilityIndex
-		];
+	const Uint32 visibleLayerMask =
+		visibleLayers[visibilityIndex];
+	if ( visibleLayerMask == 0 )
+	{
+		return false;
+	}
 
 	const int baseIndex =
 		y * MAPLAYERS
 		+ x * MAPLAYERS
 			* map.height;
-	const Sint32* floorTiles = map.tilesForPlayableFloorRendering(getCameraPlayableFloor(&camera));
 	if ( !floorTiles )
 	{
 		return false;
 	}
 
-	Uint32 geometryLayers = 0;
-
-	for ( int layer = 0;
-		layer < MAPLAYERS;
-		++layer )
+	for ( int groupStart = 0; groupStart < MAPLAYERS; groupStart += 4 )
 	{
-		const Sint32 tile =
-			floorTiles[
-				baseIndex + layer
-			];
-
-		if ( tile != 0
-			&& tile != TRANSPARENT_TILE )
+		const Uint32 groupMask =
+			(visibleLayerMask >> groupStart) & 0x0fu;
+		if ( groupMask == 0 )
 		{
-			geometryLayers |=
-				static_cast<Uint32>(1u)
-					<< layer;
+			continue;
+		}
+		for ( int offset = 0; offset < 4; ++offset )
+		{
+			if ( !(groupMask & (static_cast<Uint32>(1u) << offset)) )
+			{
+				continue;
+			}
+			const Sint32 tile = floorTiles[baseIndex + groupStart + offset];
+			if ( tile != 0 && tile != TRANSPARENT_TILE )
+			{
+				return true;
+			}
 		}
 	}
 
-	return (
-		visibleLayers
-			& geometryLayers
-	) != 0;
+	return false;
+}
+bool rendererColumnHasVisibleGeometry(
+	const view_t& camera,
+	const map_t& map,
+	const Sint32* floorTiles,
+	int x,
+	int y
+)
+{
+	return rendererColumnHasVisibleGeometry(
+		rendererVisibilityLayers(camera),
+		map,
+		floorTiles,
+		x,
+		y
+	);
+}
+const Uint32* rendererVisibilityLayers(const view_t& camera)
+{
+	const auto stateIterator = rendererVisibilityStates.find(&camera);
+	if ( stateIterator == rendererVisibilityStates.end()
+		|| stateIterator->second.visibleLayers.empty() )
+	{
+		return nullptr;
+	}
+	return stateIterator->second.visibleLayers.data();
 }
 bool rendererLayerIsVisible(
 	const view_t& camera,
@@ -5158,51 +5565,19 @@ bool rendererLayerIsVisible(
 	int layer
 )
 {
-	if ( x < 0
-		|| y < 0
-		|| x >= map.width
-		|| y >= map.height )
-	{
-		// Preserve the original behavior for entities outside the map.
-		return true;
-	}
-
 	const auto stateIterator =
 		rendererVisibilityStates.find(
 			&camera
 		);
-
-	if ( stateIterator
-		== rendererVisibilityStates.end() )
-	{
-		// Conservative fallback: do not hide entities if the
-		// layered visibility map has not been generated.
-		return true;
-	}
-
-	layer =
-		std::max(
-			0,
-			std::min(
-				layer,
-				MAPLAYERS - 1
-			)
-		);
-
-	const size_t visibilityIndex =
-		static_cast<size_t>(y)
-		+ static_cast<size_t>(x)
-			* map.height;
-
-	const Uint32 layerBit =
-		static_cast<Uint32>(1u)
-			<< layer;
-
-	return (
-		stateIterator->second.visibleLayers[
-			visibilityIndex
-		] & layerBit
-	) != 0;
+	return rendererLayerIsVisible(
+		stateIterator == rendererVisibilityStates.end()
+			? nullptr
+			: &stateIterator->second,
+		map,
+		x,
+		y,
+		layer
+	);
 }
 void occlusionCulling(map_t& map, view_t& camera)
 {
@@ -5233,11 +5608,18 @@ void occlusionCulling(map_t& map, view_t& camera)
 		*disabled || authoredStackWorld;
 if ( rendererCullingDisabled )
 {
-	memset(
-		camera.vismap,
-		1,
-		sizeof(bool) * size
-	);
+	const auto visibilityState = rendererVisibilityStates.find(&camera);
+	const bool vismapAlreadyAllVisible = visibilityState != rendererVisibilityStates.end()
+		&& visibilityState->second.visibilityAllLayers
+		&& visibilityState->second.visibleLayers.size() == static_cast<size_t>(size);
+	if ( !vismapAlreadyAllVisible )
+	{
+		memset(
+			camera.vismap,
+			1,
+			sizeof(bool) * size
+		);
+	}
 
 	updateRendererVisibilityMap(
 		map,
@@ -5250,6 +5632,8 @@ if ( rendererCullingDisabled )
 
     const int camx = std::min(std::max(0, (int)camera.x), (int)map.width - 1);
     const int camy = std::min(std::max(0, (int)camera.y), (int)map.height - 1);
+    const int firstLayer = rendererLegacyBandStart(map, playableFloor);
+    const Sint32* floorTiles = map.tilesForPlayableFloorRendering(playableFloor);
 
     // don't do culling if camera in wall
 if ( *disableInWalls )
@@ -5272,44 +5656,118 @@ if ( *disableInWalls )
 	}
 }
 
+	static thread_local std::vector<Uint32> occlusionTileMarks;
+	static thread_local std::vector<Uint8> occlusionTileValues;
+	static thread_local Uint32 occlusionTileGeneration = 0;
+	const size_t occlusionTileStorageSize = static_cast<size_t>(size) * MAPLAYERS;
+	occlusionTileMarks.resize(occlusionTileStorageSize);
+	occlusionTileValues.resize(occlusionTileStorageSize);
+	static thread_local const map_t* occlusionTileCacheMap = nullptr;
+	static thread_local const Sint32* occlusionTileCacheTiles = nullptr;
+	static thread_local Uint32 occlusionTileCacheTick = 0;
+	static thread_local int occlusionTileCacheWidth = 0;
+	static thread_local int occlusionTileCacheHeight = 0;
+	static thread_local int occlusionTileCacheFirstLayer = 0;
+	static thread_local bool occlusionTileCacheInitialized = false;
+	const bool occlusionTileCacheValid =
+		occlusionTileCacheInitialized
+		&& occlusionTileCacheMap == &map
+		&& occlusionTileCacheTiles == floorTiles
+		&& occlusionTileCacheTick == ticks
+		&& occlusionTileCacheWidth == map.width
+		&& occlusionTileCacheHeight == map.height
+		&& occlusionTileCacheFirstLayer == firstLayer;
+	if ( !occlusionTileCacheValid && ++occlusionTileGeneration == 0 )
+	{
+		std::fill(occlusionTileMarks.begin(), occlusionTileMarks.end(), 0);
+		occlusionTileGeneration = 1;
+	}
+	if ( !occlusionTileCacheValid )
+	{
+		occlusionTileCacheMap = &map;
+		occlusionTileCacheTiles = floorTiles;
+		occlusionTileCacheTick = ticks;
+		occlusionTileCacheWidth = map.width;
+		occlusionTileCacheHeight = map.height;
+		occlusionTileCacheFirstLayer = firstLayer;
+		occlusionTileCacheInitialized = true;
+	}
+	const auto tileOccludes = [&](const int index) {
+		const size_t cacheIndex = static_cast<size_t>(index);
+		if ( occlusionTileMarks[cacheIndex] != occlusionTileGeneration )
+		{
+			occlusionTileMarks[cacheIndex] = occlusionTileGeneration;
+			occlusionTileValues[cacheIndex] = testTileOccludes(map, index, floorTiles, firstLayer);
+		}
+		return occlusionTileValues[cacheIndex] != 0;
+	};
+
     // clear vismap
     memset(camera.vismap, 0, sizeof(bool) * size);
 	camera.vismap[camy + camx * map.height] = true;
 
     const int hoff = MAPLAYERS;
     const int woff = MAPLAYERS * map.height;
+    const BehindCameraFrustum frustum = makeBehindCameraFrustum(camera);
+	std::array<int, 9> cameraNeighborX{};
+	std::array<int, 9> cameraNeighborY{};
+	std::array<bool, 9> cameraNeighborOccludes{};
+	int cameraNeighborIndex = 0;
+	for ( int foo = -1; foo <= 1; ++foo )
+	{
+		for ( int bar = -1; bar <= 1; ++bar )
+		{
+			const int x = std::min(std::max(0, camx + foo), (int)map.width - 1);
+			const int y = std::min(std::max(0, camy + bar), (int)map.height - 1);
+			cameraNeighborX[cameraNeighborIndex] = x;
+			cameraNeighborY[cameraNeighborIndex] = y;
+			cameraNeighborOccludes[cameraNeighborIndex] =
+				tileOccludes(y * hoff + x * woff);
+			++cameraNeighborIndex;
+		}
+	}
     
 	// making these static saves a lot of redundant
 	// putting up / pulling down of structures in
 	// memory, which saves measurable time on more
 	// constrained platforms like nintendo.
 	// plus this function isn't threaded so who cares.
-    static std::vector<std::pair<int, int>> open;
-    static std::set<std::pair<int, int>> closed;
+	static std::vector<std::pair<int, int>> open;
+	static std::vector<Uint32> closed;
+	static Uint32 closedGeneration = 0;
 	open.clear();
-	open.reserve(size);
-	closed.clear();
+	if ( open.capacity() < static_cast<size_t>(size) )
+	{
+		open.reserve(static_cast<size_t>(size));
+	}
+	closed.resize(size);
+	if ( ++closedGeneration == 0 )
+	{
+		std::fill(closed.begin(), closed.end(), 0);
+		closedGeneration = 1;
+	}
     open.emplace_back(camx, camy);
-    closed.emplace(camx, camy);
+    closed[camy + camx * map.height] = closedGeneration;
 
     // do line tests throughout the map
     while (!open.empty()) {
         const int u = open.back().first;
         const int v = open.back().second;
         const int uvindex = v * hoff + u * woff;
+        const int visibilityIndex = v + u * map.height;
         open.pop_back();
-        if (camera.vismap[v + u * map.height]) {
+        if (camera.vismap[visibilityIndex]) {
             goto next;
         }
-        if (behindCamera(camera, (real_t)u + 0.5, (real_t)v + 0.5)) {
+        if (behindCamera(frustum, (real_t)u + 0.5, (real_t)v + 0.5)) {
             goto next;
         }
         for (int foo = -1; foo <= 1; ++foo) {
             for (int bar = -1; bar <= 1; ++bar) {
-                const int x = std::min(std::max(0, camx + foo), (int)map.width - 1);
-                const int y = std::min(std::max(0, camy + bar), (int)map.height - 1);
-                const int xyindex = y * hoff + x * woff;
-                if (testTileOccludes(map, xyindex, playableFloor)) {
+				const int neighborIndex = (foo + 1) * 3 + (bar + 1);
+				const int x = cameraNeighborX[neighborIndex];
+				const int y = cameraNeighborY[neighborIndex];
+				if ( cameraNeighborOccludes[neighborIndex] ) {
                     continue;
                 }
                 const int dx = u - x;
@@ -5329,7 +5787,7 @@ if ( *disableInWalls )
                             a -= dxabs;
                             index -= hoff * sdy;
                         }
-                        if (testTileOccludes(map, index, playableFloor)) {
+                        if (tileOccludes(index)) {
                             wallhit = true;
                             break;
                         }
@@ -5344,46 +5802,54 @@ if ( *disableInWalls )
                             a -= dyabs;
                             index -= woff * sdx;
                         }
-                        if (testTileOccludes(map, index, playableFloor)) {
+                        if (tileOccludes(index)) {
                             wallhit = true;
                             break;
                         }
                     }
                 }
                 if (!wallhit) {
-                    camera.vismap[v + u * map.height] = true;
+                    camera.vismap[visibilityIndex] = true;
                     goto next;
                 }
             }
         }
-        
+    
     next:
         // if the vis check succeeded, explore adjacent tiles
-        if (camera.vismap[v + u * map.height]) {
+        if (camera.vismap[visibilityIndex]) {
             if (u < map.width - 1) { // check tiles to the east
-                if (closed.emplace(u + 1, v).second) {
-                    if (!testTileOccludes(map, uvindex + woff, playableFloor)) {
+                const int index = visibilityIndex + map.height;
+                if (closed[index] != closedGeneration) {
+                    closed[index] = closedGeneration;
+                    if (!tileOccludes(uvindex + woff)) {
                         open.emplace_back(u + 1, v);
                     }
                 }
             }
             if (v < map.height - 1) { // check tiles to the south
-                if (closed.emplace(u, v + 1).second) {
-                    if (!testTileOccludes(map, uvindex + hoff, playableFloor)) {
+                const int index = visibilityIndex + 1;
+                if (closed[index] != closedGeneration) {
+                    closed[index] = closedGeneration;
+                    if (!tileOccludes(uvindex + hoff)) {
                         open.emplace_back(u, v + 1);
                     }
                 }
             }
             if (u > 0) { // check tiles to the west
-                if (closed.emplace(u - 1, v).second) {
-                    if (!testTileOccludes(map, uvindex - woff, playableFloor)) {
+                const int index = visibilityIndex - map.height;
+                if (closed[index] != closedGeneration) {
+                    closed[index] = closedGeneration;
+                    if (!tileOccludes(uvindex - woff)) {
                         open.emplace_back(u - 1, v);
                     }
                 }
             }
             if (v > 0) { // check tiles to the north
-                if (closed.emplace(u, v - 1).second) {
-                    if (!testTileOccludes(map, uvindex - hoff, playableFloor)) {
+                const int index = visibilityIndex - 1;
+                if (closed[index] != closedGeneration) {
+                    closed[index] = closedGeneration;
+                    if (!tileOccludes(uvindex - hoff)) {
                         open.emplace_back(u, v - 1);
                     }
                 }

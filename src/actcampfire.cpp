@@ -300,7 +300,7 @@ void actCauldron(Entity* my)
 
 	if ( cauldronInteracting > 0 )
 	{
-		if ( !interacting || (entityDist(interacting, my) > TOUCHRANGE) )
+		if ( !interacting || (entityDistSquared(interacting, my) > TOUCHRANGE * TOUCHRANGE) )
 		{
 			int playernum = -1;
 			if ( !interacting )
@@ -495,7 +495,7 @@ void actWorkbench(Entity* my)
 
 	if ( workbenchInteracting > 0 )
 	{
-		if ( !interacting || (entityDist(interacting, my) > TOUCHRANGE) )
+		if ( !interacting || (entityDistSquared(interacting, my) > TOUCHRANGE * TOUCHRANGE) )
 		{
 			int playernum = -1;
 			if ( !interacting )
@@ -598,7 +598,7 @@ void actMailbox(Entity* my)
 
 	if ( mailboxInteracting > 0 )
 	{
-		if ( !interacting || (entityDist(interacting, my) > TOUCHRANGE) )
+		if ( !interacting || (entityDistSquared(interacting, my) > TOUCHRANGE * TOUCHRANGE) )
 		{
 			int playernum = -1;
 			if ( !interacting )

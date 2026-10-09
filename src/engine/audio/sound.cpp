@@ -923,6 +923,40 @@ int initOPENAL()
 	return 1;
 }
 
+bool resumeOPENALAfterInterruption()
+{
+	if (!openalInitialized || !openal_device || !openal_context || !openal_mutex)
+	{
+		return false;
+	}
+	SDL_LockMutex(openal_mutex);
+	const bool current = alcMakeContextCurrent(openal_context) == ALC_TRUE;
+	if (current)
+	{
+		alcProcessContext(openal_context);
+		// A runtime/dashboard transition can leave the context alive while its
+		// effective gains are stale. Reapply every active channel's composed
+		// gain without restarting completed one-shot sounds.
+		for (int index = 0; index < upper_unfreechannel; ++index)
+		{
+			OPENAL_SOUND& channel = openal_sounds[index];
+			if (!channel.active) continue;
+			const float groupVolume = channel.group ? channel.group->volume : 1.f;
+			alSourcef(channel.id, AL_GAIN, channel.volume * groupVolume);
+		}
+	}
+	SDL_UnlockMutex(openal_mutex);
+	if (current)
+	{
+		printlog("[AUTOMATIA VR AUDIO] OpenAL context resumed after XR focus interruption.");
+	}
+	else
+	{
+		printlog("[AUTOMATIA VR AUDIO] OpenAL context could not be resumed after XR focus interruption.");
+	}
+	return current;
+}
+
 int closeOPENAL()
 {
 	if(!openalInitialized) return 0;

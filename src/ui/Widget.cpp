@@ -9,9 +9,39 @@
 #include "../engine/audio/sound.hpp"
 #include "../mod_tools.hpp"
 
-#include <queue>
+#include <vector>
 
 static Widget* _selectedWidgets[MAXPLAYERS] = { nullptr };
+
+namespace
+{
+Image* selectorImages[4] = { nullptr, nullptr, nullptr, nullptr };
+std::size_t selectorImagesGeneration = 0;
+
+Image* getSelectorImage(const int index, const char* path)
+{
+	const std::size_t imageCacheGeneration = Image::cacheGeneration();
+	if (selectorImagesGeneration != imageCacheGeneration) {
+		for (Image*& image : selectorImages) {
+			image = nullptr;
+		}
+		selectorImagesGeneration = imageCacheGeneration;
+	}
+	if (!selectorImages[index]) {
+		const std::size_t generationBeforeLoad = Image::cacheGeneration();
+		Image* image = Image::get(path);
+		const std::size_t generationAfterLoad = Image::cacheGeneration();
+		if (generationAfterLoad != generationBeforeLoad) {
+			for (Image*& cachedImage : selectorImages) {
+				cachedImage = nullptr;
+			}
+		}
+		selectorImages[index] = image;
+		selectorImagesGeneration = generationAfterLoad;
+	}
+	return selectorImages[index];
+}
+}
 
 #ifndef EDITOR
 ConsoleVariable<bool> cvar_hideGlyphs("/hideprompts", false, "hide button glyphs and prompts");
@@ -235,7 +265,9 @@ Widget* Widget::findWidget(const char* name, bool recursive, Widget::SearchType 
 		    }
 	    }
 	} else if (searchType == Widget::SearchType::BREADTH_FIRST) {
-		std::queue<Widget*> q;
+		static thread_local std::vector<Widget*> q;
+		q.clear();
+		size_t nextWidget = 0;
 		auto widget = this;
 		do {
 			for (auto w : widget->widgets) {
@@ -249,14 +281,13 @@ Widget* Widget::findWidget(const char* name, bool recursive, Widget::SearchType 
 				    return w;
 				}
 				if (recursive) {
-				    q.push(w);
+				    q.push_back(w);
 				}
 			}
-			if (!q.empty()) {
-			    widget = q.front();
-			    q.pop();
+			if (nextWidget < q.size()) {
+				widget = q[nextWidget++];
 			} else {
-			    break;
+				break;
 			}
 		} while (1);
 	}
@@ -280,7 +311,9 @@ const Widget* Widget::findWidget(const char* name, bool recursive, Widget::Searc
 		    }
 	    }
 	} else if (searchType == Widget::SearchType::BREADTH_FIRST) {
-		std::queue<Widget*> q;
+		static thread_local std::vector<const Widget*> q;
+		q.clear();
+		size_t nextWidget = 0;
 		auto widget = this;
 		do {
 			for (auto w : widget->widgets) {
@@ -291,14 +324,13 @@ const Widget* Widget::findWidget(const char* name, bool recursive, Widget::Searc
 				    return w;
 				}
 				if (recursive) {
-				    q.push(w);
+				    q.push_back(w);
 				}
 			}
-			if (!q.empty()) {
-			    widget = q.front();
-			    q.pop();
+			if (nextWidget < q.size()) {
+				widget = q[nextWidget++];
 			} else {
-			    break;
+				break;
 			}
 		} while (1);
 	}
@@ -326,10 +358,9 @@ void Widget::findSelectedWidgets(std::vector<const Widget*>& outResult) const {
 }
 
 Widget* Widget::findSelectedWidget(int owner) {
-    std::vector<Widget*> selectedWidgets;
-    findSelectedWidgets(selectedWidgets);
-    for (auto widget : selectedWidgets) {
-        if (widget && widget->owner == owner) {
+    for ( int c = 0; c < MAXPLAYERS; ++c ) {
+        Widget* widget = _selectedWidgets[c];
+        if ( widget && widget->owner == owner && widget->isChildOf(*this) ) {
             return widget;
         }
     }
@@ -390,44 +421,45 @@ void Widget::drawPost(const SDL_Rect size,
 
 	// draw selector widgets
 	if (!hideSelectors && selectedWidget == this && !Mods::isLoading) {
+		const bool selectorBeat = (ticks % TICKS_PER_SECOND) < (TICKS_PER_SECOND / 2);
 		{
-			auto image = Image::get("*images/ui/Main Menus/Selector_TL.png");
+			auto image = getSelectorImage(0, "*images/ui/Main Menus/Selector_TL.png");
 			int w = image->getWidth();
 			int h = image->getHeight();
 			int x = size.x + selectorOffset.x;
 			int y = size.y + selectorOffset.y;
-			int beatx = (ticks % TICKS_PER_SECOND) < (TICKS_PER_SECOND / 2) ? w / 2 : w / 4;
-			int beaty = (ticks % TICKS_PER_SECOND) < (TICKS_PER_SECOND / 2) ? h / 2 : h / 4;
+			int beatx = selectorBeat ? w / 2 : w / 4;
+			int beaty = selectorBeat ? h / 2 : h / 4;
 			image->draw(nullptr, SDL_Rect{x - beatx, y - beaty, w, h}, viewport);
 		}
 		{
-			auto image = Image::get("*images/ui/Main Menus/Selector_TR.png");
+			auto image = getSelectorImage(1, "*images/ui/Main Menus/Selector_TR.png");
 			int w = image->getWidth();
 			int h = image->getHeight();
 			int x = size.x + size.w - w + selectorOffset.w;
 			int y = size.y + selectorOffset.y;
-			int beatx = (ticks % TICKS_PER_SECOND) < (TICKS_PER_SECOND / 2) ? w / 2 : w / 4;
-			int beaty = (ticks % TICKS_PER_SECOND) < (TICKS_PER_SECOND / 2) ? h / 2 : h / 4;
+			int beatx = selectorBeat ? w / 2 : w / 4;
+			int beaty = selectorBeat ? h / 2 : h / 4;
 			image->draw(nullptr, SDL_Rect{x + beatx, y - beaty, w, h}, viewport);
 		}
 		{
-			auto image = Image::get("*images/ui/Main Menus/Selector_BL.png");
+			auto image = getSelectorImage(2, "*images/ui/Main Menus/Selector_BL.png");
 			int w = image->getWidth();
 			int h = image->getHeight();
 			int x = size.x + selectorOffset.x;
 			int y = size.y + size.h - h + selectorOffset.h;
-			int beatx = (ticks % TICKS_PER_SECOND) < (TICKS_PER_SECOND / 2) ? w / 2 : w / 4;
-			int beaty = (ticks % TICKS_PER_SECOND) < (TICKS_PER_SECOND / 2) ? h / 2 : h / 4;
+			int beatx = selectorBeat ? w / 2 : w / 4;
+			int beaty = selectorBeat ? h / 2 : h / 4;
 			image->draw(nullptr, SDL_Rect{x - beatx, y + beaty, w, h}, viewport);
 		}
 		{
-			auto image = Image::get("*images/ui/Main Menus/Selector_BR.png");
+			auto image = getSelectorImage(3, "*images/ui/Main Menus/Selector_BR.png");
 			int w = image->getWidth();
 			int h = image->getHeight();
 			int x = size.x + size.w - w + selectorOffset.w;
 			int y = size.y + size.h - h + selectorOffset.h;
-			int beatx = (ticks % TICKS_PER_SECOND) < (TICKS_PER_SECOND / 2) ? w / 2 : w / 4;
-			int beaty = (ticks % TICKS_PER_SECOND) < (TICKS_PER_SECOND / 2) ? h / 2 : h / 4;
+			int beatx = selectorBeat ? w / 2 : w / 4;
+			int beaty = selectorBeat ? h / 2 : h / 4;
 			image->draw(nullptr, SDL_Rect{x + beatx, y + beaty, w, h}, viewport);
 		}
 	}
@@ -480,11 +512,19 @@ void Widget::drawPost(const SDL_Rect size,
         // draw glyphs
         bool pressed = ticks % TICKS_PER_SECOND < TICKS_PER_SECOND / 2;
         Input& input = Input::inputs[owner];
+        const auto getGlyphImage = [](const std::string& path) {
+            static thread_local std::string prefixedGlyphPath;
+            prefixedGlyphPath.clear();
+            prefixedGlyphPath.reserve(path.size() + 1);
+            prefixedGlyphPath.push_back('*');
+            prefixedGlyphPath.append(path);
+            return Image::get(prefixedGlyphPath.c_str());
+        };
         for (int c = 0; c < actionListSize; ++c) {
             if ((action = actions.find(actionList[c])) != actions.end()) {
 	            if (action->second == name) {
 	                auto path = input.getGlyphPathForBinding(actionList[c], pressed);
-		            auto image = Image::get((std::string("*") + path).c_str());
+		            auto image = getGlyphImage(path);
 		            int w = image->getWidth();
 		            int h = image->getHeight();
 		            image->draw(nullptr, SDL_Rect{x - w / 2, y - h / 2, w, h}, viewport);
@@ -498,7 +538,7 @@ void Widget::drawPost(const SDL_Rect size,
 	            }
             } else if (c == 0 && selectedWidget == this) {
                 auto path = input.getGlyphPathForBinding(actionList[c], pressed);
-	            auto image = Image::get((std::string("*") + path).c_str());
+	            auto image = getGlyphImage(path);
 	            int w = image->getWidth();
 	            int h = image->getHeight();
 	            image->draw(nullptr, SDL_Rect{x - w / 2, y - h / 2, w, h}, viewport);

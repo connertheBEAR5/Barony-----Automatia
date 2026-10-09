@@ -201,7 +201,7 @@ void actMothLimb(Entity* my)
 void mothDie(Entity* my)
 {
 	Stat* myStats = my->getStats();
-	if ( myStats && myStats->getAttribute("fire_sprite") != "" )
+	if ( myStats && myStats->hasAttribute("fire_sprite") )
 	{
 		spawnPoof(my->x, my->y, my->z, 0.25, true);
 	}
@@ -273,49 +273,56 @@ int mothGetAttackPose(Entity* my, int basePose)
 	if ( basePose == MONSTER_POSE_MELEE_WINDUP1 )
 	{
 		// find a body available to attack
-		std::vector<int> available;
+		int available = 0;
 		for ( int i = 0; i < my->bodyparts.size(); i += 3 )
 		{
 			if ( (i / 3) < 4 )
 			{
-				Entity* body = my->bodyparts.at(i);
+				Entity* body = my->bodyparts[i];
 				if ( BODY_ATTACK == 0 && !body->flags[INVISIBLE] )
 				{
-					available.push_back(i);
+					++available;
 				}
 			}
 		}
 
-		if ( available.size() > 0 )
+		if ( available > 0 )
 		{
-			int pick = available[local_rng.rand() % available.size()];
-			switch ( pick / 3 )
+			int pick = local_rng.rand() % available;
+			for ( int i = 0; i < my->bodyparts.size(); i += 3 )
 			{
-			case 0:
-				return MONSTER_POSE_MELEE_WINDUP1;
-			case 1:
-				return MONSTER_POSE_MELEE_WINDUP2;
-			case 2:
-				return MONSTER_POSE_MELEE_WINDUP3;
-			case 3:
-				return MONSTER_POSE_RANGED_WINDUP1;
-			default:
-				return 0;
+				if ( (i / 3) < 4 )
+				{
+					Entity* body = my->bodyparts[i];
+					if ( BODY_ATTACK == 0 && !body->flags[INVISIBLE] && pick-- == 0 )
+					{
+						switch ( i / 3 )
+						{
+						case 0:
+							return MONSTER_POSE_MELEE_WINDUP1;
+						case 1:
+							return MONSTER_POSE_MELEE_WINDUP2;
+						case 2:
+							return MONSTER_POSE_MELEE_WINDUP3;
+						case 3:
+							return MONSTER_POSE_RANGED_WINDUP1;
+						default:
+							return 0;
+						}
+					}
+				}
 			}
 		}
-		else
-		{
-			return 0;
-		}
+		return 0;
 	}
 	else if ( basePose == MONSTER_POSE_MAGIC_WINDUP1 )
 	{
 		Stat* myStats = my->getStats();
-		if ( myStats && myStats->getAttribute("fire_sprite") != "" )
+		if ( myStats && myStats->hasAttribute("fire_sprite") )
 		{
 			if ( my->bodyparts.size() > 0 )
 			{
-				Entity* body = my->bodyparts.at(0);
+				Entity* body = my->bodyparts[0];
 				if ( BODY_ATTACK == 0 && !body->flags[INVISIBLE] )
 				{
 					return MONSTER_POSE_MAGIC_WINDUP1;
@@ -325,36 +332,43 @@ int mothGetAttackPose(Entity* my, int basePose)
 		}
 
 		// find a body available to attack
-		std::vector<int> available;
+		int available = 0;
 		for ( int i = 0; i < my->bodyparts.size(); i += 3 )
 		{
 			if ( (i / 3) >= 4 )
 			{
-				Entity* body = my->bodyparts.at(i);
+				Entity* body = my->bodyparts[i];
 				if ( BODY_ATTACK == 0 && !body->flags[INVISIBLE] )
 				{
-					available.push_back(i);
+					++available;
 				}
 			}
 		}
 
-		if ( available.size() > 0 )
+		if ( available > 0 )
 		{
-			int pick = available[local_rng.rand() % available.size()];
-			switch ( pick / 3 )
+			int pick = local_rng.rand() % available;
+			for ( int i = 0; i < my->bodyparts.size(); i += 3 )
 			{
-			case 4:
-				return MONSTER_POSE_MAGIC_WINDUP1;
-			case 5:
-				return MONSTER_POSE_MAGIC_WINDUP2;
-			default:
-				return 0;
+				if ( (i / 3) >= 4 )
+				{
+					Entity* body = my->bodyparts[i];
+					if ( BODY_ATTACK == 0 && !body->flags[INVISIBLE] && pick-- == 0 )
+					{
+						switch ( i / 3 )
+						{
+						case 4:
+							return MONSTER_POSE_MAGIC_WINDUP1;
+						case 5:
+							return MONSTER_POSE_MAGIC_WINDUP2;
+						default:
+							return 0;
+						}
+					}
+				}
 			}
 		}
-		else
-		{
-			return 0;
-		}
+		return 0;
 	}
 	else
 	{
@@ -381,7 +395,7 @@ void mothAnimate(Entity* my, Stat* myStats, double dist)
 	if ( multiplayer != CLIENT )
 	{
 		my->z = limbs[MOTH_SMALL][5][2];
-		if ( !myStats->getEffectActive(EFF_LEVITATING) )
+		if ( !myStats->getEffectActiveUnchecked(EFF_LEVITATING) )
 		{
 			myStats->setEffectActive(EFF_LEVITATING, 1);
 			myStats->EFFECTS_TIMERS[EFF_LEVITATING] = 0;
@@ -409,13 +423,14 @@ void mothAnimate(Entity* my, Stat* myStats, double dist)
 		if ( keystatus[SDLK_h] )
 		{
 			keystatus[SDLK_h] = 0;
-			myStats->setEffectValueUnsafe(EFF_STUNNED, myStats->getEffectActive(EFF_STUNNED) ? 0 : 1);
-			myStats->EFFECTS_TIMERS[EFF_STUNNED] = myStats->getEffectActive(EFF_STUNNED) ? -1 : 0;
+			const bool stunned = myStats->getEffectActiveUnchecked(EFF_STUNNED);
+			myStats->setEffectValueUnsafe(EFF_STUNNED, stunned ? 0 : 1);
+			myStats->EFFECTS_TIMERS[EFF_STUNNED] = stunned ? -1 : 0;
 		}
 	}
 
 	my->mistformGLRender = 0.0;
-	if ( myStats && myStats->getEffectActive(EFF_MIST_FORM) )
+	if ( myStats && myStats->getEffectActiveUnchecked(EFF_MIST_FORM) )
 	{
 		my->mistformGLRender = 1.0;
 	}
@@ -432,9 +447,10 @@ void mothAnimate(Entity* my, Stat* myStats, double dist)
 	{
 		if ( fireSprite )
 		{
-			if ( myStats->getAttribute("fire_sprite") != "" )
+			const std::string fireSpriteLifetime = myStats->getAttribute("fire_sprite");
+			if ( !fireSpriteLifetime.empty() )
 			{
-				if ( my->ticks > std::stoi(myStats->getAttribute("fire_sprite")) )
+				if ( my->ticks > std::stoi(fireSpriteLifetime) )
 				{
 					my->setHP(0);
 					my->setObituary(Language::get(6620));
@@ -443,84 +459,68 @@ void mothAnimate(Entity* my, Stat* myStats, double dist)
 		}
 
 		real_t percentHP = myStats->HP / (real_t)std::max(1, myStats->MAXHP);
+		int state = 0;
+		const char* stateAttribute = "0";
 		if ( percentHP < 0.1 )
 		{
-			myStats->setAttribute("moth_state", "5");
+			state = 5;
+			stateAttribute = "5";
 		}
 		else if ( percentHP < 0.2 )
 		{
-			myStats->setAttribute("moth_state", "4");
+			state = 4;
+			stateAttribute = "4";
 		}
 		else if ( percentHP < 0.4 )
 		{
-			myStats->setAttribute("moth_state", "3");
+			state = 3;
+			stateAttribute = "3";
 		}
 		else if ( percentHP < 0.6 )
 		{
-			myStats->setAttribute("moth_state", "2");
+			state = 2;
+			stateAttribute = "2";
 		}
 		else if ( percentHP < 0.8 )
 		{
-			myStats->setAttribute("moth_state", "1");
+			state = 1;
+			stateAttribute = "1";
 		}
-		else
-		{
-			myStats->setAttribute("moth_state", "0");
-		}
-
-		int state = myStats->getAttribute("moth_state") != "" ? std::stoi(myStats->getAttribute("moth_state")) : 0;
-		std::set<int> toDisappear;
-		if ( state >= 1 )
-		{
-			toDisappear.insert(5);
-		}
-		if ( state >= 2 )
-		{
-			toDisappear.insert(3);
-		}
-		if ( state >= 3 )
-		{
-			toDisappear.insert(2);
-		}
-		if ( state >= 4 )
-		{
-			toDisappear.insert(1);
-		}
-		if ( state >= 5 )
-		{
-			toDisappear.insert(4);
-		}
-		
+		myStats->setAttribute("moth_state", stateAttribute);
 		for ( int i = 0; i < my->bodyparts.size(); i += 3 )
 		{
 			int index = i / 3;
-			Entity* body = my->bodyparts.at(i);
-			if ( toDisappear.find(index) != toDisappear.end() )
+			Entity* body = my->bodyparts[i];
+			if ( (index == 5 && state >= 1)
+				|| (index == 3 && state >= 2)
+				|| (index == 2 && state >= 3)
+				|| (index == 1 && state >= 4)
+				|| (index == 4 && state >= 5) )
 			{
-				if ( !my->bodyparts.at(i)->flags[INVISIBLE] )
+				if ( !my->bodyparts[i]->flags[INVISIBLE] )
 				{
-					my->bodyparts.at(i)->flags[INVISIBLE] = true;
+					my->bodyparts[i]->flags[INVISIBLE] = true;
 					serverUpdateEntityBodypart(my, i + MOTH_BODY);
 					for ( int c = 0; c < 3; c++ )
 					{
 						Entity* entity = spawnGib(my);
 						if ( entity )
 						{
-							entity->x = my->bodyparts.at(i)->x;
-							entity->y = my->bodyparts.at(i)->y;
-							entity->z = my->bodyparts.at(i)->z;
+							entity->x = my->bodyparts[i]->x;
+							entity->y = my->bodyparts[i]->y;
+							entity->z = my->bodyparts[i]->z;
 							entity->skill[5] = 1; // poof
 
 							switch ( c )
 							{
 							case 0:
-								entity->sprite = my->bodyparts.at(i)->sprite;
+								entity->sprite = my->bodyparts[i]->sprite;
 								break;
 							case 1:
-								entity->sprite = my->bodyparts.at(i)->sprite + 1;
+								entity->sprite = my->bodyparts[i]->sprite + 1;
 								break;
 							case 2:
-								entity->sprite = my->bodyparts.at(i)->sprite + 2;
+								entity->sprite = my->bodyparts[i]->sprite + 2;
 								break;
 							default:
 								break;
@@ -553,7 +553,7 @@ void mothAnimate(Entity* my, Stat* myStats, double dist)
 			// catch all for extra limbs hide
 			for ( int i = 3; i < my->bodyparts.size(); ++i )
 			{
-				Entity* bodypart = my->bodyparts.at(i);
+				Entity* bodypart = my->bodyparts[i];
 				bodypart->flags[INVISIBLE] = true;
 				bodypart->flags[INVISIBLE_DITHER] = false;
 			}
@@ -563,7 +563,7 @@ void mothAnimate(Entity* my, Stat* myStats, double dist)
 	int numBodies = 0;
 	for ( int i = 0; i < my->bodyparts.size(); i += 3 )
 	{
-		Entity* body = my->bodyparts.at(i);
+		Entity* body = my->bodyparts[i];
 		if ( !body->flags[INVISIBLE] )
 		{
 			++numBodies;
@@ -576,7 +576,7 @@ void mothAnimate(Entity* my, Stat* myStats, double dist)
 		int bodypart = (MONSTER_ATTACK - MONSTER_POSE_MELEE_WINDUP1) * 3;
 		if ( bodypart < my->bodyparts.size() )
 		{
-			Entity* body = my->bodyparts.at(bodypart);
+			Entity* body = my->bodyparts[bodypart];
 			BODY_ATTACK = MONSTER_POSE_MELEE_WINDUP1;
 			BODY_ATTACKTIME = 0;
 		}
@@ -591,14 +591,14 @@ void mothAnimate(Entity* my, Stat* myStats, double dist)
 		}
 		if ( bodypart < my->bodyparts.size() )
 		{
-			Entity* body = my->bodyparts.at(bodypart);
+			Entity* body = my->bodyparts[bodypart];
 			BODY_ATTACK = MONSTER_POSE_MAGIC_WINDUP1;
 			BODY_ATTACKTIME = 0;
 		}
 		/*int bodypart = (local_rng.rand() % 6) * 3;
 		if ( bodypart < my->bodyparts.size() )
 		{
-			Entity* body = my->bodyparts.at(bodypart);
+			Entity* body = my->bodyparts[bodypart];
 			BODY_ATTACK = MONSTER_POSE_MAGIC_WINDUP1;
 			BODY_ATTACKTIME = 0;
 		}*/
@@ -927,8 +927,12 @@ void mothAnimate(Entity* my, Stat* myStats, double dist)
 		case MOTH_BODY + 3 * 4:
 		case MOTH_BODY + 3 * 5:
 		{
-			entity->x += limbs[MOTH_SMALL][6][0] * cos(entity->yaw);
-			entity->y += limbs[MOTH_SMALL][6][1] * sin(entity->yaw);
+			const real_t mothBodyYawCos = cos(entity->yaw);
+			const real_t mothBodyYawSin = sin(entity->yaw);
+			const real_t mothBodyYawQuarterCos = -mothBodyYawSin;
+			const real_t mothBodyYawQuarterSin = mothBodyYawCos;
+			entity->x += limbs[MOTH_SMALL][6][0] * mothBodyYawCos;
+			entity->y += limbs[MOTH_SMALL][6][1] * mothBodyYawSin;
 			entity->z += limbs[MOTH_SMALL][6][2];
 			entity->focalx = limbs[MOTH_SMALL][1][0];
 			entity->focaly = limbs[MOTH_SMALL][1][1];
@@ -961,15 +965,16 @@ void mothAnimate(Entity* my, Stat* myStats, double dist)
 			}
 
 			{
-				BODY_FLOAT_X = limbs[MOTH_SMALL][10][0] * sin(body->fskill[1] * limbs[MOTH_SMALL][11][0]) * cos(entity->yaw + PI / 2);
-				BODY_FLOAT_Y = limbs[MOTH_SMALL][10][1] * sin(body->fskill[1] * limbs[MOTH_SMALL][11][1]) * sin(entity->yaw + PI / 2);
+				BODY_FLOAT_X = limbs[MOTH_SMALL][10][0] * sin(body->fskill[1] * limbs[MOTH_SMALL][11][0]) * mothBodyYawQuarterCos;
+				BODY_FLOAT_Y = limbs[MOTH_SMALL][10][1] * sin(body->fskill[1] * limbs[MOTH_SMALL][11][1]) * mothBodyYawQuarterSin;
 				BODY_FLOAT_Z = limbs[MOTH_SMALL][10][2] * sin(body->fskill[1] * limbs[MOTH_SMALL][11][2]);
-				real_t floatAtkZ = BODY_FLOAT_ATK < 0 ? 2 * sin(BODY_FLOAT_ATK * PI / 8) : 0.5 * sin(BODY_FLOAT_ATK * PI / 8);
+				const real_t floatAtkSin = sin(BODY_FLOAT_ATK * PI / 8);
+				real_t floatAtkZ = BODY_FLOAT_ATK < 0 ? 2 * floatAtkSin : 0.5 * floatAtkSin;
 				BODY_FLOAT_Z += floatAtkZ;
 			}
 
-			BODY_FLOAT_X += BODY_FLOAT_ATK * cos(entity->yaw);
-			BODY_FLOAT_Y += BODY_FLOAT_ATK * sin(entity->yaw);
+			BODY_FLOAT_X += BODY_FLOAT_ATK * mothBodyYawCos;
+			BODY_FLOAT_Y += BODY_FLOAT_ATK * mothBodyYawSin;
 
 			real_t reduce = 1.0 - BODY_OFFSET_REDUCE;
 			real_t setpoint = std::max(0.0, (numBodies - 1) / (real_t)5);
@@ -984,10 +989,10 @@ void mothAnimate(Entity* my, Stat* myStats, double dist)
 				BODY_OFFSET_REDUCE = std::min(setpoint, BODY_OFFSET_REDUCE);
 			}
 
-			BODY_FLOAT_X += BODY_OFFSET_REDUCE * BODY_LEFTRIGHT_OFFSET * cos(entity->yaw + PI / 2) * limbs[MOTH_SMALL][2][0];
-			BODY_FLOAT_Y += BODY_OFFSET_REDUCE * BODY_LEFTRIGHT_OFFSET * sin(entity->yaw + PI / 2) * limbs[MOTH_SMALL][2][0];
-			BODY_FLOAT_X += BODY_OFFSET_REDUCE * BODY_LEFTRIGHT_OFFSET * cos(entity->yaw) * limbs[MOTH_SMALL][2][1];
-			BODY_FLOAT_Y += BODY_OFFSET_REDUCE * BODY_LEFTRIGHT_OFFSET * sin(entity->yaw) * limbs[MOTH_SMALL][2][1];
+			BODY_FLOAT_X += BODY_OFFSET_REDUCE * BODY_LEFTRIGHT_OFFSET * mothBodyYawQuarterCos * limbs[MOTH_SMALL][2][0];
+			BODY_FLOAT_Y += BODY_OFFSET_REDUCE * BODY_LEFTRIGHT_OFFSET * mothBodyYawQuarterSin * limbs[MOTH_SMALL][2][0];
+			BODY_FLOAT_X += BODY_OFFSET_REDUCE * BODY_LEFTRIGHT_OFFSET * mothBodyYawCos * limbs[MOTH_SMALL][2][1];
+			BODY_FLOAT_Y += BODY_OFFSET_REDUCE * BODY_LEFTRIGHT_OFFSET * mothBodyYawSin * limbs[MOTH_SMALL][2][1];
 			BODY_FLOAT_Z += BODY_OFFSET_REDUCE * BODY_HEIGHT_OFFSET * limbs[MOTH_SMALL][2][2];
 
 			{
@@ -1064,8 +1069,8 @@ void mothAnimate(Entity* my, Stat* myStats, double dist)
 				if ( fireSprite )
 				{
 					Entity* fx = spawnMagicParticleCustom(entity, 13, 0.5, 1.0);
-					fx->vel_x = 0.25 * cos(entity->yaw + PI);
-					fx->vel_y = 0.25 * sin(entity->yaw + PI);
+					fx->vel_x = -0.25 * mothBodyYawCos;
+					fx->vel_y = -0.25 * mothBodyYawSin;
 					//fx->vel_z = -0.3;
 					fx->flags[SPRITE] = true;
 					fx->ditheringDisabled = true;
@@ -1079,13 +1084,18 @@ void mothAnimate(Entity* my, Stat* myStats, double dist)
 		case MOTH_LEFTWING + 3 * 3:
 		case MOTH_LEFTWING + 3 * 4:
 		case MOTH_LEFTWING + 3 * 5:
+		{
 			if ( body )
 			{
 				entity->yaw = body->yaw;
 				entity->flags[INVISIBLE] = body->flags[INVISIBLE];
 			}
-			entity->x += limbs[MOTH_SMALL][8][0] * cos(entity->yaw + PI / 2);
-			entity->y += limbs[MOTH_SMALL][8][1] * sin(entity->yaw + PI / 2);
+			const real_t mothLeftWingYawCos = cos(entity->yaw);
+			const real_t mothLeftWingYawSin = sin(entity->yaw);
+			const real_t mothLeftWingYawQuarterCos = -mothLeftWingYawSin;
+			const real_t mothLeftWingYawQuarterSin = mothLeftWingYawCos;
+			entity->x += limbs[MOTH_SMALL][8][0] * mothLeftWingYawQuarterCos;
+			entity->y += limbs[MOTH_SMALL][8][1] * mothLeftWingYawQuarterSin;
 			entity->z += limbs[MOTH_SMALL][8][2];
 			entity->focalx = limbs[MOTH_SMALL][3][0];
 			entity->focaly = limbs[MOTH_SMALL][3][1];
@@ -1110,28 +1120,35 @@ void mothAnimate(Entity* my, Stat* myStats, double dist)
 
 			if ( body )
 			{
+				const real_t bodyPitchSin = sin(body->pitch);
 				entity->x += BODY_FLOAT_X;
 				entity->y += BODY_FLOAT_Y;
 				entity->z += BODY_FLOAT_Z;
 
-				entity->x += limbs[MOTH_SMALL][12][0] * sin(body->pitch) * cos(entity->yaw);
-				entity->y += limbs[MOTH_SMALL][12][1] * sin(body->pitch) * sin(entity->yaw);
+				entity->x += limbs[MOTH_SMALL][12][0] * bodyPitchSin * mothLeftWingYawCos;
+				entity->y += limbs[MOTH_SMALL][12][1] * bodyPitchSin * mothLeftWingYawSin;
 				entity->z += limbs[MOTH_SMALL][12][2] * abs(sin(body->pitch / 2));
 			}
 			break;
+		}
 		case MOTH_RIGHTWING + 3 * 0:
 		case MOTH_RIGHTWING + 3 * 1:
 		case MOTH_RIGHTWING + 3 * 2:
 		case MOTH_RIGHTWING + 3 * 3:
 		case MOTH_RIGHTWING + 3 * 4:
 		case MOTH_RIGHTWING + 3 * 5:
+		{
 			if ( body )
 			{
 				entity->yaw = body->yaw;
 				entity->flags[INVISIBLE] = body->flags[INVISIBLE];
 			}
-			entity->x += limbs[MOTH_SMALL][9][0] * cos(entity->yaw + PI / 2);
-			entity->y += limbs[MOTH_SMALL][9][1] * sin(entity->yaw + PI / 2);
+			const real_t mothRightWingYawCos = cos(entity->yaw);
+			const real_t mothRightWingYawSin = sin(entity->yaw);
+			const real_t mothRightWingYawQuarterCos = -mothRightWingYawSin;
+			const real_t mothRightWingYawQuarterSin = mothRightWingYawCos;
+			entity->x += limbs[MOTH_SMALL][9][0] * mothRightWingYawQuarterCos;
+			entity->y += limbs[MOTH_SMALL][9][1] * mothRightWingYawQuarterSin;
 			entity->z += limbs[MOTH_SMALL][9][2];
 			entity->focalx = limbs[MOTH_SMALL][4][0];
 			entity->focaly = limbs[MOTH_SMALL][4][1];
@@ -1146,16 +1163,18 @@ void mothAnimate(Entity* my, Stat* myStats, double dist)
 
 			if ( body )
 			{
+				const real_t bodyPitchSin = sin(body->pitch);
 				entity->x += BODY_FLOAT_X;
 				entity->y += BODY_FLOAT_Y;
 				entity->z += BODY_FLOAT_Z;
 
-				entity->x += limbs[MOTH_SMALL][12][0] * sin(body->pitch) * cos(entity->yaw);
-				entity->y += limbs[MOTH_SMALL][12][1] * sin(body->pitch) * sin(entity->yaw);
+				entity->x += limbs[MOTH_SMALL][12][0] * bodyPitchSin * mothRightWingYawCos;
+				entity->y += limbs[MOTH_SMALL][12][1] * bodyPitchSin * mothRightWingYawSin;
 				entity->z += limbs[MOTH_SMALL][12][2] * abs(sin(body->pitch / 2));
 
 			}
 			break;
+		}
 		default:
 			break;
 		}
@@ -1176,7 +1195,7 @@ void mothAnimate(Entity* my, Stat* myStats, double dist)
 
 	for (int i = 0; i < my->bodyparts.size(); i += 3)
 	{
-		Entity* body = my->bodyparts.at(i);
+		Entity* body = my->bodyparts[i];
 		if ( BODY_ATTACK > 0 )
 		{
 			BODY_ATTACKTIME++;
@@ -1220,7 +1239,7 @@ void Entity::mothChooseWeapon(const Entity* target, double dist)
 		int specialRoll = -1;
 		int bonusFromHP = 0;
 		specialRoll = local_rng.rand() % 40;
-		if ( myStats && myStats->getAttribute("fire_sprite") != "" )
+		if ( myStats && myStats->hasAttribute("fire_sprite") )
 		{
 			specialRoll = 0;
 		}

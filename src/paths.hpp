@@ -45,6 +45,7 @@ enum GeneratePathTypes : int
 };
 extern int lastGeneratePathTries;
 list_t* generatePath(int x1, int y1, int x2, int y2, Entity* my, Entity* target, GeneratePathTypes pathingType, bool lavaIsPassable = false);
+bool generatePathExists(int x1, int y1, int x2, int y2, Entity* my, Entity* target, GeneratePathTypes pathingType, bool lavaIsPassable = false);
 // Query the same existing A* on an explicit playable floor without assigning
 // AI state or firing monster/follower path success/failure callbacks.
 list_t* generatePathOnPlayableFloor(
@@ -54,6 +55,15 @@ list_t* generatePathOnPlayableFloor(
 	GeneratePathTypes pathingType,
 	bool lavaIsPassable = false);
 void generatePathMaps();
+// Invalidates cached path maps for explicit playable-floor geometry after a
+// floor tile or map geometry mutation.
+#ifdef EDITOR
+// The editor shares playable_z_map.cpp but does not link the runtime path-map
+// implementation. It has no cached AI path maps to invalidate.
+inline void invalidatePlayableFloorPathMaps() {}
+#else
+void invalidatePlayableFloorPathMaps();
+#endif
 // return true if an entity is blocks pathing
 bool isPathObstacle(Entity* entity);
 int pathCheckObstacle(int x, int y, Entity* my, Entity* target);

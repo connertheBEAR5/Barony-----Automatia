@@ -5,6 +5,9 @@
 #include "Image.hpp"
 #include "Frame.hpp"
 
+#include <array>
+#include <string_view>
+
 Image::Image(const char* _name) {
 	name = _name;
 
@@ -249,14 +252,33 @@ void Image::setupGL(GLuint texid, const Uint32& color) {
     GL_CHECK_ERR(glUniform4fv(shader.uniform("uColor"), 1, cv));
 }
 
+static const mat4x4& imageProjectionForViewport(const SDL_Rect& viewport)
+{
+    static thread_local SDL_Rect cachedViewport{};
+    static thread_local mat4x4 projection(1.f);
+    static thread_local bool cacheValid = false;
+    if ( !cacheValid
+        || cachedViewport.x != viewport.x
+        || cachedViewport.y != viewport.y
+        || cachedViewport.w != viewport.w
+        || cachedViewport.h != viewport.h )
+    {
+        projection = mat4x4(1.f);
+        (void)ortho(&projection, viewport.x, viewport.x + viewport.w,
+            viewport.y, viewport.y + viewport.h, -1.f, 1.f);
+        cachedViewport = viewport;
+        cacheValid = true;
+    }
+    return projection;
+}
+
 void Image::draw(GLuint texid, int textureWidth, int textureHeight,
     const SDL_Rect* src, const SDL_Rect dest,
     const SDL_Rect viewport, const Uint32& color)
 {
-    // read color
-    Uint8 r, g, b, a;
-    getColor(color, &r, &g, &b, &a);
-    if (!a) {
+    // Alpha occupies the high byte in makeColor's packed format. setupGL()
+    // performs the full color decode after this early-out.
+    if ( (color & 0xff000000u) == 0 ) {
         return;
     }
     
@@ -273,8 +295,7 @@ void Image::draw(GLuint texid, int textureWidth, int textureHeight,
     mat4x4 m;
     
     // projection matrix
-    mat4x4 proj(1.f);
-    (void)ortho(&proj, viewport.x, viewport.x + viewport.w, viewport.y, viewport.y + viewport.h, -1.f, 1.f);
+    const mat4x4& proj = imageProjectionForViewport(viewport);
     GL_CHECK_ERR(glUniformMatrix4fv(shader.uniform("uProj"), 1, GL_FALSE, (float*)&proj));
     
     // view matrix
@@ -287,10 +308,14 @@ void Image::draw(GLuint texid, int textureWidth, int textureHeight,
     
     // section matrix
     mat4x4 sect(1.f);
-    v = {(float)src->x / textureWidth, (float)src->y / textureHeight, 0.f, 0.f};
-    (void)translate_mat(&m, &sect, &v); sect = m;
-    v = {(float)src->w / textureWidth, (float)src->h / textureHeight, 0.f, 0.f};
-    (void)scale_mat(&m, &sect, &v); sect = m;
+    if ( src->x != 0 || src->y != 0
+        || src->w != textureWidth || src->h != textureHeight )
+    {
+        v = {(float)src->x / textureWidth, (float)src->y / textureHeight, 0.f, 0.f};
+        (void)translate_mat(&m, &sect, &v); sect = m;
+        v = {(float)src->w / textureWidth, (float)src->h / textureHeight, 0.f, 0.f};
+        (void)scale_mat(&m, &sect, &v); sect = m;
+    }
     GL_CHECK_ERR(glUniformMatrix4fv(shader.uniform("uSection"), 1, GL_FALSE, (float*)&sect));
 
     // draw image
@@ -306,10 +331,9 @@ void Image::draw(GLuint texid, int textureWidth, int textureHeight,
     const SDL_Rect* src, const SDL_Rect dest, const SDL_Rect viewport,
     const Uint32& color, real_t angle)
 {
-	// read color
-	Uint8 r, g, b, a;
-	getColor(color, &r, &g, &b, &a);
-	if (!a) {
+	// Alpha occupies the high byte in makeColor's packed format. setupGL()
+	// performs the full color decode after this early-out.
+	if ( (color & 0xff000000u) == 0 ) {
 		return;
 	}
     
@@ -326,8 +350,7 @@ void Image::draw(GLuint texid, int textureWidth, int textureHeight,
     mat4x4 m;
     
     // projection matrix
-    mat4x4 proj(1.f);
-    (void)ortho(&proj, viewport.x, viewport.x + viewport.w, viewport.y, viewport.y + viewport.h, -1.f, 1.f);
+    const mat4x4& proj = imageProjectionForViewport(viewport);
     GL_CHECK_ERR(glUniformMatrix4fv(shader.uniform("uProj"), 1, GL_FALSE, (float*)&proj));
     
     // view matrix
@@ -344,10 +367,14 @@ void Image::draw(GLuint texid, int textureWidth, int textureHeight,
     
     // section matrix
     mat4x4 sect(1.f);
-    v = {(float)src->x / textureWidth, (float)src->y / textureHeight, 0.f, 0.f};
-    (void)translate_mat(&m, &sect, &v); sect = m;
-    v = {(float)src->w / textureWidth, (float)src->h / textureHeight, 0.f, 0.f};
-    (void)scale_mat(&m, &sect, &v); sect = m;
+    if ( src->x != 0 || src->y != 0
+        || src->w != textureWidth || src->h != textureHeight )
+    {
+        v = {(float)src->x / textureWidth, (float)src->y / textureHeight, 0.f, 0.f};
+        (void)translate_mat(&m, &sect, &v); sect = m;
+        v = {(float)src->w / textureWidth, (float)src->h / textureHeight, 0.f, 0.f};
+        (void)scale_mat(&m, &sect, &v); sect = m;
+    }
     GL_CHECK_ERR(glUniformMatrix4fv(shader.uniform("uSection"), 1, GL_FALSE, (float*)&sect));
 
     // draw image
@@ -374,10 +401,9 @@ void Image::drawClockwise(
     const SDL_Rect* src, const SDL_Rect dest,
     const SDL_Rect viewport, const Uint32& color)
 {
-    // read color
-    Uint8 r, g, b, a;
-    getColor(color, &r, &g, &b, &a);
-    if (!a) {
+    // Alpha occupies the high byte in makeColor's packed format. setupGL()
+    // performs the full color decode after this early-out.
+    if ( (color & 0xff000000u) == 0 ) {
         return;
     }
     
@@ -394,8 +420,7 @@ void Image::drawClockwise(
     mat4x4 m;
     
     // projection matrix
-    mat4x4 proj(1.f);
-    (void)ortho(&proj, viewport.x, viewport.x + viewport.w, viewport.y, viewport.y + viewport.h, -1.f, 1.f);
+    const mat4x4& proj = imageProjectionForViewport(viewport);
     GL_CHECK_ERR(glUniformMatrix4fv(shader.uniform("uProj"), 1, GL_FALSE, (float*)&proj));
     
     // view matrix
@@ -408,10 +433,14 @@ void Image::drawClockwise(
     
     // section matrix
     mat4x4 sect(1.f);
-    v = {(float)src->x / textureWidth, (float)src->y / textureHeight, 0.f, 0.f};
-    (void)translate_mat(&m, &sect, &v); sect = m;
-    v = {(float)src->w / textureWidth, (float)src->h / textureHeight, 0.f, 0.f};
-    (void)scale_mat(&m, &sect, &v); sect = m;
+    if ( src->x != 0 || src->y != 0
+        || src->w != textureWidth || src->h != textureHeight )
+    {
+        v = {(float)src->x / textureWidth, (float)src->y / textureHeight, 0.f, 0.f};
+        (void)translate_mat(&m, &sect, &v); sect = m;
+        v = {(float)src->w / textureWidth, (float)src->h / textureHeight, 0.f, 0.f};
+        (void)scale_mat(&m, &sect, &v); sect = m;
+    }
     GL_CHECK_ERR(glUniformMatrix4fv(shader.uniform("uSection"), 1, GL_FALSE, (float*)&sect));
 
     // draw image
@@ -428,31 +457,64 @@ void Image::drawClockwise(
     }
 }
 
-static std::unordered_map<std::string, Image*> hashed_images;
+struct ImageHash
+{
+	std::size_t operator()(const std::string& value) const noexcept
+	{
+		return std::hash<std::string_view>{}(value);
+	}
+	std::size_t operator()(const char* value) const noexcept
+	{
+		return std::hash<std::string_view>{}(value ? std::string_view(value) : std::string_view{});
+	}
+};
+
+static std::unordered_map<std::string, Image*, ImageHash> hashed_images;
 static const size_t IMAGE_BUDGET = 1 * 1024 * 1024 * 512; // in bytes
 static size_t IMAGE_VOLUME = 0; // in bytes
+static size_t IMAGE_CACHE_GENERATION = 1;
 
 size_t Image::hash(const char* name) {
 	if (!name || name[0] == '\0') {
 		return 0;
 	}
-	return hashed_images.hash_function()(name);
+	return ImageHash{}(name);
+}
+
+size_t Image::cacheGeneration() {
+	return IMAGE_CACHE_GENERATION;
 }
 
 Image* Image::get(size_t hash, const char* name) {
 	if (!name || name[0] == '\0') {
 		return nullptr;
 	}
+	static thread_local Image* lastImage = nullptr;
+	static thread_local size_t lastImageGeneration = 0;
+	static thread_local size_t lastImageHash = 0;
+	if ( lastImageGeneration == IMAGE_CACHE_GENERATION
+		&& lastImage
+		&& lastImageHash == hash
+		&& strcmp(lastImage->getName(), name) == 0 )
+	{
+		return lastImage;
+	}
 
 	// search for text using precomputed hash
 	auto& map = hashed_images;
 	auto bc = map.bucket_count();
 	if (bc) {
-		const auto& hash_fn = map.hash_function();
 		auto chash = !(bc & (bc - 1)) ? hash & (bc - 1) :
 			(hash < bc ? hash : hash % bc);
 		for (auto it = map.begin(chash); it != map.end(chash); ++it) {
-			if (hash == hash_fn(it->first) && it->first == name) {
+			// Every key in this bucket was placed there using the same hash
+			// function. The caller's hash has already selected the bucket, so
+			// re-hashing each stored key only adds work before the real key
+			// comparison.
+			if (it->first == name) {
+				lastImage = it->second;
+				lastImageGeneration = IMAGE_CACHE_GENERATION;
+				lastImageHash = hash;
 				return it->second;
 			}
 		}
@@ -467,15 +529,50 @@ Image* Image::get(size_t hash, const char* name) {
 	IMAGE_VOLUME += sizeof(Image) + sizeof(SDL_Surface); // header data
 	IMAGE_VOLUME += image->getWidth() * image->getHeight() * 4; // 32-bpp pixel data
 	IMAGE_VOLUME += 1024; // 1-kB buffer
+	lastImage = image;
+	lastImageGeneration = IMAGE_CACHE_GENERATION;
+	lastImageHash = hash;
 
 	return image;
 }
 
 Image* Image::get(const char* name) {
-	return get(hash(name), name);
+	if (!name || name[0] == '\0') {
+		return nullptr;
+	}
+	// UI callbacks often alternate between a small set of glyphs while
+	// reusing one std::string buffer. Keep a tiny pointer-keyed ring so those
+	// calls avoid rebuilding the same string hash; strcmp validates mutable
+	// buffers before a cached pointer is returned.
+	struct RecentLookup
+	{
+		const char* name = nullptr;
+		Image* image = nullptr;
+		size_t generation = 0;
+	};
+	static thread_local std::array<RecentLookup, 8> recentLookups{};
+	static thread_local size_t nextLookup = 0;
+	for ( const RecentLookup& lookup : recentLookups )
+	{
+		if ( lookup.name == name
+			&& lookup.generation == IMAGE_CACHE_GENERATION
+			&& lookup.image
+			&& strcmp(lookup.image->getName(), name) == 0 )
+		{
+			return lookup.image;
+		}
+	}
+	Image* image = get(hash(name), name);
+	RecentLookup& lookup = recentLookups[nextLookup];
+	lookup.name = name;
+	lookup.image = image;
+	lookup.generation = IMAGE_CACHE_GENERATION;
+	nextLookup = (nextLookup + 1) % recentLookups.size();
+	return image;
 }
 
 void Image::dumpCache() {
+	++IMAGE_CACHE_GENERATION;
 	for (auto image : hashed_images) {
 		delete image.second;
 	}

@@ -29,11 +29,19 @@ int pathMapZone = 1;
 namespace
 {
 bool playableFloorPathTileOpen(
-	const int x, const int y, const PlayableFloorId playableFloor,
+	const Sint32* floorTiles, const int tileColumnBase, const int layerOffset,
+	const int y,
 	const bool flying)
 {
-	const Sint32 floorTile = map.tileAt(x, y, FLOORLAYER, playableFloor);
-	const Sint32 obstacleTile = map.tileAt(x, y, OBSTACLELAYER, playableFloor);
+	const int index = y * MAPLAYERS + tileColumnBase;
+	const int floorLayer = FLOORLAYER + layerOffset;
+	const int obstacleLayer = OBSTACLELAYER + layerOffset;
+	const Sint32 floorTile = floorTiles && floorLayer < MAPLAYERS
+		? floorTiles[index + floorLayer]
+		: 0;
+	const Sint32 obstacleTile = floorTiles && obstacleLayer < MAPLAYERS
+		? floorTiles[index + obstacleLayer]
+		: 0;
 	if ( obstacleTile != 0 )
 	{
 		return false;
@@ -52,20 +60,48 @@ void buildPlayableFloorPathMap(
 	const bool flying)
 {
 	const std::size_t count = static_cast<std::size_t>(map.width) * map.height;
-	pathMap.assign(count, 0);
+	const auto* floor = map.playableFloors.find(playableFloor);
+	const bool derivedFromMapLayers = floor && floor->derivedFromMapLayers;
+	const Sint32* floorTiles = derivedFromMapLayers
+		? map.tiles
+		: map.tilesForPlayableFloor(playableFloor);
+	const int layerOffset = derivedFromMapLayers ? playableFloor : 0;
+	const int tileColumnStride = MAPLAYERS * map.height;
+	const int mapHeight = static_cast<int>(map.height);
+	pathMap.resize(count);
+	std::fill(pathMap.begin(), pathMap.end(), 0);
 	int zone = 1;
 	static constexpr int dx[4] = {1, -1, 0, 0};
 	static constexpr int dy[4] = {0, 0, 1, -1};
+	static thread_local std::vector<std::pair<int, int>> pending;
+	static thread_local std::vector<Uint8> walkableTiles;
+	if ( pending.capacity() < count )
+	{
+		pending.reserve(count);
+	}
+	walkableTiles.resize(count);
 	for ( int x = 0; x < map.width; ++x )
 	{
+		const int tileColumnBase = x * tileColumnStride;
+		const int mapColumnBase = x * mapHeight;
 		for ( int y = 0; y < map.height; ++y )
 		{
-			const int start = y + x * map.height;
-			if ( pathMap[start] || !playableFloorPathTileOpen(x, y, playableFloor, flying) )
+			walkableTiles[y + mapColumnBase] = playableFloorPathTileOpen(
+				floorTiles, tileColumnBase, layerOffset, y, flying) ? 1 : 0;
+		}
+	}
+	for ( int x = 0; x < map.width; ++x )
+	{
+		const int mapColumnBase = x * mapHeight;
+		for ( int y = 0; y < map.height; ++y )
+		{
+			const int start = y + mapColumnBase;
+			if ( pathMap[start] || !walkableTiles[start] )
 			{
 				continue;
 			}
-			std::vector<std::pair<int, int>> pending{{x, y}};
+			pending.clear();
+			pending.emplace_back(x, y);
 			pathMap[start] = zone;
 			for ( std::size_t index = 0; index < pending.size(); ++index )
 			{
@@ -78,9 +114,8 @@ void buildPlayableFloorPathMap(
 					{
 						continue;
 					}
-					const int next = ny + nx * map.height;
-					if ( !pathMap[next]
-						&& playableFloorPathTileOpen(nx, ny, playableFloor, flying) )
+					const int next = ny + nx * mapHeight;
+					if ( !pathMap[next] && walkableTiles[next] )
 					{
 						pathMap[next] = zone;
 						pending.emplace_back(nx, ny);
@@ -94,12 +129,33 @@ void buildPlayableFloorPathMap(
 
 }
 
+/*
+ * Explicit playable-floor geometry is stable between tile edits. Keep one
+ * revision for the process-wide map and let each thread retain its own path
+ * map buffers. Derived floors intentionally do not use this cache: their
+ * collision view can observe direct writes to the legacy authored layer
+ * stack.
+ */
+static std::uint64_t playableFloorPathMapRevision = 0;
+
+void invalidatePlayableFloorPathMaps()
+{
+	++playableFloorPathMapRevision;
+}
+
 #define STRAIGHTCOST 10
 #define DIAGONALCOST 14
 
 class GateGraph
 {
 	std::unordered_map<int, std::unordered_set<int>> edges;
+	static std::uint64_t gateZonePairKey(const int zone1, const int zone2)
+	{
+		const std::uint32_t first = static_cast<std::uint32_t>(std::min(zone1, zone2));
+		const std::uint32_t second = static_cast<std::uint32_t>(std::max(zone1, zone2));
+		return static_cast<std::uint64_t>(first)
+			| (static_cast<std::uint64_t>(second) << 32);
+	}
 public:
 	int* mapSubzones;
 	int numSubzones = 1;
@@ -147,6 +203,7 @@ public:
 	//std::unordered_map<Uint32, CachedPaths_t> cachedPaths; // key: zone/zone*10000
 
 	std::map<int, GateNode_t> gateNodes;
+	std::unordered_map<std::uint64_t, std::vector<const GateNode_t*>> gatesByZonePair;
 	std::unordered_map<int, std::unordered_set<int>> connectedZones;
 	void buildGraph(const int parentMapType);
 	void fillPathMap(int x, int y);
@@ -158,6 +215,7 @@ public:
 			free(mapSubzones);
 		}
 		gateNodes.clear();
+		gatesByZonePair.clear();
 		connectedZones.clear();
 		edges.clear();
 		//cachedPaths.clear();
@@ -186,41 +244,81 @@ public:
 	}
 	void addGate(int x, int y, int zone1, int zone2, Uint32 uid, int direction)
 	{
-		Uint32 key = x + 10000 * y;
-		gateNodes[key] = GateNode_t(x, y, zone1, zone2, uid, direction);
+		const int key = x + 10000 * y;
+		auto existingGate = gateNodes.find(key);
+		if ( existingGate != gateNodes.end() )
+		{
+			const std::uint64_t oldPairKey = gateZonePairKey(
+				existingGate->second.zone1, existingGate->second.zone2);
+			auto oldPair = gatesByZonePair.find(oldPairKey);
+			if ( oldPair != gatesByZonePair.end() )
+			{
+				for ( auto it = oldPair->second.begin(); it != oldPair->second.end(); ++it )
+				{
+					if ( *it == &existingGate->second )
+					{
+						oldPair->second.erase(it);
+						break;
+					}
+				}
+				if ( oldPair->second.empty() )
+				{
+					gatesByZonePair.erase(oldPair);
+				}
+			}
+			existingGate->second = GateNode_t(x, y, zone1, zone2, uid, direction);
+		}
+		else
+		{
+			existingGate = gateNodes.emplace(
+				key, GateNode_t(x, y, zone1, zone2, uid, direction)).first;
+		}
+		gatesByZonePair[gateZonePairKey(zone1, zone2)].push_back(&existingGate->second);
 	}
 	bool isConnected(int start, int end)
 	{
 		if ( start == end ) { return true; }
 		if ( start == 0 || end == 0 ) { return false; }
 
-		if ( connectedZones[start].find(end) != connectedZones[start].end() )
+		const auto connectedFromStart = connectedZones.find(start);
+		if ( connectedFromStart != connectedZones.end()
+			&& connectedFromStart->second.find(end) != connectedFromStart->second.end() )
 		{
 			return true;
 		}
-		if ( connectedZones[end].find(start) != connectedZones[end].end() )
+		const auto connectedFromEnd = connectedZones.find(end);
+		if ( connectedFromEnd != connectedZones.end()
+			&& connectedFromEnd->second.find(start) != connectedFromEnd->second.end() )
 		{
 			return true;
 		}
 
-		std::queue<int> frontier;
-		frontier.push(start);
+		static thread_local std::vector<int> frontier;
+		frontier.clear();
+		frontier.push_back(start);
+		size_t frontierIndex = 0;
 
-		std::unordered_set<int> visited;
+		static thread_local std::unordered_set<int> visited;
+		visited.clear();
+		visited.reserve(edges.size());
 		visited.insert(start);
-		while ( !frontier.empty() )
+		while ( frontierIndex < frontier.size() )
 		{
-			int current = frontier.front();
-			frontier.pop();
+			int current = frontier[frontierIndex++];
 			if ( current == end )
 			{
 				return true;
 			}
-			for ( auto neighbour : edges[current] )
+			const auto edgeIt = edges.find(current);
+			if ( edgeIt == edges.end() )
+			{
+				continue;
+			}
+			for ( auto neighbour : edgeIt->second )
 			{
 				if ( visited.find(neighbour) == visited.end() )
 				{
-					frontier.push(neighbour);
+					frontier.push_back(neighbour);
 					visited.insert(neighbour);
 				}
 			}
@@ -228,10 +326,19 @@ public:
 		return false;
 	}
 
-	std::unordered_set<int> getAccessibleNeighbours(int index, bool ignorePassable)
+	void getAccessibleNeighbours(int index, bool ignorePassable, std::unordered_set<int>& neighbours)
 	{
-		std::unordered_set<int> neighbours;
-		for ( auto zone : edges[index] )
+		neighbours.clear();
+		const auto edgeIt = edges.find(index);
+		if ( edgeIt == edges.end() )
+		{
+			return;
+		}
+		if ( neighbours.bucket_count() < edgeIt->second.size() )
+		{
+			neighbours.reserve(edgeIt->second.size());
+		}
+		for ( auto zone : edgeIt->second )
 		{
 			if ( ignorePassable )
 			{
@@ -239,14 +346,18 @@ public:
 				continue;
 			}
 
-			for ( auto& pair : gateNodes )
+			const auto gatePair = gatesByZonePair.find(gateZonePairKey(index, zone));
+			if ( gatePair == gatesByZonePair.end() )
 			{
-				auto& gate = pair.second;
+				continue;
+			}
+
+			for ( const GateNode_t* gate : gatePair->second )
+			{
 				// check the physical gate status
-				if ( (gate.zone1 == zone && gate.zone2 == index)
-					|| (gate.zone2 == zone && gate.zone1 == index) )
+				if ( gate )
 				{
-					list_t* list = checkTileForEntity(gate.x, gate.y);
+					list_t* list = checkTileForEntity(gate->x, gate->y);
 					bool isImpassable = false;
 					if ( list )
 					{
@@ -270,11 +381,11 @@ public:
 					if ( !isImpassable )
 					{
 						neighbours.insert(zone);
+						break;
 					}
 				}
 			}
 		}
-		return neighbours;
 	}
 
 	std::unordered_map<int, int> getPath(int start, int end)
@@ -300,26 +411,29 @@ public:
 		//auto& cachedPath = cachedPaths[key];
 		//cachedPath.setDirty(false);
 
-		std::queue<int> frontier;
-		frontier.push(start);
+		static thread_local std::vector<int> frontier;
+		frontier.clear();
+		frontier.push_back(start);
+		size_t frontierIndex = 0;
 
 		std::unordered_map<int, int> visited;
+		visited.reserve(edges.size());
 		visited[start] = start;
+		std::unordered_set<int> neighbours;
 
-		while ( !frontier.empty() )
+		while ( frontierIndex < frontier.size() )
 		{
-			int current = frontier.front();
-			frontier.pop();
+			int current = frontier[frontierIndex++];
 			if ( current == end )
 			{
 				return visited;
 			}
-			for ( auto neighbour : getAccessibleNeighbours(current, false) )
+			getAccessibleNeighbours(current, false, neighbours);
+			for ( auto neighbour : neighbours )
 			{
-				if ( visited.find(neighbour) == visited.end() )
+				if ( visited.emplace(neighbour, current).second )
 				{
-					frontier.push(neighbour);
-					visited[neighbour] = current;
+					frontier.push_back(neighbour);
 				}
 			}
 		}
@@ -408,7 +522,9 @@ int pathCheckObstacle(int x, int y, Entity* my, Entity* target)
 		}
 		if ( entity->sprite == 179 ) // collider
 		{
-			if ( (int)floor(entity->x / 16) == u && (int)floor(entity->y / 16) == v )
+			const int entityTileX = static_cast<int>(floor(entity->x / 16));
+			const int entityTileY = static_cast<int>(floor(entity->y / 16));
+			if ( entityTileX == u && entityTileY == v )
 			{
 				if ( entity->colliderHasCollision != 0 || entity->colliderDiggable != 0 )
 				{
@@ -450,7 +566,9 @@ int pathCheckObstacle(int x, int y, Entity* my, Entity* target)
 			|| entity->sprite == 303	// mailbox
 			)
 		{
-			if ( (int)floor(entity->x / 16) == u && (int)floor(entity->y / 16) == v )
+			const int entityTileX = static_cast<int>(floor(entity->x / 16));
+			const int entityTileY = static_cast<int>(floor(entity->y / 16));
+			if ( entityTileX == u && entityTileY == v )
 			{
 				return 1;
 			}
@@ -472,14 +590,16 @@ int pathCheckObstacle(int x, int y, Entity* my, Entity* target)
 
 -------------------------------------------------------------------------------*/
 
-typedef std::pair<int, int> pairtype;
-struct pair_hash
+using PathNodeKey = std::uint64_t;
+
+// A* nodes are keyed by their two signed tile coordinates. Packing them keeps
+// the existing out-of-bounds neighbor behavior while avoiding pair temporary
+// construction and the combining hash used by the old unordered_map key.
+PathNodeKey pathNodeKey(const int x, const int y)
 {
-    template <class T1, class T2>
-    std::size_t operator() (const std::pair<T1, T2> &pair) const {
-        return std::hash<T1>()(pair.first) ^ std::hash<T2>()(pair.second);
-    }
-};
+	return static_cast<PathNodeKey>(static_cast<std::uint32_t>(x))
+		| (static_cast<PathNodeKey>(static_cast<std::uint32_t>(y)) << 32);
+}
 
 static std::chrono::high_resolution_clock::time_point pathtime;
 static std::chrono::high_resolution_clock::time_point starttime;
@@ -495,7 +615,8 @@ static list_t* generatePathOnPlayableFloorInternal(
 	Entity* my, Entity* target,
 	GeneratePathTypes pathingType,
 	bool lavaIsPassable,
-	const bool notifyMonsterPathState);
+	const bool notifyMonsterPathState,
+	bool* pathFound);
 
 list_t* generatePath(
 	int x1, int y1, int x2, int y2,
@@ -506,7 +627,21 @@ list_t* generatePath(
 	return generatePathOnPlayableFloorInternal(
 		x1, y1, x2, y2,
 		my ? my->playableFloor : DEFAULT_PLAYABLE_FLOOR,
-		my, target, pathingType, lavaIsPassable, true);
+		my, target, pathingType, lavaIsPassable, true, nullptr);
+}
+
+bool generatePathExists(
+	int x1, int y1, int x2, int y2,
+	Entity* my, Entity* target,
+	GeneratePathTypes pathingType,
+	bool lavaIsPassable)
+{
+	bool pathFound = false;
+	generatePathOnPlayableFloorInternal(
+		x1, y1, x2, y2,
+		my ? my->playableFloor : DEFAULT_PLAYABLE_FLOOR,
+		my, target, pathingType, lavaIsPassable, true, &pathFound);
+	return pathFound;
 }
 
 list_t* generatePathOnPlayableFloor(
@@ -518,7 +653,7 @@ list_t* generatePathOnPlayableFloor(
 {
 	return generatePathOnPlayableFloorInternal(
 		x1, y1, x2, y2, playableFloor,
-		my, target, pathingType, lavaIsPassable, false);
+		my, target, pathingType, lavaIsPassable, false, nullptr);
 }
 
 static list_t* generatePathOnPlayableFloorInternal(
@@ -527,8 +662,14 @@ static list_t* generatePathOnPlayableFloorInternal(
 	Entity* my, Entity* target,
 	GeneratePathTypes pathingType,
 	bool lavaIsPassable,
-	const bool notifyMonsterPathState)
+	const bool notifyMonsterPathState,
+	bool* pathFound)
 {
+	if ( pathFound )
+	{
+		*pathFound = false;
+	}
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	if ( *cvar_pathing_debug )
 	{
 		pathtime = std::chrono::high_resolution_clock::now();
@@ -556,6 +697,8 @@ static list_t* generatePathOnPlayableFloorInternal(
 		lastGeneratePathTries = 0;
 		return NULL;
 	}
+	const auto myBehavior = my->behavior;
+	const Uint32 myUid = my->getUID();
 
 	x1 = std::min(std::max(0, x1), (int)map.width - 1);
 	y1 = std::min(std::max(0, y1), (int)map.height - 1);
@@ -567,39 +710,96 @@ static list_t* generatePathOnPlayableFloorInternal(
 	Stat* stats = my->getStats();
 	if ( stats )
 	{
-		levitating = isLevitating(stats);
+		levitating = isLevitating(
+			stats,
+			(myBehavior == &actPlayer || myBehavior == &actMonster) ? my : nullptr
+		);
 	}
-	if ( my )
-	{
-		if ( my->behavior == &actItem || my->behavior == &actArrowTrap || my->behavior == &actBoulderTrap )
+	if ( myBehavior == &actItem || myBehavior == &actArrowTrap || myBehavior == &actBoulderTrap )
 		{
 			levitating = true;
 		}
-	}
 
 	// for boulders falling and checking if a player can reach the ladder.
-	bool playerCheckPathToExit = (my && my->behavior == &actPlayer
+	bool playerCheckPathToExit = (myBehavior == &actPlayer
 		&& target && (target->behavior == &actLadder
 			|| target->behavior == &actLadderReverse
 			|| target->behavior == &actPortal));
-	bool playerCheckAchievement = (my && my->behavior == &actPlayer
+	bool playerCheckAchievement = (myBehavior == &actPlayer
 		&& target && (target->behavior == &actBomb || target->behavior == &actPlayerLimb || target->behavior == &actItem || target->behavior == &actSwitch));
 
-	int* pathMap = (int*) calloc(map.width * map.height, sizeof(int));
+	static thread_local std::vector<int> pathMapStorage;
+	const std::size_t pathMapSize = static_cast<std::size_t>(map.width)
+		* static_cast<std::size_t>(map.height);
+	pathMapStorage.resize(pathMapSize);
+	int* pathMap = pathMapStorage.data();
 	int pathMapType = GateGraph::GATE_GRAPH_GROUNDED;
 	const bool usePlayableFloorPathMap = playableFloor != DEFAULT_PLAYABLE_FLOOR;
-	std::vector<int> playableFloorGroundedPathMap;
-	std::vector<int> playableFloorFlyingPathMap;
-	bool waterWalking = my && my->isWaterWalking();
-	bool lavaWalking = my && my->isLavaWalking();
+	static thread_local std::vector<int> playableFloorGroundedPathMap;
+	static thread_local std::vector<int> playableFloorFlyingPathMap;
+	static thread_local PlayableFloorId cachedPlayableFloor = DEFAULT_PLAYABLE_FLOOR;
+	static thread_local const Sint32* cachedPlayableFloorTiles = nullptr;
+	static thread_local unsigned int cachedPlayableFloorWidth = 0;
+	static thread_local unsigned int cachedPlayableFloorHeight = 0;
+	static thread_local std::uint64_t cachedPlayableFloorRevision = 0;
+	static thread_local bool cachedPlayableFloorGroundedValid = false;
+	static thread_local bool cachedPlayableFloorFlyingValid = false;
+	bool waterWalking = false;
+	bool lavaWalking = false;
+	if ( my )
+	{
+		my->getWaterAndLavaWalking(waterWalking, lavaWalking, stats);
+	}
+	const bool useFlyingPathMap = levitating || playerCheckPathToExit || waterWalking || lavaWalking;
 	if ( !loading )
 	{
 		if ( usePlayableFloorPathMap )
 		{
-			buildPlayableFloorPathMap(playableFloorGroundedPathMap, playableFloor, false);
-			buildPlayableFloorPathMap(playableFloorFlyingPathMap, playableFloor, true);
+			const PlayableFloorData* playableFloorData = map.playableFloors.find(playableFloor);
+			const bool cachePlayableFloorPathMap = playableFloorData
+				&& !playableFloorData->derivedFromMapLayers;
+			const Sint32* playableFloorTiles = cachePlayableFloorPathMap
+				? map.tilesForPlayableFloor(playableFloor)
+				: nullptr;
+			if ( cachePlayableFloorPathMap && playableFloorTiles )
+			{
+				const bool cacheIdentityChanged = cachedPlayableFloor != playableFloor
+					|| cachedPlayableFloorTiles != playableFloorTiles
+					|| cachedPlayableFloorWidth != map.width
+					|| cachedPlayableFloorHeight != map.height
+					|| cachedPlayableFloorRevision != playableFloorPathMapRevision;
+				if ( cacheIdentityChanged )
+				{
+					cachedPlayableFloor = playableFloor;
+					cachedPlayableFloorTiles = playableFloorTiles;
+					cachedPlayableFloorWidth = map.width;
+					cachedPlayableFloorHeight = map.height;
+					cachedPlayableFloorRevision = playableFloorPathMapRevision;
+					cachedPlayableFloorGroundedValid = false;
+					cachedPlayableFloorFlyingValid = false;
+				}
+				std::vector<int>& cachedPathMap = useFlyingPathMap
+					? playableFloorFlyingPathMap
+					: playableFloorGroundedPathMap;
+				bool& cachedPathMapValid = useFlyingPathMap
+					? cachedPlayableFloorFlyingValid
+					: cachedPlayableFloorGroundedValid;
+				if ( !cachedPathMapValid )
+				{
+					buildPlayableFloorPathMap(cachedPathMap, playableFloor, useFlyingPathMap);
+					cachedPathMapValid = true;
+				}
+			}
+			else
+			{
+				// Derived floors are rebuilt per request so direct legacy-layer
+				// writes remain immediately visible to pathfinding.
+				buildPlayableFloorPathMap(
+					useFlyingPathMap ? playableFloorFlyingPathMap : playableFloorGroundedPathMap,
+					playableFloor, useFlyingPathMap);
+			}
 		}
-		if ( levitating || playerCheckPathToExit || waterWalking || lavaWalking )
+		if ( useFlyingPathMap )
 		{
 			memcpy(pathMap,
 				usePlayableFloorPathMap ? playableFloorFlyingPathMap.data() : pathMapFlying,
@@ -613,6 +813,10 @@ static list_t* generatePathOnPlayableFloorInternal(
 				map.width * map.height * sizeof(int));
 		}
 	}
+	else
+	{
+		std::fill(pathMapStorage.begin(), pathMapStorage.end(), 0);
+	}
 
 	// Illusion navigation is an actor-specific view over the copied path map;
 	// authoritative map tiles and shared Playable-Z path caches stay untouched.
@@ -620,15 +824,15 @@ static list_t* generatePathOnPlayableFloorInternal(
 		IllusionMagic::applyNavigationOverlays(pathMap, map.width, map.height,
 			*my, playableFloor);
 	int myPathMap = pathMap[y1 + x1 * map.height];
+	const int targetPathMap = pathMap[y2 + x2 * map.height];
 	if ( !loading )
 	{
 		if ( !myPathMap
 			|| (!illusionSupportChangedConnectivity
-				&& myPathMap != pathMap[y2 + x2 * map.height])
-			|| !pathMap[y2 + x2 * map.height]
+				&& myPathMap != targetPathMap)
+			|| !targetPathMap
 			|| (x1 == x2 && y1 == y2) )
 		{
-			free(pathMap);
 			if ( *cvar_pathing_debug )
 			{
 				auto now = std::chrono::high_resolution_clock::now();
@@ -636,15 +840,15 @@ static list_t* generatePathOnPlayableFloorInternal(
 				DebugStats.gui2 = DebugStats.gui2 + ms;
 			}
 			lastGeneratePathTries = 0;
-			if ( notifyMonsterPathState && my->behavior == &actMonster
+			if ( notifyMonsterPathState && myBehavior == &actMonster
 				&& (pathingType == GENERATE_PATH_ALLY_FOLLOW
 					|| pathingType == GENERATE_PATH_ALLY_FOLLOW2) )
 			{
-				monsterAllyFormations.updateOnPathFail(my->getUID(), my);
+				monsterAllyFormations.updateOnPathFail(myUid, my);
 			}
 			return NULL;
 		}
-		if ( my->behavior == &actMonster && !usePlayableFloorPathMap )
+		if ( myBehavior == &actMonster && !usePlayableFloorPathMap )
 		{
 			if ( gateGraph[pathMapType].bIsInit )
 			{
@@ -652,7 +856,6 @@ static list_t* generatePathOnPlayableFloorInternal(
 				if ( !bGatePath )
 				{
 					//messagePlayer(0, MESSAGE_DEBUG, "GATE GRAPH: %.4f", out1);
-					free(pathMap);
 					if ( *cvar_pathing_debug )
 					{
 						auto now = std::chrono::high_resolution_clock::now();
@@ -660,11 +863,11 @@ static list_t* generatePathOnPlayableFloorInternal(
 						DebugStats.gui2 = DebugStats.gui2 + ms;
 					}
 					lastGeneratePathTries = 0;
-					if ( notifyMonsterPathState && my->behavior == &actMonster
+					if ( notifyMonsterPathState && myBehavior == &actMonster
 						&& (pathingType == GENERATE_PATH_ALLY_FOLLOW
 							|| pathingType == GENERATE_PATH_ALLY_FOLLOW2) )
 					{
-						monsterAllyFormations.updateOnPathFail(my->getUID(), my);
+						monsterAllyFormations.updateOnPathFail(myUid, my);
 					}
 					return NULL;
 				}
@@ -674,68 +877,83 @@ static list_t* generatePathOnPlayableFloorInternal(
 
 	// for boulders falling and checking if a player can reach the ladder.
 	// if we're not levitating, we use the flying path map (for water/lava) and here we remove the empty air tiles from the pathMap.
-	if ( playerCheckPathToExit && !levitating )
+	if ( (playerCheckPathToExit && !levitating)
+		|| (!levitating && (waterWalking || lavaWalking)) )
 	{
+		const PlayableFloorData* pathFloorData =
+			map.playableFloors.find(playableFloor);
+		const bool authoredLayerStack =
+			playableFloor != DEFAULT_PLAYABLE_FLOOR
+			&& pathFloorData
+			&& pathFloorData->derivedFromMapLayers;
+		const Sint32* pathFloorTiles = authoredLayerStack
+			? map.tiles
+			: map.tilesForPlayableFloor(playableFloor);
+		const int pathFloorLayer = authoredLayerStack
+			? static_cast<int>(playableFloor) + FLOORLAYER
+			: FLOORLAYER;
+		const auto floorTileAt = [&](const int x, const int y) -> Sint32
+		{
+			if ( !pathFloorTiles
+				|| pathFloorLayer < 0
+				|| pathFloorLayer >= MAPLAYERS )
+			{
+				return 0;
+			}
+			const std::size_t index = static_cast<std::size_t>(pathFloorLayer)
+				+ static_cast<std::size_t>(y) * MAPLAYERS
+				+ static_cast<std::size_t>(x) * MAPLAYERS * map.height;
+			return pathFloorTiles[index];
+		};
+
 		for ( int y = 0; y < map.height; ++y )
 		{
 			for ( int x = 0; x < map.width; ++x )
 			{
-				if ( !map.tileAt(x, y, FLOORLAYER, playableFloor) )
+				const Sint32 floorTile = floorTileAt(x, y);
+				const bool unusableLiquid = floorTile != 0
+					&& !playerCheckPathToExit
+					&& ( (lavatiles[floorTile] && !lavaWalking)
+						|| (swimmingtiles[floorTile] && !waterWalking) );
+				if ( !floorTile || unusableLiquid )
 				{
 					pathMap[y + x * map.height] = 0;
 				}
 			}
-		}
 	}
-	else if ( !levitating && (waterWalking || lavaWalking) )
-	{
-		for ( int y = 0; y < map.height; ++y )
-		{
-			for ( int x = 0; x < map.width; ++x )
-			{
-				const Sint32 floorTile = map.tileAt(x, y, FLOORLAYER, playableFloor);
-				if ( !floorTile )
-				{
-					pathMap[y + x * map.height] = 0;
-				}
-				else if ( lavatiles[floorTile] && !lavaWalking )
-				{
-					pathMap[y + x * map.height] = 0;
-				}
-				else if ( swimmingtiles[floorTile] && !waterWalking )
-				{
-					pathMap[y + x * map.height] = 0;
-				}
-			}
-		}
 	}
 
+	const bool myIsDuck = my->getMonsterTypeFromSprite() == DUCK_SMALL;
+	const bool myIsMonster = myBehavior == &actMonster;
+	const bool myIsMinotaur = stats && stats->type == MINOTAUR;
+	const bool myIsFollower = my->monsterAllyIndex >= 0;
+	const bool myAvoidsSpearTraps = (stats && stats->type == HUMAN) || my->monsterAllyGetPlayerLeader();
 	Uint32 standingOnTrap = 0; // 0 - not checked.
 	for ( auto entityNode = map.entities->first; entityNode != nullptr; entityNode = entityNode->next )
 	{
 		Entity* entity = (Entity*)entityNode->element;
+		const auto entityBehavior = entity->behavior;
 		if ( entity->playableFloor != playableFloor )
 		{
 			continue;
 		}
 		if ( entity->flags[PASSABLE] )
 		{
-			if ( entity->behavior == &actSpearTrap 
-				&& ((my && my->getRace() == HUMAN) || my->monsterAllyGetPlayerLeader()) )
+			if ( entityBehavior == &actSpearTrap && myAvoidsSpearTraps )
 			{
 				// humans/followers know better than that!
 
 				// unless they're standing on a trap...
 				if ( standingOnTrap == 0 )
 				{
-					if ( my->getEntityBonusTrapResist() == 100 )
+					if ( my->getEntityBonusTrapResist(stats) == 100 )
 					{
 						standingOnTrap = 1; // 1 - standing on the trap.
 						continue;
 					}
 
-					std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 0);
-					for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end() && !standingOnTrap; ++it )
+					TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 0, nearbyTileLists);
+					for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end() && !standingOnTrap; ++it )
 					{
 						list_t* currentList = *it;
 						node_t* node;
@@ -766,14 +984,14 @@ static list_t* generatePathOnPlayableFloorInternal(
 				continue;
 			}
 		}
-		if ( entity->behavior == &actDoorFrame 
-			|| entity->behavior == &actDoor 
-			|| (entity->behavior == &actIronDoor && (entity->doorLocked == 0))
-			|| entity->behavior == &actMagicMissile )
+		if ( entityBehavior == &actDoorFrame
+			|| entityBehavior == &actDoor
+			|| (entityBehavior == &actIronDoor && (entity->doorLocked == 0))
+			|| entityBehavior == &actMagicMissile )
 		{
 			continue;
 		}
-		if ( playerCheckPathToExit && entity->behavior == &actGate )
+		if ( playerCheckPathToExit && entityBehavior == &actGate )
 		{
 			continue;
 		}
@@ -781,45 +999,50 @@ static list_t* generatePathOnPlayableFloorInternal(
 		{
 			continue;
 		}
-		if ( entity->behavior == &actMonster && 
-			((!my->checkEnemy(entity) && !entity->isInertMimic()) 
-				|| (my && my->getMonsterTypeFromSprite() == DUCK_SMALL) 
-				|| entity->sprite == 1822 /* fire sprite*/) )
+		if ( entityBehavior == &actMonster )
 		{
-			continue;
+			Stat* entityStats = entity->getStats();
+			const bool isEnemy = my->checkEnemy(entity, stats, entityStats);
+			if ( (!isEnemy && !entity->isInertMimic())
+				|| myIsDuck
+				|| entity->sprite == 1822 /* fire sprite*/ )
+			{
+				continue;
+			}
 		}
-		if ( entity->behavior == &actPlayer && my->monsterAllyIndex >= 0 
+		if ( entityBehavior == &actPlayer && myIsFollower
 			/*&& (my->monsterTarget == 0 || my->monsterAllyState == ALLY_STATE_MOVETO)*/ )
 		{
 			continue;
 		}
+		const int entityTileX = std::min<unsigned int>(std::max<int>(0, entity->x / 16), map.width - 1);
+		const int entityTileY = std::min<unsigned int>(std::max<int>(0, entity->y / 16), map.height - 1);
 		if ( lavaIsPassable )
 		{
-			int x = std::min<unsigned int>(std::max<int>(0, entity->x / 16), map.width - 1);
-			int y = std::min<unsigned int>(std::max<int>(0, entity->y / 16), map.height - 1);
+			const Sint32 floorTile = map.tileAt(entityTileX, entityTileY, FLOORLAYER, playableFloor);
 			if ( entity->sprite == 41
-			|| lavatiles[map.tileAt(x, y, FLOORLAYER, playableFloor)]
-			|| swimmingtiles[map.tileAt(x, y, FLOORLAYER, playableFloor)] )
+			|| lavatiles[floorTile]
+			|| swimmingtiles[floorTile] )
 			{
 				//Fix to make ladders generate in hell.
 				continue;
 			}
 		}
-		if (playerCheckAchievement && (entity->behavior == &actMonster || entity->behavior == &actPlayer))
+		if (playerCheckAchievement && (entityBehavior == &actMonster || entityBehavior == &actPlayer))
 		{
 			continue;
 		}
-		if (stats && stats->type == MINOTAUR 
-			&& (entity->behavior == &actBoulder 
-				|| entity->behavior == &::actDaedalusShrine
-				|| entity->behavior == &actIronDoor
+		if (myIsMinotaur
+			&& (entityBehavior == &actBoulder
+				|| entityBehavior == &::actDaedalusShrine
+				|| entityBehavior == &actIronDoor
 				|| (entity->isDamageableCollider()
 				&& (entity->colliderHasCollision & EditorEntityData_t::COLLIDER_COLLISION_FLAG_MINO))))
 		{
 			// minotaurs bust through boulders, not an obstacle
 			continue;
 		}
-		else if ( (my && my->behavior == &actMonster) && entity->isDamageableCollider()
+		else if ( myIsMonster && entity->isDamageableCollider()
 			&& (entity->colliderHasCollision & EditorEntityData_t::COLLIDER_COLLISION_FLAG_NPC))
 		{
 			if ( *cvar_pathing_collider_npc )
@@ -827,39 +1050,51 @@ static list_t* generatePathOnPlayableFloorInternal(
 				continue;
 			}
 		}
-		int x = std::min<unsigned int>(std::max<int>(0, entity->x / 16), map.width - 1); //TODO: Why are int and double being compared? And why are int and unsigned int being compared?
-		int y = std::min<unsigned int>(std::max<int>(0, entity->y / 16), map.height - 1); //TODO: Why are int and double being compared? And why are int and unsigned int being compared?
-		pathMap[y + x * map.height] = 0;
+		pathMap[entityTileY + entityTileX * map.height] = 0;
 	}
 
-    // here begins actual A* code:
-    struct queue_type {
+	// here begins actual A* code:
+	static thread_local std::unordered_map<PathNodeKey, pathnode_t> openSet;
+	static thread_local std::unordered_map<PathNodeKey, pathnode_t> closedSet;
+	struct queue_type {
         int x, y;
-        std::unordered_map<pairtype, pathnode_t, pair_hash>& openSet;
+        Uint32 priority;
         bool operator>(const queue_type& rhs) const {
-            const auto find1 = openSet.find({x, y});
-            assert(find1 != openSet.end());
-            const auto& lhs_node = find1->second;
-            const auto find2 = rhs.openSet.find({rhs.x, rhs.y});
-            assert(find2 != openSet.end());
-            const auto& rhs_node = find2->second;
-            return lhs_node.g + lhs_node.h > rhs_node.g + rhs_node.h;
+            return priority > rhs.priority;
         }
-        queue_type& operator=(const queue_type& rhs) {
+		queue_type& operator=(const queue_type& rhs) {
             x = rhs.x;
             y = rhs.y;
+            priority = rhs.priority;
             return *this;
         }
     };
-    std::priority_queue<queue_type, std::vector<queue_type>, std::greater<queue_type>> queue;
-	std::unordered_map<pairtype, pathnode_t, pair_hash> openSet, closedSet;
+	struct path_queue_t : std::priority_queue<queue_type, std::vector<queue_type>, std::greater<queue_type>>
+	{
+		void clear()
+		{
+			this->c.clear();
+		}
+		void reserve(const std::size_t capacity)
+		{
+			if ( this->c.capacity() < capacity )
+			{
+				this->c.reserve(capacity);
+			}
+		}
+	};
+	static thread_local path_queue_t queue;
+	queue.clear();
+	openSet.clear();
+	closedSet.clear();
 
 	// create starting node in list
     const auto firstNode = pathnode_t{x1, y1, 0, heuristic(x1, y1, x2, y2), -1, -1};
-    openSet.insert({pairtype{firstNode.x, firstNode.y}, firstNode});
-	queue.push({x1, y1, openSet});
+	openSet.insert({pathNodeKey(firstNode.x, firstNode.y), firstNode});
+	queue.push({x1, y1, firstNode.g + firstNode.h});
 	int tries = 0;
 	int maxtries = *cvar_pathlimit;
+	const int pathMapMaxIndex = static_cast<int>(map.width) * static_cast<int>(map.height) - 1;
 	static ConsoleVariable<int> cvar_pathlimit_idlewalk("/pathlimit_idlewalk", 40);
 	static ConsoleVariable<int> cvar_pathlimit_allyfollow("/pathlimit_allyfollow", 200);
 	static ConsoleVariable<int> cvar_pathlimit_bosses("/pathlimit_bosses", 2000);
@@ -876,17 +1111,14 @@ static list_t* generatePathOnPlayableFloorInternal(
 		pathingType == GeneratePathTypes::GENERATE_PATH_ALLY_FOLLOW2)
 	{
 		maxtries = *cvar_pathlimit_allyfollow;
-		if ( my->behavior == &actMonster )
+		if ( myIsMonster && stats )
 		{
-			if ( Stat* myStats = my->getStats() )
+			if ( monsterAllyFormations.getFollowerTryExtendedPathSearch(*my, *stats) > 0 )
 			{
-				if ( monsterAllyFormations.getFollowerTryExtendedPathSearch(*my, *myStats) > 0 )
+				if ( *cvar_pathing_debug )
 				{
-					if ( *cvar_pathing_debug )
-					{
-						messagePlayer(0, MESSAGE_DEBUG, "Trying extended path range");
-						maxtries = *cvar_pathlimit_commandmove;
-					}
+					messagePlayer(0, MESSAGE_DEBUG, "Trying extended path range");
+					maxtries = *cvar_pathlimit_commandmove;
 				}
 			}
 		}
@@ -908,6 +1140,21 @@ static list_t* generatePathOnPlayableFloorInternal(
 	{
 		maxtries = *cvar_pathlimit_bosses;
 	}
+	if ( maxtries > 0 )
+	{
+		const std::size_t pathNodeCapacity = static_cast<std::size_t>(maxtries);
+		if ( openSet.bucket_count() < pathNodeCapacity )
+		{
+			openSet.reserve(pathNodeCapacity);
+		}
+		if ( closedSet.bucket_count() < pathNodeCapacity )
+		{
+			closedSet.reserve(pathNodeCapacity);
+		}
+		queue.reserve(pathNodeCapacity);
+	}
+	const int mapHeight = static_cast<int>(map.height);
+	const int columnOffsets[3] = { -mapHeight, 0, mapHeight };
 	while (!openSet.empty()) {
         if ((tries >= maxtries && !playerCheckPathToExit && !loading) ||
 			(tries >= 10000 && (playerCheckPathToExit || loading))) {
@@ -915,38 +1162,52 @@ static list_t* generatePathOnPlayableFloorInternal(
             break;
         }
         
-        const auto key = queue.top(); queue.pop();
-		const auto find = openSet.find({key.x, key.y});
-        assert(find != openSet.end());
+		const auto key = queue.top(); queue.pop();
+		const PathNodeKey currentPathNodeKey = pathNodeKey(key.x, key.y);
+		const auto find = openSet.find(currentPathNodeKey);
+		if ( find == openSet.end()
+			|| find->second.g + find->second.h != key.priority )
+		{
+			// The node was already expanded or improved after this entry was
+			// queued. Its newer entry carries the current priority.
+			continue;
+        }
         const auto pathnode = find->second;
-        openSet.erase({key.x, key.y});
-        closedSet.insert({{key.x, key.y}, pathnode});
+		openSet.erase(find);
+		closedSet.insert({currentPathNodeKey, pathnode});
         
 		if (pathnode.x == x2 && pathnode.y == y2) {
-			// found target, retrace path
-			auto path = (list_t*) malloc(sizeof(list_t));
-			path->first = nullptr;
-			path->last = nullptr;
-            auto find = closedSet.find(pairtype{pathnode.x, pathnode.y});
-			while (find != closedSet.end()) {
-                if (find->second.px == -1 || find->second.py == -1) {
+			list_t* path = nullptr;
+			if ( pathFound )
+			{
+				*pathFound = true;
+			}
+			else
+			{
+				// found target, retrace path
+				path = (list_t*) malloc(sizeof(list_t));
+				path->first = nullptr;
+				path->last = nullptr;
+				path->size = 0;
+				auto find = closedSet.find(currentPathNodeKey);
+				while (find != closedSet.end()) {
+					if (find->second.px == -1 || find->second.py == -1) {
                     // don't bother including the very first node on the path.
                     // the reason is, the starting tile isn't necessary to
                     // begin the path; and if an entity happens to be on
                     // the edge of its starting tile, it will actually
                     // double-back before going to the next one!
-                    break;
-                }
-                auto pathnode = (pathnode_t*)malloc(sizeof(pathnode_t));
-                *pathnode = find->second;
-                auto node = list_AddNodeFirst(path);
-                node->size = sizeof(pathnode_t);
-                node->deconstructor = defaultDeconstructor;
-                node->element = pathnode;
-                find = closedSet.find(pairtype{pathnode->px, pathnode->py});
+						break;
+					}
+					auto pathnode = (pathnode_t*)malloc(sizeof(pathnode_t));
+					*pathnode = find->second;
+					auto node = list_AddNodeFirst(path);
+					node->size = sizeof(pathnode_t);
+					node->deconstructor = defaultDeconstructor;
+					node->element = pathnode;
+					find = closedSet.find(pathNodeKey(pathnode->px, pathnode->py));
+				}
 			}
-			free(pathMap);
-
 			if ( *cvar_pathing_debug ) {
 				auto now = std::chrono::high_resolution_clock::now();
 				ms = std::chrono::duration_cast<std::chrono::microseconds>(now - pathtime);
@@ -954,13 +1215,14 @@ static list_t* generatePathOnPlayableFloorInternal(
 				messagePlayer(0, MESSAGE_DEBUG, "PASS (%d): path tries: %d", (int)pathingType, tries);
 			}
 			lastGeneratePathTries = tries;
-			if ( notifyMonsterPathState && my->behavior == &actMonster ) {
-				monsterAllyFormations.updateOnPathSucceed(my->getUID(), my);
+			if ( notifyMonsterPathState && myBehavior == &actMonster ) {
+				monsterAllyFormations.updateOnPathSucceed(myUid, my);
 			}
 			return path;
 		}
 
 		// expand search
+		const int pathNodeColumn = pathnode.x * mapHeight;
 		for (int y = -1; y <= 1; y++) {
 			for (int x = -1; x <= 1; x++) {
                 const int newx = pathnode.x + x;
@@ -968,25 +1230,25 @@ static list_t* generatePathOnPlayableFloorInternal(
 				if (x == 0 && y == 0) {
 					continue;
 				}
+				const bool diagonal = x != 0 && y != 0;
+				const int moveCost = diagonal ? DIAGONALCOST : STRAIGHTCOST;
 				int z = 0;
 				if (!loading) {
-					int index;
-					index = newy + newx * map.height;
-					index = std::min(std::max(0, index),
-                        (int)map.width * (int)map.height - 1);
+					const int xColumnOffset = columnOffsets[x + 1];
+					const int newXColumn = pathNodeColumn + xColumnOffset;
+					int index = newy + newXColumn;
+					index = std::min(std::max(0, index), pathMapMaxIndex);
 					if (!pathMap[index]) {
 						z++;
 					}
 					if (x && y) {
-						index = pathnode.y + newx * map.height;
-						index = std::min(std::max(0, index),
-                            (int)map.width * (int)map.height - 1);
+						index = pathnode.y + newXColumn;
+						index = std::min(std::max(0, index), pathMapMaxIndex);
 						if (!pathMap[index]) {
 							z++;
 						}
-						index = newy + x * map.height;
-						index = std::min(std::max(0, index),
-                            (int)map.width * (int)map.height - 1);
+						index = newy + xColumnOffset;
+						index = std::min(std::max(0, index), pathMapMaxIndex);
 						if (!pathMap[index]) {
 							z++;
 						}
@@ -1006,27 +1268,19 @@ static list_t* generatePathOnPlayableFloorInternal(
 					}
 				}
 				if (!z) {
-                    const auto key = pairtype{newx, newy};
-					bool alreadyadded = closedSet.find(key) != closedSet.end();
-                    auto find = openSet.find(key);
-					if (find != openSet.end()) {
-                        alreadyadded = true;
+					const auto key = pathNodeKey(newx, newy);
+					auto find = openSet.find(key);
+					if ( find != openSet.end() ) {
+						const int newG = pathnode.g + moveCost;
 						auto& childnode = find->second;
-                        if (x && y) {
-                            if (childnode.g > pathnode.g + DIAGONALCOST) {
-                                childnode.px = pathnode.x;
-                                childnode.py = pathnode.y;
-                                childnode.g = pathnode.g + DIAGONALCOST;
-                            }
-                        } else {
-                            if (childnode.g > pathnode.g + STRAIGHTCOST) {
-                                childnode.px = pathnode.x;
-                                childnode.py = pathnode.y;
-                                childnode.g = pathnode.g + STRAIGHTCOST;
-                            }
-                        }
+						if ( childnode.g > newG ) {
+								childnode.px = pathnode.x;
+								childnode.py = pathnode.y;
+								childnode.g = newG;
+								queue.push({newx, newy, childnode.g + childnode.h});
+				}
 					}
-					if (alreadyadded == false) {
+					else if ( closedSet.find(key) == closedSet.end() ) {
 						if (enableDebugKeys && *cvar_pathing_debug && keystatus[SDLK_g]) {
 							Entity* particle = spawnMagicParticle(my);
 							particle->sprite = 576;
@@ -1036,12 +1290,12 @@ static list_t* generatePathOnPlayableFloorInternal(
 							particle->scalex = 2.0;
 							particle->scaley = 2.0;
 							particle->scalez = 2.0;
-						}
+                        }
                         const auto newNode = pathnode_t{newx, newy,
-                            (x && y) ? (pathnode.g + DIAGONALCOST) : (pathnode.g + STRAIGHTCOST),
+                            pathnode.g + moveCost,
                             heuristic(newx, newy, x2, y2), pathnode.x, pathnode.y};
-                        openSet.insert({pairtype{newx, newy}, newNode});
-                        queue.push({newx, newy, openSet});
+						openSet.insert({key, newNode});
+						queue.push({newx, newy, newNode.g + newNode.h});
 					}
 				}
 			}
@@ -1049,20 +1303,20 @@ static list_t* generatePathOnPlayableFloorInternal(
 		++tries;
 	}
  
+
     // path failed
-	free(pathMap);
 	if ( *cvar_pathing_debug ) {
 		auto now = std::chrono::high_resolution_clock::now();
 		ms = std::chrono::duration_cast<std::chrono::microseconds>(now - pathtime);
 		DebugStats.gui2 = DebugStats.gui2 + ms;
 		messagePlayer(0, MESSAGE_DEBUG, "FAIL (%d) sprite: %d uid: %d : path tries: %d (%d, %d) to (%d, %d) ms: %.2f",
-            (int)pathingType, my->sprite, my->getUID(), tries, x1, y1, x2, y2, ms);
+            (int)pathingType, my->sprite, myUid, tries, x1, y1, x2, y2, ms);
 	}
 	lastGeneratePathTries = tries;
-	if (notifyMonsterPathState && my->behavior == &actMonster) {
+	if (notifyMonsterPathState && myBehavior == &actMonster) {
 		if (pathingType == GENERATE_PATH_ALLY_FOLLOW ||
             pathingType == GENERATE_PATH_ALLY_FOLLOW2) {
-            monsterAllyFormations.updateOnPathFail(my->getUID(), my);
+            monsterAllyFormations.updateOnPathFail(myUid, my);
         }
 	}
 	return NULL;
@@ -1081,6 +1335,7 @@ void fillPathMap(int* pathMap, int x, int y, int zone);
 void generatePathMaps()
 {
 	int x, y;
+	invalidatePlayableFloorPathMaps();
 
 	if ( pathMapGrounded )
 	{
@@ -1120,259 +1375,93 @@ void generatePathMaps()
 
 void fillPathMap(int* pathMap, int x, int y, int zone)
 {
-	bool obstacle = true;
-
-	int index = y * MAPLAYERS + x * MAPLAYERS * map.height;
-	if ( !map.tiles[OBSTACLELAYER + index] && map.tiles[index] 
-		&& !(swimmingtiles[map.tiles[index]] || lavatiles[map.tiles[index]]) )
-	{
-		obstacle = false;
-	}
-	else if ( pathMap == pathMapFlying && !map.tiles[OBSTACLELAYER + index] )
-	{
-		obstacle = false;
-	}
-	if ( obstacle == false )
-	{
-		node_t* node;
-		list_t* list = checkTileForEntity(x, y);
-		if ( list )
+	const int mapWidth = static_cast<int>(map.width);
+	const int mapHeight = static_cast<int>(map.height);
+	const int tileColumnStride = MAPLAYERS * mapHeight;
+	const bool flyingPathMap = pathMap == pathMapFlying;
+	const auto isWalkable = [&](const int tileX, const int tileY) {
+		const int tileIndex =
+			tileY * MAPLAYERS
+			+ tileX * tileColumnStride;
+		const Sint32 floorTile = map.tiles[tileIndex];
+		const bool noObstacleTile =
+			!map.tiles[OBSTACLELAYER + tileIndex];
+		bool obstacle =
+			!(noObstacleTile
+				&& floorTile
+				&& !(swimmingtiles[floorTile]
+					|| lavatiles[floorTile]));
+		if ( flyingPathMap && noObstacleTile )
 		{
-			for ( node = list->first; node != NULL; node = node->next )
+			obstacle = false;
+		}
+		if ( obstacle )
+		{
+			return false;
+		}
+
+		if ( list_t* list = checkTileForEntity(tileX, tileY) )
+		{
+			for ( node_t* node = list->first; node != nullptr; node = node->next )
 			{
 				Entity* entity = (Entity*)node->element;
-				if ( entity )
+				if ( entity && isPathObstacle(entity) )
 				{
-					if ( isPathObstacle(entity) )
-					{
-						obstacle = true;
-						break;
-					}
-					/*else if ( entity->behavior == &actWallBuilder || entity->behavior == &actWallBuster )
-					{
-						obstacle = false;
-						break;
-					}*/
+					return false;
 				}
 			}
-			//list_FreeAll(list);
-			//free(list);
 		}
-	}
+		return true;
+	};
 
-	if ( obstacle )
+	if ( !isWalkable(x, y) )
 	{
 		return;
 	}
 
-	pathMap[y + x * map.height] = zone;
-	bool repeat;
-	do
+	static constexpr int dx[4] = { 1, -1, 0, 0 };
+	static constexpr int dy[4] = { 0, 0, 1, -1 };
+	static thread_local std::vector<std::pair<int, int>> pending;
+	const std::size_t mapSize =
+		static_cast<std::size_t>(mapWidth)
+		* static_cast<std::size_t>(map.height);
+	if ( pending.capacity() < mapSize )
 	{
-		repeat = false;
+		pending.reserve(mapSize);
+	}
+	pending.clear();
+	pending.emplace_back(x, y);
+	pathMap[y + x * mapHeight] = zone;
 
-		int u, v;
-		for ( u = 0; u < map.width; u++ )
+	for ( std::size_t index = 0; index < pending.size(); ++index )
+	{
+		const auto [currentX, currentY] = pending[index];
+		for ( int direction = 0; direction < 4; ++direction )
 		{
-			for ( v = 0; v < map.height; v++ )
+			const int nextX = currentX + dx[direction];
+			const int nextY = currentY + dy[direction];
+			if ( nextX < 0
+				|| nextX >= mapWidth
+				|| nextY < 0
+				|| nextY >= map.height )
 			{
-				if ( pathMap[v + u * map.height] == zone )
-				{
-					if ( u < map.width - 1 )
-					{
-						if ( !pathMap[v + (u + 1)*map.height] )
-						{
-							bool foundObstacle = false;
-							bool foundWallModifier = false;
-							list_t* list = checkTileForEntity(u + 1, v);
-							if ( list )
-							{
-								node_t* node;
-								for ( node = list->first; node != NULL; node = node->next )
-								{
-									Entity* entity = (Entity*)node->element;
-									if ( entity )
-									{
-										if ( isPathObstacle(entity) )
-										{
-											foundObstacle = true;
-											break;
-										}
-										/*else if ( entity->behavior == &actWallBuilder || entity->behavior == &actWallBuster )
-										{
-											foundWallModifier = true;
-											break;
-										}*/
-									}
-								}
-								if ( foundWallModifier )
-								{
-									pathMap[v + (u + 1)*map.height] = zone;
-									repeat = true;
-								}
-								//list_FreeAll(list);
-								//free(list);
-							}
-							if ( !foundWallModifier && !foundObstacle )
-							{
-								int index = v * MAPLAYERS + (u + 1) * MAPLAYERS * map.height;
-								if ( !map.tiles[OBSTACLELAYER + index] && (pathMap == pathMapFlying 
-									|| (map.tiles[index] && !(swimmingtiles[map.tiles[index]] || lavatiles[map.tiles[index]]) )) )
-								{
-									pathMap[v + (u + 1)*map.height] = zone;
-									repeat = true;
-								}
-							}
-						}
-					}
-					if ( u > 0 )
-					{
-						if ( !pathMap[v + (u - 1)*map.height] )
-						{
-							bool foundObstacle = false;
-							bool foundWallModifier = false;
-							list_t* list = checkTileForEntity(u - 1, v);
-							if ( list )
-							{
-								node_t* node;
-								for ( node = list->first; node != NULL; node = node->next )
-								{
-									Entity* entity = (Entity*)node->element;
-									if ( entity )
-									{
-										if ( isPathObstacle(entity) )
-										{
-											foundObstacle = true;
-											break;
-										}
-										/*else if ( entity->behavior == &actWallBuilder || entity->behavior == &actWallBuster )
-										{
-											foundWallModifier = true;
-											break;
-										}*/
-									}
-								}
-								if ( foundWallModifier )
-								{
-									pathMap[v + (u - 1)*map.height] = zone;
-									repeat = true;
-								}
-								//list_FreeAll(list);
-								//free(list);
-							}
-							if ( !foundWallModifier && !foundObstacle )
-							{
-								int index = v * MAPLAYERS + (u - 1) * MAPLAYERS * map.height;
-								if ( !map.tiles[OBSTACLELAYER + index] && (pathMap == pathMapFlying 
-									|| (map.tiles[index] && !(swimmingtiles[map.tiles[index]] || lavatiles[map.tiles[index]])) ) )
-								{
-									pathMap[v + (u - 1)*map.height] = zone;
-									repeat = true;
-								}
-							}
-						}
-					}
-					if ( v < map.height - 1 )
-					{
-						if ( !pathMap[(v + 1) + u * map.height] )
-						{
-							bool foundObstacle = false;
-							bool foundWallModifier = false;
-							list_t* list = checkTileForEntity(u, v + 1);
-							if ( list )
-							{
-								node_t* node;
-								for ( node = list->first; node != NULL; node = node->next )
-								{
-									Entity* entity = (Entity*)node->element;
-									if ( entity )
-									{
-										if ( isPathObstacle(entity) )
-										{
-											foundObstacle = true;
-											break;
-										}
-										/*else if ( entity->behavior == &actWallBuilder || entity->behavior == &actWallBuster )
-										{
-											foundWallModifier = true;
-											break;
-										}*/
-									}
-								}
-								if ( foundWallModifier )
-								{
-									pathMap[(v + 1) + u * map.height] = zone;
-									repeat = true;
-								}
-								//list_FreeAll(list);
-								//free(list);
-							}
-							if ( !foundWallModifier && !foundObstacle )
-							{
-								int index = (v + 1) * MAPLAYERS + u * MAPLAYERS * map.height;
-								if ( !map.tiles[OBSTACLELAYER + index] && (pathMap == pathMapFlying 
-									|| (map.tiles[index] && !(swimmingtiles[map.tiles[index]] || lavatiles[map.tiles[index]])) ) )
-								{
-									pathMap[(v + 1) + u * map.height] = zone;
-									repeat = true;
-								}
-							}
-						}
-					}
-					if ( v > 0 )
-					{
-						if ( !pathMap[(v - 1) + u * map.height] )
-						{
-							bool foundObstacle = false;
-							bool foundWallModifier = false;
-							list_t* list = checkTileForEntity(u, v - 1);
-							if ( list )
-							{
-								node_t* node;
-								for ( node = list->first; node != NULL; node = node->next )
-								{
-									Entity* entity = (Entity*)node->element;
-									if ( entity )
-									{
-										if ( isPathObstacle(entity) )
-										{
-											foundObstacle = true;
-											break;
-										}
-										/*else if ( entity->behavior == &actWallBuilder || entity->behavior == &actWallBuster )
-										{
-											foundWallModifier = true;
-											break;
-										}*/
-									}
-								}
-								if ( foundWallModifier )
-								{
-									pathMap[(v - 1) + u * map.height] = zone;
-									repeat = true;
-								}
-								//list_FreeAll(list);
-								//free(list);
-							}
-							if ( !foundWallModifier && !foundObstacle )
-							{
-								int index = (v - 1) * MAPLAYERS + u * MAPLAYERS * map.height;
-								if ( !map.tiles[OBSTACLELAYER + index] && (pathMap == pathMapFlying 
-									|| (map.tiles[index] && !(swimmingtiles[map.tiles[index]] || lavatiles[map.tiles[index]]) )) )
-								{
-									pathMap[(v - 1) + u * map.height] = zone;
-									repeat = true;
-								}
-							}
-						}
-					}
-				}
+				continue;
 			}
+
+			const int nextIndex = nextY + nextX * mapHeight;
+			if ( pathMap[nextIndex] || !isWalkable(nextX, nextY) )
+			{
+				continue;
+			}
+			pathMap[nextIndex] = zone;
+			pending.emplace_back(nextX, nextY);
 		}
 	}
-	while ( repeat );
-	pathMapZone++;
+	++pathMapZone;
 }
+
+
+
 
 
 
@@ -1479,14 +1568,16 @@ void GateGraph::buildGraph(const int parentMapType)
 		return;
 	}
 
+	const int mapHeight = static_cast<int>(map.height);
 	bIsInit = true;
 	numSubzones = 1;
 	for ( int y = 0; y < map.height; y++ )
 	{
 		for ( int x = 0; x < map.width; x++ )
 		{
-			int zone = parentMap[y + x * map.height];
-			if ( zone > 0 && !mapSubzones[y + x * map.height] )
+			const int index = y + x * mapHeight;
+			int zone = parentMap[index];
+			if ( zone > 0 && !mapSubzones[index] )
 			{
 				fillPathMap(x, y);
 			}
@@ -1554,6 +1645,7 @@ void GateGraph::buildGraph(const int parentMapType)
 
 void GateGraph::fillPathMap(int x, int y)
 {
+	const int mapHeight = static_cast<int>(map.height);
 	int* parentMap = nullptr;
 	if ( parentMapType == GateGraph::GATE_GRAPH_GROUNDED )
 	{
@@ -1564,169 +1656,62 @@ void GateGraph::fillPathMap(int x, int y)
 		parentMap = pathMapFlying;
 	}
 
-	node_t* node;
-	list_t* list = checkTileForEntity(x, y);
-	if ( list )
-	{
-		for ( node = list->first; node != NULL; node = node->next )
+	const auto isGate = [](const int tileX, const int tileY) {
+		if ( list_t* list = checkTileForEntity(tileX, tileY) )
 		{
-			Entity* entity = (Entity*)node->element;
-			if ( entity )
+			for ( node_t* node = list->first; node != nullptr; node = node->next )
 			{
-				if ( entity->behavior == &actGate )
+				Entity* entity = static_cast<Entity*>(node->element);
+				if ( entity && entity->behavior == &actGate )
 				{
-					return;
+					return true;
 				}
 			}
 		}
+		return false;
+	};
+
+	if ( isGate(x, y) )
+	{
+		return;
 	}
 
-	mapSubzones[y + x * map.height] = numSubzones;
-
-	bool repeat;
-	do
+	static thread_local std::vector<std::pair<int, int>> pending;
+	const std::size_t mapSize = static_cast<std::size_t>(map.width) * map.height;
+	if ( pending.capacity() < mapSize )
 	{
-		repeat = false;
+		pending.reserve(mapSize);
+	}
+	pending.clear();
 
-		int u, v;
-		for ( u = 0; u < map.width; u++ )
+	const int startIndex = y + x * mapHeight;
+	mapSubzones[startIndex] = numSubzones;
+	pending.emplace_back(x, y);
+	for ( std::size_t index = 0; index < pending.size(); ++index )
+	{
+		const auto [currentX, currentY] = pending[index];
+		static constexpr int dx[4] = { 1, -1, 0, 0 };
+		static constexpr int dy[4] = { 0, 0, 1, -1 };
+		for ( int direction = 0; direction < 4; ++direction )
 		{
-			for ( v = 0; v < map.height; v++ )
+			const int nextX = currentX + dx[direction];
+			const int nextY = currentY + dy[direction];
+			if ( nextX < 0 || nextX >= map.width || nextY < 0 || nextY >= map.height )
 			{
-				if ( mapSubzones[v + u * map.height] == numSubzones )
-				{
-					if ( u < map.width - 1 )
-					{
-						if ( !mapSubzones[v + (u + 1)*map.height] )
-						{
-							bool foundObstacle = false;
-							list_t* list = checkTileForEntity(u + 1, v);
-							if ( list )
-							{
-								node_t* node;
-								for ( node = list->first; node != NULL; node = node->next )
-								{
-									Entity* entity = (Entity*)node->element;
-									if ( entity )
-									{
-										if ( entity->behavior == &actGate )
-										{
-											foundObstacle = true;
-											break;
-										}
-									}
-								}
-							}
-							if ( !foundObstacle )
-							{
-								if ( parentMap[v + (u + 1)*map.height] )
-								{
-									mapSubzones[v + (u + 1)*map.height] = numSubzones;
-									repeat = true;
-								}
-							}
-						}
-					}
-					if ( u > 0 )
-					{
-						if ( !mapSubzones[v + (u - 1)*map.height] )
-						{
-							bool foundObstacle = false;
-							list_t* list = checkTileForEntity(u - 1, v);
-							if ( list )
-							{
-								node_t* node;
-								for ( node = list->first; node != NULL; node = node->next )
-								{
-									Entity* entity = (Entity*)node->element;
-									if ( entity )
-									{
-										if ( entity->behavior == &actGate )
-										{
-											foundObstacle = true;
-											break;
-										}
-									}
-								}
-							}
-							if ( !foundObstacle )
-							{
-								if ( parentMap[v + (u - 1)*map.height] )
-								{
-									mapSubzones[v + (u - 1)*map.height] = numSubzones;
-									repeat = true;
-								}
-							}
-						}
-					}
-					if ( v < map.height - 1 )
-					{
-						if ( !mapSubzones[(v + 1) + u * map.height] )
-						{
-							bool foundObstacle = false;
-							list_t* list = checkTileForEntity(u, v + 1);
-							if ( list )
-							{
-								node_t* node;
-								for ( node = list->first; node != NULL; node = node->next )
-								{
-									Entity* entity = (Entity*)node->element;
-									if ( entity )
-									{
-										if ( entity->behavior == &actGate )
-										{
-											foundObstacle = true;
-											break;
-										}
-									}
-								}
-							}
-							if ( !foundObstacle )
-							{
-								if ( parentMap[(v + 1) + u*map.height] )
-								{
-									mapSubzones[(v + 1) + u * map.height] = numSubzones;
-									repeat = true;
-								}
-							}
-						}
-					}
-					if ( v > 0 )
-					{
-						if ( !mapSubzones[(v - 1) + u * map.height] )
-						{
-							bool foundObstacle = false;
-							list_t* list = checkTileForEntity(u, v - 1);
-							if ( list )
-							{
-								node_t* node;
-								for ( node = list->first; node != NULL; node = node->next )
-								{
-									Entity* entity = (Entity*)node->element;
-									if ( entity )
-									{
-										if ( entity->behavior == &actGate )
-										{
-											foundObstacle = true;
-											break;
-										}
-									}
-								}
-							}
-							if ( !foundObstacle )
-							{
-								if ( parentMap[(v - 1) + u*map.height] )
-								{
-									mapSubzones[(v - 1) + u * map.height] = numSubzones;
-									repeat = true;
-								}
-							}
-						}
-					}
-				}
+				continue;
 			}
+
+			const int nextIndex = nextY + nextX * mapHeight;
+			if ( mapSubzones[nextIndex]
+				|| !parentMap[nextIndex]
+				|| isGate(nextX, nextY) )
+			{
+				continue;
+			}
+			mapSubzones[nextIndex] = numSubzones;
+			pending.emplace_back(nextX, nextY);
 		}
-	} while ( repeat );
+	}
 	++numSubzones;
 }
 

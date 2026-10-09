@@ -67,6 +67,7 @@ enum ArrowSpriteTypes : int
 
 void actArrow(Entity* my)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	node_t* node = nullptr;
 
 	// lifespan
@@ -174,15 +175,17 @@ void actArrow(Entity* my)
 			{
 				if ( Entity* entity = spawnFlame(my, SPRITE_FLAME) )
 				{
+					const real_t yawCos = cos(my->yaw);
+					const real_t yawSin = sin(my->yaw);
 					if ( ARROW_STUCK == 1 )
 					{
-						entity->x += .5 * cos(my->yaw);
-						entity->y += .5 * sin(my->yaw);
+						entity->x += .5 * yawCos;
+						entity->y += .5 * yawSin;
 					}
 					else
 					{
-						entity->x += 1.5 * cos(my->yaw);
-						entity->y += 1.5 * sin(my->yaw);
+						entity->x += 1.5 * yawCos;
+						entity->y += 1.5 * yawSin;
 					}
 					entity->z = my->z;
 				}
@@ -375,7 +378,8 @@ void actArrow(Entity* my)
 				for ( node_t* node = map.creatures->first; node != nullptr; node = node->next )
 				{
 					Entity* entity = (Entity*)node->element;
-					if ( entity && (entity->behavior == &actMonster || entity->behavior == &actPlayer) )
+					const auto entityBehavior = entity ? entity->behavior : nullptr;
+					if ( entity && (entityBehavior == &actMonster || entityBehavior == &actPlayer) )
 					{
 						if ( entityInsideEntity(my, entity) )
 						{
@@ -388,21 +392,26 @@ void actArrow(Entity* my)
 		}
 
 		bool hitSomething = false;
+		real_t arrowYawCos = 0.0;
+		real_t arrowYawSin = 0.0;
 		if ( multiplayer != CLIENT )
 		{
 			// horizontal motion
-			ARROW_VELX = cos(my->yaw) * my->arrowSpeed;
-			ARROW_VELY = sin(my->yaw) * my->arrowSpeed;
+			arrowYawCos = cos(my->yaw);
+			arrowYawSin = sin(my->yaw);
+			ARROW_VELX = arrowYawCos * my->arrowSpeed;
+			ARROW_VELY = arrowYawSin * my->arrowSpeed;
 			ARROW_OLDX = my->x;
 			ARROW_OLDY = my->y;
 
 			my->processEntityWind();
 			bool halfSpeedCheck = false;
 			static ConsoleVariable<bool> cvar_arrow_clip("/arrow_clip_test", true);
-			if ( my->arrowSpeed > 4.0 ) // can clip through thin gates
+			const real_t arrowSpeedSquared = my->arrowSpeed * my->arrowSpeed;
+			if ( arrowSpeedSquared > 4.0 * 4.0 ) // can clip through thin gates
 			{
-				auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1);
-				for ( auto it : entLists )
+				TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1, nearbyTileLists);
+				for ( auto it : nearbyTileLists )
 				{
 					if ( !*cvar_arrow_clip && (svFlags & SV_FLAG_CHEATS) )
 					{
@@ -411,9 +420,13 @@ void actArrow(Entity* my)
 					for ( node_t* node = it->first; node != nullptr; node = node->next )
 					{
 						Entity* entity = (Entity*)node->element;
-						if ( entity->behavior == &actGate || entity->behavior == &actDoor || entity->behavior == &actIronDoor )
+						const auto entityBehavior = entity->behavior;
+						if ( entityBehavior == &actGate || entityBehavior == &actDoor || entityBehavior == &actIronDoor )
 						{
-							if ( entityDist(my, entity) <= my->arrowSpeed )
+							const real_t deltaX = my->x - entity->x;
+							const real_t deltaY = my->y - entity->y;
+							if ( entity->playableFloor == my->playableFloor
+								&& deltaX * deltaX + deltaY * deltaY <= arrowSpeedSquared )
 							{
 								halfSpeedCheck = true;
 								break;
@@ -430,18 +443,20 @@ void actArrow(Entity* my)
 			if ( !halfSpeedCheck )
 			{
 				real_t dist = clipMove(&my->x, &my->y, ARROW_VELX, ARROW_VELY, my);
-				hitSomething = dist != sqrt(ARROW_VELX * ARROW_VELX + ARROW_VELY * ARROW_VELY);
+				const real_t velocitySquared = ARROW_VELX * ARROW_VELX + ARROW_VELY * ARROW_VELY;
+				hitSomething = dist < 0.0 || dist * dist != velocitySquared;
 			}
 			else
 			{
 				real_t vel_x = ARROW_VELX / 2.0;
 				real_t vel_y = ARROW_VELY / 2.0;
 				real_t dist = clipMove(&my->x, &my->y, vel_x, vel_y, my);
-				hitSomething = dist != sqrt(vel_x * vel_x + vel_y * vel_y);
+				const real_t velocitySquared = vel_x * vel_x + vel_y * vel_y;
+				hitSomething = dist < 0.0 || dist * dist != velocitySquared;
 				if ( !hitSomething )
 				{
 					dist = clipMove(&my->x, &my->y, vel_x, vel_y, my);
-					hitSomething = dist != sqrt(vel_x * vel_x + vel_y * vel_y);
+					hitSomething = dist < 0.0 || dist * dist != velocitySquared;
 				}
 			}
 		}
@@ -517,12 +532,13 @@ void actArrow(Entity* my)
 				ARROW_STUCK = 1;
 				if ( !arrowSpawnedInsideEntity && !arrowInGround && hitSomething && hit.entity )
 				{
-					if ( my->arrowArmorPierce > 0 && hit.entity && hit.entity->getUID() > 0 )
+					const Uint32 hitEntityUid = hit.entity->getUID();
+					if ( my->arrowArmorPierce > 0 && hitEntityUid > 0 )
 					{
 						if ( hit.entity->getStats() || hit.entity->isDamageableCollider() )
 						{
 							ARROW_STUCK = 0;
-							my->collisionIgnoreTargets.insert(hit.entity->getUID());
+							my->collisionIgnoreTargets.insert(hitEntityUid);
 						}
 					}
 				}
@@ -541,8 +557,8 @@ void actArrow(Entity* my)
 			Entity* oentity = hit.entity;
 			lineTrace(my, my->x, my->y, my->yaw, sqrt(ARROW_VELX * ARROW_VELX + ARROW_VELY * ARROW_VELY), 0, false);
 			hit.entity = oentity;
-			my->x = hit.x - cos(my->yaw);
-			my->y = hit.y - sin(my->yaw);
+			my->x = hit.x - arrowYawCos;
+			my->y = hit.y - arrowYawSin;
 			ARROW_VELX = 0;
 			ARROW_VELY = 0;
 			ARROW_VELZ = 0;
@@ -555,19 +571,24 @@ void actArrow(Entity* my)
 			{
 				Entity* parent = uidToEntity(my->parent);
 				Stat* hitstats = hit.entity->getStats();
+				Stat* parentStats = parent ? parent->getStats() : nullptr;
+				const auto arrowHitEntityBehavior = hit.entity->behavior;
+				const Uint32 arrowHitEntityUid = hit.entity->getUID();
+				const auto arrowParentBehavior = parent ? parent->behavior : nullptr;
+				const Uint32 arrowParentUid = parent ? parent->getUID() : 0;
 				playSoundEntity(my, 72 + local_rng.rand() % 3, 64);
-				if ( hit.entity->behavior == &actChest || hit.entity->isInertMimic() )
+				if ( arrowHitEntityBehavior == &actChest || hit.entity->isInertMimic() )
 				{
 					playSoundEntity(hit.entity, 66, 64); //*tink*
 
 					if ( parent )
 					{
-						if ( parent->behavior == &actPlayer )
+					if ( arrowParentBehavior == &actPlayer )
 						{
 							messagePlayer(parent->skill[2], MESSAGE_COMBAT_BASIC, Language::get(667));
 							messagePlayer(parent->skill[2], MESSAGE_COMBAT_BASIC, Language::get(447));
 						}
-						if ( hit.entity->behavior == &actMonster )
+						if ( arrowHitEntityBehavior == &actMonster )
 						{
 							if ( hitstats )
 							{
@@ -596,9 +617,9 @@ void actArrow(Entity* my)
 					}
 					if ( hit.entity->isColliderWeakToSkill(PRO_RANGED) )
 					{
-						if ( parent && parent->getStats() )
+						if ( parentStats )
 						{
-							axe = 2 * (parent->getStats()->getModifiedProficiency(PRO_RANGED) / 20);
+							axe = 2 * (parentStats->getModifiedProficiency(PRO_RANGED) / 20);
 						}
 						axe = std::min(axe, 9);
 					}
@@ -617,7 +638,7 @@ void actArrow(Entity* my)
 
 					if ( entityHP > 0 )
 					{
-						if ( parent && parent->behavior == &actPlayer )
+						if ( parent && arrowParentBehavior == &actPlayer )
 						{
 							messagePlayer(parent->skill[2], MESSAGE_COMBAT_BASIC, Language::get(hit.entity->getColliderOnHitLangEntry()),
 								Language::get(hit.entity->getColliderLangName()));
@@ -627,15 +648,18 @@ void actArrow(Entity* my)
 					{
 						entityHP = 0;
 
-						hit.entity->colliderKillerUid = parent ? parent->getUID() : 0;
-						if ( parent && parent->behavior == &actPlayer )
+						hit.entity->colliderKillerUid = arrowParentUid;
+						if ( parent && arrowParentBehavior == &actPlayer )
 						{
 							if ( oldHP > 0 )
 							{
-								if ( parent->getStats() && parent->getStats()->getProficiency(PRO_RANGED) < SKILL_LEVEL_BASIC
-									&& local_rng.rand() % 20 == 0 )
+								if ( parentStats )
 								{
-									parent->increaseSkill(PRO_RANGED);
+									if ( parentStats->getProficiency(PRO_RANGED) < SKILL_LEVEL_BASIC
+										&& local_rng.rand() % 20 == 0 )
+									{
+										parent->increaseSkill(PRO_RANGED);
+									}
 								}
 							}
 
@@ -667,7 +691,8 @@ void actArrow(Entity* my)
 					if ( !(svFlags & SV_FLAG_FRIENDLYFIRE) )
 					{
 						// test for friendly fire
-						if ( parent && parent->checkFriend(hit.entity) && parent->friendlyFireProtection(hit.entity) )
+						if ( parent && parent->checkFriend(hit.entity, parentStats, hitstats)
+							&& parent->friendlyFireProtection(hit.entity, hitstats) )
 						{
 							if ( ARROW_STUCK > 0 )
 							{
@@ -723,7 +748,7 @@ void actArrow(Entity* my)
 					bool huntingDamage = false;
 					if ( my->arrowQuiverType == QUIVER_SILVER )
 					{
-						if ( hit.entity->isSmiteWeakMonster() )
+						if ( hit.entity->isSmiteWeakMonster(hitstats) )
 						{
 							// smite these creatures
 							silverDamage = true;
@@ -789,17 +814,16 @@ void actArrow(Entity* my)
 					}
 
 					int numBlessings = 0;
-					real_t targetACEffectiveness = Entity::getACEffectiveness(hit.entity, hitstats, hit.entity->behavior == &actPlayer, parent, parent ? parent->getStats() : nullptr, numBlessings);
+					real_t targetACEffectiveness = Entity::getACEffectiveness(hit.entity, hitstats, arrowHitEntityBehavior == &actPlayer, parent, parentStats, numBlessings);
 					int attackAfterReductions = static_cast<int>(std::max(0.0, ((my->arrowPower * targetACEffectiveness - enemyAC))) + (1.0 - targetACEffectiveness) * my->arrowPower);
 					int damage = attackAfterReductions;
 
 					bool backstab = false;
 					bool flanking = false;
-					if ( parent && parent->getStats() )
+					if ( parentStats )
 					{
-						Stat* parentStats = parent->getStats();
 						if ( parentStats->helmet && parentStats->helmet->type == HAT_HOOD_WHISPERS 
-							&& !monsterIsImmobileTurret(hit.entity, hitstats) && !hitstats->getEffectActive(EFF_STASIS) 
+							&& !monsterIsImmobileTurret(hit.entity, hitstats) && !hitstats->getEffectActiveUnchecked(EFF_STASIS)
 							&& !(hitstats->type == MIMIC
 								|| hitstats->type == MINIMIMIC 
 								|| hitstats->type == MONSTER_ADORCISED_WEAPON) )
@@ -808,7 +832,7 @@ void actArrow(Entity* my)
 							if ( (hitAngle >= 0 && hitAngle <= 2 * PI / 3) ) // 120 degree arc
 							{
 								int stealthCapstoneBonus = 1;
-								if ( parent->skillCapstoneUnlockedEntity(PRO_STEALTH) )
+								if ( parent->skillCapstoneUnlockedEntity(PRO_STEALTH, parentStats) )
 								{
 									stealthCapstoneBonus = 2;
 								}
@@ -831,7 +855,7 @@ void actArrow(Entity* my)
 								if ( (hit.entity->monsterState == MONSTER_STATE_WAIT
 									|| hit.entity->monsterState == MONSTER_STATE_PATH
 									|| (hit.entity->monsterState == MONSTER_STATE_HUNT /*&& uidToEntity(hit.entity->monsterTarget) == nullptr*/))
-									&& !hitstats->getEffectActive(EFF_ROOTED) )
+									&& !hitstats->getEffectActiveUnchecked(EFF_ROOTED) )
 								{
 									// unaware monster, get backstab damage.
 									int bonus = (parentStats->getModifiedProficiency(PRO_STEALTH) / 20 + 2) * (2 * stealthCapstoneBonus);
@@ -843,13 +867,13 @@ void actArrow(Entity* my)
 									}
 									damage += ((bonus * equipmentModifier) * bonusModifier);
 									if ( local_rng.rand() % chance == 0
-										&& hit.entity->behavior != &actPlayer
-										&& !(parent->behavior == &actPlayer && hit.entity->monsterAllyGetPlayerLeader()) )
+										&& arrowHitEntityBehavior != &actPlayer
+										&& !(arrowParentBehavior == &actPlayer && hit.entity->monsterAllyGetPlayerLeader()) )
 									{
-										if ( parent->behavior == &actPlayer && players[parent->skill[2]]->mechanics.allowedRaiseStealthAgainstEntity(*hit.entity) )
+									if ( arrowParentBehavior == &actPlayer && players[parent->skill[2]]->mechanics.allowedRaiseStealthAgainstEntity(*hit.entity) )
 										{
 											parent->increaseSkill(PRO_STEALTH);
-											players[parent->skill[2]]->mechanics.enemyRaisedStealthAgainst[hit.entity->getUID()]++;
+										players[parent->skill[2]]->mechanics.enemyRaisedStealthAgainst[arrowHitEntityUid]++;
 										}
 									}
 									backstab = true;
@@ -861,13 +885,13 @@ void actArrow(Entity* my)
 									int bonus = (parentStats->getModifiedProficiency(PRO_STEALTH) / 20 + 1) * (stealthCapstoneBonus);
 									damage += ((bonus * equipmentModifier) * bonusModifier);
 									if ( local_rng.rand() % 20 == 0 
-										&& hit.entity->behavior != &actPlayer
-										&& !(parent->behavior == &actPlayer && hit.entity->monsterAllyGetPlayerLeader()) )
+										&& arrowHitEntityBehavior != &actPlayer
+										&& !(arrowParentBehavior == &actPlayer && hit.entity->monsterAllyGetPlayerLeader()) )
 									{
-										if ( parent->behavior == &actPlayer && players[parent->skill[2]]->mechanics.allowedRaiseStealthAgainstEntity(*hit.entity) )
+									if ( arrowParentBehavior == &actPlayer && players[parent->skill[2]]->mechanics.allowedRaiseStealthAgainstEntity(*hit.entity) )
 										{
 											parent->increaseSkill(PRO_STEALTH);
-											players[parent->skill[2]]->mechanics.enemyRaisedStealthAgainst[hit.entity->getUID()]++;
+										players[parent->skill[2]]->mechanics.enemyRaisedStealthAgainst[arrowHitEntityUid]++;
 										}
 									}
 									flanking = true;
@@ -917,22 +941,22 @@ void actArrow(Entity* my)
 
 					Entity::modifyDamageMultipliersFromEffects(hit.entity, parent, damageMultiplier, DAMAGE_TABLE_RANGED, my);
 
-					if ( my->arrowArmorPierce > 0 && parent && parent->behavior == &actPlayer )
+					if ( my->arrowArmorPierce > 0 && parent && arrowParentBehavior == &actPlayer )
 					{
-						if ( parent->getStats() )
+						if ( parentStats )
 						{
 							/*real_t mult = 1.0;
 							if ( parent->getStats()->getModifiedProficiency(PRO_RANGED) >= SKILL_LEVEL_LEGENDARY )
 							{
 								mult = 2.0;
 							}*/
-							if ( parent->behavior == &actMonster )
+							if ( arrowParentBehavior == &actMonster )
 							{
-								damageMultiplier += std::min(25, std::max(0, statGetPER(parent->getStats(), parent))) / 100.0;
+								damageMultiplier += std::min(25, std::max(0, statGetPER(parentStats, parent))) / 100.0;
 							}
 							else
 							{
-								damageMultiplier += std::max(0, statGetPER(parent->getStats(), parent)) / 100.0;
+								damageMultiplier += std::max(0, statGetPER(parentStats, parent)) / 100.0;
 							}
 						}
 					}
@@ -949,9 +973,9 @@ void actArrow(Entity* my)
 					int trapResist = 0;
 					if ( parent )
 					{
-						if ( parent->behavior == &actArrowTrap )
+						if ( arrowParentBehavior == &actArrowTrap )
 						{
-							trapResist = hit.entity->getEntityBonusTrapResist();
+							trapResist = hit.entity->getEntityBonusTrapResist(hitstats);
 							if ( trapResist != 0 )
 							{
 								real_t mult = std::max(0.0, 1.0 - (trapResist / 100.0));
@@ -960,11 +984,11 @@ void actArrow(Entity* my)
 						}
 					}
 
-					if ( hitstats && hitstats->getEffectActive(EFF_GUARD_BODY) )
+					if ( hitstats && hitstats->getEffectActiveUnchecked(EFF_GUARD_BODY) )
 					{
 						thaumSpellArmorProc(hit.entity, *hitstats, false, parent, EFF_GUARD_BODY);
 					}
-					if ( hitstats && hitstats->getEffectActive(EFF_DIVINE_GUARD) )
+					if ( hitstats && hitstats->getEffectActiveUnchecked(EFF_DIVINE_GUARD) )
 					{
 						thaumSpellArmorProc(hit.entity, *hitstats, false, parent, EFF_DIVINE_GUARD);
 					}
@@ -979,16 +1003,17 @@ void actArrow(Entity* my)
 						Sint32 damageTaken = oldHP - hitstats->HP;
 						if ( damageTaken > 0 )
 						{
-							if ( hitstats->getEffectActive(EFF_DEFY_FLESH) )
+							if ( hitstats->getEffectActiveUnchecked(EFF_DEFY_FLESH) )
 							{
 								hit.entity->defyFleshProc(parent);
 							}
 							hit.entity->pinpointDamageProc(parent, damageTaken);
 						}
-						if ( hitstats->getEffectActive(EFF_SPORES) )
+						if ( hitstats->getEffectActiveUnchecked(EFF_SPORES) )
 						{
-							if ( hit.entity->behavior == &actPlayer 
-								&& hitstats->type == MYCONID && hitstats->getEffectActive(EFF_GROWTH) >= 4 )
+							const Uint8 growthEffect = hitstats->getEffectActiveUnchecked(EFF_GROWTH);
+							if ( arrowHitEntityBehavior == &actPlayer
+								&& hitstats->type == MYCONID && growthEffect >= 4 )
 							{
 								floorMagicCreateSpores(hit.entity, hit.entity->x, hit.entity->y, hit.entity, 0, SPELL_SPORES);
 							}
@@ -998,14 +1023,14 @@ void actArrow(Entity* my)
 					// write obituary
 					if ( parent )
 					{
-						if ( parent->behavior == &actArrowTrap )
+						if ( arrowParentBehavior == &actArrowTrap )
 						{
 							hit.entity->setObituary(Language::get(1503));
 							hitstats->killer = KilledBy::TRAP_ARROW;
 
 							if ( oldHP > hitstats->HP )
 							{
-								if ( hit.entity->behavior == &actPlayer )
+								if ( arrowHitEntityBehavior == &actPlayer )
 								{
 										Compendium_t::Events_t::eventUpdateWorld(hit.entity->skill[2], Compendium_t::CPDM_TRAP_DAMAGE, "arrow trap", oldHP - hitstats->HP);
 										if ( hitstats->HP <= 0 )
@@ -1013,7 +1038,7 @@ void actArrow(Entity* my)
 											Compendium_t::Events_t::eventUpdateWorld(hit.entity->skill[2], Compendium_t::CPDM_TRAP_KILLED_BY, "arrow trap", 1);
 										}
 								}
-								else if ( hit.entity->behavior == &actMonster )
+								else if ( arrowHitEntityBehavior == &actMonster )
 								{
 									if ( auto leader = hit.entity->monsterAllyGetPlayerLeader() )
 									{
@@ -1024,7 +1049,7 @@ void actArrow(Entity* my)
 
 							if ( hit.entity->onEntityTrapHitSacredPath(parent) )
 							{
-								if ( hit.entity->behavior == &actPlayer )
+								if ( arrowHitEntityBehavior == &actPlayer )
 								{
 									messagePlayerColor(hit.entity->skill[2], MESSAGE_COMBAT, makeColorRGB(0, 255, 0), 
 										Language::get(6472), Language::get(6291));
@@ -1037,11 +1062,11 @@ void actArrow(Entity* my)
 							parent->killedByMonsterObituary(hit.entity);
 						}
 
-						if ( hit.entity->behavior == &actPlayer )
+						if ( arrowHitEntityBehavior == &actPlayer )
 						{
 							Compendium_t::Events_t::eventUpdateCodex(hit.entity->skill[2], Compendium_t::CPDM_HP_MOST_DMG_LOST_ONE_HIT, "hp", oldHP - hitstats->HP);
 						}
-						if ( parent->behavior == &actPlayer )
+						if ( arrowParentBehavior == &actPlayer )
 						{
 							if ( oldHP > hitstats->HP )
 							{
@@ -1073,11 +1098,11 @@ void actArrow(Entity* my)
 								Compendium_t::Events_t::eventUpdate(parent->skill[2], Compendium_t::CPDM_DMG_0, (ItemType)my->arrowShotByWeapon, 1);
 							}
 						}
-						else if ( parent->behavior == &actMonster )
+						else if ( arrowParentBehavior == &actMonster )
 						{
 							if ( oldHP > hitstats->HP )
 							{
-								if ( Stat* parentStats = parent->getStats() )
+								if ( parentStats )
 								{
 									if ( parentStats->type == SENTRYBOT )
 									{
@@ -1091,9 +1116,10 @@ void actArrow(Entity* my)
 							}
 						}
 
-						if ( hit.entity->behavior == &actMonster && parent->behavior == &actPlayer )
+						if ( arrowHitEntityBehavior == &actMonster && arrowParentBehavior == &actPlayer )
 						{
-							if ( damage >= 80 && hitstats->type != HUMAN && !parent->checkFriend(hit.entity) )
+							if ( damage >= 80 && hitstats->type != HUMAN
+								&& !parent->checkFriend(hit.entity, parentStats, hitstats) )
 							{
 								achievementObserver.awardAchievement(parent->skill[2], AchievementObserver::BARONY_ACH_FELL_BEAST);
 							}
@@ -1110,7 +1136,7 @@ void actArrow(Entity* my)
 						Entity* gib = spawnGib(hit.entity);
 						serverSpawnGibForClient(gib);
 						playSoundEntity(hit.entity, 28, 64);
-						if ( hit.entity->behavior == &actPlayer )
+						if ( arrowHitEntityBehavior == &actPlayer )
 						{
 							if ( players[hit.entity->skill[2]]->isLocalPlayer() )
 							{
@@ -1144,34 +1170,34 @@ void actArrow(Entity* my)
 								doSkillIncrease = false; // no skill for killing/hurting other turrets.
 							}
 						}
-						else if ( hit.entity->behavior == &actMonster 
+						else if ( arrowHitEntityBehavior == &actMonster
 							&& (hit.entity->monsterAllyGetPlayerLeader() || (hitstats && achievementObserver.checkUidIsFromPlayer(hitstats->leader_uid) >= 0))
-							&& parent && parent->behavior == &actPlayer )
+							&& parent && arrowParentBehavior == &actPlayer )
 						{
 							doSkillIncrease = false; // no level up on allies
 						}
-						if ( hit.entity->behavior == &actPlayer && parent && parent->behavior == &actPlayer )
+						if ( arrowHitEntityBehavior == &actPlayer && parent && arrowParentBehavior == &actPlayer )
 						{
 							doSkillIncrease = false; // no skill for killing/hurting players
 						}
-						if ( hitstats->getEffectActive(EFF_STASIS) )
+						if ( hitstats->getEffectActiveUnchecked(EFF_STASIS) )
 						{
 							doSkillIncrease = false;
 						}
 
-						if ( doSkillIncrease && parent && parent->behavior == &actPlayer )
+						if ( doSkillIncrease && parent && arrowParentBehavior == &actPlayer )
 						{
-							if ( parent->isInvisible() && parent->checkEnemy(hit.entity) )
+							if ( parent->isInvisible(parentStats) && parent->checkEnemy(hit.entity) )
 							{
 								players[parent->skill[2]]->mechanics.updateSustainedSpellEvent(SPELL_INVISIBILITY, 10.0, 1.0, hit.entity);
 							}
 						}
 
 						int chance = 10;
-						if ( doSkillIncrease && (local_rng.rand() % chance == 0) && parent && parent->getStats() )
+						if ( doSkillIncrease && (local_rng.rand() % chance == 0) && parentStats )
 						{
 							if ( hitstats->type != DUMMYBOT 
-								|| (hitstats->type == DUMMYBOT && parent->getStats()->getProficiency(PRO_RANGED) < SKILL_LEVEL_BASIC) )
+								|| (hitstats->type == DUMMYBOT && parentStats->getProficiency(PRO_RANGED) < SKILL_LEVEL_BASIC) )
 							{
 								parent->increaseSkill(PRO_RANGED);
 							}
@@ -1180,7 +1206,7 @@ void actArrow(Entity* my)
 					else
 					{
 						// playSoundEntity(hit.entity, 66, 64); //*tink*
-						if ( hit.entity->behavior == &actPlayer )
+						if ( arrowHitEntityBehavior == &actPlayer )
 						{
 							if ( players[hit.entity->skill[2]]->isLocalPlayer() )
 							{
@@ -1206,8 +1232,7 @@ void actArrow(Entity* my)
 					bool envenomWeapon = false;
 					if ( parent )
 					{
-						Stat* parentStats = parent->getStats();
-						if ( parentStats && parentStats->getEffectActive(EFF_ENVENOM_WEAPON) && hitstats )
+						if ( parentStats && parentStats->getEffectActiveUnchecked(EFF_ENVENOM_WEAPON) && hitstats )
 						{
 							if ( local_rng.rand() % 2 == 0 )
 							{
@@ -1221,21 +1246,22 @@ void actArrow(Entity* my)
 									Entity* gib = spawnGib(hit.entity, 211);
 									serverSpawnGibForClient(gib);
 								}
-								if ( !hitstats->getEffectActive(EFF_POISONED) )
+								if ( !hitstats->getEffectActiveUnchecked(EFF_POISONED) )
 								{
 									envenomWeapon = true;
 									hitstats->setEffectActive(EFF_POISONED, 1);
 
 									int duration = TICKS_PER_SECOND * envenomDamage + 10;
 									hitstats->EFFECTS_TIMERS[EFF_POISONED] = std::max(160, duration - hit.entity->getCON() * 20);
-									hitstats->poisonKiller = parent->getUID();
-									if ( hit.entity->isEntityPlayer() )
+					hitstats->poisonKiller = arrowParentUid;
+									const int hitPlayer = hit.entity->isEntityPlayer();
+									if ( hitPlayer )
 									{
-										messagePlayerMonsterEvent(hit.entity->isEntityPlayer(), makeColorRGB(255, 0, 0), *parentStats, Language::get(6531), Language::get(6532), MSG_COMBAT);
-										serverUpdateEffects(hit.entity->isEntityPlayer());
+										messagePlayerMonsterEvent(hitPlayer, makeColorRGB(255, 0, 0), *parentStats, Language::get(6531), Language::get(6532), MSG_COMBAT);
+										serverUpdateEffects(hitPlayer);
 									}
 
-									if ( parent->behavior == &actPlayer )
+									if ( arrowParentBehavior == &actPlayer )
 									{
 										players[parent->skill[2]]->mechanics.updateSustainedSpellEvent(SPELL_ENVENOM_WEAPON, 50.0, 1.0, hit.entity);
 									}
@@ -1249,14 +1275,14 @@ void actArrow(Entity* my)
 						parent->awardXP( hit.entity, true, true );
 						spawnBloodVialOnMonsterDeath(hit.entity, hitstats, parent);
 
-						if ( parent->behavior == &actPlayer )
+						if ( arrowParentBehavior == &actPlayer )
 						{
 							Compendium_t::Events_t::eventUpdateCodex(parent->skill[2], Compendium_t::CPDM_RANGED_KILLS, "missiles", 1);
 						}
 					}
 
 					// alert the monster
-					if ( hit.entity->behavior == &actMonster && parent != nullptr )
+					if ( arrowHitEntityBehavior == &actMonster && parent != nullptr )
 					{
 						bool alertTarget = hit.entity->monsterAlertBeforeHit(parent);
 
@@ -1266,9 +1292,9 @@ void actArrow(Entity* my)
 						}
 
 						bool alertAllies = true;
-						if ( parent->behavior == &actPlayer || parent->monsterAllyIndex != -1 )
+						if ( arrowParentBehavior == &actPlayer || parent->monsterAllyIndex != -1 )
 						{
-							if ( hit.entity->behavior == &actPlayer || (hit.entity->behavior == &actMonster && hit.entity->monsterAllyIndex != -1) )
+							if ( arrowHitEntityBehavior == &actPlayer || (arrowHitEntityBehavior == &actMonster && hit.entity->monsterAllyIndex != -1) )
 							{
 								// if a player ally + hit another ally or player, don't alert other allies.
 								alertAllies = false;
@@ -1281,7 +1307,7 @@ void actArrow(Entity* my)
 							hit.entity->alertAlliesOnBeingHit(parent);
 						}
 						hit.entity->updateEntityOnHit(parent, alertTarget);
-						if ( parent->behavior == &actPlayer )
+						if ( arrowParentBehavior == &actPlayer )
 						{
 							Uint32 color = makeColorRGB(0, 255, 0);
 							if ( huntingDamage )
@@ -1314,7 +1340,7 @@ void actArrow(Entity* my)
 							}
 						}
 					}
-					if ( hit.entity->behavior == &actPlayer )
+					if ( arrowHitEntityBehavior == &actPlayer )
 					{
 						Uint32 color = makeColorRGB(255, 0, 0);
 						if ( silverDamage )
@@ -1390,7 +1416,7 @@ void actArrow(Entity* my)
 						if ( hitstats->HP > 0 && hitstats->OLDHP > hitstats->HP && parent )
 						{
 							// assist damage from summons
-							if ( parent->behavior == &actMonster )
+							if ( arrowParentBehavior == &actMonster )
 							{
 								int summonSpellID = getSpellFromSummonedEntityForSpellEvent(parent);
 								if ( summonSpellID != SPELL_NONE )
@@ -1415,12 +1441,12 @@ void actArrow(Entity* my)
 							{
 								statusEffectApplied = true;
 							}
-							if ( parent && parent->behavior == &actPlayer )
+							if ( parent && arrowParentBehavior == &actPlayer )
 							{
 								Uint32 color = makeColorRGB(0, 255, 0);
 								messagePlayerMonsterEvent(parent->skill[2], color, *hitstats, Language::get(6743), Language::get(6742), MSG_COMBAT);
 							}
-							if ( hit.entity->behavior == &actPlayer )
+							if ( arrowHitEntityBehavior == &actPlayer )
 							{
 								Uint32 color = makeColorRGB(255, 0, 0);
 								messagePlayerColor(hit.entity->skill[2], MESSAGE_COMBAT, color, Language::get(6744));
@@ -1429,12 +1455,12 @@ void actArrow(Entity* my)
 						else if ( my->sprite == PROJECTILE_SEED_POISON_SPRITE )
 						{
 							statusEffectApplied = true;
-							if ( parent && parent->behavior == &actPlayer )
+							if ( parent && arrowParentBehavior == &actPlayer )
 							{
 								Uint32 color = makeColorRGB(0, 255, 0);
 								messagePlayerMonsterEvent(parent->skill[2], color, *hitstats, Language::get(6746), Language::get(6745), MSG_COMBAT);
 							}
-							if ( hit.entity->behavior == &actPlayer )
+							if ( arrowHitEntityBehavior == &actPlayer )
 							{
 								Uint32 color = makeColorRGB(255, 0, 0);
 								messagePlayerColor(hit.entity->skill[2], MESSAGE_COMBAT, color, Language::get(6747));
@@ -1450,19 +1476,19 @@ void actArrow(Entity* my)
 							}
 							if ( !burning && hit.entity->flags[BURNING] )
 							{
-								if ( parent && parent->behavior == &actPlayer )
+								if ( parent && arrowParentBehavior == &actPlayer )
 								{
 									Uint32 color = makeColorRGB(0, 255, 0);
 									if ( hitstats )
 									{
 										messagePlayerMonsterEvent(parent->skill[2], color, *hitstats, Language::get(3739), Language::get(3740), MSG_COMBAT);
-										if ( hit.entity->behavior == &actMonster )
+										if ( arrowHitEntityBehavior == &actMonster )
 										{
 											achievementObserver.addEntityAchievementTimer(hit.entity, AchievementObserver::BARONY_ACH_PLEASE_HOLD, 150, true, 0);
 										}
 									}
 								}
-								if ( hit.entity->behavior == &actPlayer )
+								if ( arrowHitEntityBehavior == &actPlayer )
 								{
 									Uint32 color = makeColorRGB(255, 0, 0);
 									messagePlayerColor(hit.entity->skill[2], MESSAGE_COMBAT, color, Language::get(3741));
@@ -1473,7 +1499,7 @@ void actArrow(Entity* my)
 						else if ( my->arrowQuiverType == QUIVER_KNOCKBACK && procEffect && hit.entity->setEffect(EFF_KNOCKBACK, true, 30, false) )
 						{
 							real_t pushbackMultiplier = 0.6;
-							if ( !hit.entity->isMobile() )
+							if ( !hit.entity->isMobile(hitstats) )
 							{
 								pushbackMultiplier += 0.3;
 							}
@@ -1482,7 +1508,7 @@ void actArrow(Entity* my)
 								pushbackMultiplier -= 0.3;
 							}*/
 
-							if ( hit.entity->behavior == &actMonster )
+							if ( arrowHitEntityBehavior == &actMonster )
 							{
 								if ( parent )
 								{
@@ -1504,12 +1530,11 @@ void actArrow(Entity* my)
 									//hit.entity->lookAtEntity(*my);
 								}
 							}
-							else if ( hit.entity->behavior == &actPlayer )
+							else if ( arrowHitEntityBehavior == &actPlayer )
 							{
 								if ( parent )
 								{
-									real_t dist = entityDist(parent, hit.entity);
-									if ( dist < TOUCHRANGE )
+									if ( entityDistSquared(parent, hit.entity) < TOUCHRANGE * TOUCHRANGE )
 									{
 										pushbackMultiplier += 0.5;
 									}
@@ -1528,17 +1553,17 @@ void actArrow(Entity* my)
 								}
 							}
 
-							if ( parent && parent->behavior == &actPlayer )
+							if ( parent && arrowParentBehavior == &actPlayer )
 							{
 								Uint32 color = makeColorRGB(0, 255, 0);
 								messagePlayerMonsterEvent(parent->skill[2], color, *hitstats, Language::get(3215), Language::get(3214), MSG_COMBAT);
 
-								if ( hit.entity->behavior == &actMonster )
+								if ( arrowHitEntityBehavior == &actMonster )
 								{
 									achievementObserver.awardAchievementIfActive(parent->skill[2], hit.entity, AchievementObserver::BARONY_ACH_PLEASE_HOLD);
 								}
 							}
-							if ( hit.entity->behavior == &actPlayer )
+							if ( arrowHitEntityBehavior == &actPlayer )
 							{
 								Uint32 color = makeColorRGB(255, 0, 0);
 								messagePlayerColor(hit.entity->skill[2], MESSAGE_COMBAT, color, Language::get(3742));
@@ -1553,7 +1578,7 @@ void actArrow(Entity* my)
 						else if ( my->arrowQuiverType == QUIVER_HUNTING && !(hitstats->amulet && hitstats->amulet->type == AMULET_POISONRESISTANCE)
 							&& !(hitstats->type == INSECTOID) && procEffect )
 						{
-							if ( !hitstats->getEffectActive(EFF_POISONED) )
+							if ( !hitstats->getEffectActiveUnchecked(EFF_POISONED) )
 							{
 								hitstats->poisonKiller = my->parent;
 								hitstats->setEffectActive(EFF_POISONED, 1);
@@ -1573,16 +1598,16 @@ void actArrow(Entity* my)
 							if ( statusEffectApplied )
 							{
 								serverUpdateEffects(hit.entity->skill[2]);
-								if ( parent && parent->behavior == &actPlayer )
+								if ( parent && arrowParentBehavior == &actPlayer )
 								{
 									Uint32 color = makeColorRGB(0, 255, 0);
 									messagePlayerMonsterEvent(parent->skill[2], color, *hitstats, Language::get(3747), Language::get(3748), MSG_COMBAT);
 
 									achievementObserver.addEntityAchievementTimer(hit.entity, AchievementObserver::BARONY_ACH_PLEASE_HOLD, 150, true, 0);
 								}
-								if ( hit.entity->behavior == &actPlayer )
+								if ( arrowHitEntityBehavior == &actPlayer )
 								{
-									if ( local_rng.rand() % 8 == 0 && hit.entity->char_gonnavomit == 0 && !hitstats->getEffectActive(EFF_VOMITING) )
+									if ( local_rng.rand() % 8 == 0 && hit.entity->char_gonnavomit == 0 && !hitstats->getEffectActiveUnchecked(EFF_VOMITING) )
 									{
 										// maybe vomit
 										messagePlayer(hit.entity->skill[2], MESSAGE_STATUS, Language::get(634));
@@ -1595,7 +1620,7 @@ void actArrow(Entity* my)
 									messagePlayerColor(hit.entity->skill[2], MESSAGE_COMBAT, color, Language::get(3749));
 								}
 							}
-							else if ( hit.entity->behavior == &actPlayer )
+							else if ( arrowHitEntityBehavior == &actPlayer )
 							{
 								Uint32 color = makeColorRGB(255, 0, 0);
 								messagePlayerColor(hit.entity->skill[2], MESSAGE_COMBAT_BASIC, color, Language::get(451)); // you are hit by an arrow!
@@ -1604,7 +1629,7 @@ void actArrow(Entity* my)
 						else if ( envenomWeapon )
 						{
 							statusEffectApplied = true;
-							if ( parent && parent->behavior == &actPlayer )
+							if ( parent && arrowParentBehavior == &actPlayer )
 							{
 								Uint32 color = makeColorRGB(0, 255, 0);
 								messagePlayerMonsterEvent(parent->skill[2], color, *hitstats, Language::get(6533), Language::get(6534), MSG_COMBAT);
@@ -1619,7 +1644,7 @@ void actArrow(Entity* my)
 					else
 					{
 						// HP <= 0
-						if ( parent && parent->behavior == &actPlayer )
+						if ( parent && arrowParentBehavior == &actPlayer )
 						{
 							Uint32 color = makeColorRGB(0, 255, 0);
 							if ( backstab )
@@ -1633,7 +1658,7 @@ void actArrow(Entity* my)
 						}
 					}
 
-					if ( hit.entity->behavior == &actPlayer )
+					if ( arrowHitEntityBehavior == &actPlayer )
 					{
 						if ( parent )
 						{
@@ -1643,7 +1668,7 @@ void actArrow(Entity* my)
 							}
 							else
 							{
-								achievementThankTheTankPair[hit.entity->skill[2]].erase(parent->getUID());
+								achievementThankTheTankPair[hit.entity->skill[2]].erase(arrowParentUid);
 							}
 						}
 					}
@@ -1651,11 +1676,13 @@ void actArrow(Entity* my)
 					bool armorDegraded = false;
 
 					// hit armor degrade
-					if ( hitstats && parent && parent->getStats() )
+					if ( hitstats && parentStats )
 					{
 						Item* armor = NULL;
 						int armornum = 0;
 						bool isWeakArmor = false;
+						const Category shieldCategory = hitstats->shield
+							? itemCategory(hitstats->shield) : GEM;
 						if ( damage > 0 || (damage == 0 && !(hitstats->shield && hitstats->defending)) )
 						{
 							armornum = hitstats->pickRandomEquippedItemToDegradeOnHit(&armor, true, false, false, true);
@@ -1686,7 +1713,7 @@ void actArrow(Entity* my)
 								armorDegradeChance += 10;
 							}
 
-							if ( hit.entity->behavior == &actPlayer && armornum == 4 && hitstats->shield )
+							if ( arrowHitEntityBehavior == &actPlayer && armornum == 4 && hitstats->shield )
 							{
 								if ( skillCapstoneUnlocked(hit.entity->skill[2], PRO_SHIELD) )
 								{
@@ -1694,7 +1721,7 @@ void actArrow(Entity* my)
 								}
 								else
 								{
-									if ( itemCategory(hitstats->shield) == ARMOR )
+									if ( shieldCategory == ARMOR )
 									{
 										armorDegradeChance += 2 * (hitstats->getModifiedProficiency(PRO_SHIELD) / 10);
 										armorDegradeChance += 10;
@@ -1719,7 +1746,7 @@ void actArrow(Entity* my)
 
 						// if nothing chosen to degrade, check extra shield chances to degrade
 						if ( hitstats->shield != NULL && hitstats->shield->status > BROKEN && armor == NULL
-							&& !itemTypeIsQuiver(hitstats->shield->type) && itemCategory(hitstats->shield) != SPELLBOOK
+							&& !itemTypeIsQuiver(hitstats->shield->type) && shieldCategory != SPELLBOOK
 							&& !itemTypeIsFoci(hitstats->shield->type)
 							&& !(hitstats->shield->type >= INSTRUMENT_FLUTE && hitstats->shield->type <= INSTRUMENT_HORN)
 							&& hitstats->shield->type != TOOL_TINKERING_KIT && hitstats->shield->type != TOOL_FRYING_PAN )
@@ -1738,7 +1765,7 @@ void actArrow(Entity* my)
 							}
 							{
 								// if no armor piece was chosen to break, grant chance to improve shield skill.
-								if ( itemCategory(hitstats->shield) == ARMOR
+								if ( shieldCategory == ARMOR
 									|| (hitstats->defending) )
 								{
 									int roll = 20;
@@ -1751,7 +1778,7 @@ void actArrow(Entity* my)
 									if ( roll > 0 )
 									{
 										bool success = (local_rng.rand() % roll == 0);
-										if ( !success && hit.entity->behavior == &actPlayer && hitstats->defending )
+										if ( !success && arrowHitEntityBehavior == &actPlayer && hitstats->defending )
 										{
 											if ( players[hit.entity->skill[2]]->mechanics.defendTicks != 0 )
 											{
@@ -1766,24 +1793,24 @@ void actArrow(Entity* my)
 										if ( success )
 										{
 											bool increaseSkill = true;
-											if ( hit.entity->behavior == &actPlayer && parent->behavior == &actPlayer )
+											if ( arrowHitEntityBehavior == &actPlayer && arrowParentBehavior == &actPlayer )
 											{
 												increaseSkill = false;
 											}
-											else if ( hit.entity->behavior == &actPlayer && parent->monsterAllyGetPlayerLeader() )
+											else if ( arrowHitEntityBehavior == &actPlayer && parent->monsterAllyGetPlayerLeader() )
 											{
 												increaseSkill = false;
 											}
-											else if ( hit.entity->behavior == &actPlayer
+											else if ( arrowHitEntityBehavior == &actPlayer
 												&& !players[hit.entity->skill[2]]->mechanics.allowedRaiseBlockingAgainstEntity(*parent) )
 											{
 												increaseSkill = false;
 											}
-											else if ( hitstats->getEffectActive(EFF_SHAPESHIFT) )
+										else if ( hitstats->getEffectActiveUnchecked(EFF_SHAPESHIFT) )
 											{
 												increaseSkill = false;
 											}
-											else if ( itemCategory(hitstats->shield) != ARMOR
+											else if ( shieldCategory != ARMOR
 												&& hitstats->getProficiency(PRO_SHIELD) >= SKILL_LEVEL_SKILLED )
 											{
 												increaseSkill = false; // non-shield offhands dont increase skill past 40.
@@ -1791,9 +1818,9 @@ void actArrow(Entity* my)
 											if ( increaseSkill )
 											{
 												hit.entity->increaseSkill(PRO_SHIELD); // increase shield skill
-												if ( hit.entity->behavior == &actPlayer )
+												if ( arrowHitEntityBehavior == &actPlayer )
 												{
-													players[hit.entity->skill[2]]->mechanics.enemyRaisedBlockingAgainst[parent->getUID()]++;
+													players[hit.entity->skill[2]]->mechanics.enemyRaisedBlockingAgainst[arrowParentUid]++;
 												}
 											}
 										}
@@ -1811,9 +1838,9 @@ void actArrow(Entity* my)
 									shieldDegradeChance += 10;
 								}
 
-								if ( hit.entity->behavior == &actPlayer )
+								if ( arrowHitEntityBehavior == &actPlayer )
 								{
-									if ( itemCategory(hitstats->shield) == ARMOR )
+									if ( shieldCategory == ARMOR )
 									{
 										shieldDegradeChance += 2 * (hitstats->getModifiedProficiency(PRO_SHIELD) / 10); // 2x shield bonus offhand
 										if ( !players[hit.entity->skill[2]]->mechanics.itemDegradeRoll(hitstats->shield) )
@@ -1848,7 +1875,7 @@ void actArrow(Entity* my)
 							}
 							if ( armor->status == BROKEN )
 							{
-								if ( parent && parent->behavior == &actPlayer && hit.entity->behavior == &actMonster )
+						if ( parent && arrowParentBehavior == &actPlayer && arrowHitEntityBehavior == &actMonster )
 								{
 									steamStatisticUpdateClient(parent->skill[2], STEAM_STAT_UNSTOPPABLE_FORCE, STEAM_STAT_INT, 1);
 									players[parent->skill[2]]->mechanics.incrementBreakableCounter(Player::PlayerMechanics_t::BreakableEvent::GBREAK_DEGRADE, hit.entity);
@@ -1865,11 +1892,11 @@ void actArrow(Entity* my)
 					if ( damage == 0 && !statusEffectApplied && !armorDegraded )
 					{
 						playSoundEntity(hit.entity, 66, 64); //*tink*
-						if ( hit.entity->behavior == &actPlayer )
+						if ( arrowHitEntityBehavior == &actPlayer )
 						{
 							messagePlayer(hit.entity->skill[2], MESSAGE_COMBAT_BASIC, Language::get(452)); // player notified no damage.
 						}
-						if ( parent && parent->behavior == &actPlayer )
+						if ( parent && arrowParentBehavior == &actPlayer )
 						{
 							if ( hitstats->type == HUMAN )
 							{

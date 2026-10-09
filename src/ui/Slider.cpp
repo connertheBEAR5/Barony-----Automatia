@@ -12,6 +12,22 @@
 #include "MainMenu.hpp"
 #endif
 
+namespace
+{
+Image* getSliderWhiteImage()
+{
+	static Image* whiteImage = nullptr;
+	static std::size_t whiteImageGeneration = 0;
+	const std::size_t imageCacheGeneration = Image::cacheGeneration();
+	if ( whiteImageGeneration != imageCacheGeneration || !whiteImage )
+	{
+		whiteImage = Image::get("images/system/white.png");
+		whiteImageGeneration = Image::cacheGeneration();
+	}
+	return whiteImage;
+}
+}
+
 Slider::Slider(Frame& _parent) {
 	parent = &_parent;
 	_parent.adoptWidget(*this);
@@ -31,7 +47,7 @@ void Slider::draw(SDL_Rect _size, SDL_Rect _actualSize, const std::vector<const 
 	const bool focused = highlighted || (selected && !inputs.getVirtualMouse(mouseowner)->draw_cursor && (intro || !players[owner]->shootmode));
 #endif
 
-	auto white = Image::get("images/system/white.png");
+	auto white = getSliderWhiteImage();
 	const SDL_Rect viewport{0, 0, Frame::virtualScreenX, Frame::virtualScreenY};
 
 	// draw rail

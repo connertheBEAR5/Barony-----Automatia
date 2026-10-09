@@ -29,25 +29,18 @@
 #include "../mod_tools.hpp"
 #include <cmath>
 
-std::map<Uint32, std::map<Uint32, ParticleEmitterHit_t>> particleTimerEmitterHitEntities;
-std::map<Uint32, ParticleTimerEffect_t> particleTimerEffects;
+std::unordered_map<Uint32, std::map<Uint32, ParticleEmitterHit_t>> particleTimerEmitterHitEntities;
+std::unordered_map<Uint32, ParticleTimerEffect_t> particleTimerEffects;
 ParticleEmitterHit_t* getParticleEmitterHitProps(Uint32 emitterUid, Entity* hitentity)
 {
 	if ( emitterUid == 0 || !hitentity ) { return nullptr; }
 
-	if ( (Sint32)(hitentity->getUID()) >= 0 )
+	const Uint32 hitEntityUid = hitentity->getUID();
+	if ( static_cast<Sint32>(hitEntityUid) >= 0 )
 	{
 		auto& emitterHit = particleTimerEmitterHitEntities[emitterUid];
-		auto find = emitterHit.find(hitentity->getUID());
-		if ( find != emitterHit.end() )
-		{
-			return &find->second;
-		}
-		else
-		{
-			auto& entry = emitterHit[hitentity->getUID()];
-			return &entry;
-		}
+		auto result = emitterHit.try_emplace(hitEntityUid);
+		return &result.first->second;
 	}
 	return nullptr;
 }
@@ -163,7 +156,7 @@ bool spellEffectDominate(Entity& my, spellElement_t& element, Entity& caster, En
 			if ( follower )
 			{
 				Stat* followerStats = follower->getStats();
-				if ( followerStats && followerStats->getAttribute("DOMINATED_CREATURE") != "" )
+				if ( followerStats && followerStats->hasAttribute("DOMINATED_CREATURE") )
 				{
 					++numDominated;
 				}
@@ -215,11 +208,8 @@ bool spellEffectDominate(Entity& my, spellElement_t& element, Entity& caster, En
 		}
 		// change the color of the hit entity.
 
-		if ( hit.entity->getStats() )
-		{
-			hit.entity->getStats()->setAttribute("DOMINATED_CREATURE", "1");
-			hit.entity->getStats()->monsterIsCharmed = 0;
-		}
+		hitstats->setAttribute("DOMINATED_CREATURE", "1");
+		hitstats->monsterIsCharmed = 0;
 
 		hit.entity->flags[USERFLAG2] = true;
 		serverUpdateEntityFlag(hit.entity, USERFLAG2);
@@ -464,7 +454,7 @@ void spellEffectAcid(Entity& my, spellElement_t& element, Entity* parent, int da
 		{
 			hit.entity->doorHandleDamageMagic(damage, my, parent);
 		}
-		else if ( hit.entity->isDamageableCollider() && hit.entity->isColliderDamageableByMagic() )
+		else if ( hit.entity->isColliderDamageableByMagic() )
 		{
 			hit.entity->colliderHandleDamageMagic(damage, my, parent);
 		}
@@ -558,7 +548,7 @@ void spellEffectPoison(Entity& my, spellElement_t& element, Entity* parent, int 
 				}
 				else
 				{
-					hit.entity->setEffect(EFF_POISONED, true, std::max(200, element.duration - hit.entity->getCON() * 5), true); // 4-7 seconds.
+					hit.entity->setEffect(EFF_POISONED, true, std::max(200, element.duration - statGetCON(hitstats, hit.entity) * 5), true); // 4-7 seconds.
 				}
 				hitstats->poisonKiller = my.parent;
 			}
@@ -611,7 +601,7 @@ void spellEffectPoison(Entity& my, spellElement_t& element, Entity* parent, int 
 		{
 			hit.entity->doorHandleDamageMagic(damage, my, parent);
 		}
-		else if ( hit.entity->isDamageableCollider() && hit.entity->isColliderDamageableByMagic() )
+		else if ( hit.entity->isColliderDamageableByMagic() )
 		{
 			hit.entity->colliderHandleDamageMagic(damage, my, parent);
 		}
@@ -638,19 +628,19 @@ bool spellEffectFear(Entity* my, spellElement_t& element, Entity* forceParent, E
 		{
 			parent = uidToEntity(my->parent);
 		}
-		if ( !(svFlags & SV_FLAG_FRIENDLYFIRE) )
-		{
-			// test for friendly fire
-			if ( parent && parent->checkFriend(target) && parent->friendlyFireProtection(target) )
-			{
-				return false;
-			}
-		}
-
 		Stat* hitstats = target->getStats();
 		if ( !hitstats )
 		{
 			return false;
+		}
+		Stat* parentStats = parent ? parent->getStats() : nullptr;
+		if ( !(svFlags & SV_FLAG_FRIENDLYFIRE) )
+		{
+			// test for friendly fire
+			if ( parent && parent->checkFriend(target, parentStats, hitstats) && parent->friendlyFireProtection(target, hitstats) )
+			{
+				return false;
+			}
 		}
 
 		int duration = 400; // 8 seconds
@@ -662,7 +652,7 @@ bool spellEffectFear(Entity* my, spellElement_t& element, Entity* forceParent, E
 			Uint32 color = 0;
 			if ( parent )
 			{
-				magicOnEntityHit(parent, parent, target, target->getStats(), 0, 0, 0, SPELL_FEAR);
+				magicOnEntityHit(parent, parent, target, hitstats, 0, 0, 0, SPELL_FEAR);
 				// update enemy bar for attacker
 				/*if ( !strcmp(hitstats->name, "") )
 				{
@@ -675,7 +665,8 @@ bool spellEffectFear(Entity* my, spellElement_t& element, Entity* forceParent, E
 				target->monsterAcquireAttackTarget(*parent, MONSTER_STATE_PATH);
 				target->monsterFearfulOfUid = parent->getUID();
 
-				if ( parent->behavior == &actPlayer && parent->getStats() && parent->getStats()->type == TROLL )
+				if ( parent && parent->behavior == &actPlayer
+					&& parentStats && parentStats->type == TROLL )
 				{
 					serverUpdatePlayerGameplayStats(parent->skill[2], STATISTICS_FORUM_TROLL, AchievementObserver::FORUM_TROLL_FEAR);
 				}
@@ -744,7 +735,7 @@ void spellEffectSprayWeb(Entity& my, spellElement_t& element, Entity* parent, in
 			}		
 
 			bool spawnParticles = true;
-			if ( hitstats->getEffectActive(EFF_WEBBED) )
+			if ( hitstats->getEffectActiveUnchecked(EFF_WEBBED) )
 			{
 				spawnParticles = false;
 			}
@@ -1188,7 +1179,7 @@ void spellEffectDrainSoul(Entity& my, spellElement_t& element, Entity* parent, i
 
 			if ( forceFurnitureDamage )
 			{
-				if ( hit.entity->isDamageableCollider() && hit.entity->isColliderDamageableByMagic() )
+			if ( hit.entity->isColliderDamageableByMagic() )
 				{
 					hit.entity->colliderHandleDamageMagic(damage, my, parent);
 					return;
@@ -1338,7 +1329,7 @@ int getCharmMonsterDifficulty(Entity& my, Stat& myStats)
 	}
 
 	/************** CHANCE CALCULATION ***********/
-	if ( myStats.getEffectActive(EFF_CONFUSED) || myStats.getEffectActive(EFF_DRUNK) || my.behavior == &actPlayer )
+	if ( myStats.getEffectActiveUnchecked(EFF_CONFUSED) || myStats.getEffectActiveUnchecked(EFF_DRUNK) || my.behavior == &actPlayer )
 	{
 		difficulty -= 1; // players and confused/drunk monsters have lower resistance.
 	}
@@ -1393,12 +1384,12 @@ void spellEffectCharmMonster(Entity& my, spellElement_t& element, Entity* parent
 				{
 					if ( magicstaff )
 					{
-						chance += ((parent->getCHR() + std::max(casterStats->getModifiedProficiency(PRO_MYSTICISM), casterStats->getModifiedProficiency(PRO_LEADERSHIP))) / 20) * 10;
+						chance += ((statGetCHR(casterStats, parent) + std::max(casterStats->getModifiedProficiency(PRO_MYSTICISM), casterStats->getModifiedProficiency(PRO_LEADERSHIP))) / 20) * 10;
 					}
 					else
 					{
-						chance += ((parent->getCHR() + std::max(casterStats->getModifiedProficiency(PRO_MYSTICISM), casterStats->getModifiedProficiency(PRO_LEADERSHIP))) / 20) * 5;
-						chance += (parent->getINT() * 2);
+						chance += ((statGetCHR(casterStats, parent) + std::max(casterStats->getModifiedProficiency(PRO_MYSTICISM), casterStats->getModifiedProficiency(PRO_LEADERSHIP))) / 20) * 5;
+						chance += (statGetINT(casterStats, parent) * 2);
 					}
 
 					if ( parent->behavior == &actMonster )
@@ -1551,9 +1542,12 @@ void spellEffectCharmMonster(Entity& my, spellElement_t& element, Entity* parent
 				// does not affect shopkeepers
 				// succubus/incubus can steal followers from others, checking to see if they don't already follow them.
 				Entity* whoToFollow = parent;
-				if ( parent->behavior == &actMonster && parent->monsterAllyGetPlayerLeader() )
+				Entity* playerLeader = parent->behavior == &actMonster
+					? parent->monsterAllyGetPlayerLeader()
+					: nullptr;
+				if ( playerLeader )
 				{
-					whoToFollow = parent->monsterAllyGetPlayerLeader();
+					whoToFollow = playerLeader;
 				}
 				else if ( parent->behavior == &actMonster )
 				{
@@ -1746,7 +1740,8 @@ Entity* spellEffectPolymorph(Entity* target, Entity* parent, bool fromMagicSpell
 	{
 		effectDuration = customDuration;
 	}
-	if ( !target || !target->getStats() )
+	Stat* targetStats = target ? target->getStats() : nullptr;
+	if ( !targetStats )
 	{
 		if ( parent && parent->behavior == &actPlayer && customMonster == NOTHING )
 		{
@@ -1755,15 +1750,13 @@ Entity* spellEffectPolymorph(Entity* target, Entity* parent, bool fromMagicSpell
 		return nullptr;
 	}
 
-	Stat* targetStats = target->getStats();
-
 	if ( customMonster == NOTHING )
 	{
 		if ( targetStats->type == LICH || targetStats->type == SHOPKEEPER || targetStats->type == DEVIL
 			|| targetStats->type == MINOTAUR || targetStats->type == LICH_FIRE || targetStats->type == LICH_ICE
 			|| (target->behavior == &actMonster && target->monsterAllySummonRank != 0)
 			|| target->monsterCanTradeWith(-1)
-			|| (targetStats->type == SKELETON && targetStats->getAttribute("revenant_skeleton") != "" )
+			|| (targetStats->type == SKELETON && targetStats->hasAttribute("revenant_skeleton") )
 			|| targetStats->type == MIMIC || targetStats->type == BAT_SMALL
 			|| targetStats->type == MONSTER_ADORCISED_WEAPON
 			|| targetStats->type == MOTH_SMALL
@@ -1892,7 +1885,7 @@ Entity* spellEffectPolymorph(Entity* target, Entity* parent, bool fromMagicSpell
 		bool fellInLava = false;
 		bool fellInWater = false;
 
-		if ( targetStats->getEffectActive(EFF_LEVITATING)
+		if ( targetStats->getEffectActiveUnchecked(EFF_LEVITATING)
 			&& (monsterSummonType != CREATURE_IMP && monsterSummonType != COCKATRICE && monsterSummonType != SHADOW) )
 		{
 			// check if there's a floor...
@@ -2878,7 +2871,7 @@ bool spellEffectDemonIllusion(Entity& my, spellElement_t& element, Entity* paren
 				|| hitstats->type == REVENANT_SKULL
 				|| hitstats->type == FLAME_ELEMENTAL
 				|| hitstats->type == EARTH_ELEMENTAL
-				|| (hitstats->type == SKELETON && hitstats->getAttribute("revenant_skeleton") != "")
+				|| (hitstats->type == SKELETON && hitstats->hasAttribute("revenant_skeleton") )
 				|| (hitstats->type == INCUBUS && !strncmp(hitstats->name, "inner demon", strlen("inner demon"))) )
 			{
 				if ( parent && parent->behavior == &actPlayer )
@@ -3221,7 +3214,8 @@ Entity* spellEffectAdorcise(Entity& caster, spellElement_t& element, real_t x, r
 							if ( target->behavior == &actMonster && monster->checkEnemy(target) )
 							{
 								real_t oldDist = dist;
-								dist = sqrt(pow(monster->x - target->x, 2) + pow(monster->y - target->y, 2));
+								dist = sqrt((monster->x - target->x) * (monster->x - target->x)
+									+ (monster->y - target->y) * (monster->y - target->y));
 								if ( dist < lookDist && dist <= oldDist )
 								{
 									double tangent = atan2(target->y - monster->y, target->x - monster->x);
@@ -3237,7 +3231,7 @@ Entity* spellEffectAdorcise(Entity& caster, spellElement_t& element, real_t x, r
 						if ( newTarget )
 						{
 							monster->lookAtEntity(*newTarget);
-							if ( entityDist(monster, newTarget) < TOUCHRANGE )
+							if ( entityDistSquared(monster, newTarget) < TOUCHRANGE * TOUCHRANGE )
 							{
 								monster->monsterAcquireAttackTarget(*newTarget, MONSTER_STATE_ATTACK);
 							}
@@ -3507,7 +3501,7 @@ bool Entity::spellEffectPreserveItem(Item* item)
 		{
 			return false;
 		}
-		if ( myStats->getEffectActive(EFF_PRESERVE) )
+		if ( myStats->getEffectActiveUnchecked(EFF_PRESERVE) )
 		{
 			if ( spell_t* preserveSpell = getActiveMagicEffect(SPELL_PRESERVE) )
 			{
@@ -3636,6 +3630,7 @@ int thaumSpellArmorProc(Entity* my, Stat& myStats, bool checkEffectActiveOnly, E
 
 bool Entity::pinpointDamageProc(Entity* attacker, int damage)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	if ( multiplayer == CLIENT || !attacker ) { return false; }
 	if ( Stat* myStats = getStats() )
 	{
@@ -3645,14 +3640,14 @@ bool Entity::pinpointDamageProc(Entity* attacker, int damage)
 			return false;
 		}
 
-		if ( myStats->getEffectActive(EFF_PINPOINT) || myStats->getEffectActive(EFF_PINPOINT_DAMAGE) )
+		if ( myStats->getEffectActiveUnchecked(EFF_PINPOINT) || myStats->getEffectActiveUnchecked(EFF_PINPOINT_DAMAGE) )
 		{
 			if ( damage > 0 )
 			{
 				// find particle to update
 				bool found = false;
-				auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(this, 1);
-				for ( auto it : entLists )
+				TileEntityList.getEntitiesWithinRadiusAroundEntity(this, 1, nearbyTileLists);
+				for ( auto it : nearbyTileLists )
 				{
 					node_t* node;
 					for ( node = it->first; node != nullptr && !found; node = node->next )
@@ -3665,7 +3660,8 @@ bool Entity::pinpointDamageProc(Entity* attacker, int damage)
 								&& entity->actmagicNoLight == 0 )
 							{
 								Entity* caster = uidToEntity(entity->skill[3]);
-								real_t damageMult = getSpellDamageSecondaryFromID(SPELL_PINPOINT, caster, caster ? caster->getStats() : nullptr,
+								Stat* casterStats = caster ? caster->getStats() : nullptr;
+								real_t damageMult = getSpellDamageSecondaryFromID(SPELL_PINPOINT, caster, casterStats,
 									entity, entity->actmagicSpellbookBonus / 100.0) / 100.0;
 								entity->skill[4] += std::max(0, (damage)) * damageMult;
 								found = true;
@@ -3678,6 +3674,7 @@ bool Entity::pinpointDamageProc(Entity* attacker, int damage)
 							{
 								Uint32 casterUid = static_cast<Uint32>(entity->skill[2]);
 								Entity* caster = uidToEntity(casterUid);
+								Stat* casterStats = caster ? caster->getStats() : nullptr;
 
 								for ( int i = 0; i < 3; ++i )
 								{
@@ -3696,7 +3693,7 @@ bool Entity::pinpointDamageProc(Entity* attacker, int damage)
 									if ( i == 0 )
 									{
 										fx1->actmagicSpellbookBonus = entity->actmagicSpellbookBonus;
-										real_t damageMult = getSpellDamageSecondaryFromID(SPELL_PINPOINT, caster, caster ? caster->getStats() : nullptr,
+										real_t damageMult = getSpellDamageSecondaryFromID(SPELL_PINPOINT, caster, casterStats,
 											entity, entity->actmagicSpellbookBonus / 100.0) / 100.0;
 										fx1->skill[4] += std::max(0, (damage)) * damageMult;
 										fx1->actmagicFromSpellbook = entity->actmagicFromSpellbook;
@@ -3730,14 +3727,15 @@ bool Entity::pinpointDamageProc(Entity* attacker, int damage)
 
 bool Entity::defyFleshProc(Entity* attacker)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	if ( multiplayer == CLIENT ) { return false; }
 	if ( Stat* myStats = getStats() )
 	{
-		if ( myStats->getEffectActive(EFF_DEFY_FLESH) )
+		if ( myStats->getEffectActiveUnchecked(EFF_DEFY_FLESH) )
 		{
 			// find particle to update
-			auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(this, 1);
-			for ( auto it : entLists )
+			TileEntityList.getEntitiesWithinRadiusAroundEntity(this, 1, nearbyTileLists);
+			for ( auto it : nearbyTileLists )
 			{
 				node_t* node;
 				for ( node = it->first; node != nullptr; node = node->next )
@@ -3751,7 +3749,7 @@ bool Entity::defyFleshProc(Entity* attacker)
 							if ( entity->skill[8] == 0 ) // cooldown timer
 							{
 								entity->skill[7] = 1;
-								Uint8 charges = myStats->getEffectActive(EFF_DEFY_FLESH) & 0xF;
+								Uint8 charges = myStats->getEffectActiveUnchecked(EFF_DEFY_FLESH) & 0xF;
 								if ( charges == 0 )
 								{
 									setEffect(EFF_DEFY_FLESH, false, 0, true);
@@ -3765,7 +3763,7 @@ bool Entity::defyFleshProc(Entity* attacker)
 									}
 									else*/
 									{
-										charges |= (myStats->getEffectActive(EFF_DEFY_FLESH) & 0xF0);
+										charges |= (myStats->getEffectActiveUnchecked(EFF_DEFY_FLESH) & 0xF0);
 										setEffect(EFF_DEFY_FLESH, charges, myStats->EFFECTS_TIMERS[EFF_DEFY_FLESH], true, true, true);
 									}
 								}
@@ -3785,7 +3783,7 @@ bool Entity::mistFormDodge(bool checkEffectActiveOnly, Entity* attacker)
 {
 	if ( Stat* myStats = getStats() )
 	{
-		if ( myStats->getEffectActive(EFF_MIST_FORM) )
+		if ( myStats->getEffectActiveUnchecked(EFF_MIST_FORM) )
 		{
 			if ( checkEffectActiveOnly )
 			{
@@ -3987,16 +3985,17 @@ bool applyGenericMagicDamage(Entity* caster, Entity* hitentity, Entity& damageSo
 			if ( targetStats && targetStats->type == DRYAD )
 			{
 				fireMultiplier += 0.2;
-				if ( !targetStats->helmet && targetStats->getEffectActive(EFF_GROWTH) > 1 )
+				const Uint8 growth = targetStats->getEffectActiveUnchecked(EFF_GROWTH);
+				if ( !targetStats->helmet && growth > 1 )
 				{
-					int bonus = std::min(3, targetStats->getEffectActive(EFF_GROWTH) - 1);
+					int bonus = std::min(3, growth - 1);
 					fireMultiplier += 0.05 * bonus;
 				}
 			}
 			if ( targetStats->type == SALAMANDER )
 			{
-				if ( targetStats->getEffectActive(EFF_SALAMANDER_HEART) == 1
-					|| targetStats->getEffectActive(EFF_SALAMANDER_HEART) == 2 )
+				const Uint8 salamanderHeart = targetStats->getEffectActiveUnchecked(EFF_SALAMANDER_HEART);
+				if ( salamanderHeart == 1 || salamanderHeart == 2 )
 				{
 					fireMultiplier *= 0.25;
 				}
@@ -4098,7 +4097,7 @@ bool applyGenericMagicDamage(Entity* caster, Entity* hitentity, Entity& damageSo
 		hitentity->doorHandleDamageMagic(damage, damageSourceProjectile, caster);
 		return true;
 	}
-	else if ( hitentity->isDamageableCollider() && hitentity->isColliderDamageableByMagic() )
+	else if ( hitentity->isColliderDamageableByMagic() )
 	{
 		hitentity->colliderHandleDamageMagic(damage, damageSourceProjectile, caster);
 		return true;
@@ -4114,10 +4113,11 @@ bool applyGenericMagicDamage(Entity* caster, Entity* hitentity, Entity& damageSo
 
 Entity* spellEffectDemesneDoor(Entity& caster, Entity& target)
 {
-	auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(&target, 1);
+	static thread_local std::vector<list_t*> nearbyTileLists;
+	TileEntityList.getEntitiesWithinRadiusAroundEntity(&target, 1, nearbyTileLists);
 	int mapx = target.x / 16;
 	int mapy = target.y / 16;
-	for ( auto it : entLists )
+	for ( auto it : nearbyTileLists )
 	{
 		node_t* node;
 		for ( node = it->first; node != nullptr; node = node->next )
@@ -4849,24 +4849,24 @@ int getSpellFromSummonedEntityForSpellEvent(Entity* summon)
 	}
 	else if ( destStats->type == MONSTER_ADORCISED_WEAPON )
 	{
-		if ( destStats->getAttribute("spirit_weapon") != "" )
+		if ( destStats->hasAttribute("spirit_weapon") )
 		{
 			return SPELL_SPIRIT_WEAPON;
 		}
-		else if ( destStats->getAttribute("adorcised_weapon") != "" )
+		else if ( destStats->hasAttribute("adorcised_weapon") )
 		{
 			return SPELL_ADORCISM;
 		}
 	}
-	else if ( destStats->type == MOTH_SMALL && destStats->getAttribute("fire_sprite") != "" )
+	else if ( destStats->type == MOTH_SMALL && destStats->hasAttribute("fire_sprite") )
 	{
 		return SPELL_FIRE_SPRITE;
 	}
-	else if ( destStats->type == SKELETON && destStats->getAttribute("revenant_skeleton") != "" )
+	else if ( destStats->type == SKELETON && destStats->hasAttribute("revenant_skeleton") )
 	{
 		return SPELL_REVENANT_CURSE;
 	}
-	else if ( destStats->type == REVENANT_SKULL && destStats->getAttribute("revenant_skull") != "" )
+	else if ( destStats->type == REVENANT_SKULL && destStats->hasAttribute("revenant_skull") )
 	{
 		return SPELL_CURSE_FLESH;
 	}
@@ -4881,9 +4881,10 @@ int getSpellDamageFromStatic(int spellID, Stat* hitstats)
 		return 0;
 	}
 
-	if ( hitstats->getEffectActive(EFF_STATIC) )
+	const Uint8 staticEffect = hitstats->getEffectActiveUnchecked(EFF_STATIC);
+	if ( staticEffect )
 	{
-		return hitstats->getEffectActive(EFF_STATIC);
+		return staticEffect;
 	}
 
 	return 0;
@@ -4893,9 +4894,9 @@ void updateEntityOldHPBeforeMagicHit(Entity& my, Entity& projectile)
 {
 	if ( projectile.behavior == &actMagicMissile && projectile.actmagicUpdateOLDHPOnHit == 1 )
 	{
-		if ( my.getStats() )
+		if ( Stat* myStats = my.getStats() )
 		{
-			my.getStats()->OLDHP = my.getStats()->HP;
+			myStats->OLDHP = myStats->HP;
 		}
 		else
 		{

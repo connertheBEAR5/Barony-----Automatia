@@ -40,7 +40,7 @@ bool potionUseAbundanceEffect(Item* item, Entity* entity, Entity* usedBy)
 			int player = entity->skill[2];
 			if ( players[player]->isLocalPlayer() )
 			{
-				if ( stats[player]->getEffectActive(EFF_GREATER_ABUNDANCE) )
+				if ( stats[player]->getEffectActiveUnchecked(EFF_GREATER_ABUNDANCE) )
 				{
 					if ( !itemIsEquipped(item, player) )
 					{
@@ -119,7 +119,7 @@ bool foodUseAbundanceEffect(Item* item, int player)
 		if ( players[player]->isLocalPlayer() )
 		{
 			bool effect = false;
-			if ( stats[player]->getEffectActive(EFF_GREATER_ABUNDANCE) )
+			if ( stats[player]->getEffectActiveUnchecked(EFF_GREATER_ABUNDANCE) )
 			{
 				if ( !itemIsEquipped(item, player) )
 				{
@@ -184,7 +184,7 @@ bool foodUseAbundanceEffect(Item* item, int player)
 					}
 				}
 			}
-			if ( !effect && stats[player]->getEffectActive(EFF_ABUNDANCE) )
+			if ( !effect && stats[player]->getEffectActiveUnchecked(EFF_ABUNDANCE) )
 			{
 				if ( !itemIsEquipped(item, player) )
 				{
@@ -298,7 +298,7 @@ bool item_PotionWater(Item*& item, Entity* entity, Entity* usedBy)
 			return false;
 		}
 	}
-	if ( stats->getEffectActive(EFF_VOMITING) )
+	if ( stats->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( player >= 0 && players[player]->isLocalPlayer() )
 		{
@@ -363,23 +363,20 @@ bool item_PotionWater(Item*& item, Entity* entity, Entity* usedBy)
 		}
 		if ( player >= 0 && player < MAXPLAYERS )
 		{
-			if ( stats && stats->getEffectActive(EFF_POLYMORPH) )
+			if ( stats && stats->getEffectActiveUnchecked(EFF_POLYMORPH) )
 			{
-				if ( stats->getEffectActive(EFF_POLYMORPH) )
-				{
-					entity->setEffect(EFF_POLYMORPH, false, 0, true);
-					entity->effectPolymorph = 0;
-					serverUpdateEntitySkill(entity, 50);
+				entity->setEffect(EFF_POLYMORPH, false, 0, true);
+				entity->effectPolymorph = 0;
+				serverUpdateEntitySkill(entity, 50);
 
-					messagePlayer(player, MESSAGE_STATUS, Language::get(3192));
-					if ( !stats->getEffectActive(EFF_SHAPESHIFT) )
-					{
-						messagePlayer(player, MESSAGE_STATUS, Language::get(3185));
-					}
-					else
-					{
-						messagePlayer(player, MESSAGE_STATUS, Language::get(4303));
-					}
+				messagePlayer(player, MESSAGE_STATUS, Language::get(3192));
+				if ( !stats->getEffectActiveUnchecked(EFF_SHAPESHIFT) )
+				{
+					messagePlayer(player, MESSAGE_STATUS, Language::get(3185));
+				}
+				else
+				{
+					messagePlayer(player, MESSAGE_STATUS, Language::get(4303));
 				}
 				playSoundEntity(entity, 400, 92);
 				createParticleDropRising(entity, 593, 1.f);
@@ -401,7 +398,7 @@ bool item_PotionWater(Item*& item, Entity* entity, Entity* usedBy)
 
 			if ( stats->type == DRYAD )
 			{
-				if ( auto effectStrength = stats->getEffectActive(EFF_GROWTH) )
+				if ( auto effectStrength = stats->getEffectActiveUnchecked(EFF_GROWTH) )
 				{
 					int chance = 10;
 					if ( (stats->type == DRYAD && stats->sex == FEMALE) )
@@ -413,7 +410,7 @@ bool item_PotionWater(Item*& item, Entity* entity, Entity* usedBy)
 						chance += 10 * item->beatitude;
 						if ( players[player]->mechanics.rollRngProc(Player::PlayerMechanics_t::RngRollTypes::RNG_ROLL_GROWTH, chance) )
 						{
-							if ( stats->getEffectActive(EFF_GROWTH) < 4 )
+							if ( effectStrength < 4 )
 							{
 								players[player]->entity->setEffect(EFF_GROWTH, (Uint8)(std::min(4, effectStrength + 1)), 15 * TICKS_PER_SECOND, false);
 								messagePlayerColor(player, MESSAGE_STATUS, makeColorRGB(0, 255, 0), Language::get(6924));
@@ -707,7 +704,7 @@ bool item_PotionBooze(Item*& item, Entity* entity, Entity* usedBy, bool shouldCo
 			return false;
 		}
 	}
-	if ( stats->getEffectActive(EFF_VOMITING) )
+	if ( stats->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( player >= 0 && players[player]->isLocalPlayer() )
 		{
@@ -738,7 +735,7 @@ bool item_PotionBooze(Item*& item, Entity* entity, Entity* usedBy, bool shouldCo
 			stats->EFFECTS_TIMERS[EFF_DRUNK] = item->potionGetEffectDurationRandom(entity, stats);
 			stats->EFFECTS_TIMERS[EFF_DRUNK] = std::max(300, stats->EFFECTS_TIMERS[EFF_DRUNK] - (entity->getPER() + entity->getCON()) * 40);
 		}
-		if ( stats->getEffectActive(EFF_WITHDRAWAL) )
+		if ( stats->getEffectActiveUnchecked(EFF_WITHDRAWAL) )
 		{
 			int hangoverReliefDuration = EFFECT_WITHDRAWAL_BASE_TIME; // 8 minutes
 			switch ( local_rng.rand() % 3 )
@@ -861,7 +858,7 @@ bool item_PotionJuice(Item*& item, Entity* entity, Entity* usedBy)
 			return false;
 		}
 	}
-	if ( stats->getEffectActive(EFF_VOMITING) )
+	if ( stats->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( player >= 0 && players[player]->isLocalPlayer() )
 		{
@@ -895,7 +892,7 @@ bool item_PotionJuice(Item*& item, Entity* entity, Entity* usedBy)
 				stats->EFFECTS_TIMERS[EFF_DRUNK] = item->potionGetCursedEffectDurationRandom(entity, stats);
 				stats->EFFECTS_TIMERS[EFF_DRUNK] = std::max(300, stats->EFFECTS_TIMERS[EFF_DRUNK] - (entity->getPER() + entity->getCON()) * 40);
 			}
-			if ( stats->getEffectActive(EFF_WITHDRAWAL) )
+			if ( stats->getEffectActiveUnchecked(EFF_WITHDRAWAL) )
 			{
 				int hangoverReliefDuration = EFFECT_WITHDRAWAL_BASE_TIME; // 8 minutes
 				switch ( local_rng.rand() % 3 )
@@ -1055,7 +1052,7 @@ bool item_PotionSickness(Item*& item, Entity* entity, Entity* usedBy)
 			return false;
 		}
 	}
-	if ( stats->getEffectActive(EFF_VOMITING) )
+	if ( stats->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( player >= 0 && players[player]->isLocalPlayer() )
 		{
@@ -1165,7 +1162,7 @@ bool item_PotionGrease(Item*& item, Entity* entity, Entity* usedBy)
 			return false;
 		}
 	}
-	if ( stats->getEffectActive(EFF_VOMITING) )
+	if ( stats->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( player >= 0 && players[player]->isLocalPlayer() )
 		{
@@ -1267,7 +1264,7 @@ bool item_PotionConfusion(Item*& item, Entity* entity, Entity* usedBy)
 			return false;
 		}
 	}
-	if ( stats->getEffectActive(EFF_VOMITING) )
+	if ( stats->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( player >= 0 && players[player]->isLocalPlayer() )
 		{
@@ -1300,9 +1297,12 @@ bool item_PotionConfusion(Item*& item, Entity* entity, Entity* usedBy)
 		{
 			effectStrength = usedBy->skill[2] + 1;
 		}
-		else if ( usedBy && usedBy->monsterAllyGetPlayerLeader() )
+		else if ( usedBy )
 		{
-			effectStrength = usedBy->monsterAllyGetPlayerLeader()->skill[2] + 1;
+			if ( Entity* leader = usedBy->monsterAllyGetPlayerLeader() )
+			{
+				effectStrength = leader->skill[2] + 1;
+			}
 		}
 	}
 	if ( entity->setEffect(EFF_CONFUSED, effectStrength, duration, true, true, true) )
@@ -1377,7 +1377,7 @@ bool item_PotionCureAilment(Item*& item, Entity* entity, Entity* usedBy)
 			return false;
 		}
 	}
-	if ( stats->getEffectActive(EFF_VOMITING) )
+	if ( stats->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( player >= 0 && players[player]->isLocalPlayer() )
 		{
@@ -1411,7 +1411,7 @@ bool item_PotionCureAilment(Item*& item, Entity* entity, Entity* usedBy)
 	{
 		if ( stats->statusEffectRemovedByCureAilment(c, entity) )
 		{
-			if ( stats->getEffectActive(c) )
+			if ( stats->getEffectActiveUnchecked(c) )
 			{
 				stats->clearEffect(c);
 				if ( stats->EFFECTS_TIMERS[c] > 0 )
@@ -1423,7 +1423,7 @@ bool item_PotionCureAilment(Item*& item, Entity* entity, Entity* usedBy)
 		}
 	}
 
-	if ( stats->getEffectActive(EFF_WITHDRAWAL) )
+	if ( stats->getEffectActiveUnchecked(EFF_WITHDRAWAL) )
 	{
 		++numEffectsCured;
 		entity->setEffect(EFF_WITHDRAWAL, false, EFFECT_WITHDRAWAL_BASE_TIME, true);
@@ -1508,7 +1508,7 @@ bool item_PotionBlindness(Item*& item, Entity* entity, Entity* usedBy)
 			return false;
 		}
 	}
-	if ( stats->getEffectActive(EFF_VOMITING) )
+	if ( stats->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( player >= 0 && players[player]->isLocalPlayer() )
 		{
@@ -1589,7 +1589,7 @@ bool item_PotionInvisibility(Item*& item, Entity* entity, Entity* usedBy)
 			return false;
 		}
 	}
-	if ( stats->getEffectActive(EFF_VOMITING) )
+	if ( stats->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( player >= 0 && players[player]->isLocalPlayer() )
 		{
@@ -1618,8 +1618,7 @@ bool item_PotionInvisibility(Item*& item, Entity* entity, Entity* usedBy)
 				if ( !creature->isBossMonster() )
 				{
 					//Abort if invalid creature (boss, shopkeep, etc).
-					real_t dist = entityDist(entity, creature);
-					if ( dist > STRIKERANGE * 3 )
+					if ( entityDistSquared(entity, creature) > (STRIKERANGE * 3) * (STRIKERANGE * 3) )
 					{
 						// lose track of invis target.
 						creature->monsterReleaseAttackTarget();
@@ -1683,7 +1682,7 @@ bool item_PotionLevitation(Item*& item, Entity* entity, Entity* usedBy)
 			return false;
 		}
 	}
-	if ( stats->getEffectActive(EFF_VOMITING) )
+	if ( stats->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( player >= 0 && players[player]->isLocalPlayer() )
 		{
@@ -1765,7 +1764,7 @@ bool item_PotionSpeed(Item*& item, Entity* entity, Entity* usedBy)
 			return false;
 		}
 	}
-	if ( stats->getEffectActive(EFF_VOMITING) )
+	if ( stats->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( player >= 0 && players[player]->isLocalPlayer() )
 		{
@@ -1786,7 +1785,7 @@ bool item_PotionSpeed(Item*& item, Entity* entity, Entity* usedBy)
 	{
 		messagePlayer(player, MESSAGE_HINT, Language::get(2900));
 		//Cursed effect slows you.
-		if ( stats->getEffectActive(EFF_FAST) )
+		if ( stats->getEffectActiveUnchecked(EFF_FAST) )
 		{
 			messagePlayer(player, MESSAGE_STATUS, Language::get(769));
 			stats->clearEffect(EFF_FAST);
@@ -1801,7 +1800,7 @@ bool item_PotionSpeed(Item*& item, Entity* entity, Entity* usedBy)
 	}
 	else
 	{
-		if ( !stats->getEffectActive(EFF_SLOW) )
+		if ( !stats->getEffectActiveUnchecked(EFF_SLOW) )
 		{
 			messagePlayer(player, MESSAGE_STATUS, Language::get(768));
 			stats->setEffectActive(EFF_FAST, 1);
@@ -1866,7 +1865,7 @@ bool item_PotionStrength(Item*& item, Entity* entity, Entity* usedBy)
 			return false;
 		}
 	}
-	if ( stats->getEffectActive(EFF_VOMITING) )
+	if ( stats->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( player >= 0 && players[player]->isLocalPlayer() )
 		{
@@ -1962,7 +1961,7 @@ bool item_PotionAcid(Item*& item, Entity* entity, Entity* usedBy)
 			return false;
 		}
 	}
-	if ( stats->getEffectActive(EFF_VOMITING) )
+	if ( stats->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( player >= 0 && players[player]->isLocalPlayer() )
 		{
@@ -2067,7 +2066,7 @@ bool item_PotionUnstableStorm(Item*& item, Entity* entity, Entity* usedBy, Entit
 			return false;
 		}
 	}
-	if ( stats->getEffectActive(EFF_VOMITING) )
+	if ( stats->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( player >= 0 && players[player]->isLocalPlayer() )
 		{
@@ -2243,7 +2242,7 @@ bool item_PotionParalysis(Item*& item, Entity* entity, Entity* usedBy)
 			return false;
 		}
 	}
-	if ( stats->getEffectActive(EFF_VOMITING) )
+	if ( stats->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( player >= 0 && players[player]->isLocalPlayer() )
 		{
@@ -2328,7 +2327,7 @@ bool item_PotionHealing(Item*& item, Entity* entity, Entity* usedBy, bool should
 			return false;
 		}
 	}
-	if ( stats->getEffectActive(EFF_VOMITING) )
+	if ( stats->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( player >= 0 && players[player]->isLocalPlayer() )
 		{
@@ -2359,7 +2358,7 @@ bool item_PotionHealing(Item*& item, Entity* entity, Entity* usedBy, bool should
 		{
 			messagePlayer(player, MESSAGE_HINT, Language::get(772));
 			// stop bleeding
-			if ( stats->getEffectActive(EFF_BLEEDING) )
+			if ( stats->getEffectActiveUnchecked(EFF_BLEEDING) )
 			{
 				entity->setEffect(EFF_BLEEDING, false, 0, false);
 			}
@@ -2425,7 +2424,7 @@ bool item_PotionHealing(Item*& item, Entity* entity, Entity* usedBy, bool should
 	{
 		messagePlayerColor(player, MESSAGE_STATUS, color, Language::get(773));
 		// stop bleeding
-		if ( stats->getEffectActive(EFF_BLEEDING) )
+		if ( stats->getEffectActiveUnchecked(EFF_BLEEDING) )
 		{
 			entity->setEffect(EFF_BLEEDING, false, 0, false);
 		}
@@ -2483,7 +2482,7 @@ bool item_PotionExtraHealing(Item*& item, Entity* entity, Entity* usedBy, bool s
 			return false;
 		}
 	}
-	if ( stats->getEffectActive(EFF_VOMITING) )
+	if ( stats->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( player >= 0 && players[player]->isLocalPlayer() )
 		{
@@ -2514,7 +2513,7 @@ bool item_PotionExtraHealing(Item*& item, Entity* entity, Entity* usedBy, bool s
 		{
 			messagePlayer(player, MESSAGE_HINT, Language::get(772));
 			// stop bleeding
-			if ( stats->getEffectActive(EFF_BLEEDING) )
+			if ( stats->getEffectActiveUnchecked(EFF_BLEEDING) )
 			{
 				entity->setEffect(EFF_BLEEDING, false, 0, false);
 			}
@@ -2579,7 +2578,7 @@ bool item_PotionExtraHealing(Item*& item, Entity* entity, Entity* usedBy, bool s
 	{
 		messagePlayerColor(player, MESSAGE_STATUS, color, Language::get(773));
 		// stop bleeding
-		if ( stats->getEffectActive(EFF_BLEEDING) )
+		if ( stats->getEffectActiveUnchecked(EFF_BLEEDING) )
 		{
 			entity->setEffect(EFF_BLEEDING, false, 0, false);
 		}
@@ -2641,7 +2640,7 @@ bool item_PotionRestoreMagic(Item*& item, Entity* entity, Entity* usedBy)
 			return false;
 		}
 	}
-	if ( stats->getEffectActive(EFF_VOMITING) )
+	if ( stats->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( player >= 0 && players[player]->isLocalPlayer() )
 		{
@@ -2765,7 +2764,7 @@ Entity* item_PotionPolymorph(Item*& item, Entity* entity, Entity* usedBy)
 			return nullptr;
 		}
 	}
-	if ( stats->getEffectActive(EFF_VOMITING) )
+	if ( stats->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( player >= 0 && players[player]->isLocalPlayer() )
 		{
@@ -4588,39 +4587,41 @@ void item_ToolTowel(Item*& item, int player)
 	{
 		return;
 	}
+	Stat* playerStats = stats[player];
+	const Uint8 greasy = playerStats->getEffectActiveUnchecked(EFF_GREASY);
+	const Uint8 magicGrease = playerStats->getEffectActiveUnchecked(EFF_MAGIC_GREASE);
+	const Uint8 messy = playerStats->getEffectActiveUnchecked(EFF_MESSY);
+	const Uint8 bleeding = playerStats->getEffectActiveUnchecked(EFF_BLEEDING);
 	if ( players[player]->isLocalPlayer() )
 	{
 		messagePlayer(player, MESSAGE_STATUS, Language::get(883));
 	}
 	if ( multiplayer != CLIENT )
 	{
-		if ( stats[player]->getEffectActive(EFF_GREASY)
-			|| stats[player]->getEffectActive(EFF_MAGIC_GREASE)
-			|| stats[player]->getEffectActive(EFF_MESSY)
-			|| stats[player]->getEffectActive(EFF_BLEEDING) )
+		if ( greasy || magicGrease || messy || bleeding )
 		{
 			steamAchievementClient(player, "BARONY_ACH_BRING_A_TOWEL");
-			if ( stats[player]->getEffectActive(EFF_GREASY) || stats[player]->getEffectActive(EFF_MAGIC_GREASE) )
+			if ( greasy || magicGrease )
 			{
 				Compendium_t::Events_t::eventUpdate(player, Compendium_t::CPDM_TOWEL_GREASY, item->type, 1);
 			}
-			else if ( stats[player]->getEffectActive(EFF_MESSY) )
+			else if ( messy )
 			{
 				Compendium_t::Events_t::eventUpdate(player, Compendium_t::CPDM_TOWEL_MESSY, item->type, 1);
 			}
-			else if ( stats[player]->getEffectActive(EFF_BLEEDING) )
+			else if ( bleeding )
 			{
 				Compendium_t::Events_t::eventUpdate(player, Compendium_t::CPDM_TOWEL_BLEEDING, item->type, 1);
 			}
 			Compendium_t::Events_t::eventUpdate(player, Compendium_t::CPDM_TOWEL_USES, item->type, 1);
 		}
-		stats[player]->clearEffect(EFF_MAGIC_GREASE);
-		stats[player]->clearEffect(EFF_GREASY);
-		stats[player]->clearEffect(EFF_MESSY);
+		playerStats->clearEffect(EFF_MAGIC_GREASE);
+		playerStats->clearEffect(EFF_GREASY);
+		playerStats->clearEffect(EFF_MESSY);
 	}
 
 	// stop bleeding
-	if ( stats[player]->getEffectActive(EFF_BLEEDING) )
+	if ( bleeding )
 	{
 		if ( players[player]->isLocalPlayer() )
 		{
@@ -4629,8 +4630,8 @@ void item_ToolTowel(Item*& item, int player)
 		}
 		if ( multiplayer != CLIENT )
 		{
-			stats[player]->clearEffect(EFF_BLEEDING);
-			stats[player]->EFFECTS_TIMERS[EFF_BLEEDING] = 0;
+			playerStats->clearEffect(EFF_BLEEDING);
+			playerStats->EFFECTS_TIMERS[EFF_BLEEDING] = 0;
 		}
 		consumeItem(item, player);
 	}
@@ -4670,6 +4671,14 @@ void item_ToolMirror(Item*& item, int player)
 	{
 		return;
 	}
+	Stat* playerStats = stats[player];
+	const Uint8 greasy = playerStats->getEffectActiveUnchecked(EFF_GREASY);
+	const Uint8 blind = playerStats->getEffectActiveUnchecked(EFF_BLIND);
+	const Uint8 drunk = playerStats->getEffectActiveUnchecked(EFF_DRUNK);
+	const Uint8 confused = playerStats->getEffectActiveUnchecked(EFF_CONFUSED);
+	const Uint8 poisoned = playerStats->getEffectActiveUnchecked(EFF_POISONED);
+	const Uint8 vomiting = playerStats->getEffectActiveUnchecked(EFF_VOMITING);
+	const Uint8 messy = playerStats->getEffectActiveUnchecked(EFF_MESSY);
 
 	if ( players[player]->isLocalPlayer() )
 	{
@@ -4681,18 +4690,18 @@ void item_ToolMirror(Item*& item, int player)
 	// server/local side
 	if ( multiplayer != CLIENT )
 	{
-		if ( stats[player]->getEffectActive(EFF_GREASY) )
+		if ( greasy )
 		{
 			messagePlayer(player, MESSAGE_WORLD, Language::get(887));
 			messagePlayer(player, MESSAGE_INVENTORY, Language::get(888));
 			playSoundEntity(players[player]->entity, 162, 64); // whoops, *break*
 			broken = true;
 		}
-		else if ( stats[player]->getEffectActive(EFF_BLIND) )
+		else if ( blind )
 		{
 			messagePlayer(player, MESSAGE_HINT, Language::get(892));
 		}
-		else if ( players[player]->entity->isInvisible() || (stats[player]->type == VAMPIRE) )
+		else if ( players[player]->entity->isInvisible() || (playerStats->type == VAMPIRE) )
 		{
 			messagePlayer(player, MESSAGE_HINT, Language::get(893));
 		}
@@ -4714,13 +4723,13 @@ void item_ToolMirror(Item*& item, int player)
 				messagePlayerColor(player, MESSAGE_STATUS, makeColorRGB(255, 0, 0), Language::get(701)); // you're bleeding!
 			}
 		}
-		else if ( stats[player]->type == AUTOMATON )
+		else if ( playerStats->type == AUTOMATON )
 		{
 			messagePlayer(player, MESSAGE_HINT, Language::get(3698));
 		}
-		else if ( stats[player]->getEffectActive(EFF_DRUNK) )
+		else if ( drunk )
 		{
-			if ( stats[player]->sex == MALE )
+			if ( playerStats->sex == MALE )
 			{
 				messagePlayer(player, MESSAGE_HINT, Language::get(894));
 			}
@@ -4729,37 +4738,37 @@ void item_ToolMirror(Item*& item, int player)
 				messagePlayer(player, MESSAGE_HINT, Language::get(895));
 			}
 		}
-		else if ( stats[player]->getEffectActive(EFF_CONFUSED) )
+		else if ( confused )
 		{
 			messagePlayer(player, MESSAGE_HINT, Language::get(896));
 		}
-		else if ( stats[player]->getEffectActive(EFF_POISONED) )
+		else if ( poisoned )
 		{
 			messagePlayer(player, MESSAGE_HINT, Language::get(897));
 		}
-		else if ( stats[player]->getEffectActive(EFF_VOMITING) )
+		else if ( vomiting )
 		{
 			messagePlayer(player, MESSAGE_HINT, Language::get(898));
 		}
-		else if ( stats[player]->getEffectActive(EFF_MESSY) )
+		else if ( messy )
 		{
 			messagePlayer(player, MESSAGE_HINT, Language::get(899));
 		}
-		else if ( stats[player]->HUNGER < 200 )
+		else if ( playerStats->HUNGER < 200 )
 		{
 			messagePlayer(player, MESSAGE_HINT, Language::get(900));
 		}
-		else if ( stats[player]->HUNGER < 500 )
+		else if ( playerStats->HUNGER < 500 )
 		{
 			messagePlayer(player, MESSAGE_HINT, Language::get(901));
 		}
-		else if ( stats[player]->CHR < 2 )
+		else if ( playerStats->CHR < 2 )
 		{
 			messagePlayer(player, MESSAGE_HINT, Language::get(902));
 		}
 		else
 		{
-			if ( stats[player]->sex == MALE )
+			if ( playerStats->sex == MALE )
 			{
 				messagePlayer(player, MESSAGE_HINT, Language::get(903));
 			}
@@ -4772,14 +4781,14 @@ void item_ToolMirror(Item*& item, int player)
 
 	if ( players[player]->isLocalPlayer() && item )
 	{
-		if ( stats[player]->getEffectActive(EFF_GREASY) )
+		if ( greasy )
 		{
 			broken = true;
 		}
-		else if ( stats[player]->getEffectActive(EFF_BLIND) )
+		else if ( blind )
 		{
 		}
-		else if ( players[player]->entity->isInvisible() || (stats[player]->type == VAMPIRE) )
+		else if ( players[player]->entity->isInvisible() || (playerStats->type == VAMPIRE) )
 		{
 		}
 		else if ( beatitude > 0 )
@@ -5096,7 +5105,7 @@ void item_Food(Item*& item, int player)
 	}
 
 	// can't eat while vomiting
-	if ( stats[player]->getEffectActive(EFF_VOMITING) )
+	if ( stats[player]->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( players[player]->isLocalPlayer() )
 		{
@@ -5244,7 +5253,7 @@ void item_Food(Item*& item, int player)
 				messagePlayerColor(player, MESSAGE_HINT, color, Language::get(6882));
 				playSoundEntity(players[player]->entity, 168, 128);
 
-				if ( auto effectStrength = stats[player]->getEffectActive(EFF_GROWTH) )
+				if ( auto effectStrength = stats[player]->getEffectActiveUnchecked(EFF_GROWTH) )
 				{
 					int chance = 25;
 					if ( (stats[player]->type == MYCONID && stats[player]->sex == MALE) )
@@ -5253,7 +5262,7 @@ void item_Food(Item*& item, int player)
 					}
 					if ( players[player]->mechanics.rollRngProc(Player::PlayerMechanics_t::RngRollTypes::RNG_ROLL_GROWTH, chance) )
 					{
-						if ( stats[player]->getEffectActive(EFF_GROWTH) < 4 )
+						if ( effectStrength < 4 )
 						{
 							players[player]->entity->setEffect(EFF_GROWTH, (Uint8)(std::min(4, effectStrength + 1)), 15 * TICKS_PER_SECOND, false);
 							messagePlayerColor(player, MESSAGE_STATUS, makeColorRGB(0, 255, 0), Language::get(6924));
@@ -5356,12 +5365,12 @@ void item_Food(Item*& item, int player)
 				players[player]->entity->setEffect(EFF_HP_MP_REGEN, true, 
 					stats[player]->EFFECTS_TIMERS[EFF_HP_MP_REGEN] + TICKS_PER_SECOND * 30 * item->beatitude, false);
 			}
-			else if ( stats[player]->getEffectActive(EFF_BLESS_FOOD) )
+			else if ( stats[player]->getEffectActiveUnchecked(EFF_BLESS_FOOD) )
 			{
 				players[player]->entity->setEffect(EFF_HP_MP_REGEN, true, 
 					stats[player]->EFFECTS_TIMERS[EFF_HP_MP_REGEN] + TICKS_PER_SECOND * 30, false);
 
-				int caster = (int)stats[player]->getEffectActive(EFF_BLESS_FOOD) - 1;
+				int caster = (int)stats[player]->getEffectActiveUnchecked(EFF_BLESS_FOOD) - 1;
 				if ( caster >= 0 && caster < MAXPLAYERS )
 				{
 					if ( players[caster]->entity )
@@ -5390,7 +5399,7 @@ void item_Food(Item*& item, int player)
 			{
 				foodMod += 3 * item->beatitude;
 			}
-			else if ( stats[player]->getEffectActive(EFF_BLESS_FOOD) )
+			else if ( stats[player]->getEffectActiveUnchecked(EFF_BLESS_FOOD) )
 			{
 				foodMod += 3;
 			}
@@ -5560,7 +5569,7 @@ void item_FoodTin(Item*& item, int player)
 	}
 
 	// can't eat while vomiting
-	if ( stats[player]->getEffectActive(EFF_VOMITING) )
+	if ( stats[player]->getEffectActiveUnchecked(EFF_VOMITING) )
 	{
 		if ( players[player]->isLocalPlayer() )
 		{
@@ -5711,7 +5720,7 @@ void item_FoodTin(Item*& item, int player)
 				messagePlayerColor(player, MESSAGE_HINT, color, Language::get(6882));
 				playSoundEntity(players[player]->entity, 168, 128);
 
-				if ( auto effectStrength = stats[player]->getEffectActive(EFF_GROWTH) )
+				if ( auto effectStrength = stats[player]->getEffectActiveUnchecked(EFF_GROWTH) )
 				{
 					int chance = 25;
 					if ( (stats[player]->type == MYCONID && stats[player]->sex == MALE) )
@@ -5720,7 +5729,7 @@ void item_FoodTin(Item*& item, int player)
 					}
 					if ( players[player]->mechanics.rollRngProc(Player::PlayerMechanics_t::RngRollTypes::RNG_ROLL_GROWTH, chance) )
 					{
-						if ( stats[player]->getEffectActive(EFF_GROWTH) < 4 )
+						if ( effectStrength < 4 )
 						{
 							players[player]->entity->setEffect(EFF_GROWTH, (Uint8)(std::min(4, effectStrength + 1)), 15 * TICKS_PER_SECOND, false);
 							messagePlayerColor(player, MESSAGE_STATUS, makeColorRGB(0, 255, 0), Language::get(6924));
@@ -5787,11 +5796,11 @@ void item_FoodTin(Item*& item, int player)
 			{
 				players[player]->entity->setEffect(EFF_HP_MP_REGEN, true, stats[player]->EFFECTS_TIMERS[EFF_HP_MP_REGEN] + TICKS_PER_SECOND * 30 * item->beatitude, false);
 			}
-			else if ( stats[player]->getEffectActive(EFF_BLESS_FOOD) )
+			else if ( stats[player]->getEffectActiveUnchecked(EFF_BLESS_FOOD) )
 			{
 				players[player]->entity->setEffect(EFF_HP_MP_REGEN, true, stats[player]->EFFECTS_TIMERS[EFF_HP_MP_REGEN] + TICKS_PER_SECOND * 30, false);
 
-				int caster = (int)stats[player]->getEffectActive(EFF_BLESS_FOOD) - 1;
+				int caster = (int)stats[player]->getEffectActiveUnchecked(EFF_BLESS_FOOD) - 1;
 				if ( caster >= 0 && caster < MAXPLAYERS )
 				{
 					if ( players[caster]->entity )
@@ -5832,7 +5841,7 @@ void item_FoodTin(Item*& item, int player)
 			{
 				foodMod += 3 * item->beatitude;
 			}
-			else if ( stats[player]->getEffectActive(EFF_BLESS_FOOD) )
+			else if ( stats[player]->getEffectActiveUnchecked(EFF_BLESS_FOOD) )
 			{
 				foodMod += 3;
 			}
@@ -6443,13 +6452,14 @@ void item_Spellbook(Item*& item, int player)
 		if ( learned )
 		{
 			int spellID = SPELL_NONE;
-			if ( itemCategory(item) == SPELLBOOK )
+			const Category itemCategoryValue = itemCategory(item);
+			if ( itemCategoryValue == SPELLBOOK )
 			{
 				Compendium_t::Events_t::eventUpdate(player, Compendium_t::CPDM_SPELLBOOK_LEARNT, item->type, 1);
 				Compendium_t::Events_t::eventUpdate(player, Compendium_t::CPDM_SPELLBOOK_CAST_DEGRADES, item->type, 1);
 				spellID = getSpellIDFromSpellbook(item->type);
 			}
-			else if ( itemCategory(item) == TOME_SPELL )
+			else if ( itemCategoryValue == TOME_SPELL )
 			{
 				spellID = item->getTomeSpellID();
 			}
@@ -6465,7 +6475,7 @@ void item_Spellbook(Item*& item, int player)
 				item->type = originalSpellbook;
 			}
 
-			if ( itemCategory(item) == SPELLBOOK )
+			if ( itemCategoryValue == SPELLBOOK )
 			{
 				item->status = static_cast<Status>(item->status - 1);
 				if ( item->status != BROKEN )
@@ -6483,7 +6493,7 @@ void item_Spellbook(Item*& item, int player)
 					steamStatisticUpdate(STEAM_STAT_BOOKWORM, STEAM_STAT_INT, 1);
 				}
 			}
-			else if ( itemCategory(item) == TOME_SPELL )
+			else if ( itemCategoryValue == TOME_SPELL )
 			{
 				messagePlayer(player, MESSAGE_INVENTORY | MESSAGE_EQUIPMENT, Language::get(6852), items[item->type].getUnidentifiedName());
 				consumeItem(item, player);

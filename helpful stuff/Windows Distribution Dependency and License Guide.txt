@@ -135,3 +135,24 @@ Manual review still required
 * Re-run the package script after changing a vcpkg port, Steamworks SDK,
   OpenAL source archive, compiler, or patched PhysicsFS source. The old
   manifest must not be reused for a new binary.
+
+
+OpenXR / JSON and VR authoring data note (2026-09-25)
+----------------------------------------------------
+
+The validated VR package includes the official x64 Khronos OpenXR loader
+(`openxr_loader.dll`) and the existing JsonCpp runtime (`jsoncpp.dll`). Both
+remain part of dependency closure, architecture checks, notices/license
+staging, and installer validation; neither should be copied manually into an
+installed directory as a permanent workaround.
+
+`vr_hand_items.json` and mod-authored `vr/held_models.json` files are runtime
+configuration/content, not executable dependencies. Adding the model-viewer
+profile schema introduces no additional DLL or third-party license. The viewer
+stores normalized virtual model paths and transform numbers; it must not write
+developer-specific absolute paths into distributable mod data.
+
+The 2026-09-25 staged package validator passed with `openxr_loader.dll`,
+`jsoncpp.dll`, and `vr_hand_items.json` present. Re-run the validator whenever
+the OpenXR loader, JsonCpp build, profile format, package script, or installer
+payload changes.

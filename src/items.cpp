@@ -1105,14 +1105,21 @@ ItemType itemLevelCurve(const Category cat, const int minLevel, const int maxLev
 
 char* Item::description() const
 {
+	const bool validRuntimeItemType = isValidRuntimeItemType(
+		static_cast<int>(type)
+	);
+	const ItemGeneric* const itemDefinition = validRuntimeItemType
+		? &items[type]
+		: nullptr;
+
 	// Skill manuals deliberately keep their target hidden until identified.
 	// They use the ordinary item description path for inventory messaging, but
 	// do not expose the encoded appearance or a normal-book title.
 	if ( itemIsSkillManual(this) )
 	{
 		const char* baseName = identified
-			? items[type].getIdentifiedName()
-			: items[type].getUnidentifiedName();
+			? itemDefinition->getIdentifiedName()
+			: itemDefinition->getUnidentifiedName();
 		if ( identified )
 		{
 			snprintf(tempstr, sizeof(tempstr), "%s of %s",
@@ -1130,6 +1137,9 @@ char* Item::description() const
 	}
 
 	int c = 0;
+	const Category itemCategoryValue = itemDefinition
+		? itemDefinition->category
+		: GEM;
 
 	if ( identified == true )
 	{
@@ -1139,7 +1149,7 @@ char* Item::description() const
 			{
 				snprintf(tempstr, 1024, Language::get(987 + status), beatitude);
 			}
-			else if ( itemCategory(this) == WEAPON || itemCategory(this) == ARMOR || itemCategory(this) == MAGICSTAFF || itemCategory(this) == TOOL || itemCategory(this) == THROWN )
+			else if ( itemCategoryValue == WEAPON || itemCategoryValue == ARMOR || itemCategoryValue == MAGICSTAFF || itemCategoryValue == TOOL || itemCategoryValue == THROWN )
 			{
 				if ( this->type == TOOL_GYROBOT || this->type == TOOL_DUMMYBOT || this->type == TOOL_SENTRYBOT || this->type == TOOL_SPELLBOT )
 				{
@@ -1154,11 +1164,11 @@ char* Item::description() const
 					snprintf(tempstr, 1024, Language::get(982 + status), beatitude);
 				}
 			}
-			else if ( itemCategory(this) == AMULET || itemCategory(this) == RING || itemCategory(this) == GEM )
+			else if ( itemCategoryValue == AMULET || itemCategoryValue == RING || itemCategoryValue == GEM )
 			{
 				snprintf(tempstr, 1024, Language::get(987 + status), beatitude);
 			}
-			else if ( itemCategory(this) == POTION )
+			else if ( itemCategoryValue == POTION )
 			{
 				if ( type == POTION_EMPTY )
 				{
@@ -1171,14 +1181,14 @@ char* Item::description() const
 				}*/
 				else
 				{
-					snprintf(tempstr, 1024, Language::get(992 + status), Language::get(974 + items[type].index + appearance % items[type].variations - 50), beatitude);
+					snprintf(tempstr, 1024, Language::get(992 + status), Language::get(974 + itemDefinition->index + appearance % itemDefinition->variations - 50), beatitude);
 				}
 			}
-			else if ( itemCategory(this) == SCROLL || itemCategory(this) == SPELLBOOK || itemCategory(this) == BOOK || itemCategory(this) == TOME_SPELL )
+			else if ( itemCategoryValue == SCROLL || itemCategoryValue == SPELLBOOK || itemCategoryValue == BOOK || itemCategoryValue == TOME_SPELL )
 			{
 				snprintf(tempstr, 1024, Language::get(997 + status), beatitude);
 			}
-			else if ( itemCategory(this) == FOOD )
+			else if ( itemCategoryValue == FOOD )
 			{
 				snprintf(tempstr, 1024, Language::get(1002 + status), beatitude);
 			}
@@ -1193,17 +1203,17 @@ char* Item::description() const
 
 			if ( type >= 0 && type < NUMITEMS )
 			{
-				if ( itemCategory(this) == BOOK )
+				if ( itemCategoryValue == BOOK )
 				{
 					snprintf(&tempstr[c], 1024 - c, Language::get(1007), getBookLocalizedNameFromIndex(appearance % numbooks).c_str());
 				}
-				else if ( itemCategory(this) == TOME_SPELL )
+				else if ( itemCategoryValue == TOME_SPELL )
 				{
 					snprintf(&tempstr[c], 1024 - c, Language::get(6850), getTomeLabel());
 				}
 				else
 				{
-					snprintf(&tempstr[c], 1024 - c, "%s", items[type].getIdentifiedName());
+					snprintf(&tempstr[c], 1024 - c, "%s", itemDefinition->getIdentifiedName());
 				}
 			}
 			else
@@ -1217,7 +1227,7 @@ char* Item::description() const
 			{
 				snprintf(tempstr, 1024, Language::get(1023 + status), count, beatitude);
 			}
-			else if ( itemCategory(this) == WEAPON || itemCategory(this) == ARMOR || itemCategory(this) == MAGICSTAFF || itemCategory(this) == TOOL || itemCategory(this) == THROWN )
+			else if ( itemCategoryValue == WEAPON || itemCategoryValue == ARMOR || itemCategoryValue == MAGICSTAFF || itemCategoryValue == TOOL || itemCategoryValue == THROWN )
 			{
 				if ( this->type == TOOL_GYROBOT || this->type == TOOL_DUMMYBOT || this->type == TOOL_SENTRYBOT || this->type == TOOL_SPELLBOT )
 				{
@@ -1232,11 +1242,11 @@ char* Item::description() const
 					snprintf(tempstr, 1024, Language::get(1008 + status), count, beatitude);
 				}
 			}
-			else if ( itemCategory(this) == AMULET || itemCategory(this) == RING || itemCategory(this) == GEM )
+			else if ( itemCategoryValue == AMULET || itemCategoryValue == RING || itemCategoryValue == GEM )
 			{
 				snprintf(tempstr, 1024, Language::get(1013 + status), count, beatitude);
 			}
-			else if ( itemCategory(this) == POTION )
+			else if ( itemCategoryValue == POTION )
 			{
 				if ( type == POTION_EMPTY )
 				{
@@ -1249,14 +1259,14 @@ char* Item::description() const
 				}*/
 				else
 				{
-					snprintf(tempstr, 1024, Language::get(1018 + status), count, Language::get(974 + items[type].index + appearance % items[type].variations - 50), beatitude);
+					snprintf(tempstr, 1024, Language::get(1018 + status), count, Language::get(974 + itemDefinition->index + appearance % itemDefinition->variations - 50), beatitude);
 				}
 			}
-			else if ( itemCategory(this) == SCROLL || itemCategory(this) == SPELLBOOK || itemCategory(this) == BOOK || itemCategory(this) == TOME_SPELL )
+			else if ( itemCategoryValue == SCROLL || itemCategoryValue == SPELLBOOK || itemCategoryValue == BOOK || itemCategoryValue == TOME_SPELL )
 			{
 				snprintf(tempstr, 1024, Language::get(1023 + status), count, beatitude);
 			}
-			else if ( itemCategory(this) == FOOD )
+			else if ( itemCategoryValue == FOOD )
 			{
 				snprintf(tempstr, 1024, Language::get(1028 + status), count, beatitude);
 			}
@@ -1271,17 +1281,17 @@ char* Item::description() const
 
 			if ( type >= 0 && type < NUMITEMS )
 			{
-				if ( itemCategory(this) == BOOK )
+				if ( itemCategoryValue == BOOK )
 				{
 					snprintf(&tempstr[c], 1024 - c, Language::get(1033), count, getBookLocalizedNameFromIndex(appearance % numbooks).c_str());
 				}
-				else if ( itemCategory(this) == TOME_SPELL )
+				else if ( itemCategoryValue == TOME_SPELL )
 				{
 					snprintf(&tempstr[c], 1024 - c, Language::get(6851), getTomeLabel());
 				}
 				else
 				{
-					snprintf(&tempstr[c], 1024 - c, "%s", items[type].getIdentifiedName());
+					snprintf(&tempstr[c], 1024 - c, "%s", itemDefinition->getIdentifiedName());
 				}
 			}
 			else
@@ -1298,7 +1308,7 @@ char* Item::description() const
 			{
 				strncpy(tempstr, Language::get(1049 + status), 1024);
 			}
-			else if ( itemCategory(this) == WEAPON || itemCategory(this) == ARMOR || itemCategory(this) == MAGICSTAFF || itemCategory(this) == TOOL || itemCategory(this) == THROWN )
+			else if ( itemCategoryValue == WEAPON || itemCategoryValue == ARMOR || itemCategoryValue == MAGICSTAFF || itemCategoryValue == TOOL || itemCategoryValue == THROWN )
 			{
 				if ( this->type == TOOL_GYROBOT || this->type == TOOL_DUMMYBOT || this->type == TOOL_SENTRYBOT || this->type == TOOL_SPELLBOT )
 				{
@@ -1313,11 +1323,11 @@ char* Item::description() const
 					strncpy(tempstr, Language::get(1034 + status), 1024);
 				}
 			}
-			else if ( itemCategory(this) == AMULET || itemCategory(this) == RING || itemCategory(this) == GEM )
+			else if ( itemCategoryValue == AMULET || itemCategoryValue == RING || itemCategoryValue == GEM )
 			{
 				strncpy(tempstr, Language::get(1039 + status), 1024);
 			}
-			else if ( itemCategory(this) == POTION )
+			else if ( itemCategoryValue == POTION )
 			{
 				if ( type == POTION_EMPTY )
 				{
@@ -1330,14 +1340,14 @@ char* Item::description() const
 				}*/
 				else
 				{
-					snprintf(tempstr, 1024, Language::get(1044 + status), Language::get(974 + items[type].index + appearance % items[type].variations - 50));
+					snprintf(tempstr, 1024, Language::get(1044 + status), Language::get(974 + itemDefinition->index + appearance % itemDefinition->variations - 50));
 				}
 			}
-			else if ( itemCategory(this) == SCROLL || itemCategory(this) == SPELLBOOK || itemCategory(this) == BOOK || itemCategory(this) == TOME_SPELL )
+			else if ( itemCategoryValue == SCROLL || itemCategoryValue == SPELLBOOK || itemCategoryValue == BOOK || itemCategoryValue == TOME_SPELL )
 			{
 				strncpy(tempstr, Language::get(1049 + status), 1024);
 			}
-			else if ( itemCategory(this) == FOOD )
+			else if ( itemCategoryValue == FOOD )
 			{
 				strncpy(tempstr, Language::get(1054 + status), 1024);
 			}
@@ -1352,19 +1362,19 @@ char* Item::description() const
 
 			if ( type >= 0 && type < NUMITEMS )
 			{
-				if ( itemCategory(this) == SCROLL )
+				if ( itemCategoryValue == SCROLL )
 				{
-					snprintf(&tempstr[c], 1024 - c, Language::get(1059), items[type].getUnidentifiedName(), this->getScrollLabel());
+					snprintf(&tempstr[c], 1024 - c, Language::get(1059), itemDefinition->getUnidentifiedName(), this->getScrollLabel());
 				}
 				else
 				{
-					if ( itemCategory(this) == BOOK )
+					if ( itemCategoryValue == BOOK )
 					{
 						snprintf(&tempstr[c], 1024 - c, Language::get(1007), getBookLocalizedNameFromIndex(appearance % numbooks).c_str());
 					}
 					else
 					{
-						snprintf(&tempstr[c], 1024 - c, "%s", items[type].getUnidentifiedName());
+						snprintf(&tempstr[c], 1024 - c, "%s", itemDefinition->getUnidentifiedName());
 					}
 				}
 			}
@@ -1379,7 +1389,7 @@ char* Item::description() const
 			{
 				snprintf(tempstr, 1024, Language::get(1065 + status), count);
 			}
-			else if ( itemCategory(this) == WEAPON || itemCategory(this) == ARMOR || itemCategory(this) == MAGICSTAFF || itemCategory(this) == TOOL || itemCategory(this) == THROWN )
+			else if ( itemCategoryValue == WEAPON || itemCategoryValue == ARMOR || itemCategoryValue == MAGICSTAFF || itemCategoryValue == TOOL || itemCategoryValue == THROWN )
 			{
 				if ( this->type == TOOL_GYROBOT || this->type == TOOL_DUMMYBOT || this->type == TOOL_SENTRYBOT || this->type == TOOL_SPELLBOT )
 				{
@@ -1394,11 +1404,11 @@ char* Item::description() const
 					snprintf(tempstr, 1024, Language::get(1060 + status), count);
 				}
 			}
-			else if ( itemCategory(this) == AMULET || itemCategory(this) == RING || itemCategory(this) == GEM )
+			else if ( itemCategoryValue == AMULET || itemCategoryValue == RING || itemCategoryValue == GEM )
 			{
 				snprintf(tempstr, 1024, Language::get(1065 + status), count);
 			}
-			else if ( itemCategory(this) == POTION )
+			else if ( itemCategoryValue == POTION )
 			{
 				if ( type == POTION_EMPTY )
 				{
@@ -1411,14 +1421,14 @@ char* Item::description() const
 				}*/
 				else
 				{
-					snprintf(tempstr, 1024, Language::get(1070 + status), count, Language::get(974 + items[type].index + appearance % items[type].variations - 50));
+					snprintf(tempstr, 1024, Language::get(1070 + status), count, Language::get(974 + itemDefinition->index + appearance % itemDefinition->variations - 50));
 				}
 			}
-			else if ( itemCategory(this) == SCROLL || itemCategory(this) == SPELLBOOK || itemCategory(this) == BOOK || itemCategory(this) == TOME_SPELL )
+			else if ( itemCategoryValue == SCROLL || itemCategoryValue == SPELLBOOK || itemCategoryValue == BOOK || itemCategoryValue == TOME_SPELL )
 			{
 				snprintf(tempstr, 1024, Language::get(1075 + status), count);
 			}
-			else if ( itemCategory(this) == FOOD )
+			else if ( itemCategoryValue == FOOD )
 			{
 				snprintf(tempstr, 1024, Language::get(1080 + status), count);
 			}
@@ -1433,19 +1443,19 @@ char* Item::description() const
 
 			if ( type >= 0 && type < NUMITEMS )
 			{
-				if ( itemCategory(this) == SCROLL )
+				if ( itemCategoryValue == SCROLL )
 				{
-					snprintf(&tempstr[c], 1024 - c, Language::get(1085), items[type].getUnidentifiedName(), this->getScrollLabel());
+					snprintf(&tempstr[c], 1024 - c, Language::get(1085), itemDefinition->getUnidentifiedName(), this->getScrollLabel());
 				}
 				else
 				{
-					if ( itemCategory(this) == BOOK )
+					if ( itemCategoryValue == BOOK )
 					{
 						snprintf(&tempstr[c], 1024 - c, Language::get(1086), count, getBookLocalizedNameFromIndex(appearance % numbooks).c_str());
 					}
 					else
 					{
-						snprintf(&tempstr[c], 1024 - c, "%s", items[type].getUnidentifiedName());
+						snprintf(&tempstr[c], 1024 - c, "%s", itemDefinition->getUnidentifiedName());
 					}
 				}
 			}
@@ -1492,48 +1502,50 @@ char* Item::getName() const
 		static_cast<int>(type)
 	) )
 	{
+		const ItemGeneric& itemDefinition = items[type];
 		if ( itemIsSkillManual(this) )
 		{
 			if ( identified )
 			{
 				snprintf(tempstr, sizeof(tempstr), "%s of %s",
-					items[type].getIdentifiedName(),
+					itemDefinition.getIdentifiedName(),
 					getSkillLangEntry(itemSkillManualSkill(this)));
 			}
 			else
 			{
-				strcpy(tempstr, items[type].getUnidentifiedName());
+				strcpy(tempstr, itemDefinition.getUnidentifiedName());
 			}
 			return tempstr;
 		}
+		const Category itemCategoryValue = itemDefinition.category;
 		if ( identified )
 		{
-			if ( itemCategory(this) == BOOK )
+			if ( itemCategoryValue == BOOK )
 			{
 				snprintf(tempstr, sizeof(tempstr), Language::get(1007), getBookLocalizedNameFromIndex(appearance % numbooks).c_str());
 			}
-			else if ( itemCategory(this) == TOME_SPELL )
+			else if ( itemCategoryValue == TOME_SPELL )
 			{
 				snprintf(tempstr, sizeof(tempstr), Language::get(6850), getTomeLabel());
 			}
 			else
 			{
-				strcpy(tempstr, items[type].getIdentifiedName());
+				strcpy(tempstr, itemDefinition.getIdentifiedName());
 			}
 		}
 		else
 		{
-			if ( itemCategory(this) == SCROLL )
+			if ( itemCategoryValue == SCROLL )
 			{
-				snprintf(tempstr, sizeof(tempstr), Language::get(1059), items[type].getUnidentifiedName(), this->getScrollLabel());
+				snprintf(tempstr, sizeof(tempstr), Language::get(1059), itemDefinition.getUnidentifiedName(), this->getScrollLabel());
 			}
-			else if ( itemCategory(this) == BOOK )
+			else if ( itemCategoryValue == BOOK )
 			{
 				snprintf(tempstr, sizeof(tempstr), Language::get(1007), getBookLocalizedNameFromIndex(appearance % numbooks).c_str());
 			}
 			else
 			{
-				strcpy(tempstr, items[type].getUnidentifiedName());
+				strcpy(tempstr, itemDefinition.getUnidentifiedName());
 			}
 		}
 	}
@@ -1552,11 +1564,12 @@ int getMagicGrimoireVisualVariation()
 int getItemVariationFromSpellbookOrTome(const Item& item)
 {
 	int spellID = SPELL_NONE;
-	if ( itemCategory(&item) == SPELLBOOK )
+	const Category itemCategoryValue = itemCategory(&item);
+	if ( itemCategoryValue == SPELLBOOK )
 	{
 		spellID = getSpellIDFromSpellbook(item.type);
 	}
-	else if ( itemCategory(&item) == TOME_SPELL )
+	else if ( itemCategoryValue == TOME_SPELL )
 	{
 		spellID = item.getTomeSpellID();
 	}
@@ -1675,6 +1688,7 @@ Sint32 itemModel(const Item* const item, bool shortModel, Entity* creature)
 	{
 		return 0;
 	}
+	const ItemGeneric& itemDefinition = items[item->type];
 
 	if ( creature && creature->behavior == &actMonster )
 	{
@@ -1694,16 +1708,16 @@ Sint32 itemModel(const Item* const item, bool shortModel, Entity* creature)
 		{
 			if ( creature->sprite == 1569 )
 			{
-				if ( item->appearance % items[item->type].variations < 2 )
+				if ( item->appearance % itemDefinition.variations < 2 )
 				{
-					return 2144 + item->appearance % items[item->type].variations;
+					return 2144 + item->appearance % itemDefinition.variations;
 				}
 			}
 			else if ( creature->sprite == 1570 )
 			{
-				if ( item->appearance % items[item->type].variations < 2 )
+				if ( item->appearance % itemDefinition.variations < 2 )
 				{
-					return 2146 + item->appearance % items[item->type].variations;
+					return 2146 + item->appearance % itemDefinition.variations;
 				}
 			}
 			return 0;
@@ -1733,14 +1747,14 @@ Sint32 itemModel(const Item* const item, bool shortModel, Entity* creature)
 		}
 	}
 
-	int index = shortModel ? items[item->type].indexShort : items[item->type].index;
+	int index = shortModel ? itemDefinition.indexShort : itemDefinition.index;
 
 	if (item->type == MAGIC_GRIMOIRE)
 	{
 		const int variation = getMagicGrimoireVisualVariation();
 		return index + std::max(
 			0,
-			std::min(variation, items[item->type].variations - 1)
+			std::min(variation, itemDefinition.variations - 1)
 		);
 	}
 	else if ( item->type == TOOL_PLAYER_LOOT_BAG )
@@ -1764,17 +1778,21 @@ Sint32 itemModel(const Item* const item, bool shortModel, Entity* creature)
 	}
 	else if ( item->type == TOOL_DUCK )
 	{
-		return items[TOOL_DUCK].index + (item->appearance % items[item->type].variations) / MAXPLAYERS;
+		return itemDefinition.index + (item->appearance % itemDefinition.variations) / MAXPLAYERS;
 	}
-	else if ( itemCategory(item) == SPELLBOOK || itemCategory(item) == TOME_SPELL )
+	else
 	{
-		int variation = getItemVariationFromSpellbookOrTome(*item);
-		if ( variation >= 0 && variation < items[item->type].variations )
+		const Category itemCategoryValue = itemCategory(item);
+		if ( itemCategoryValue == SPELLBOOK || itemCategoryValue == TOME_SPELL )
 		{
-			return index + variation;
+			int variation = getItemVariationFromSpellbookOrTome(*item);
+			if ( variation >= 0 && variation < itemDefinition.variations )
+			{
+				return index + variation;
+			}
 		}
 	}
-	return index + item->appearance % items[item->type].variations;
+	return index + item->appearance % itemDefinition.variations;
 }
 
 /*-------------------------------------------------------------------------------
@@ -1825,39 +1843,44 @@ Sint32 itemModelFirstperson(const Item* const item)
 	{
 		return 0;
 	}
+	const ItemGeneric& itemDefinition = items[item->type];
 
 	if (item->type == MAGIC_GRIMOIRE)
 	{
 		const int variation = getMagicGrimoireVisualVariation();
-		return items[item->type].fpindex + std::max(
+		return itemDefinition.fpindex + std::max(
 			0,
-			std::min(variation, items[item->type].variations - 1)
+			std::min(variation, itemDefinition.variations - 1)
 		);
 	}
 	else if ( item->type == MAGICSTAFF_SCEPTER )
 	{
 		if ( item->appearance % MAGICSTAFF_SCEPTER_CHARGE_MAX == 0 )
 		{
-			return items[item->type].fpindex + 2;
+			return itemDefinition.fpindex + 2;
 		}
 		else
 		{
-			return items[item->type].fpindex;
-		}
-	}
-	else if ( itemCategory(item) == SPELLBOOK || itemCategory(item) == TOME_SPELL )
-	{
-		int variation = getItemVariationFromSpellbookOrTome(*item);
-		if ( variation >= 0 && variation < items[item->type].variations )
-		{
-			return items[item->type].fpindex + variation;
+			return itemDefinition.fpindex;
 		}
 	}
 	else if ( item->type == TOOL_DUCK )
 	{
-		return items[TOOL_DUCK].fpindex + (item->appearance % items[item->type].variations) / MAXPLAYERS;
+		return itemDefinition.fpindex + (item->appearance % itemDefinition.variations) / MAXPLAYERS;
 	}
-	return items[item->type].fpindex + item->appearance % items[item->type].variations;
+	else
+	{
+		const Category itemCategoryValue = itemCategory(item);
+		if ( itemCategoryValue == SPELLBOOK || itemCategoryValue == TOME_SPELL )
+		{
+			int variation = getItemVariationFromSpellbookOrTome(*item);
+			if ( variation >= 0 && variation < itemDefinition.variations )
+			{
+				return itemDefinition.fpindex + variation;
+			}
+		}
+	}
+	return itemDefinition.fpindex + item->appearance % itemDefinition.variations;
 }
 
 /*-------------------------------------------------------------------------------
@@ -1899,7 +1922,9 @@ int itemCompare(const Item* const item1, const Item* const item2, bool checkAppe
 	{
 		return 1;
 	}
-	if ( itemCategory(item1) != THROWN && !itemTypeIsQuiver(item1->type) )
+	const Category itemCategoryValue = itemCategory(item1);
+	const ItemGeneric& itemDefinition = items[item1->type];
+	if ( itemCategoryValue != THROWN && !itemTypeIsQuiver(item1->type) )
 	{
 		if (item1->status != item2->status)
 		{
@@ -1910,8 +1935,8 @@ int itemCompare(const Item* const item1, const Item* const item2, bool checkAppe
 	{
 		return 1;
 	}
-	model1 = items[item1->type].index + item1->appearance % items[item1->type].variations;
-	model2 = items[item2->type].index + item2->appearance % items[item2->type].variations;
+	model1 = itemDefinition.index + item1->appearance % itemDefinition.variations;
+	model2 = itemDefinition.index + item2->appearance % itemDefinition.variations;
 	//messagePlayer(0, "item1- %d, item2 - %d", model1, model2);
 	if ( model1 != model2 )
 	{
@@ -1919,8 +1944,8 @@ int itemCompare(const Item* const item1, const Item* const item2, bool checkAppe
 	}
 	else if ( item1->type == SCROLL_MAIL || item1->type == READABLE_BOOK
 		|| item1->type == SKILL_BOOK || item1->type == SKILL_SCROLL
-		|| items[item1->type].category == SPELL_CAT
-		|| items[item1->type].category == TOME_SPELL
+		|| itemDefinition.category == SPELL_CAT
+		|| itemDefinition.category == TOME_SPELL
 		|| item1->type == TOOL_PLAYER_LOOT_BAG )
 	{
 		if ( comparisonUsedForStacking )
@@ -1934,7 +1959,7 @@ int itemCompare(const Item* const item1, const Item* const item2, bool checkAppe
 		return 1;
 	}
 
-	if ( !item1->identified && itemCategory(item1) == SCROLL && itemCategory(item2) == SCROLL )
+	if ( !item1->identified && itemCategoryValue == SCROLL )
 	{
 		if ( item1->getScrollLabel() != item2->getScrollLabel() )
 		{
@@ -2076,7 +2101,8 @@ bool playerGreasyDropItem(const int player, Item* const item)
 	if ( player < 0 || player >= MAXPLAYERS ) { return false; }
 	if ( players[player]->isLocalPlayer() )
 	{
-		if ( !stats[player]->getEffectActive(EFF_GREASY) ) { return false; }
+		if ( !stats[player]->getEffectActiveUnchecked(EFF_GREASY) ) { return false; }
+		const Category itemCategoryValue = itemCategory(item);
 		if ( itemIsEquipped(item, player) )
 		{
 			Item** slot = itemSlot(stats[player], item);
@@ -2093,13 +2119,14 @@ bool playerGreasyDropItem(const int player, Item* const item)
 			}
 			if ( !shapeshifted ||
 				(shapeshifted && slot == &stats[player]->weapon
-					&& stats[player]->type == CREATURE_IMP && itemCategory(item) == MAGICSTAFF)
+					&& stats[player]->type == CREATURE_IMP && itemCategoryValue == MAGICSTAFF)
 				|| (shapeshifted && slot == &stats[player]->shield
-					&& stats[player]->type == CREATURE_IMP && itemCategory(item) == SPELLBOOK) )
+					&& stats[player]->type == CREATURE_IMP && itemCategoryValue == SPELLBOOK) )
 			{
+				const bool invertEquipmentBeatitude = shouldInvertEquipmentBeatitude(stats[player]);
 				if ( item->beatitude == 0 || stats[player]->type == AUTOMATON
-					|| !shouldInvertEquipmentBeatitude(stats[player]) && item->beatitude > 0
-					|| shouldInvertEquipmentBeatitude(stats[player]) && item->beatitude < 0 )
+					|| !invertEquipmentBeatitude && item->beatitude > 0
+					|| invertEquipmentBeatitude && item->beatitude < 0 )
 				{
 					canDrop = true;
 				}
@@ -2476,6 +2503,7 @@ Entity* dropItemMonster(Item* const item, Entity* const monster, Stat* const mon
     }
 #endif
 
+	const Category itemCategoryValue = itemCategory(item);
 	if ( monster->behavior == &actPlayer && players[monster->skill[2]]->isLocalPlayer() )
 	{
 		if ( item == inputs.getUIInteraction(monster->skill[2])->selectedItem )
@@ -2548,22 +2576,22 @@ Entity* dropItemMonster(Item* const item, Entity* const monster, Stat* const mon
 					|| monsterStats->type == INCUBUS
 					|| monsterStats->type == VAMPIRE
 					|| monsterStats->type == SUCCUBUS)
-					&& (itemCategory(item) == SPELLBOOK || itemCategory(item) == MAGICSTAFF) )
+					&& (itemCategoryValue == SPELLBOOK || itemCategoryValue == MAGICSTAFF) )
 				{
 					// monsters with special spell attacks won't drop their book.
 					itemDroppable = false;
 				}
-				if ( monsterStats->type == INSECTOID && itemCategory(item) == THROWN )
+				if ( monsterStats->type == INSECTOID && itemCategoryValue == THROWN )
 				{
 					// insectoids won't drop their un-thrown daggers.
 					itemDroppable = false;
 				}
-				if ( monsterStats->type == INCUBUS && itemCategory(item) == POTION )
+				if ( monsterStats->type == INCUBUS && itemCategoryValue == POTION )
 				{
 					// incubus won't drop excess potions.
 					itemDroppable = false;
 				}
-				if ( monsterStats->type == GOATMAN && (itemCategory(item) == POTION || itemCategory(item) == SPELLBOOK) )
+				if ( monsterStats->type == GOATMAN && (itemCategoryValue == POTION || itemCategoryValue == SPELLBOOK) )
 				{
 					// goatman sometimes won't drop excess potions.
 					itemDroppable = false;
@@ -2573,7 +2601,7 @@ Entity* dropItemMonster(Item* const item, Entity* const monster, Stat* const mon
 		else if ( monsterStats->HP <= 0 )
 		{
 			// we're dropping the item on death.
-			switch ( itemCategory(item) )
+			switch ( itemCategoryValue )
 			{
 				case WEAPON:
 				case ARMOR:
@@ -2877,18 +2905,19 @@ EquipItemResult equipItem(Item* const item, Item** const slot, const int player,
 			{
 				if (players[player]->entity->ticks > 60)
 				{
-					if ( itemCategory(item) == AMULET || itemCategory(item) == RING )
+					const Category itemCategoryValue = itemCategory(item);
+					if ( itemCategoryValue == AMULET || itemCategoryValue == RING )
 					{
 						playSoundEntity(players[player]->entity, 33 + local_rng.rand() % 2, 64);
 					}
 					else if ( item->type == BOOMERANG || itemTypeIsThrownBall(item->type) )
 					{
 					}
-					else if ( itemCategory(item) == WEAPON || itemCategory(item) == THROWN )
+					else if ( itemCategoryValue == WEAPON || itemCategoryValue == THROWN )
 					{
 						playSoundEntity(players[player]->entity, 40 + local_rng.rand() % 4, 64);
 					}
-					else if ( itemCategory(item) == ARMOR 
+					else if ( itemCategoryValue == ARMOR
 						|| item->type == TOOL_TINKERING_KIT 
 						|| item->type == TOOL_FRYING_PAN
 						|| itemTypeIsQuiver(item->type) )
@@ -3931,7 +3960,7 @@ void useItem(Item* item, const int player, Entity* usedBy, bool unequipForDroppi
 			item_ToolTowel(item, player);
 			if ( multiplayer == CLIENT )
 			{
-				if ( stats[player]->getEffectActive(EFF_BLEEDING) )
+				if ( stats[player]->getEffectActiveUnchecked(EFF_BLEEDING) )
 				{
 					consumeItem(item, player);
 				}
@@ -4489,10 +4518,12 @@ Item* itemPickup(const int player, Item* const item, Item* addToSpecificInventor
 	}
 	else
 	{
+		Stat* const playerStats = stats[player];
+		Player* const playerObject = players[player];
 		std::unordered_set<Uint32> appearancesOfSimilarItems;
 		bool doSpecificItemCheck = (addToSpecificInventoryItem != nullptr);
 		bool hasRunSpecificItemCheck = false;
-		for ( node_t* node = stats[player]->inventory.first; node != nullptr; node = node->next )
+		for ( node_t* node = playerStats->inventory.first; node != nullptr; node = node->next )
 		{
 			if ( doSpecificItemCheck )
 			{
@@ -4503,7 +4534,7 @@ Item* itemPickup(const int player, Item* const item, Item* addToSpecificInventor
 				}
 				else
 				{
-					node = stats[player]->inventory.first;
+					node = playerStats->inventory.first;
 					item2 = static_cast<Item*>(node->element);
 					doSpecificItemCheck = false;
 				}
@@ -4554,18 +4585,18 @@ Item* itemPickup(const int player, Item* const item, Item* addToSpecificInventor
 					item2->count = maxStack - 1;
 					item->count = total - item2->count;
 
-					if ( multiplayer == CLIENT && player >= 0 && players[player]->isLocalPlayer() && itemIsEquipped(item2, player) )
+					if ( multiplayer == CLIENT && player >= 0 && playerObject->isLocalPlayer() && itemIsEquipped(item2, player) )
 					{
 						// if incrementing qty and holding item, then send "equip" for server to update their count of your held item.
-						Item** slot = itemSlot(stats[player], item2);
+						Item** slot = itemSlot(playerStats, item2);
 						if ( slot )
 						{
-							if ( slot == &stats[player]->weapon )
+							if ( slot == &playerStats->weapon )
 							{
 								clientSendEquipUpdateToServer(EQUIP_ITEM_SLOT_WEAPON, EQUIP_ITEM_SUCCESS_UPDATE_QTY, player,
 									item2->type, item2->status, item2->beatitude, item2->count, item2->appearance, item2->identified);
 							}
-							else if ( slot == &stats[player]->shield )
+							else if ( slot == &playerStats->shield )
 							{
 								clientSendEquipUpdateToServer(EQUIP_ITEM_SLOT_SHIELD, EQUIP_ITEM_SUCCESS_UPDATE_QTY, player,
 									item2->type, item2->status, item2->beatitude, item2->count, item2->appearance, item2->identified);
@@ -4593,18 +4624,18 @@ Item* itemPickup(const int player, Item* const item, Item* addToSpecificInventor
 				else if ( item2->shouldItemStack(player) )
 				{
 					item2->count += item->count;
-					if ( multiplayer == CLIENT && player >= 0 && players[player]->isLocalPlayer() && itemIsEquipped(item2, player) )
+					if ( multiplayer == CLIENT && player >= 0 && playerObject->isLocalPlayer() && itemIsEquipped(item2, player) )
 					{
 						// if incrementing qty and holding item, then send "equip" for server to update their count of your held item.
-						Item** slot = itemSlot(stats[player], item2);
+						Item** slot = itemSlot(playerStats, item2);
 						if ( slot )
 						{
-							if ( slot == &stats[player]->weapon )
+							if ( slot == &playerStats->weapon )
 							{
 								clientSendEquipUpdateToServer(EQUIP_ITEM_SLOT_WEAPON, EQUIP_ITEM_SUCCESS_UPDATE_QTY, player,
 									item2->type, item2->status, item2->beatitude, item2->count, item2->appearance, item2->identified);
 							}
-							else if ( slot == &stats[player]->shield )
+							else if ( slot == &playerStats->shield )
 							{
 								clientSendEquipUpdateToServer(EQUIP_ITEM_SLOT_SHIELD, EQUIP_ITEM_SUCCESS_UPDATE_QTY, player,
 									item2->type, item2->status, item2->beatitude, item2->count, item2->appearance, item2->identified);
@@ -4627,14 +4658,14 @@ Item* itemPickup(const int player, Item* const item, Item* addToSpecificInventor
 			Item::itemFindUniqueAppearance(item, appearancesOfSimilarItems);
 		}
 
-		item2 = newItem(item->type, item->status, item->beatitude, item->count, item->appearance, item->identified, &stats[player]->inventory);
+		item2 = newItem(item->type, item->status, item->beatitude, item->count, item->appearance, item->identified, &playerStats->inventory);
 		item2->ownerUid = item->ownerUid;
 		item2->notifyIcon = item->notifyIcon;
 
-		if ( item2->type == TOOL_DUCK && !stats[player]->shield )
+		if ( item2->type == TOOL_DUCK && !playerStats->shield )
 		{
 			bool shapeshifted = false;
-			if ( players[player] && players[player]->entity && players[player]->entity->effectShapeshift != NOTHING )
+			if ( playerObject && playerObject->entity && playerObject->entity->effectShapeshift != NOTHING )
 			{
 				shapeshifted = true;
 			}
@@ -4642,7 +4673,7 @@ Item* itemPickup(const int player, Item* const item, Item* addToSpecificInventor
 			if ( !shapeshifted && !intro )
 			{
 				useItem(item2, player);
-				auto& hotbar_t = players[player]->hotbar;
+				auto& hotbar_t = playerObject->hotbar;
 				auto& hotbar = hotbar_t.slots();
 				if ( hotbar_t.magicDuckHotbarSlot >= 0 )
 				{
@@ -4665,9 +4696,9 @@ Item* itemPickup(const int player, Item* const item, Item* addToSpecificInventor
 	return item;
 }
 
-int Item::getMaxStackLimit(int player) const
+int Item::getMaxStackLimit(int player, bool itemAlreadyKnownToStack) const
 {
-	if ( !shouldItemStack(player, true) )
+	if ( !itemAlreadyKnownToStack && !shouldItemStack(player, true) )
 	{
 		return 1;
 	}
@@ -4677,17 +4708,21 @@ int Item::getMaxStackLimit(int player) const
 	{
 		maxStack = QUIVER_MAX_AMMO_QTY - 1;
 	}
-	else if ( itemCategory(this) == THROWN || itemCategory(this) == GEM )
+	else
 	{
-		maxStack = THROWN_GEM_MAX_STACK_QTY;
-	}
-	else if ( itemTypeIsQuiver(this->type) )
-	{
-		maxStack = QUIVER_MAX_AMMO_QTY - 1;
-	}
-	else if ( type == TOOL_METAL_SCRAP || type == TOOL_MAGIC_SCRAP )
-	{
-		maxStack = SCRAP_MAX_STACK_QTY - 1;
+		const Category itemCategoryValue = itemCategory(this);
+		if ( itemCategoryValue == THROWN || itemCategoryValue == GEM )
+		{
+			maxStack = THROWN_GEM_MAX_STACK_QTY;
+		}
+		else if ( itemTypeIsQuiver(this->type) )
+		{
+			maxStack = QUIVER_MAX_AMMO_QTY - 1;
+		}
+		else if ( type == TOOL_METAL_SCRAP || type == TOOL_MAGIC_SCRAP )
+		{
+			maxStack = SCRAP_MAX_STACK_QTY - 1;
+		}
 	}
 
 	return maxStack;
@@ -4705,15 +4740,18 @@ ItemStackResult getItemStackingBehaviorIndividualItemCheck(const int player, Ite
 
 	if ( !itemCompare(itemToCheck, itemDestinationStack, false) )
 	{
-		if ( ((itemTypeIsQuiver(itemDestinationStack->type) || itemTypeIsThrownBall(itemDestinationStack->type)) && (itemToCheck->count + itemDestinationStack->count) >= QUIVER_MAX_AMMO_QTY)
-			|| ((itemDestinationStack->type == TOOL_MAGIC_SCRAP || itemDestinationStack->type == TOOL_METAL_SCRAP)
-				&& (itemToCheck->count + itemDestinationStack->count) >= SCRAP_MAX_STACK_QTY) )
+		const ItemType destinationType = itemDestinationStack->type;
+		const int totalCount = itemToCheck->count + itemDestinationStack->count;
+		const bool destinationIsAmmoStack = itemTypeIsQuiver(destinationType)
+			|| itemTypeIsThrownBall(destinationType);
+		const bool destinationIsScrap = destinationType == TOOL_MAGIC_SCRAP
+			|| destinationType == TOOL_METAL_SCRAP;
+		if ( (destinationIsAmmoStack && totalCount >= QUIVER_MAX_AMMO_QTY)
+			|| (destinationIsScrap && totalCount >= SCRAP_MAX_STACK_QTY) )
 		{
-			int maxStack = QUIVER_MAX_AMMO_QTY;
-			if ( itemDestinationStack->type == TOOL_MAGIC_SCRAP || itemDestinationStack->type == TOOL_METAL_SCRAP )
-			{
-				maxStack = SCRAP_MAX_STACK_QTY;
-			}
+			const int maxStack = destinationIsScrap
+				? SCRAP_MAX_STACK_QTY
+				: QUIVER_MAX_AMMO_QTY;
 
 			if ( itemDestinationStack->count >= maxStack - 1 )
 			{
@@ -4726,10 +4764,9 @@ ItemStackResult getItemStackingBehaviorIndividualItemCheck(const int player, Ite
 			}
 
 			// too many arrows, split off into a new stack with reduced qty.
-			const int total = itemToCheck->count + itemDestinationStack->count;
 			const int destinationStackQty = maxStack - 1;
 			newQtyForDestItem = destinationStackQty;
-			newQtyForCheckedItem = total - newQtyForDestItem;
+			newQtyForCheckedItem = totalCount - newQtyForDestItem;
 
 			if ( newQtyForCheckedItem <= 0 )
 			{
@@ -4747,7 +4784,7 @@ ItemStackResult getItemStackingBehaviorIndividualItemCheck(const int player, Ite
 		// if items are the same, check to see if they should stack
 		else if ( itemDestinationStack->shouldItemStack(player) )
 		{
-			int maxStack = itemDestinationStack->getMaxStackLimit(player);
+			int maxStack = itemDestinationStack->getMaxStackLimit(player, true);
 
 			const int total = itemToCheck->count + itemDestinationStack->count;
 			if ( itemDestinationStack->count >= maxStack )
@@ -5067,6 +5104,51 @@ Item* newItemFromEntity(const Entity* const entity, bool discardUid)
 	return item;
 }
 
+Sint32 itemModelFromEntity(const Entity* const entity, bool shortModel)
+{
+	if ( entity == nullptr )
+	{
+		return 0;
+	}
+
+	const int runtimeType = entity->skill[10];
+	if ( !isValidRuntimeItemType(runtimeType) )
+	{
+		printlog(
+			"[S.A.M] Refusing world-item entity %u with unavailable runtime item %d.\n",
+			entity->getUID(),
+			runtimeType
+		);
+		return 0;
+	}
+
+#ifdef SAM_FRAMEWORK_ENABLED
+	if ( runtimeType >= NUMITEMS )
+	{
+		const std::string stableId =
+			SAMItemRegistryFoundation::
+				stableIdForRuntimeId(runtimeType);
+		if ( stableId.empty() )
+		{
+			printlog(
+				"[S.A.M] Refusing world-item entity %u with numeric-only custom runtime %d.\n",
+				entity->getUID(),
+				runtimeType
+			);
+			return 0;
+		}
+	}
+#endif
+
+	// itemModel only consumes type and appearance (plus global visual state),
+	// so a small stack view avoids the heap allocation and UID bookkeeping of
+	// newItemFromEntity while retaining the normal model-selection logic.
+	Item item;
+	item.type = static_cast<ItemType>(runtimeType);
+	item.appearance = entity->skill[14];
+	return itemModel(&item, shortModel);
+}
+
 /*-------------------------------------------------------------------------------
 
 	itemSlot
@@ -5139,47 +5221,64 @@ bool itemIsEquipped(const Item* const item, const int player)
 	{
 		return false;
 	}
-	if ( !item->node || item->node->list != &stats[player]->inventory )
+	Stat* const playerStats = stats[player];
+	if ( !item->node || item->node->list != &playerStats->inventory )
 	{
 		return false;
 	}
-	if ( !itemCompare(item, stats[player]->helmet, true) )
+	// The normal path below preserves the historical matching-item behavior,
+	// but the actual equipped pointers can be identified without comparing all
+	// item attributes first.
+	if ( item == playerStats->helmet
+		|| item == playerStats->breastplate
+		|| item == playerStats->gloves
+		|| item == playerStats->shoes
+		|| item == playerStats->shield
+		|| item == playerStats->weapon
+		|| item == playerStats->cloak
+		|| item == playerStats->amulet
+		|| item == playerStats->ring
+		|| item == playerStats->mask )
 	{
 		return true;
 	}
-	if ( !itemCompare(item, stats[player]->breastplate, true) )
+	if ( !itemCompare(item, playerStats->helmet, true) )
 	{
 		return true;
 	}
-	if ( !itemCompare(item, stats[player]->gloves, true) )
+	if ( !itemCompare(item, playerStats->breastplate, true) )
 	{
 		return true;
 	}
-	if ( !itemCompare(item, stats[player]->shoes, true) )
+	if ( !itemCompare(item, playerStats->gloves, true) )
 	{
 		return true;
 	}
-	if ( !itemCompare(item, stats[player]->shield, true) )
+	if ( !itemCompare(item, playerStats->shoes, true) )
 	{
 		return true;
 	}
-	if ( !itemCompare(item, stats[player]->weapon, true) )
+	if ( !itemCompare(item, playerStats->shield, true) )
 	{
 		return true;
 	}
-	if ( !itemCompare(item, stats[player]->cloak, true) )
+	if ( !itemCompare(item, playerStats->weapon, true) )
 	{
 		return true;
 	}
-	if ( !itemCompare(item, stats[player]->amulet, true) )
+	if ( !itemCompare(item, playerStats->cloak, true) )
 	{
 		return true;
 	}
-	if ( !itemCompare(item, stats[player]->ring, true) )
+	if ( !itemCompare(item, playerStats->amulet, true) )
 	{
 		return true;
 	}
-	if ( !itemCompare(item, stats[player]->mask, true) )
+	if ( !itemCompare(item, playerStats->ring, true) )
+	{
+		return true;
+	}
+	if ( !itemCompare(item, playerStats->mask, true) )
 	{
 		return true;
 	}
@@ -5240,11 +5339,12 @@ Sint32 Item::weaponGetAttack(const Stat* const wielder) const
 			attack = abs(beatitude);
 		}
 	}
-	if ( itemCategory(this) == MAGICSTAFF )
+	const Category itemCategoryValue = itemCategory(this);
+	if ( itemCategoryValue == MAGICSTAFF )
 	{
 		attack += 1;
 	}
-	else if ( itemCategory(this) == GEM )
+	else if ( itemCategoryValue == GEM )
 	{
 		attack += 4;
 	}
@@ -5531,8 +5631,8 @@ Sint32 Item::weaponGetAttack(const Stat* const wielder) const
 	// old formula
 	//attack *= (double)(status / 5.0);
 	//
-	if ( itemCategory(this) != TOOL && itemCategory(this) != THROWN && itemCategory(this) != GEM && itemCategory(this) != POTION
-		&& itemCategory(this) != MAGICSTAFF )
+	if ( itemCategoryValue != TOOL && itemCategoryValue != THROWN && itemCategoryValue != GEM && itemCategoryValue != POTION
+		&& itemCategoryValue != MAGICSTAFF )
 	{
 		// new formula
 		attack += status - 3;
@@ -5543,20 +5643,21 @@ Sint32 Item::weaponGetAttack(const Stat* const wielder) const
 
 bool Item::doesItemProvideBeatitudeAC(ItemType type)
 {
+	const ItemGeneric& itemDefinition = items[type];
 	if ( type >= 0 && type < NUM_ITEM_SLOTS
-		&& (items[type].samTraits & SAMItemTrait::BEATITUDE_AC) )
+		&& (itemDefinition.samTraits & SAMItemTrait::BEATITUDE_AC) )
 	{
 		return true;
 	}
-	if ( itemTypeIsQuiver(type) || items[type].category == SPELLBOOK
+	if ( itemTypeIsQuiver(type) || itemDefinition.category == SPELLBOOK
 		|| itemTypeIsFoci(type)
 		|| itemTypeIsInstrument(type)
 		|| type == TOOL_DUCK
-		|| items[type].category == AMULET )
+		|| itemDefinition.category == AMULET )
 	{
 		return false;
 	}
-	if ( items[type].item_slot == EQUIPPABLE_IN_SLOT_HELM )
+	if ( itemDefinition.item_slot == EQUIPPABLE_IN_SLOT_HELM )
 	{
 		if ( type == HAT_SILKEN_BOW
 			|| type == HAT_PLUMED_CAP
@@ -5573,7 +5674,7 @@ bool Item::doesItemProvideBeatitudeAC(ItemType type)
 			return false;
 		}
 	}
-	else if ( items[type].item_slot == EQUIPPABLE_IN_SLOT_MASK )
+	else if ( itemDefinition.item_slot == EQUIPPABLE_IN_SLOT_MASK )
 	{
 		if ( type == MASK_SPOOKY
 			|| type == MASK_GOLDEN
@@ -5590,6 +5691,11 @@ bool Item::doesItemProvideBeatitudeAC(ItemType type)
 }
 
 bool Item::doesPotionHarmAlliesOnThrown() const
+{
+	return doesPotionHarmAlliesOnThrown(type);
+}
+
+bool Item::doesPotionHarmAlliesOnThrown(ItemType type)
 {
 	switch ( type )
 	{
@@ -5982,15 +6088,17 @@ Sint32 Item::potionGetCursedEffectDurationMaximum(Entity* my, Stat* myStats) con
 
 Sint32 Item::potionGetCursedEffectDurationRandom(Entity* my, Stat* myStats) const
 {
-	Sint32 range = std::max(1, potionGetCursedEffectDurationMaximum(my, myStats) - potionGetCursedEffectDurationMinimum(my, myStats));
-	return potionGetCursedEffectDurationMinimum(my, myStats) + (local_rng.rand() % (range));
+	const Sint32 minimumDuration = potionGetCursedEffectDurationMinimum(my, myStats);
+	const Sint32 range = std::max(1, potionGetCursedEffectDurationMaximum(my, myStats) - minimumDuration);
+	return minimumDuration + (local_rng.rand() % range);
 }
 
 Sint32 Item::getGoldValue() const
 {
 	if ( type >= 0 && type < NUMITEMS )
 	{
-		if ( items[type].category == TOME_SPELL )
+		const ItemGeneric& itemDefinition = items[type];
+		if ( itemDefinition.category == TOME_SPELL )
 		{
 			int spellID = getTomeSpellID();
 			if ( spellID > SPELL_NONE )
@@ -5999,30 +6107,30 @@ Sint32 Item::getGoldValue() const
 				{
 					if ( spell->difficulty >= 100 )
 					{
-						return items[type].gold_value + 950;
+						return itemDefinition.gold_value + 950;
 					}
 					else if ( spell->difficulty >= 80 )
 					{
-						return items[type].gold_value + 550;
+						return itemDefinition.gold_value + 550;
 					}
 					else if ( spell->difficulty >= 60 )
 					{
-						return items[type].gold_value + 350;
+						return itemDefinition.gold_value + 350;
 					}
 					else if ( spell->difficulty >= 40 )
 					{
-						return items[type].gold_value + 150;
+						return itemDefinition.gold_value + 150;
 					}
 					else if ( spell->difficulty >= 20 )
 					{
-						return items[type].gold_value + 50;
+						return itemDefinition.gold_value + 50;
 					}
 				}
 			}
 		}
 		if ( type == GEM_JEWEL )
 		{
-			int value = items[type].gold_value;
+			int value = itemDefinition.gold_value;
 			if ( status == BROKEN )
 			{
 				value = 0;
@@ -6045,23 +6153,7 @@ Sint32 Item::getGoldValue() const
 			}
 			return value;
 		}
-		return items[type].gold_value;
-	}
-	return 0;
-}
-
-Sint32 Item::getWeight() const
-{
-	if ( type >= 0 && type < NUMITEMS )
-	{
-		if ( itemTypeIsQuiver(type) )
-		{
-			return std::max(1, items[type].weight * count / 5);
-		}
-		else
-		{
-			return items[type].weight * count;
-		}
+		return itemDefinition.gold_value;
 	}
 	return 0;
 }
@@ -6472,7 +6564,8 @@ Sint32 Item::armorGetAC(const Stat* const wielder) const
 			{
 				if ( wielder == stats[i] ) // is a player stat pointer.
 				{
-					if ( itemCategory(this) == RING || itemCategory(this) == AMULET )
+					const Category itemCategoryValue = itemCategory(this);
+					if ( itemCategoryValue == RING || itemCategoryValue == AMULET )
 					{
 						return armor;
 					}
@@ -6500,32 +6593,31 @@ bool Item::canUnequip(const Stat* const wielder)
 	if (type >= 100 && type <= 121) { //Spellbooks always unequipable regardless of cursed.
 		return true;
 	}*/
-
-	int player = -1;
-	for ( int i = 0; i < MAXPLAYERS; ++i )
-	{
-		if ( stats[i] == wielder )
-		{
-			player = i;
-			break;
-		}
-	}
-
-	if ( type == TOOL_DUCK )
+	if ( type == TOOL_DUCK || (wielder && wielder->type == AUTOMATON) )
 	{
 		return true;
 	}
 
+	int player = -1;
+	auto findWielderPlayer = [&player, wielder]()
+	{
+		for ( int i = 0; i < MAXPLAYERS; ++i )
+		{
+			if ( stats[i] == wielder )
+			{
+				player = i;
+				break;
+			}
+		}
+	};
+
 	if ( wielder )
 	{
-		if ( wielder->type == AUTOMATON )
-		{
-			return true;
-		}
-		else if ( shouldInvertEquipmentBeatitude(wielder) )
+		if ( shouldInvertEquipmentBeatitude(wielder) )
 		{
 			if ( beatitude > 0 )
 			{
+				findWielderPlayer();
 				if ( !identified )
 				{
 					if ( player >= 0 && players[player]->isLocalPlayer() )
@@ -6550,6 +6642,7 @@ bool Item::canUnequip(const Stat* const wielder)
 
 	if (beatitude < 0)
 	{
+		findWielderPlayer();
 		if ( !identified )
 		{
 			if ( player >= 0 && players[player]->isLocalPlayer() )
@@ -6579,7 +6672,9 @@ bool Item::canUnequip(const Stat* const wielder)
 
 int Item::buyValue(const int player) const
 {
-	int value = this->getGoldValue(); // base value
+	const int baseValue = this->getGoldValue();
+	int value = baseValue; // base value
+	Stat* const playerStats = stats[player];
 
 	// identified bonus
 	if ( identified )
@@ -6610,7 +6705,7 @@ int Item::buyValue(const int player) const
 	value *= (static_cast<int>(status) + 5) / 10.f;
 
 	// trading bonus
-	value /= (50 + stats[player]->getModifiedProficiency(PRO_TRADING)) / 150.f;
+	value /= (50 + playerStats->getModifiedProficiency(PRO_TRADING)) / 150.f;
 
 	// charisma bonus
 	/*value /= 1.f + statGetCHR(stats[player], players[player]->entity) / 20.f;*/
@@ -6631,10 +6726,10 @@ int Item::buyValue(const int player) const
 
 	if ( itemTypeIsQuiver(type) )
 	{
-		return std::max(value, this->getGoldValue()) * count;
+		return std::max(value, baseValue) * count;
 	}
 
-	return std::max(value, this->getGoldValue());
+	return std::max(value, baseValue);
 }
 
 /*-------------------------------------------------------------------------------
@@ -6647,7 +6742,8 @@ int Item::buyValue(const int player) const
 
 int Item::sellValue(const int player) const
 {
-	int value = this->getGoldValue(); // base value
+	const int baseValue = this->getGoldValue();
+	int value = baseValue; // base value
 
 	// identified bonus
 	if ( identified )
@@ -6672,11 +6768,13 @@ int Item::sellValue(const int player) const
 
 	if ( player >= 0 )
 	{
+		Stat* const playerStats = stats[player];
+		Player* const playerObject = players[player];
 		// trading bonus
-		value *= (50 + stats[player]->getModifiedProficiency(PRO_TRADING)) / 150.f;
+		value *= (50 + playerStats->getModifiedProficiency(PRO_TRADING)) / 150.f;
 
 		// charisma bonus
-		value *= 1.f + statGetCHR(stats[player], players[player]->entity) / 20.f;
+		value *= 1.f + statGetCHR(playerStats, playerObject->entity) / 20.f;
 	}
 
 	// result
@@ -6684,10 +6782,10 @@ int Item::sellValue(const int player) const
 
 	if ( itemTypeIsQuiver(type) )
 	{
-		return std::min(value, this->getGoldValue()) * count;
+		return std::min(value, baseValue) * count;
 	}
 
-	return std::min(value, this->getGoldValue());
+	return std::min(value, baseValue);
 }
 
 /*-------------------------------------------------------------------------------
@@ -7118,13 +7216,14 @@ node_t* spellbookNodeInInventory(const Stat* const myStats, const int spellIDToF
 	for ( node_t* node = myStats->inventory.first; node != nullptr; node = node->next )
 	{
 		Item* item = static_cast<Item*>(node->element);
-		if ( item != nullptr && itemCategory(item) == SPELLBOOK && getSpellIDFromSpellbook(item->type) == spellIDToFind )
+		const Category itemCategoryValue = itemCategory(item);
+		if ( item != nullptr && itemCategoryValue == SPELLBOOK && getSpellIDFromSpellbook(item->type) == spellIDToFind )
 		{
 			return node;
 		}
 		else
 		{
-			if ( itemCategory(item) == SPELLBOOK )
+			if ( itemCategoryValue == SPELLBOOK )
 			{
 				//messagePlayer(clientnum, "Well...I found a spellbook? Type: %d. Looking for: %d.", getSpellIDFromSpellbook(item->type), spellIDToFind);
 			}
@@ -7266,7 +7365,8 @@ bool swapMonsterWeaponWithInventoryItem(Entity* const my, Stat* const myStats, n
 		{
 			copyItem(item, myStats->weapon);
 			copyItem(myStats->weapon, tmpItem);
-			if ( multiplayer != CLIENT && (itemCategory(myStats->weapon) == WEAPON || itemCategory(myStats->weapon) == THROWN) )
+			const Category weaponCategory = itemCategory(myStats->weapon);
+			if ( multiplayer != CLIENT && (weaponCategory == WEAPON || weaponCategory == THROWN) )
 			{
 				playSoundEntity(my, 40 + local_rng.rand() % 4, 64);
 			}
@@ -7302,7 +7402,8 @@ bool swapMonsterWeaponWithInventoryItem(Entity* const my, Stat* const myStats, n
 		{
 			my->addItemToMonsterInventory(myStats->weapon);
 			myStats->weapon = tmpItem;
-			if ( multiplayer != CLIENT && (itemCategory(myStats->weapon) == WEAPON || itemCategory(myStats->weapon) == THROWN) )
+			const Category weaponCategory = itemCategory(myStats->weapon);
+			if ( multiplayer != CLIENT && (weaponCategory == WEAPON || weaponCategory == THROWN) )
 			{
 				playSoundEntity(my, 40 + local_rng.rand() % 4, 64);
 			}
@@ -7512,13 +7613,14 @@ bool Item::shouldItemStack(const int player, bool ignoreStackLimit) const
 {
 	if ( player >= 0 )
 	{
+		const Category itemCategoryValue = itemCategory(this);
 		if ( (!itemIsEquipped(this, player)
-				&& itemCategory(this) != ARMOR
-				&& itemCategory(this) != WEAPON
-				&& itemCategory(this) != MAGICSTAFF
-				&& itemCategory(this) != RING
-				&& itemCategory(this) != AMULET
-				&& itemCategory(this) != SPELLBOOK
+				&& itemCategoryValue != ARMOR
+				&& itemCategoryValue != WEAPON
+				&& itemCategoryValue != MAGICSTAFF
+				&& itemCategoryValue != RING
+				&& itemCategoryValue != AMULET
+				&& itemCategoryValue != SPELLBOOK
 				&& this->type != TOOL_PICKAXE
 				&& this->type != TOOL_ALEMBIC
 				&& this->type != TOOL_TINKERING_KIT
@@ -7530,10 +7632,10 @@ bool Item::shouldItemStack(const int player, bool ignoreStackLimit) const
 				&& this->type != TOOL_BLINDFOLD
 				&& this->type != TOOL_BLINDFOLD_FOCUS
 				&& this->type != TOOL_BLINDFOLD_TELEPATHY)
-			|| itemCategory(this) == THROWN
-			|| itemCategory(this) == GEM
-			|| itemCategory(this) == POTION
-			|| (itemCategory(this) == TOOL 
+			|| itemCategoryValue == THROWN
+			|| itemCategoryValue == GEM
+			|| itemCategoryValue == POTION
+			|| (itemCategoryValue == TOOL
 				&& this->type != TOOL_PICKAXE 
 				&& this->type != TOOL_ALEMBIC 
 				&& this->type != TOOL_TINKERING_KIT
@@ -7557,7 +7659,7 @@ bool Item::shouldItemStack(const int player, bool ignoreStackLimit) const
 				}
 				return true;
 			}
-			if ( itemCategory(this) == THROWN || itemCategory(this) == GEM )
+			if ( itemCategoryValue == THROWN || itemCategoryValue == GEM )
 			{
 				if ( !ignoreStackLimit && count >= THROWN_GEM_MAX_STACK_QTY )
 				{
@@ -7702,9 +7804,10 @@ bool Item::usableWhileShapeshifted(const Stat* const wielder) const
 
 int Item::getTomeSpellID() const
 {
+	const Uint32 tomeAppearance = appearance % TOME_APPEARANCE_MAX;
 	if ( type == TOME_SORCERY )
 	{
-		auto find = spellTomeAppearanceToID[PRO_SORCERY].find(appearance % TOME_APPEARANCE_MAX);
+		auto find = spellTomeAppearanceToID[PRO_SORCERY].find(tomeAppearance);
 		if ( find == spellTomeAppearanceToID[PRO_SORCERY].end() )
 		{
 			return SPELL_FORCEBOLT;
@@ -7713,7 +7816,7 @@ int Item::getTomeSpellID() const
 	}
 	else if ( type == TOME_MYSTICISM )
 	{
-		auto find = spellTomeAppearanceToID[PRO_MYSTICISM].find(appearance % TOME_APPEARANCE_MAX);
+		auto find = spellTomeAppearanceToID[PRO_MYSTICISM].find(tomeAppearance);
 		if ( find == spellTomeAppearanceToID[PRO_MYSTICISM].end() )
 		{
 			return SPELL_SLOW;
@@ -7722,7 +7825,7 @@ int Item::getTomeSpellID() const
 	}
 	else if ( type == TOME_THAUMATURGY )
 	{
-		auto find = spellTomeAppearanceToID[PRO_THAUMATURGY].find(appearance % TOME_APPEARANCE_MAX);
+		auto find = spellTomeAppearanceToID[PRO_THAUMATURGY].find(tomeAppearance);
 		if ( find == spellTomeAppearanceToID[PRO_THAUMATURGY].end() )
 		{
 			return SPELL_LIGHT;
@@ -7752,95 +7855,103 @@ char* Item::getScrollLabel() const
 		strcpy(tempstr, "");
 		return tempstr;
 	}
-	std::vector<int> indices;
-	for ( int i = 0; i < NUMLABELS && i < enchantedFeatherScrollsShuffled.size(); ++i )
+	const size_t labelCount = std::min<size_t>(
+		NUMLABELS,
+		enchantedFeatherScrollsShuffled.size()
+	);
+	size_t matchingLabelCount = 0;
+	for ( size_t i = 0; i < labelCount; ++i )
 	{
-		if ( enchantedFeatherScrollsShuffled.at(i) == this->type )
+		if ( enchantedFeatherScrollsShuffled[i] == this->type )
 		{
-			indices.push_back(i);
+			++matchingLabelCount;
 		}
 	}
 
-	if ( indices.empty() )
+	if ( matchingLabelCount == 0 )
 	{
 		strcpy(tempstr, "");
 		return tempstr;
 	}
-	int chosenLabel = 0;
-	if ( this->appearance >= indices.size() )
+	const size_t chosenMatch = this->appearance < matchingLabelCount
+		? this->appearance
+		: this->appearance % matchingLabelCount;
+	size_t currentMatch = 0;
+	for ( size_t i = 0; i < labelCount; ++i )
 	{
-		chosenLabel = indices[this->appearance % indices.size()];
+		if ( enchantedFeatherScrollsShuffled[i] == this->type
+			&& currentMatch++ == chosenMatch )
+		{
+			return scroll_label[i];
+		}
 	}
-	else
-	{
-		chosenLabel = indices[this->appearance];
-	}
-	return scroll_label[chosenLabel];
+	return scroll_label[0];
 }
 
 bool itemSpriteIsFociThirdPersonModel(const int sprite)
 {
-	static std::set<int> fociModels;
-	if ( fociModels.size() == 0 )
-	{
+	static const std::vector<int> fociModels = [] {
+		std::vector<int> result;
 		for ( int i = 0; i < NUMITEMS; ++i )
 		{
 			if ( itemTypeIsFoci((ItemType)i) )
 			{
-				fociModels.insert(items[i].index);
+				result.push_back(items[i].index);
 				if ( items[i].indexShort >= 0 )
 				{
-					fociModels.insert(items[i].indexShort);
+					result.push_back(items[i].indexShort);
 				}
 			}
 		}
-	}
+		std::sort(result.begin(), result.end());
+		return result;
+	}();
 
-	return fociModels.find(sprite) != fociModels.end();
+	return std::binary_search(fociModels.begin(), fociModels.end(), sprite);
 }
 
 bool itemSpriteIsQuiverThirdPersonModel(const int sprite)
 {
-	for ( int i = QUIVER_SILVER; i <= QUIVER_HUNTING; ++i )
-	{
-		if ( sprite == items[i].index
-			|| sprite == items[i].index + 1
-			|| sprite == items[i].index + 2
-			|| sprite == items[i].index + 3 )
+	static const std::vector<int> quiverModels = [] {
+		std::vector<int> result;
+		for ( int i = QUIVER_SILVER; i <= QUIVER_HUNTING; ++i )
 		{
-			return true;
+			for ( int j = 0; j < 4; ++j )
+			{
+				result.push_back(items[i].index + j);
+			}
 		}
-	}
-	for ( int i = QUIVER_BONE; i <= QUIVER_BLACKIRON; ++i )
-	{
-		if ( sprite == items[i].index
-			|| sprite == items[i].index + 1
-			|| sprite == items[i].index + 2
-			|| sprite == items[i].index + 3 )
+		for ( int i = QUIVER_BONE; i <= QUIVER_BLACKIRON; ++i )
 		{
-			return true;
+			for ( int j = 0; j < 4; ++j )
+			{
+				result.push_back(items[i].index + j);
+			}
 		}
-	}
-	return false;
+		std::sort(result.begin(), result.end());
+		return result;
+	}();
+
+	return std::binary_search(quiverModels.begin(), quiverModels.end(), sprite);
 }
 
 bool itemSpriteIsQuiverBaseThirdPersonModel(const int sprite)
 {
-	for ( int i = QUIVER_SILVER; i <= QUIVER_HUNTING; ++i )
-	{
-		if ( sprite == items[i].index + 1 )
+	static const std::vector<int> quiverBaseModels = [] {
+		std::vector<int> result;
+		for ( int i = QUIVER_SILVER; i <= QUIVER_HUNTING; ++i )
 		{
-			return true;
+			result.push_back(items[i].index + 1);
 		}
-	}
-	for ( int i = QUIVER_BONE; i <= QUIVER_BLACKIRON; ++i )
-	{
-		if ( sprite == items[i].index + 1 )
+		for ( int i = QUIVER_BONE; i <= QUIVER_BLACKIRON; ++i )
 		{
-			return true;
+			result.push_back(items[i].index + 1);
 		}
-	}
-	return false;
+		std::sort(result.begin(), result.end());
+		return result;
+	}();
+
+	return std::binary_search(quiverBaseModels.begin(), quiverBaseModels.end(), sprite);
 }
 
 bool itemTypeIsQuiver(const ItemType type)
@@ -7972,16 +8083,18 @@ real_t rangedAttackGetSpeedModifier(const Stat* const myStats)
 
 bool rangedWeaponUseQuiverOnAttack(const Stat* const myStats)
 {
-	if ( !myStats || !myStats->weapon || !myStats->shield )
+	if ( !myStats )
 	{
 		return false;
 	}
-	if ( !isRangedWeapon(*myStats->weapon) )
+	const Item* const weapon = myStats->weapon;
+	const Item* const shield = myStats->shield;
+	if ( !weapon || !shield || !isRangedWeapon(*weapon) )
 	{
 		return false;
 	}
 
-	if ( myStats->shield && itemTypeIsQuiver(myStats->shield->type) && !(myStats->weapon && myStats->weapon->type == SLING) )
+	if ( itemTypeIsQuiver(shield->type) && weapon->type != SLING )
 	{
 		return true;
 	}
@@ -8002,10 +8115,11 @@ real_t getArtifactWeaponEffectChance(const ItemType type, Stat& wielder, real_t*
 	}
 	else if ( type == ARTIFACT_SWORD )
 	{
-		const real_t percent = (wielder.getModifiedProficiency(PRO_SWORD)); //0-100%
+		const int proficiency = wielder.getModifiedProficiency(PRO_SWORD);
+		const real_t percent = proficiency; //0-100%
 		if ( effectAmount )
 		{
-			*effectAmount = (wielder.getModifiedProficiency(PRO_SWORD)) / 400.f + 0.25; //0.25x-0.5x add to weapon multiplier
+			*effectAmount = proficiency / 400.f + 0.25; //0.25x-0.5x add to weapon multiplier
 		}
 
 		return percent;

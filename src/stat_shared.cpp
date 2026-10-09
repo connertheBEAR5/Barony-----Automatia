@@ -1798,5 +1798,5 @@ bool isMonsterStatsDefault(Stat& myStats)
 
 void Stat::setAttribute(std::string key, std::string value)
 {
-	attributes[key] = value;
+	attributes[std::move(key)] = std::move(value);
 }

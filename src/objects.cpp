@@ -441,6 +441,7 @@ light_t* newLightOnPlayableFloor(
 	light->node->size = sizeof(light_t);
 
 	light->index = index;
+	light->sourceTag = LIGHT_SOURCE_UNKNOWN;
 	light->playableFloor = playableFloor;
 	light->x = x;
 	light->y = y;

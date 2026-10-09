@@ -45,7 +45,10 @@ void actAnimator(Entity* my)
 		map.tiles[my->skill[0] + (int)my->y * MAPLAYERS + (int)my->x * MAPLAYERS * map.height] -= my->skill[1] - 1;
 	}
 
-	if ( (int)floor(my->x) < 0 || (int)floor(my->x) >= map.width || (int)floor(my->y) < 0 || (int)floor(my->y) >= map.height )
+	const int tileX = static_cast<int>(floor(my->x));
+	const int tileY = static_cast<int>(floor(my->y));
+	const int tileColumnStride = MAPLAYERS * map.height;
+	if ( tileX < 0 || tileX >= map.width || tileY < 0 || tileY >= map.height )
 	{
 		list_RemoveNode(my->mynode);
 		return;
@@ -55,12 +58,12 @@ void actAnimator(Entity* my)
 	if ( my->skill[3] >= 10 )
 	{
 		my->skill[3] = 0;
-		map.tiles[my->skill[0] + (int)floor(my->y)*MAPLAYERS + (int)floor(my->x)*MAPLAYERS * map.height]++;
+		map.tiles[my->skill[0] + tileY * MAPLAYERS + tileX * tileColumnStride]++;
 		my->skill[5]++;
 		if (my->skill[5] == my->skill[1])
 		{
 			my->skill[5] = 0;
-			map.tiles[my->skill[0] + (int)floor(my->y)*MAPLAYERS + (int)floor(my->x)*MAPLAYERS * map.height] -= my->skill[1];
+			map.tiles[my->skill[0] + tileY * MAPLAYERS + tileX * tileColumnStride] -= my->skill[1];
 		}
 	}
 }
@@ -121,7 +124,6 @@ void actFurniture(Entity* my)
 	{
 		return;
 	}
-
 	if ( !my->flags[BURNABLE] )
 	{
 		my->flags[BURNABLE] = true;
@@ -697,6 +699,7 @@ int colliderGetSpellRange(Entity* my)
 
 void actColliderMushroomCap(Entity* my)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	Entity* parent = uidToEntity(my->parent);
 	if ( !parent )
 	{
@@ -709,17 +712,20 @@ void actColliderMushroomCap(Entity* my)
 	}
 
 	my->z = parent->z - 7.0 + 1.5;
-	my->pitch = (my->fskill[2]) * (PI / 24) * sin(my->fskill[1]);
-	my->roll =  (my->fskill[2]) * (PI / 24) * sin(my->fskill[1] + PI / 2);
+	const real_t pitchOscillation = sin(my->fskill[1]);
+	const real_t rollOscillation = cos(my->fskill[1]);
+	my->pitch = (my->fskill[2]) * (PI / 24) * pitchOscillation;
+	my->roll =  (my->fskill[2]) * (PI / 24) * rollOscillation;
 
 	real_t bobScale = 0.08 * my->skill[0];
-	my->scalex = 1.0 + bobScale * sin(my->fskill[0]);
-	my->scaley = 1.0 + bobScale * sin(my->fskill[0]);
-	my->scalez = 1.0 - bobScale * sin(my->fskill[0]);
+	const real_t bobOscillation = sin(my->fskill[0]);
+	my->scalex = 1.0 + bobScale * bobOscillation;
+	my->scaley = 1.0 + bobScale * bobOscillation;
+	my->scalez = 1.0 - bobScale * bobOscillation;
 
-	parent->scalex = 1.0 - bobScale * 0.25 * sin(my->fskill[0]);
-	parent->scaley = 1.0 - bobScale * 0.25 * sin(my->fskill[0]);
-	parent->scalez = 1.0 + bobScale * 0.25 * sin(my->fskill[0]);
+	parent->scalex = 1.0 - bobScale * 0.25 * bobOscillation;
+	parent->scaley = 1.0 - bobScale * 0.25 * bobOscillation;
+	parent->scalez = 1.0 + bobScale * 0.25 * bobOscillation;
 
 	int trigger = 0;
 	if ( parent->colliderSpellEventTrigger != 0 )
@@ -793,6 +799,8 @@ void actColliderMushroomCap(Entity* my)
 		default:
 			break;
 		}
+		const real_t blastRange = static_cast<real_t>(range) + 4.0;
+		const real_t blastRangeSquared = blastRange * blastRange;
 
 		my->fskill[2] = std::min(1.0, std::max(0.05, my->fskill[2] * 1.15));
 		if ( my->skill[0] == 4 ) // circle first
@@ -825,7 +833,7 @@ void actColliderMushroomCap(Entity* my)
 							missile->x = parent->x;
 							missile->y = parent->y;
 							missile->z = 6.0;
-							real_t vel = sqrt(pow(missile->vel_x, 2) + pow(missile->vel_y, 2));
+							real_t vel = sqrt(missile->vel_x * missile->vel_x + missile->vel_y * missile->vel_y);
 							missile->vel_z = -1.2;
 							missile->vel_x = vel * cos(tangent);
 							missile->vel_y = vel * sin(tangent);
@@ -928,32 +936,44 @@ void actColliderMushroomCap(Entity* my)
 				}
 			}
 
-			if ( multiplayer != CLIENT )
-			{
-				Entity* caster = uidToEntity(parent->colliderCreatedParent);
-				std::vector<list_t*> entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1 + (range / 16));
-				for ( auto it : entLists )
+		if ( multiplayer != CLIENT )
+		{
+			Entity* caster = uidToEntity(parent->colliderCreatedParent);
+			Stat* casterStats = caster ? caster->getStats() : nullptr;
+			const auto casterBehavior = caster ? caster->behavior : nullptr;
+			const Uint32 parentUid = parent->getUID();
+			int mushroomSpellDamage = 0;
+			bool mushroomSpellDamageCached = false;
+			TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1 + (range / 16), nearbyTileLists);
+				for ( auto it : nearbyTileLists )
 				{
 					node_t* node;
 					for ( node = it->first; node != nullptr; node = node->next )
 					{
 						Entity* entity = (Entity*)node->element;
-						if ( !(entity->behavior == &actPlayer || entity->behavior == &actMonster) )
+						const auto entityBehavior = entity->behavior;
+						if ( !(entityBehavior == &actPlayer || entityBehavior == &actMonster) )
 						{
 							continue;
 						}
-						if ( !entity->monsterIsTargetable() )
+						if ( entity->playableFloor != my->playableFloor )
 						{
 							continue;
 						}
-						if ( entityDist(my, entity) > (real_t)(range + 4.0) )
+						const real_t deltaX = my->x - entity->x;
+						const real_t deltaY = my->y - entity->y;
+						if ( deltaX * deltaX + deltaY * deltaY > blastRangeSquared )
 						{
 							continue;
 						}
 						Stat* stats = entity->getStats();
 						if ( !stats ) { continue; }
+						if ( !entity->monsterIsTargetable(false, stats) )
+						{
+							continue;
+						}
 
-						if ( caster && caster->behavior == &actMonster )
+						if ( casterBehavior == &actMonster )
 						{
 							if ( caster == entity )
 							{
@@ -961,30 +981,30 @@ void actColliderMushroomCap(Entity* my)
 							}
 							if ( !(svFlags & SV_FLAG_FRIENDLYFIRE) )
 							{
-								if ( caster->checkFriend(entity) && caster->friendlyFireProtection(entity) )
+								if ( caster->checkFriend(entity, casterStats, stats) && caster->friendlyFireProtection(entity, stats) )
 								{
 									continue;
 								}
 							}
 						}
-						if ( caster && caster->behavior == &actPlayer )
+						if ( casterBehavior == &actPlayer )
 						{
 							if ( !(svFlags & SV_FLAG_FRIENDLYFIRE) )
 							{
-								if ( caster->checkFriend(entity) && caster->friendlyFireProtection(entity) )
+								if ( caster->checkFriend(entity, casterStats, stats) && caster->friendlyFireProtection(entity, stats) )
 								{
 									continue;
 								}
 							}
 						}
 
-						if ( entity->behavior == &actMonster 
+						if ( entityBehavior == &actMonster
 							&& stats->type == MYCONID )
 						{
 							continue;
 						}
 
-						auto props = getParticleEmitterHitProps(parent->getUID(), entity);
+						auto props = getParticleEmitterHitProps(parentUid, entity);
 						if ( !props )
 						{
 							continue;
@@ -997,7 +1017,7 @@ void actColliderMushroomCap(Entity* my)
 						real_t tangent = atan2(entity->y - parent->y, entity->x - parent->x);
 						bool oldPassable = entity->flags[PASSABLE];
 						entity->flags[PASSABLE] = false;
-						real_t d = lineTraceTarget(parent, parent->x, parent->y, tangent, (real_t)(range + 4.0), 0, false, entity);
+						real_t d = lineTraceTarget(parent, parent->x, parent->y, tangent, blastRange, 0, false, entity);
 						entity->flags[PASSABLE] = oldPassable;
 						if ( hit.entity != entity )
 						{
@@ -1009,28 +1029,34 @@ void actColliderMushroomCap(Entity* my)
 						bool friendlyFireTarget = false;
 						if ( effectType == 6 || effectType == 7 ) // player casted
 						{
-							damage = getSpellDamageFromID(SPELL_MUSHROOM, caster, nullptr, my);
+							if ( !mushroomSpellDamageCached )
+							{
+								mushroomSpellDamage = getSpellDamageFromID(SPELL_MUSHROOM, caster, nullptr, my);
+								mushroomSpellDamageCached = true;
+							}
+							damage = mushroomSpellDamage;
 
 							int bonusEffect = 0;
 							if ( parent && parent->colliderDropVariable > 0 )
 							{
 								bonusEffect = parent->colliderDropVariable;
 							}
-							if ( caster && caster->behavior == &actPlayer )
-							{
-								if ( Stat* casterStats = caster->getStats() )
+				if ( casterBehavior == &actPlayer )
+				{
+					if ( casterStats )
 								{
-									if ( casterStats->type == MYCONID && casterStats->getEffectActive(EFF_GROWTH) >= 2 )
+									const Uint8 growthEffect = casterStats->getEffectActiveUnchecked(EFF_GROWTH);
+									if ( casterStats->type == MYCONID && growthEffect >= 2 )
 									{
-										bonusEffect = std::max(bonusEffect, casterStats->getEffectActive(EFF_GROWTH) - 1);
+										bonusEffect = std::max(bonusEffect, growthEffect - 1);
 									}
 								}
 							}
 							damage += damage * (bonusEffect * 1.0);
 
-							if ( caster && caster->behavior == &actPlayer )
+							if ( casterBehavior == &actPlayer )
 							{
-								if ( caster->checkFriend(entity) && caster->friendlyFireProtection(entity) )
+								if ( caster->checkFriend(entity, casterStats, stats) && caster->friendlyFireProtection(entity, stats) )
 								{
 									damage = 0;
 									alertTarget = false;
@@ -1039,8 +1065,8 @@ void actColliderMushroomCap(Entity* my)
 							}
 							else if ( achievementObserver.checkUidIsFromPlayer(parent->colliderCreatedParent) >= 0 )
 							{
-								if ( (entity->behavior == &actMonster && entity->monsterAllyGetPlayerLeader())
-									|| entity->behavior == &actPlayer )
+								if ( (entityBehavior == &actMonster && entity->monsterAllyGetPlayerLeader())
+									|| entityBehavior == &actPlayer )
 								{
 									damage = 0;
 									alertTarget = false;
@@ -1058,7 +1084,7 @@ void actColliderMushroomCap(Entity* my)
 							props->tick = ticks;
 							if ( effectType == 1 )
 							{
-								bool wasEffected = stats->getEffectActive(EFF_POISONED);
+								bool wasEffected = stats->getEffectActiveUnchecked(EFF_POISONED);
 								if ( entity->setEffect(EFF_POISONED, true, 3 * TICKS_PER_SECOND + 10, false) )
 								{
 									spawnMagicEffectParticles(entity->x, entity->y, entity->z, 944);
@@ -1070,7 +1096,7 @@ void actColliderMushroomCap(Entity* my)
 							}
 							else if ( effectType == 5 )
 							{
-								bool wasEffected = stats->getEffectActive(EFF_DUSTED);
+								bool wasEffected = stats->getEffectActiveUnchecked(EFF_DUSTED);
 								if ( entity->setEffect(EFF_DUSTED, true, 10 * TICKS_PER_SECOND + 10, true) )
 								{
 									spawnMagicEffectParticles(entity->x, entity->y, entity->z, 944);
@@ -1088,7 +1114,7 @@ void actColliderMushroomCap(Entity* my)
 								{
 									if ( !friendlyFireTarget )
 									{
-										bool wasEffected = stats->getEffectActive(EFF_POISONED);
+										bool wasEffected = stats->getEffectActiveUnchecked(EFF_POISONED);
 										if ( entity->setEffect(EFF_POISONED, true, 3 * TICKS_PER_SECOND + 10, false) )
 										{
 											spawnMagicEffectParticles(entity->x, entity->y, entity->z, 944);
@@ -1236,6 +1262,7 @@ bool Entity::isColliderBreakableContainer() const
 
 void Entity::colliderOnDestroy()
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	removeLightField();
 	if ( multiplayer == CLIENT ) { return; }
 	flags[PASSABLE] = true;
@@ -1391,8 +1418,8 @@ void Entity::colliderOnDestroy()
 						int totalGold = entity->goldAmount;
 
 						// find other matching gold piles
-						auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(entity, 2);
-						for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+						TileEntityList.getEntitiesWithinRadiusAroundEntity(entity, 2, nearbyTileLists);
+						for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 						{
 							list_t* currentList = *it;
 							node_t* node;
@@ -1824,8 +1851,10 @@ void Entity::colliderAssignProperties(Entity* entity, bool mapGeneration, map_t*
 		{
 			real_t fx = entity->focalx;
 			real_t fy = entity->focaly;
-			entity->focalx = fx * cos(entity->yaw) - fy * cos(entity->yaw + PI / 2);
-			entity->focaly = -fx * sin(entity->yaw) + fy * sin(entity->yaw + PI / 2);
+			const real_t entityYawCos = cos(entity->yaw);
+			const real_t entityYawSin = sin(entity->yaw);
+			entity->focalx = fx * entityYawCos + fy * entityYawSin;
+			entity->focaly = -fx * entityYawSin + fy * entityYawCos;
 		}
 	}
 
@@ -1856,13 +1885,16 @@ void Entity::colliderAssignProperties(Entity* entity, bool mapGeneration, map_t*
 	entity->setUID(-3);*/
 }
 
-std::set<Uint32> collidersToRaiseToHeight;
+std::unordered_set<Uint32> collidersToRaiseToHeight;
 void actColliderDecoration(Entity* my)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
+	static thread_local std::vector<Entity*> entitiesInRange;
 	if ( !my )
 	{
 		return;
 	}
+	const Uint32 myUid = my->getUID();
 
 	if ( !my->colliderInit )
 	{
@@ -1890,7 +1922,7 @@ void actColliderDecoration(Entity* my)
 
 			if ( colliderData.name.find("mushroom_spell") != std::string::npos )
 			{
-				collidersToRaiseToHeight.insert(my->getUID());
+				collidersToRaiseToHeight.insert(myUid);
 				my->z = 16.0;
 				Entity* entity = newEntityWithSpatialContext(
 					my->sprite + 1, 1, map.entities, nullptr, my); //Sprite entity.
@@ -1903,7 +1935,7 @@ void actColliderDecoration(Entity* my)
 				entity->flags[UPDATENEEDED] = false;
 				entity->flags[UNCLICKABLE] = true;
 				entity->yaw = my->yaw;
-				entity->parent = my->getUID();
+				entity->parent = myUid;
 				if ( multiplayer != CLIENT )
 				{
 					entity_uids--;
@@ -1912,19 +1944,19 @@ void actColliderDecoration(Entity* my)
 			}
 			else if ( colliderData.name.find("germinate_spell") != std::string::npos )
 			{
-				collidersToRaiseToHeight.insert(my->getUID());
+				collidersToRaiseToHeight.insert(myUid);
 				my->z = 16.0;
 			}
 		}
 	}
 
-	if ( collidersToRaiseToHeight.find(my->getUID()) != collidersToRaiseToHeight.end() )
+	if ( collidersToRaiseToHeight.find(myUid) != collidersToRaiseToHeight.end() )
 	{
 		// mushroom_spell
 		my->z = std::max(8.0, my->z - 0.25);
 		if ( my->z <= 8.0 )
 		{
-			collidersToRaiseToHeight.erase(my->getUID());
+			collidersToRaiseToHeight.erase(myUid);
 
 			if ( multiplayer != CLIENT )
 			{
@@ -1960,23 +1992,24 @@ void actColliderDecoration(Entity* my)
 	else if ( my->flags[PASSABLE] )
 	{
 		// check inside
-		std::vector<list_t*> entLists;
+		nearbyTileLists.clear();
 		if ( multiplayer == CLIENT )
 		{
-			entLists.push_back(map.entities); // clients use old map.entities method
+			nearbyTileLists.push_back(map.entities); // clients use old map.entities method
 		}
 		else
 		{
-			entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1);
+			TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1, nearbyTileLists);
 		}
 		bool somebodyinside = false;
-		for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end() && !somebodyinside; ++it )
+		for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end() && !somebodyinside; ++it )
 		{
 			list_t* currentList = *it;
 			for ( node_t* node = currentList->first; node != nullptr; node = node->next )
 			{
 				Entity* entity = (Entity*)node->element;
-				if ( !(entity->behavior == &actPlayer || entity->behavior == &actMonster) )
+				const auto entityBehavior = entity->behavior;
+				if ( !(entityBehavior == &actPlayer || entityBehavior == &actMonster) )
 				{
 					continue;
 				}
@@ -2117,39 +2150,67 @@ void actColliderDecoration(Entity* my)
 							|| rescan) )
 						{
 							Entity* caster = (my->colliderCreatedParent != 0 ? uidToEntity(my->colliderCreatedParent) : nullptr);
+							Stat* casterStats = caster ? caster->getStats() : nullptr;
+							const auto casterBehavior = caster ? caster->behavior : nullptr;
+							const Uint32 casterUid = caster ? caster->getUID() : 0;
 							bool targetNonPlayer = false;
 							if ( !caster && achievementObserver.checkUidIsFromPlayer(my->colliderCreatedParent) >= 0 )
 							{
 								targetNonPlayer = true;
 							}
-							int range = colliderGetSpellRange(my);
-							auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1 + (range / 16));
-							std::vector<Entity*> entitiesInRange;
-							for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end() && !found; ++it )
+			int range = colliderGetSpellRange(my);
+			const real_t colliderX = my->x;
+			const real_t colliderY = my->y;
+			const PlayableFloorId colliderFloor = my->playableFloor;
+			const real_t maxTargetDistance = range + 4.0;
+							const real_t maxTargetDistanceSquared = maxTargetDistance * maxTargetDistance;
+							const bool multiTargetEffect = effectType == 3 || effectType == 4 || effectType == 7;
+							TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 1 + (range / 16), nearbyTileLists);
+							entitiesInRange.clear();
+							for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end() && !found; ++it )
 							{
 								list_t* currentList = *it;
 								node_t* node;
 								for ( node = currentList->first; node != nullptr; node = node->next )
 								{
 									Entity* entity = (Entity*)node->element;
-									if ( !entity || !(entity->behavior == &actPlayer || entity->behavior == &actMonster) ) { continue; }
-									if ( !entity->monsterIsTargetable() ) { continue; }
-									if ( caster )
+									if ( !entity ) { continue; }
+					const auto entityBehavior = entity->behavior;
+					const bool entityIsPlayer = entityBehavior == &actPlayer;
+					const bool entityIsMonster = entityBehavior == &actMonster;
+					if ( !entityIsPlayer && !entityIsMonster ) { continue; }
+					if ( entity->playableFloor != colliderFloor )
+									{
+										continue;
+									}
+									const real_t deltaX = entity->x - colliderX;
+									const real_t deltaY = entity->y - colliderY;
+									const real_t targetDistanceSquared = deltaX * deltaX + deltaY * deltaY;
+									if ( targetDistanceSquared >= maxTargetDistanceSquared )
+									{
+										continue;
+									}
+					Stat* entityStats = entity->getStats();
+					if ( !entity->monsterIsTargetable(false, entityStats) ) { continue; }
+					const Uint32 entityUid = entity->getUID();
+					if ( caster )
 									{
 										if ( caster == entity 
-											|| (caster->checkFriend(entity) 
-												&& !(caster->behavior == &actMonster && 
-													(caster->monsterTarget == entity->getUID() // caster targeting this
-														|| (entity->behavior == &actMonster && entity->monsterTarget == caster->getUID())))) ) // entity targeting caster
+											|| (caster->checkFriend(entity, casterStats, entityStats)
+										&& !(casterBehavior == &actMonster &&
+												(caster->monsterTarget == entityUid // caster targeting this
+													|| (entityIsMonster && entity->monsterTarget == casterUid)))) ) // entity targeting caster
 										{
 											continue;
 										}
 									}
 									else
 									{
+										Entity* entityLeader = entityIsMonster
+											? entity->monsterAllyGetPlayerLeader() : nullptr;
 										if ( targetNonPlayer )
 										{
-											if ( entity->behavior == &actMonster && !entity->monsterAllyGetPlayerLeader() )
+											if ( entityIsMonster && !entityLeader )
 											{
 												// allowed to target
 											}
@@ -2158,30 +2219,27 @@ void actColliderDecoration(Entity* my)
 												continue;
 											}
 										}
-										else if ( !(entity->behavior == &actPlayer || (entity->behavior == &actMonster && entity->monsterAllyGetPlayerLeader())) )
+										else if ( !entityIsPlayer && !entityLeader )
 										{
 											continue;
 										}
-									}
-									real_t targetDist = entityDist(entity, my);
-									if ( targetDist >= (range + 4.0) )
+					}
+									real_t traceDist = range;
+								if ( entityStats )
+								{
+									// Reject targets by light only after the cheaper distance,
+									// floor, and relationship filters above.
+									int light = entity->entityLightAfterReductions(*entityStats, my);
+									if ( light < 0 || targetDistanceSquared > static_cast<real_t>(light) * light )
 									{
 										continue;
 									}
-									real_t tangent = atan2(entity->y - my->y, entity->x - my->x);
-									real_t traceDist = range;
-									if ( Stat* entitystats = entity->getStats() )
-									{
-										int light = entity->entityLightAfterReductions(*entitystats, my);
-										if ( targetDist > light )
-										{
-											continue;
-										}
-									}
-									lineTraceTarget(my, my->x, my->y, tangent, traceDist, 0, false, entity);
+								}
+								real_t tangent = atan2(entity->y - colliderY, entity->x - colliderX);
+								lineTraceTarget(my, colliderX, colliderY, tangent, traceDist, 0, false, entity);
 									if ( hit.entity == entity )
 									{
-										if ( effectType == 3 || effectType == 4 || effectType == 7 )
+										if ( multiTargetEffect )
 										{
 											entitiesInRange.push_back(entity);
 										}
@@ -2194,11 +2252,11 @@ void actColliderDecoration(Entity* my)
 								}
 							}
 
-							if ( effectType == 3 || effectType == 4 || effectType == 7 )
+							if ( multiTargetEffect )
 							{
 								if ( entitiesInRange.size() > 0 )
 								{
-									if ( caster && caster->behavior == &actMonster && caster->monsterTarget != 0 )
+									if ( casterBehavior == &actMonster && caster->monsterTarget != 0 )
 									{
 										for ( auto ent : entitiesInRange )
 										{
@@ -2215,7 +2273,7 @@ void actColliderDecoration(Entity* my)
 										{
 											for ( auto ent : entitiesInRange )
 											{
-												if ( ent->behavior == &actMonster && ent->monsterTarget == caster->getUID() )
+												if ( ent->behavior == &actMonster && ent->monsterTarget == casterUid )
 												{
 													found = ent;
 													break;
@@ -2244,25 +2302,33 @@ void actColliderDecoration(Entity* my)
 					Entity* found = nullptr;
 					if ( ticks % TICKS_PER_SECOND == 0 )
 					{
-						auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2);
-						for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end() && !found; ++it )
+						TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2, nearbyTileLists);
+						for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end() && !found; ++it )
 						{
 							list_t* currentList = *it;
 							node_t* node;
 							for ( node = currentList->first; node != nullptr; node = node->next )
 							{
 								Entity* entity = (Entity*)node->element;
-								if ( entity && (entity->behavior == &actPlayer || (entity->behavior == &actMonster && entity->monsterAllyGetPlayerLeader())) )
+								const auto entityBehavior = entity ? entity->behavior : nullptr;
+								if ( entity && (entityBehavior == &actPlayer || (entityBehavior == &actMonster && entity->monsterAllyGetPlayerLeader())) )
 								{
-									real_t tangent = atan2(entity->y - my->y, entity->x - my->x);
-									if ( entityDist(entity, my) < 40.0 )
+									if ( entity->playableFloor != my->playableFloor )
 									{
-										lineTraceTarget(my, my->x, my->y, tangent, 32.0, 0, false, entity);
-										if ( hit.entity == entity )
-										{
-											found = entity;
-											break;
-										}
+										continue;
+									}
+									const real_t deltaX = entity->x - my->x;
+									const real_t deltaY = entity->y - my->y;
+									if ( deltaX * deltaX + deltaY * deltaY >= 40.0 * 40.0 )
+									{
+										continue;
+									}
+									real_t tangent = atan2(deltaY, deltaX);
+									lineTraceTarget(my, my->x, my->y, tangent, 32.0, 0, false, entity);
+									if ( hit.entity == entity )
+									{
+										found = entity;
+										break;
 									}
 								}
 							}
@@ -2450,56 +2516,58 @@ void actFloorDecoration(Entity* my)
 	{
 		int x = static_cast<int>(my->x) >> 4;
 		int y = static_cast<int>(my->y) >> 4;
-		std::vector<std::pair<int, int>> coords;
+		std::array<std::pair<int, int>, 2> coords{};
+		size_t coordCount = 0;
 		switch ( my->floorDecorationDestroyIfNoWall )
 		{
 		case 0:
 			// east
-			coords.push_back(std::make_pair(x + 1, y));
+			coords[coordCount++] = std::make_pair(x + 1, y);
 			break;
 		case 1:
 			// southeast
-			coords.push_back(std::make_pair(x + 1, y));
-			coords.push_back(std::make_pair(x, y + 1));
+			coords[coordCount++] = std::make_pair(x + 1, y);
+			coords[coordCount++] = std::make_pair(x, y + 1);
 			break;
 		case 2:
 			// south
-			coords.push_back(std::make_pair(x, y + 1));
+			coords[coordCount++] = std::make_pair(x, y + 1);
 			break;
 		case 3:
 			// southwest
-			coords.push_back(std::make_pair(x, y + 1));
-			coords.push_back(std::make_pair(x - 1, y));
+			coords[coordCount++] = std::make_pair(x, y + 1);
+			coords[coordCount++] = std::make_pair(x - 1, y);
 			break;
 		case 4:
 			// west
-			coords.push_back(std::make_pair(x - 1, y));
+			coords[coordCount++] = std::make_pair(x - 1, y);
 			break;
 		case 5:
 			// northwest
-			coords.push_back(std::make_pair(x, y - 1));
-			coords.push_back(std::make_pair(x - 1, y));
+			coords[coordCount++] = std::make_pair(x, y - 1);
+			coords[coordCount++] = std::make_pair(x - 1, y);
 			break;
 		case 6:
 			// north
-			coords.push_back(std::make_pair(x, y - 1));
+			coords[coordCount++] = std::make_pair(x, y - 1);
 			break;
 		case 7:
 			// northeast
-			coords.push_back(std::make_pair(x, y - 1));
-			coords.push_back(std::make_pair(x + 1, y));
+			coords[coordCount++] = std::make_pair(x, y - 1);
+			coords[coordCount++] = std::make_pair(x + 1, y);
 			break;
 		default:
 			break;
 		}
 
-		for ( auto& pair : coords )
+		for ( size_t i = 0; i < coordCount; ++i )
 		{
-			int x = pair.first;
-			int y = pair.second;
-			if ( x >= 0 && x < map.width && y >= 0 && y < map.height )
+			const int neighborX = coords[i].first;
+			const int neighborY = coords[i].second;
+			if ( neighborX >= 0 && neighborX < map.width
+				&& neighborY >= 0 && neighborY < map.height )
 			{
-				if ( !map.tileAt(x, y, OBSTACLELAYER, my->playableFloor) )
+				if ( !map.tileAt(neighborX, neighborY, OBSTACLELAYER, my->playableFloor) )
 				{
 					list_RemoveNode(my->mynode);
 					return;
@@ -3690,8 +3758,8 @@ void TextSourceScript::handleTextSourceScript(Entity& src, std::string input)
 							continue;
 						}
 						Stat* stats = entity->getStats();
-						real_t dist = 10000.f;
-						real_t sightrange = 256.0;
+						real_t distanceSquared = 10000.f * 10000.f;
+						const real_t sightRangeSquared = 256.0 * 256.0;
 						Entity* toAttack = nullptr;
 						for ( node_t* node = map.creatures->first; node; node = node->next )
 						{
@@ -3704,9 +3772,10 @@ void TextSourceScript::handleTextSourceScript(Entity& src, std::string input)
 								int findy = static_cast<int>(target->y) >> 4;
 								if ( findx >= x1 && findx <= x2 && findy >= y1 && findy <= y2 )
 								{
-									real_t oldDist = dist;
-									dist = sqrt(pow(entity->x - target->x, 2) + pow(entity->y - target->y, 2));
-									if ( dist < sightrange && dist <= oldDist )
+									const real_t oldDistanceSquared = distanceSquared;
+									distanceSquared = (entity->x - target->x) * (entity->x - target->x)
+									+ (entity->y - target->y) * (entity->y - target->y);
+									if ( distanceSquared < sightRangeSquared && distanceSquared <= oldDistanceSquared )
 									{
 										double tangent = atan2(target->y - entity->y, target->x - entity->x);
 										//lineTrace(entity, entity->x, entity->y, tangent, sightrange, 0, false);
@@ -3720,7 +3789,7 @@ void TextSourceScript::handleTextSourceScript(Entity& src, std::string input)
 									}
 									else
 									{
-										dist = oldDist;
+									distanceSquared = oldDistanceSquared;
 									}
 								}
 							}
@@ -3916,9 +3985,9 @@ void TextSourceScript::handleTextSourceScript(Entity& src, std::string input)
 						int findy = static_cast<int>(entity->y) >> 4;
 						if ( findx >= x1 && findx <= x2 && findy >= y1 && findy <= y2 )
 						{
-							if ( entity->getStats() )
+							if ( Stat* entityStats = entity->getStats() )
 							{
-								entity->getStats()->monsterNoDropItems = 1;
+								entityStats->monsterNoDropItems = 1;
 							}
 						}
 					}
@@ -3936,9 +4005,9 @@ void TextSourceScript::handleTextSourceScript(Entity& src, std::string input)
 							int findy = static_cast<int>(entity->y) >> 4;
 							if ( findx >= x1 && findx <= x2 && findy >= y1 && findy <= y2 )
 							{
-								if ( entity->getStats() )
+								if ( Stat* entityStats = entity->getStats() )
 								{
-									entity->getStats()->monsterNoDropItems = 1;
+									entityStats->monsterNoDropItems = 1;
 								}
 							}
 						}
@@ -4030,9 +4099,9 @@ void TextSourceScript::handleTextSourceScript(Entity& src, std::string input)
 							int findy = static_cast<int>(entity->y) >> 4;
 							if ( findx >= x1 && findx <= x2 && findy >= y1 && findy <= y2 )
 							{
-								if ( entity->getStats() )
+								if ( Stat* entityStats = entity->getStats() )
 								{
-									entity->getStats()->monsterForceAllegiance = Stat::MONSTER_FORCE_PLAYER_ENEMY;
+									entityStats->monsterForceAllegiance = Stat::MONSTER_FORCE_PLAYER_ENEMY;
 									serverUpdateEntityStatFlag(entity, 20);
 								}
 							}
@@ -4052,9 +4121,9 @@ void TextSourceScript::handleTextSourceScript(Entity& src, std::string input)
 							int findy = static_cast<int>(entity->y) >> 4;
 							if ( findx >= x1 && findx <= x2 && findy >= y1 && findy <= y2 )
 							{
-								if ( entity->getStats() )
+								if ( Stat* entityStats = entity->getStats() )
 								{
-									entity->getStats()->monsterForceAllegiance = Stat::MONSTER_FORCE_PLAYER_ENEMY;
+									entityStats->monsterForceAllegiance = Stat::MONSTER_FORCE_PLAYER_ENEMY;
 									serverUpdateEntityStatFlag(entity, 20);
 								}
 							}
@@ -4083,9 +4152,9 @@ void TextSourceScript::handleTextSourceScript(Entity& src, std::string input)
 							int findy = static_cast<int>(entity->y) >> 4;
 							if ( findx >= x1 && findx <= x2 && findy >= y1 && findy <= y2 )
 							{
-								if ( entity->getStats() )
+								if ( Stat* entityStats = entity->getStats() )
 								{
-									entity->getStats()->monsterForceAllegiance = Stat::MONSTER_FORCE_PLAYER_ALLY;
+									entityStats->monsterForceAllegiance = Stat::MONSTER_FORCE_PLAYER_ALLY;
 								}
 							}
 						}
@@ -4104,9 +4173,9 @@ void TextSourceScript::handleTextSourceScript(Entity& src, std::string input)
 							int findy = static_cast<int>(entity->y) >> 4;
 							if ( findx >= x1 && findx <= x2 && findy >= y1 && findy <= y2 )
 							{
-								if ( entity->getStats() )
+								if ( Stat* entityStats = entity->getStats() )
 								{
-									entity->getStats()->monsterForceAllegiance = Stat::MONSTER_FORCE_PLAYER_ALLY;
+									entityStats->monsterForceAllegiance = Stat::MONSTER_FORCE_PLAYER_ALLY;
 								}
 							}
 						}
@@ -5164,7 +5233,9 @@ void Entity::actTextSource()
 			{
 				if ( !client_disconnected[c] )
 				{
-					if ( distanceRequirement != -1 && !(players[c] && players[c]->entity && entityDist(this, players[c]->entity) <= distanceRequirement) )
+					if ( distanceRequirement != -1 && !(players[c] && players[c]->entity
+						&& distanceRequirement >= 0.0
+						&& entityDistSquared(this, players[c]->entity) <= static_cast<real_t>(distanceRequirement) * static_cast<real_t>(distanceRequirement)) )
 					{
 						// not in range.
 					}
@@ -5540,11 +5611,13 @@ void TextSourceScript::parseScriptInMapGeneration(Entity& src)
 
 void bellAttractMonsters(Entity* my)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	if ( !my ) { return; }
+	constexpr real_t bellAttractRadiusSquared = TOUCHRANGE * TOUCHRANGE;
 
-	auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, decoyBoxRange);
+	TileEntityList.getEntitiesWithinRadiusAroundEntity(my, decoyBoxRange, nearbyTileLists);
 
-	for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+	for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 	{
 		list_t* currentList = *it;
 		node_t* node;
@@ -5557,11 +5630,20 @@ void bellAttractMonsters(Entity* my)
 				{
 					Stat* myStats = entity->getStats();
 					if ( !entity->isBossMonster() && !entity->monsterIsTinkeringCreation()
-						&& entity->isMobile()
-						&& myStats
-						&& entityDist(my, entity) > TOUCHRANGE )
+						&& entity->isMobile(myStats)
+						&& myStats )
 					{
-						if ( !myStats->getEffectActive(EFF_DISTRACTED_COOLDOWN)
+						if ( entity->playableFloor != my->playableFloor )
+						{
+							continue;
+						}
+						const real_t deltaX = my->x - entity->x;
+						const real_t deltaY = my->y - entity->y;
+						if ( deltaX * deltaX + deltaY * deltaY <= bellAttractRadiusSquared )
+						{
+							continue;
+						}
+						if ( !myStats->getEffectActiveUnchecked(EFF_DISTRACTED_COOLDOWN)
 							&& entity->monsterSetPathToLocation(my->x / 16, my->y / 16, 1,
 								GeneratePathTypes::GENERATE_PATH_DEFAULT, true) && entity->children.first )
 						{
@@ -5606,7 +5688,7 @@ int getBellDmgOnEntity(Entity* entity)
 	}
 
 	int damage = 80;
-	int trapResist = entity->getEntityBonusTrapResist();
+	int trapResist = entity->getEntityBonusTrapResist(stats);
 	if ( trapResist != 0 )
 	{
 		real_t mult = std::max(0.0, 1.0 - (trapResist / 100.0));
@@ -5840,10 +5922,13 @@ void bellBreakBulb(Entity* my, bool minotaurBreak)
 
 void actBell(Entity* my)
 {
+	static thread_local std::vector<list_t*> nearbyTileLists;
 	if ( !my )
 	{
 		return;
 	}
+	const real_t bellYawCos = cos(my->yaw);
+	const real_t bellYawSin = sin(my->yaw);
 
 	enum BellSpriteNotes : int
 	{
@@ -6252,8 +6337,8 @@ void actBell(Entity* my)
 						if ( multiplayer != CLIENT )
 						{
 							Entity* puller = uidToEntity(BELL_PULLED_TO_BREAK);
-							auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(child, 2);
-							for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end() && !collided; ++it )
+							TileEntityList.getEntitiesWithinRadiusAroundEntity(child, 2, nearbyTileLists);
+							for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end() && !collided; ++it )
 							{
 								list_t* currentList = *it;
 								node_t* node;
@@ -6261,9 +6346,10 @@ void actBell(Entity* my)
 								{
 									Entity* entity = (Entity*)node->element;
 									if ( !entity ) { continue; }
+									const auto entityBehavior = entity->behavior;
 
-									if ( (entity->behavior == &actMonster && !(entity->getRace() == MIMIC)) 
-										|| entity->behavior == &actPlayer )
+									if ( (entityBehavior == &actMonster && !(entity->getRace() == MIMIC))
+										|| entityBehavior == &actPlayer )
 									{
 										Stat* stats = entity->getStats();
 										if ( stats && entityInsideEntity(entity, child) )
@@ -6279,7 +6365,7 @@ void actBell(Entity* my)
 											}
 											child->collisionIgnoreTargets.insert(entity->getUID());
 
-											if ( entity->behavior == &actPlayer )
+							if ( entityBehavior == &actPlayer )
 											{
 												const Uint32 color = makeColorRGB(255, 0, 0);
 												messagePlayerColor(entity->skill[2], MESSAGE_STATUS, color, Language::get(6276));
@@ -6454,8 +6540,8 @@ void actBell(Entity* my)
 					child->yaw = my->yaw;
 					child->z = baseZ - 22.25;
 					child->focalz = 6;
-					child->x = my->x - 2 * cos(child->yaw);
-					child->y = my->y - 2 * sin(child->yaw);
+					child->x = my->x - 2 * bellYawCos;
+					child->y = my->y - 2 * bellYawSin;
 
 					Sint32& dongs = child->skill[1];
 					real_t& rotation = child->fskill[1];
@@ -6661,8 +6747,8 @@ void actBell(Entity* my)
 					}
 
 					child->z = baseZ - 20;
-					child->x = my->x - 2 * cos(child->yaw);
-					child->y = my->y - 2 * sin(child->yaw);
+					child->x = my->x - 2 * bellYawCos;
+					child->y = my->y - 2 * bellYawSin;
 					child->focalz = 10;
 					auto& dongs = child->skill[1];
 					Sint32& rotation = child->skill[4];
@@ -6745,18 +6831,22 @@ void actBell(Entity* my)
 			bellAttractMonsters(my);
 			spawnMagicEffectParticlesBell(my, 1479);
 
-			auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2);
-			for ( std::vector<list_t*>::iterator it = entLists.begin(); it != entLists.end(); ++it )
+			TileEntityList.getEntitiesWithinRadiusAroundEntity(my, 2, nearbyTileLists);
+			for ( std::vector<list_t*>::iterator it = nearbyTileLists.begin(); it != nearbyTileLists.end(); ++it )
 			{
 				list_t* currentList = *it;
 				node_t* node;
 				for ( node = currentList->first; node != nullptr; node = node->next )
 				{
 					Entity* entity = (Entity*)node->element;
-					if ( (entity->behavior == &actMonster && !(entity->getRace() == MIMIC))
-						|| entity->behavior == &actPlayer )
+					const auto entityBehavior = entity->behavior;
+					if ( (entityBehavior == &actMonster && !(entity->getRace() == MIMIC))
+						|| entityBehavior == &actPlayer )
 					{
-						if ( entityDist(my, entity) <= 26.0 )
+						const real_t deltaX = my->x - entity->x;
+						const real_t deltaY = my->y - entity->y;
+						if ( entity->playableFloor == my->playableFloor
+							&& deltaX * deltaX + deltaY * deltaY <= 26.0 * 26.0 )
 						{
 							const char* lang = nullptr;
 							int statusEffect = 0;
@@ -6805,7 +6895,7 @@ void actBell(Entity* my)
 										playSoundEntity(entity, 168, 128);
 										spawnDamageGib(entity, NOTE_DOUBLE_EIGHTH, DamageGib::DMG_STRONGEST, DamageGibDisplayType::DMG_GIB_SPRITE, true);
 										spawnMagicEffectParticles(entity->x, entity->y, entity->z, 169);
-										if ( entity->behavior == &actPlayer )
+										if ( entityBehavior == &actPlayer )
 										{
 											messagePlayerColor(entity->skill[2], MESSAGE_STATUS, makeColorRGB(0, 255, 0), Language::get(6298));
 											Compendium_t::Events_t::eventUpdateWorld(entity->skill[2], tag, "bell", 1);
@@ -6815,7 +6905,7 @@ void actBell(Entity* my)
 									{
 										playSoundEntity(entity, 166, 128);
 										spawnDamageGib(entity, NOTE_DOUBLE_EIGHTH, DamageGib::DMG_STRONGEST, DamageGibDisplayType::DMG_GIB_SPRITE, true);
-										if ( entity->behavior == &actPlayer )
+										if ( entityBehavior == &actPlayer )
 										{
 											messagePlayerColor(entity->skill[2], MESSAGE_STATUS, makeColorRGB(0, 255, 0), Language::get(6280), lang);
 											Compendium_t::Events_t::eventUpdateWorld(entity->skill[2], tag, "bell", 1);
@@ -6856,7 +6946,6 @@ void actBell(Entity* my)
 		{
 			int successes = 0;
 			Monster type = BAT_SMALL;
-			std::vector<Entity*> enemies;
 			for ( int i = 0; i < 4; ++i )
 			{
 				if ( Entity* monster = summonMonster(type, ((int)(my->x / 16)) * 16 + 8, ((int)(my->y / 16)) * 16 + 8) )

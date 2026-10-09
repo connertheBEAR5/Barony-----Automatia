@@ -109,6 +109,7 @@ bool hostileTargetIsEligible(
     const MapInstance& activeInstance)
 {
     Stat* stats = monster.getStats();
+    Stat* targetStats = target.getStats();
     return stats
         && stats->HP > 0
         && monster.behavior == &actMonster
@@ -116,8 +117,8 @@ bool hostileTargetIsEligible(
         && !isStationaryAuthoredNpc(monster, *stats)
         && !monster.isInertMimic()
         && !monsterIsImmobileTurret(&monster, stats)
-        && target.monsterIsTargetable()
-        && monster.checkEnemy(&target)
+        && target.monsterIsTargetable(false, targetStats)
+        && monster.checkEnemy(&target, stats, targetStats)
         && targetSharesActiveMapInstance(target, activeInstance)
         && map.playableFloors.hasFloor(monster.playableFloor)
         && map.playableFloors.hasFloor(target.playableFloor);
@@ -208,11 +209,11 @@ updateAutomatiaHostileVerticalNavigation(
 
     Stat* stats = monster.getStats();
     if (!stats
-        || !monster.isMobile()
-        || stats->getEffectActive(EFF_FEAR)
-        || stats->getEffectActive(EFF_DISORIENTED)
-        || stats->getEffectActive(EFF_ROOTED)
-        || stats->getEffectActive(EFF_PACIFY))
+        || !monster.isMobile(stats)
+		|| stats->getEffectActiveUnchecked(EFF_FEAR)
+		|| stats->getEffectActiveUnchecked(EFF_DISORIENTED)
+		|| stats->getEffectActiveUnchecked(EFF_ROOTED)
+		|| stats->getEffectActiveUnchecked(EFF_PACIFY))
     {
         stopForVerticalRoute(monster);
         return AutomatiaHostileVerticalNavigationStatus::WaitingForRefresh;

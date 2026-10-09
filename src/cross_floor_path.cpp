@@ -8,10 +8,11 @@
 
 #include "cross_floor_path.hpp"
 
+#include <functional>
 #include <limits>
-#include <map>
 #include <queue>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 
 namespace
@@ -22,6 +23,22 @@ PointKey pointKey(const VerticalNavigationPoint& point)
 {
     return {point.playableFloor, point.tileX, point.tileY};
 }
+
+struct PointKeyHash
+{
+    std::size_t operator()(const PointKey& point) const noexcept
+    {
+        std::size_t seed = std::hash<PlayableFloorId>{}(std::get<0>(point));
+        const auto combine = [&seed](const std::size_t value)
+        {
+            seed ^= value + static_cast<std::size_t>(0x9e3779b9)
+                + (seed << 6) + (seed >> 2);
+        };
+        combine(std::hash<int>{}(std::get<1>(point)));
+        combine(std::hash<int>{}(std::get<2>(point)));
+        return seed;
+    }
+};
 
 struct RouteCandidate
 {
@@ -163,7 +180,7 @@ bool buildCrossFloorPathRoute(
         RouteCandidate,
         std::vector<RouteCandidate>,
         RouteCandidateLater> pending;
-    std::map<PointKey, std::size_t> bestCostAtPoint;
+    std::unordered_map<PointKey, std::size_t, PointKeyHash> bestCostAtPoint;
     std::uint64_t nextOrder = 1;
     pending.push({source, initial, 0, 0});
     bestCostAtPoint.emplace(pointKey(source), 0);

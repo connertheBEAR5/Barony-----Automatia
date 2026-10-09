@@ -537,10 +537,11 @@ void Player::Inventory_t::Appraisal_t::appraiseItem(Item* item)
 		if ( oldItemToUpdate && current_item != item->uid )
 		{
 			bool itemOnPaperDoll = false;
+			Player::PaperDoll_t::PaperDollSlotType paperDollSlot = Player::PaperDoll_t::SLOT_MAX;
 			if ( player.paperDoll.enabled && itemIsEquipped(oldItemToUpdate, player.playernum) )
 			{
-				auto slotType = player.paperDoll.getSlotForItem(*oldItemToUpdate);
-				if ( slotType != Player::PaperDoll_t::SLOT_MAX )
+				paperDollSlot = player.paperDoll.getSlotForItem(*oldItemToUpdate);
+				if ( paperDollSlot != Player::PaperDoll_t::SLOT_MAX )
 				{
 					itemOnPaperDoll = true;
 				}
@@ -550,7 +551,7 @@ void Player::Inventory_t::Appraisal_t::appraiseItem(Item* item)
 			int itemy = oldItemToUpdate->y;
 			if ( itemOnPaperDoll )
 			{
-				player.paperDoll.getCoordinatesFromSlotType(player.paperDoll.getSlotForItem(*oldItemToUpdate), itemx, itemy);
+				player.paperDoll.getCoordinatesFromSlotType(paperDollSlot, itemx, itemy);
 			}
 
 			if ( auto slotFrame = player.inventoryUI.getItemSlotFrame(oldItemToUpdate, itemx, itemy) )

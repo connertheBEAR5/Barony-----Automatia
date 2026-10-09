@@ -204,7 +204,7 @@ void scorpionAnimate(Entity* my, double dist)
 	if ( multiplayer != CLIENT )
 	{
 		Stat* myStats = my->getStats();
-		if ( myStats->getEffectActive(EFF_INVISIBLE) )
+		if ( myStats->getEffectActiveUnchecked(EFF_INVISIBLE) )
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[BLOCKSIGHT] = false;
@@ -253,6 +253,8 @@ void scorpionAnimate(Entity* my, double dist)
 	}
 
 	bool skrabblag = false;
+	const real_t yawCos = cos(my->yaw);
+	const real_t yawSin = sin(my->yaw);
 
 	// move tail
 	for (bodypart = 0, node = my->children.first; node != NULL; node = node->next, bodypart++)
@@ -262,8 +264,8 @@ void scorpionAnimate(Entity* my, double dist)
 			continue;
 		}
 		entity = (Entity*)node->element;
-		entity->x = my->x - 4 * cos(my->yaw);
-		entity->y = my->y - 4 * sin(my->yaw);
+		entity->x = my->x - 4 * yawCos;
+		entity->y = my->y - 4 * yawSin;
 		entity->z = my->z;
 		entity->yaw = my->yaw;
 		if (entity->sprite == 1082) {
