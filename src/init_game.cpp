@@ -412,8 +412,6 @@ int initGame()
 	int result = loading_task.get();
 	if (result == 0)
 	{
-		bookParser_t.createBooks(false);
-		Text::dumpCache(); // createBooks makes some invalid Text() surfaces, this cleans them up for re-rendering.
 		gameModeManager.Tutorial.init();
 
 		for ( int c = 0; c < NUMITEMS; c++ )

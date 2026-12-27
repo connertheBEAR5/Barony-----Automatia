@@ -1,0 +1,12 @@
+{
+  "$schema": "https://spider12223.github.io/SAM-Framework/schemas/spell.schema.json",
+  "id": "automatia_acceptance:mystic_spark",
+  "name": "Mystic Spark",
+  "description": "Acceptance fixture for SAM 3.7 spell metadata.",
+  "payload": "force",
+  "mana_cost": 1,
+  "school": "mysticism",
+  "difficulty": 40,
+  "learn_requirements": {"stats": {"CHR": 99}, "skills": {"PRO_LEADERSHIP": 100}},
+  "icon": "spells/mystic_spark.png"
+}

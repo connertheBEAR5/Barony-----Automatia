@@ -36,6 +36,7 @@
 #include "world_state.hpp"
 #ifdef SAM_FRAMEWORK_ENABLED
 #include "sam/framework/sam_rooms.hpp"
+#include "sam/framework/sam_loot.hpp"
 #include "sam/sam_item_registry_foundation.hpp"
 #endif
 #endif
@@ -7554,7 +7555,15 @@ void assignActions(
 		}
 		if ( entity->playableFloor != DEFAULT_PLAYABLE_FLOOR )
 		{
-			map->ensurePlayableFloorGeometry(entity->playableFloor, false);
+			if ( !map->ensurePlayableFloorGeometryForEntity(entity->playableFloor) )
+			{
+				// PZ-03: the floor table is full or the floor is unusable. Reject the
+				// entity rather than leave it on a floor with no geometry.
+				printlog("[Playable Z] Rejected entity on playable floor %d at layer %d: no floor geometry could be created.", static_cast<int>(entity->playableFloor), static_cast<int>(entity->authoredMapLayer));
+				messagePlayer(0, MESSAGE_STATUS, "Map error: an object on floor %d was skipped because its floor could not be created.", static_cast<int>(entity->playableFloor));
+				list_RemoveNode(entity->mynode);
+				continue;
+			}
 		}
 
 		ScopedPlayableFloorRuntimeContext authoredFloorContext(
@@ -8085,42 +8094,43 @@ void assignActions(
 								if ( map_rng.rand() % 2 == 0 )
 								{
 									// possible magicstaff
-									int randType = map_rng.rand() % (Category::CATEGORY_MAX - 2);
-									if ( randType == THROWN && map_rng.rand() % 3 ) // THROWN items 66% to be re-roll.
+									int randType =
+#ifdef SAM_FRAMEWORK_ENABLED
+										SAMLoot::pickCategory(map_rng, SAMLoot::PickFloorWithStaff);
+#else
+										map_rng.rand() % (Category::CATEGORY_MAX - 2);
+									if ( randType == THROWN && map_rng.rand() % 3 )
 									{
 										randType = map_rng.rand() % (Category::CATEGORY_MAX - 2);
 									}
-									if ( randType == BOOK && map_rng.rand() % 2 ) // BOOK items % to be re-roll, exclude book cat
+									if ( randType == BOOK && map_rng.rand() % 2 )
 									{
 										randType = map_rng.rand() % (Category::CATEGORY_MAX - 3);
 									}
+#endif
 									entity->skill[10] = itemLevelCurve(static_cast<Category>(randType), 0, currentlevel, map_rng);
 									rolledLevelCurveItem = true;
 								}
 								else
 								{
 									// impossible magicstaff
-									int randType = map_rng.rand() % (Category::CATEGORY_MAX - 3);
-									if ( randType >= MAGICSTAFF )
-									{
-										randType++;
-									}
-									if ( randType == THROWN && map_rng.rand() % 3 ) // THROWN items 66% to be re-roll.
+									int randType =
+#ifdef SAM_FRAMEWORK_ENABLED
+										SAMLoot::pickCategory(map_rng, SAMLoot::PickFloorNoStaff);
+#else
+										map_rng.rand() % (Category::CATEGORY_MAX - 3);
+									if ( randType >= MAGICSTAFF ) { randType++; }
+									if ( randType == THROWN && map_rng.rand() % 3 )
 									{
 										randType = map_rng.rand() % (Category::CATEGORY_MAX - 3);
-										if ( randType >= MAGICSTAFF )
-										{
-											randType++;
-										}
+										if ( randType >= MAGICSTAFF ) { randType++; }
 									}
-									if ( randType == BOOK && map_rng.rand() % 2 ) // BOOK items % to be re-roll, exclude book cat
+									if ( randType == BOOK && map_rng.rand() % 2 )
 									{
 										randType = map_rng.rand() % (Category::CATEGORY_MAX - 4);
-										if ( randType >= MAGICSTAFF )
-										{
-											randType++;
-										}
+										if ( randType >= MAGICSTAFF ) { randType++; }
 									}
+#endif
 									entity->skill[10] = itemLevelCurve(static_cast<Category>(randType), 0, currentlevel, map_rng);
 									rolledLevelCurveItem = true;
 								}
@@ -10746,6 +10756,7 @@ void assignActions(
 
 				if ( !generatedSkillManual )
 				{
+					bookParser_t.ensureLoaded();
 					int index = -1;
 					bool foundBook = false;
 					for ( auto& book : allBooks )
@@ -11405,27 +11416,33 @@ void assignActions(
 				entity->behavior = &actPlayableFloorTransition;
 				if ( entity->verticalLayerTransitionDelta != 0 )
 				{
-					const Sint32 defaultModel =
-						entity->verticalLayerTransitionDelta > 0 ? 161 : 253;
+					const Sint32 defaultModel = automatiaStairVoxelModelIndex >= 0
+						? automatiaStairVoxelModelIndex
+						: (entity->verticalLayerTransitionDelta > 0 ? 161 : 253);
 					entity->sprite = entity->verticalLayerTransitionModel > 0
 						? entity->verticalLayerTransitionModel
 						: defaultModel;
 					entity->verticalLayerTransitionModel = entity->sprite;
 					int stairRotation = static_cast<int>(entity->verticalLayerTransitionRotation);
-					if ( stairRotation < 0 )
-					{
-						stairRotation = map_rng.rand() % 8;
-					}
 					stairRotation = std::max(0, std::min(7, stairRotation));
 					entity->verticalLayerTransitionRotation = static_cast<Sint16>(stairRotation);
 					// Entity::z is local at runtime; world rendering applies authoredMapLayer.
 					entity->z = 7.5 - entity->floorDecorationHeightOffset * 0.25;
 					entity->x += entity->floorDecorationXOffset * 0.25;
 					entity->y += entity->floorDecorationYOffset * 0.25;
-					entity->yaw = stairRotation * (PI / 4.0);
+					entity->yaw = entity->verticalLayerTransitionYawDegrees * (PI / 180.0);
+					entity->pitch = entity->verticalLayerTransitionPitch * (PI / 180.0);
+					entity->roll = entity->verticalLayerTransitionRoll * (PI / 180.0);
+					const real_t stairScale = entity->verticalLayerTransitionScalePercent / 100.0;
+					entity->scalex = stairScale;
+					entity->scaley = stairScale;
+					entity->scalez = stairScale;
 					if ( entity->floorDecorationDestroyIfNoWall == 8 )
 					{
-						entity->floorDecorationDestroyIfNoWall = (stairRotation + 4) % 8;
+						int visualFacing = static_cast<int>(std::lround(
+							entity->verticalLayerTransitionYawDegrees / 45.0));
+						visualFacing = (visualFacing % 8 + 8) % 8;
+						entity->floorDecorationDestroyIfNoWall = (visualFacing + 4) % 8;
 					}
 				}
 			}

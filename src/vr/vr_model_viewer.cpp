@@ -44,6 +44,7 @@ struct ViewerState
     Step step = Step::Normal;
     std::string modRoot;
     std::string modDisplayName;
+    std::string profilePathOverride;
     std::string modelPath;
     std::string directory;
     std::string status;
@@ -280,6 +281,7 @@ bool generatePreviewMesh(std::string& error)
 
 std::string profilePath()
 {
+    if (!state.profilePathOverride.empty()) return state.profilePathOverride;
     return (std::filesystem::path(state.modRoot) / kProfileRelativePath).string();
 }
 
@@ -343,7 +345,7 @@ std::string safeExportStem()
 }
 
 bool open(const std::string& modRoot, const std::string& modName,
-    std::string& error)
+    std::string& error, const std::string& profilePathOverride)
 {
     close(true);
     std::error_code filesystemError;
@@ -355,7 +357,9 @@ bool open(const std::string& modRoot, const std::string& modName,
     }
     state.modRoot = modRoot;
     state.modDisplayName = modName;
-    state.writable = std::filesystem::is_directory(rootPath, filesystemError);
+    state.profilePathOverride = profilePathOverride;
+    state.writable = !profilePathOverride.empty()
+        || std::filesystem::is_directory(rootPath, filesystemError);
     state.open = true;
     setNeutralTransform();
     if (!loadDocument(error))

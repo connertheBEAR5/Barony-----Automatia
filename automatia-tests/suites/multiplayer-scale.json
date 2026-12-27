@@ -1,0 +1,12 @@
+{
+  "automatia_suite_version": 1,
+  "name": "multiplayer-scale",
+  "stop_on_failure": true,
+  "tests": [
+    "multiplayer_connection",
+    "multiplayer_2_clients",
+    "multiplayer_4_clients",
+    "multiplayer_8_clients",
+    "multiplayer_14_clients"
+  ]
+}

@@ -42,6 +42,7 @@ int numbooks = 0;
 
 int getBook(std::string bookTitle)
 {
+	bookParser_t.ensureLoaded();
 	int index = 0;
 	for ( auto& book : allBooks )
 	{
@@ -56,6 +57,7 @@ int getBook(std::string bookTitle)
 
 std::string getBookDefaultNameFromIndex(int index, bool censored)
 {
+	bookParser_t.ensureLoaded();
 	if (allBooks.empty() || index < 0 || index >= allBooks.size()) {
 		return "";
 	}
@@ -72,6 +74,7 @@ std::string getBookDefaultNameFromIndex(int index, bool censored)
 
 std::string getBookLocalizedNameFromIndex(int index, bool censored)
 {
+	bookParser_t.ensureLoaded();
 	if ( allBooks.empty() || index < 0 || index >= allBooks.size() ) {
 		return "";
 	}
@@ -109,6 +112,19 @@ void BookParser_t::deleteBooks()
 {
 	allBooks.clear();
 	numbooks = 0;
+	booksLoaded = false;
+}
+
+void BookParser_t::ensureLoaded()
+{
+	if ( booksLoaded )
+	{
+		return;
+	}
+	createBooks(false);
+	// Book pagination creates temporary text surfaces. Clear them after the
+	// first-use compilation so the active UI recreates those surfaces lazily.
+	Text::dumpCache();
 }
 
 bool BookParser_t::readCompiledBooks()
@@ -358,6 +374,7 @@ void BookParser_t::createBooks(bool forceCacheRebuild)
 		if ( readCompiledBooks() )
 		{
 			numbooks = allBooks.size();
+			booksLoaded = true;
 			return;
 		}
 		printlog("[Books]: Error - Failed to read pre-compiled books... recompiling.");
@@ -379,6 +396,7 @@ void BookParser_t::createBooks(bool forceCacheRebuild)
 	numbooks = allBooks.size();
 
 	writeCompiledBooks();
+	booksLoaded = true;
 }
 
 void BookParser_t::writeCompiledBooks()

@@ -1,0 +1,1242 @@
+{
+  "entities": [
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:123",
+      "kind": "sprite:1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:122",
+      "kind": "sprite:1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741895",
+      "kind": "sprite:2",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741884",
+      "kind": "sprite:185",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:119",
+      "kind": "sprite:1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:118",
+      "kind": "sprite:1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741883",
+      "kind": "sprite:186",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:116",
+      "kind": "sprite:1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:115",
+      "kind": "sprite:1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741882",
+      "kind": "sprite:186",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741824",
+      "kind": "sprite:676",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741825",
+      "kind": "sprite:676",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741826",
+      "kind": "sprite:676",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741827",
+      "kind": "sprite:676",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741828",
+      "kind": "sprite:676",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741829",
+      "kind": "sprite:676",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741830",
+      "kind": "sprite:676",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741831",
+      "kind": "sprite:676",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741832",
+      "kind": "sprite:676",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741833",
+      "kind": "sprite:676",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741834",
+      "kind": "sprite:676",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741835",
+      "kind": "sprite:676",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741836",
+      "kind": "sprite:676",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741837",
+      "kind": "sprite:676",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741838",
+      "kind": "sprite:676",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741839",
+      "kind": "sprite:676",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741840",
+      "kind": "sprite:676",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741841",
+      "kind": "sprite:1484",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741842",
+      "kind": "sprite:131",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741843",
+      "kind": "sprite:131",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741844",
+      "kind": "sprite:131",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741845",
+      "kind": "sprite:131",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741846",
+      "kind": "sprite:131",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741847",
+      "kind": "sprite:1211",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741848",
+      "kind": "sprite:0",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741849",
+      "kind": "sprite:0",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741850",
+      "kind": "sprite:34",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741851",
+      "kind": "sprite:34",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741852",
+      "kind": "sprite:18",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741853",
+      "kind": "sprite:1187",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741854",
+      "kind": "sprite:1187",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741855",
+      "kind": "sprite:1187",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741856",
+      "kind": "sprite:1187",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741857",
+      "kind": "sprite:1187",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741858",
+      "kind": "sprite:1187",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741859",
+      "kind": "sprite:1187",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741860",
+      "kind": "sprite:1187",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741861",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741862",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741863",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741864",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741865",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741866",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741867",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741868",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741869",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741870",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741871",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741872",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741873",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741874",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741875",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741876",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741877",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741878",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741879",
+      "kind": "sprite:271",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741880",
+      "kind": "sprite:18",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741881",
+      "kind": "sprite:18",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:50",
+      "kind": "sprite:1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:49",
+      "kind": "sprite:1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:48",
+      "kind": "sprite:184",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741885",
+      "kind": "sprite:3",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741886",
+      "kind": "sprite:3",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741887",
+      "kind": "sprite:3",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741888",
+      "kind": "sprite:3",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741889",
+      "kind": "sprite:3",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:42",
+      "kind": "sprite:355",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741890",
+      "kind": "sprite:161",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741891",
+      "kind": "sprite:3",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741892",
+      "kind": "sprite:3",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741893",
+      "kind": "sprite:3",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741894",
+      "kind": "sprite:3",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:34",
+      "kind": "sprite:1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741896",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741897",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741898",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741899",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741900",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741901",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741902",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741903",
+      "kind": "sprite:1186",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741904",
+      "kind": "sprite:1184",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741905",
+      "kind": "sprite:1184",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741906",
+      "kind": "sprite:1184",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741907",
+      "kind": "sprite:1184",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741908",
+      "kind": "sprite:1185",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741909",
+      "kind": "sprite:1188",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741910",
+      "kind": "sprite:1188",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741911",
+      "kind": "sprite:130",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741912",
+      "kind": "sprite:18",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741913",
+      "kind": "sprite:1184",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741914",
+      "kind": "sprite:18",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741915",
+      "kind": "sprite:1184",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741916",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741917",
+      "kind": "sprite:673",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741918",
+      "kind": "sprite:1233",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741919",
+      "kind": "sprite:1233",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741920",
+      "kind": "sprite:1233",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741921",
+      "kind": "sprite:1233",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741922",
+      "kind": "sprite:1233",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741923",
+      "kind": "sprite:1233",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741924",
+      "kind": "sprite:1233",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741925",
+      "kind": "sprite:1233",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741926",
+      "kind": "sprite:1233",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1073741927",
+      "kind": "sprite:676",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1342177280",
+      "kind": "sprite:73",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1342177281",
+      "kind": "sprite:272",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1342177282",
+      "kind": "sprite:272",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1342177283",
+      "kind": "sprite:272",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "persistent:1342177284",
+      "kind": "sprite:272",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:124",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:125",
+      "kind": "sprite:316",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:126",
+      "kind": "sprite:661",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:127",
+      "kind": "sprite:639",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:128",
+      "kind": "sprite:320",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:129",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:130",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:131",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:132",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:133",
+      "kind": "sprite:347",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:134",
+      "kind": "sprite:153",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:135",
+      "kind": "sprite:155",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:136",
+      "kind": "sprite:143",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:137",
+      "kind": "sprite:147",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:138",
+      "kind": "sprite:16",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:139",
+      "kind": "sprite:18",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:140",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:141",
+      "kind": "sprite:42",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:142",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:143",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:144",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:145",
+      "kind": "sprite:0",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:146",
+      "kind": "sprite:0",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:147",
+      "kind": "sprite:0",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:148",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:149",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:150",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:151",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:152",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:153",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:154",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:155",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:156",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:157",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:158",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:159",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:160",
+      "kind": "sprite:-1",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:248",
+      "kind": "sprite:639",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    },
+    {
+      "authored_map_layer": 0,
+      "identity": "runtime:4294967293",
+      "kind": "sprite:13",
+      "playable_floor": 0
+    }
+  ],
+  "entity_count": 194,
+  "format": "barony-automatia-state-snapshot",
+  "gameplay_timers": [
+    [
+      "simulation_tick",
+      24
+    ],
+    [
+      "completion_time",
+      25
+    ],
+    [
+      "current_level",
+      0
+    ],
+    [
+      "secret_level",
+      0
+    ]
+  ],
+  "hash_version": 1,
+  "hashes": {
+    "categories": {
+      "ENTITIES": "0x0253667a6b1852e2",
+      "GAMEPLAY_TIMERS": "0x4cd9be84a1cbec83",
+      "INVENTORY": "0xe36dbc8bf9fbea4a",
+      "MAP": "0x7f1db1bfe06f4e21",
+      "PLAYABLE_Z": "0x6395eb578c708faf",
+      "PLAYER": "0x5942f848bf53afac",
+      "RNG": "0x727e9850b6434d58",
+      "WORLD": "0x20377618c001a4e9"
+    },
+    "diagnostic_categories": {
+      "ENTITIES": "0x33610da3caa07f53",
+      "GAMEPLAY_TIMERS": "0x4cd9be84a1cbec83",
+      "INVENTORY": "0xe36dbc8bf9fbea4a",
+      "MAP": "0x7f1db1bfe06f4e21",
+      "PLAYABLE_Z": "0x6395eb578c708faf",
+      "PLAYER": "0xef3af6ce4dd891c2",
+      "RNG": "0x727e9850b6434d58",
+      "WORLD": "0x20377618c001a4e9"
+    },
+    "diagnostic_root": "0x462e3d188b15cd66",
+    "root": "0x65e53d195391e007"
+  },
+  "level": 0,
+  "map": "start.lmp",
+  "map_instance": "start.lmp#world",
+  "map_seed": 0,
+  "player": {
+    "authored_map_layer": 0,
+    "hp": 30,
+    "mp": 30,
+    "playable_floor": 0,
+    "position": [
+      93.93141166362211,
+      136.0,
+      -1.0
+    ],
+    "rotation": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "selected_hotbar": 0,
+    "slot": 0,
+    "velocity": [
+      0.780783853792627,
+      0.0,
+      0.0
+    ]
+  },
+  "rng_stream_count": 14,
+  "tick": 24
+}

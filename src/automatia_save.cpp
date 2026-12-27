@@ -574,6 +574,15 @@ Result validate(const Json& document)
                 );
             }
         }
+        if (instance.contains("next_entity_uid")
+            && instance["next_entity_uid"].get<std::uint64_t>()
+                > static_cast<std::uint64_t>(
+                    std::numeric_limits<std::int32_t>::max()))
+        {
+            return failure(
+                "map_instances[" + std::to_string(index)
+                + "] has an out-of-range Entity UID allocator cursor");
+        }
         static constexpr const char* booleanFields[] = {
             "loaded", "dirty", "simulation_active", "secret_level", "dark_map"
         };

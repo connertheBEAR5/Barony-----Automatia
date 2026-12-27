@@ -114,6 +114,15 @@ void VerticalNavigationGraph::clear(const std::string& mapInstanceKey)
     }
 }
 
+void VerticalNavigationGraph::swap(VerticalNavigationGraph& other) noexcept
+{
+    ownerInstanceKey.swap(other.ownerInstanceKey);
+    floors.swap(other.floors);
+    transitionEdges.swap(other.transitionEdges);
+    std::swap(rejectedTransitions, other.rejectedTransitions);
+    std::swap(graphRevision, other.graphRevision);
+}
+
 const std::string& VerticalNavigationGraph::instanceKey() const
 {
     return ownerInstanceKey;

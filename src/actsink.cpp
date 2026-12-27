@@ -22,6 +22,9 @@
 #include "magic/magic.hpp"
 #include "prng.hpp"
 #include "mod_tools.hpp"
+#ifdef SAM_FRAMEWORK_ENABLED
+#include "sam/framework/sam_loot.hpp"
+#endif
 
 /*-------------------------------------------------------------------------------
 
@@ -181,7 +184,14 @@ void actSink(Entity* my)
 							int beatitude = rng.rand() % 5 - 2; //No item will be able to generate with less than -2 or more than +2 beatitude
 
 							//Actually create the item, put it in the player's inventory, and then free the memory of the temp item.
-							Item* item = newItem(static_cast<ItemType>(ring), static_cast<Status>(status), beatitude, 1, rng.rand(), false, NULL);
+							int count = 1;
+							#ifdef SAM_FRAMEWORK_ENABLED
+							int statusValue = static_cast<int>(status);
+							if ( !SAMLoot::fixtureLoot("sink", i, (int)(my->x / 16),
+								(int)(my->y / 16), ring, statusValue, beatitude, count) ) { break; }
+							status = static_cast<Status>(statusValue);
+							#endif
+							Item* item = newItem(static_cast<ItemType>(ring), static_cast<Status>(status), beatitude, count, rng.rand(), false, NULL);
 							if (item)
 							{
 								itemPickup(i, item);

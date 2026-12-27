@@ -13,6 +13,10 @@
 #include <list>
 #include "draw.hpp"
 #include "game.hpp"
+#include "automatia_entity_deletion_diagnostics.hpp"
+#include "automatia_network_session.hpp"
+#include "sam/framework/sam_speed.hpp"
+#include "sam/framework/sam_net.hpp"
 #include "world_state.hpp"
 #include "stat.hpp"
 #include "messages.hpp"
@@ -24,6 +28,7 @@
 #include "magic/magic.hpp"
 #include "engine/audio/sound.hpp"
 #include "items.hpp"
+#include "book.hpp"
 #include "init.hpp"
 #include "shops.hpp"
 #include "monster.hpp"
@@ -8633,7 +8638,32 @@ void doQuitGame() {
 	mainloop = 0;
 }
 
+#ifdef AUTOMATIA_GAME_TEST_SEAMS
+namespace
+{
+Uint32 automatiaTestMapSeed = 0;
+bool automatiaTestMapSeedPending = false;
+std::string automatiaTestStartingMap;
+}
+
+void automatiaSetMapSeedForTesting(Uint32 seed)
+{
+	automatiaTestMapSeed = seed;
+	automatiaTestMapSeedPending = true;
+}
+
+void automatiaSetStartingMapForTesting(const std::string& mapName)
+{
+	automatiaTestStartingMap = mapName;
+}
+#endif
+
 void doNewGame(bool makeHighscore) {
+#ifdef SAM_FRAMEWORK_ENABLED
+	SAMNet::clear();
+#endif
+    SAMSpeed::reset();
+    AutomatiaNetworkSession::prepareGameStart();
 	// Entity UIDs restart from 1 for a new session, so clear dialogue defeat
 	// credit and pending-choice caches before any new-game state is created.
 	customDialogueResetRuntimeState();
@@ -8655,6 +8685,9 @@ void doNewGame(bool makeHighscore) {
 	gamePaused = false;
 	multiplayerselect = SINGLE;
 	intro = true; //Fix items auto-adding to the hotbar on game restart.
+	// Lore text is not needed to render the title/menu flow. Load it when the
+	// player actually starts a run, before map generation or gameplay uses book IDs.
+	bookParser_t.ensureLoaded();
 
     for ( int i = 0; i < MAXPLAYERS; ++i )
     {
@@ -8781,6 +8814,13 @@ void doNewGame(bool makeHighscore) {
 	}
 
 	std::string challengeRunCustomStartLevel = "";
+#ifdef AUTOMATIA_GAME_TEST_SEAMS
+	if (!automatiaTestStartingMap.empty())
+	{
+		challengeRunCustomStartLevel = std::move(automatiaTestStartingMap);
+		automatiaTestStartingMap.clear();
+	}
+#endif
 	bool quickStartPortal = (gameModeManager.getMode() == GameModeManager_t::GAME_MODE_CUSTOM_RUN || gameModeManager.getMode() == GameModeManager_t::GAME_MODE_CUSTOM_RUN_ONESHOT) && !loadingsavegame;
 	if ( gameModeManager.currentSession.challengeRun.isActive(GameModeManager_t::CurrentSession_t::ChallengeRun_t::CHEVENT_SHOPPING_SPREE) )
 	{
@@ -8939,7 +8979,10 @@ void doNewGame(bool makeHighscore) {
 
 	SaveGameInfo saveGameInfo;
 	if (loadingsavegame) {
-		saveGameInfo = getSaveGameInfo(multiplayer == SINGLE);
+		if (!automatiaBugCapsuleTakePendingSaveGameInfo(saveGameInfo))
+		{
+			saveGameInfo = getSaveGameInfo(multiplayer == SINGLE);
+		}
 	}
 
 	// generate mimics
@@ -9011,6 +9054,13 @@ void doNewGame(bool makeHighscore) {
         if ( !loadingsavegame )
         {
 			mapseed = 0;
+#ifdef AUTOMATIA_GAME_TEST_SEAMS
+			if ( automatiaTestMapSeedPending )
+			{
+				mapseed = automatiaTestMapSeed;
+				automatiaTestMapSeedPending = false;
+			}
+#endif
 			if ( challengeRunCustomStartLevel != "" )
 			{
 				mapseed = uniqueGameKey;
@@ -9105,6 +9155,7 @@ void doNewGame(bool makeHighscore) {
 		* This does not run during ordinary custom-exit map transitions.
 		*/
 		resetPersistentWorldSession();
+		beginAutomatiaBugCapsuleBootstrapMapSetup();
 		int checkMapHash = -1;
 		if ( loadingmap == false )
 		{
@@ -9417,6 +9468,7 @@ void doNewGame(bool makeHighscore) {
 
 									newNode = list_AddNodeLast(&stats[c]->FOLLOWERS);
 									newNode->deconstructor = &defaultDeconstructor;
+									newNode->size = sizeof(Uint32);
 									Uint32* myuid = (Uint32*) malloc(sizeof(Uint32));
 									newNode->element = myuid;
 									*myuid = monster->getUID();
@@ -9520,7 +9572,7 @@ void doNewGame(bool makeHighscore) {
 			}
 		}
 
-		if ( multiplayer == SINGLE )
+		if ( multiplayer == SINGLE && !automatiaBugCapsuleRestoreIsActive() )
 		{
 			if ( gameModeManager.allowsSaves() )
 			{
@@ -9832,6 +9884,11 @@ void doNewGame(bool makeHighscore) {
 
 	// kick off the main loop!
 	pauseGame(1, 0);
+	AutomatiaDeletionDiagnostics::emitReport(
+		"map-bootstrap-complete",
+		static_cast<std::size_t>(list_Size(&entitiesdeleted)), printlog);
+	AutomatiaDeletionDiagnostics::setPhase(
+		AutomatiaDeletionDiagnostics::Phase::Unclassified);
 	loading = false;
 	intro = false;
 	if (multiplayer == CLIENT)
@@ -9998,6 +10055,10 @@ void doEndgameOnDisconnect()
 }
 
 void doEndgame(bool saveHighscore, bool onServerDisconnect) {
+#ifdef SAM_FRAMEWORK_ENABLED
+	SAMNet::clear();
+#endif
+	SAMSpeed::reset();
 	int c, x;
 	bool endTutorial = false;
 	bool localScores = gameModeManager.allowsHiscores();

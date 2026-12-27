@@ -43,6 +43,8 @@ list(APPEND GAME_SOURCES
 	"${CMAKE_CURRENT_SOURCE_DIR}/input.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/item_usage_funcs.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/entity.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/automatia_world_activation.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/entity_deletion.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/messages.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/actflame.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/actcampfire.cpp"
@@ -104,6 +106,18 @@ list(APPEND GAME_SOURCES
 	"${CMAKE_CURRENT_SOURCE_DIR}/hash.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/player.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/automatia_save.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/automatia_replay.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/automatia_network_replay.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/automatia_network_session.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/automatia_steam_capability.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/automatia_bug_capsule.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/automatia_runtime_graph.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/automatia_detached_world.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/automatia_entity_registration.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/automatia_entity_deletion_diagnostics.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/automatia_evidence.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/automatia_performance.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/automatia_ui.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/automatia_identity.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/quest_ownership.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/automatia_world_save.cpp"
@@ -111,7 +125,8 @@ list(APPEND GAME_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/party_protocol.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/party_chat.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/social_party_ui_model.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/world_state.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/world_state.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/world_state_storage.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/entity_shared.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/stat_shared.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/item_tool.cpp"
@@ -136,6 +151,13 @@ list(APPEND GAME_SOURCES
 	"${CMAKE_CURRENT_SOURCE_DIR}/monster_summons.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/monster_moth.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/monster_duck.cpp"
+)
+
+# Device-independent VR pose replay and its versioned provider boundary are
+# part of the application even when this build has no OpenXR loader. This
+# keeps format/canonicalization tests and offline characterization portable.
+list(APPEND GAME_SOURCES
+	"${CMAKE_CURRENT_SOURCE_DIR}/vr/vr_pose_replay.cpp"
 )
 
 if (AUTOMATIA_OPENXR_AVAILABLE)
@@ -178,6 +200,9 @@ list(APPEND EDITOR_SOURCES
 	"${CMAKE_CURRENT_SOURCE_DIR}/text_source_script_registry.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/text_source_script_tester.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/entity_shared.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/automatia_entity_registration.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/automatia_entity_deletion_diagnostics.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/automatia_performance.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/stat_editor.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/stat_shared.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/items_editor.cpp"

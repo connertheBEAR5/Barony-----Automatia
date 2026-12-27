@@ -21,6 +21,9 @@
 #include "prng.hpp"
 #include "mod_tools.hpp"
 #include "skill_books.hpp"
+#ifdef SAM_FRAMEWORK_ENABLED
+#include "sam/framework/sam_loot.hpp"
+#endif
 
 /*
  * Chest theme ideas:
@@ -133,6 +136,14 @@ void createChestInventory(Entity* my, int chestType)
 		minimumQuality = 5;
 	}
 
+#ifdef SAM_FRAMEWORK_ENABLED
+	SAMLoot::ContextScope lootContext(SAMLoot::Chest, my->getUID(), -1, chesttype);
+	if ( !SAMLoot::beforeChestFill(my, chesttype, minimumQuality) )
+	{
+		return;
+	}
+#endif
+
 	if ( my->chestHasVampireBook && my->behavior == &::actChest )
 	{
 		newItem(SPELLBOOK_VAMPIRIC_AURA, EXCELLENT, 0, 1, rng.rand(), true, inventory);
@@ -157,7 +168,12 @@ void createChestInventory(Entity* my, int chestType)
 			//	itemnum = rng.rand() % NUMITEMS;    //Keep trying until you don't get a spell or invalid item.
 			//}
 			//newItem(static_cast<ItemType>(itemnum), static_cast<Status>(WORN + rng.rand() % 3), 0, 1, rng.rand(), false, inventory);
-			int cat = rng.rand() % (Category::CATEGORY_MAX - 2); // exclude spell_cat
+			int cat =
+#ifdef SAM_FRAMEWORK_ENABLED
+				SAMLoot::pickCategory(rng, SAMLoot::PickPlain);
+#else
+				rng.rand() % (Category::CATEGORY_MAX - 2); // exclude spell_cat
+#endif
 			Item* currentItem = newItem(itemLevelCurve(static_cast<Category>(cat), 0, currentlevel + 5, rng), static_cast<Status>(WORN + rng.rand() % 3), 0, 1, rng.rand(), false, inventory);
 			if ( currentItem )
 			{
@@ -794,6 +810,9 @@ void createChestInventory(Entity* my, int chestType)
 			}
 		}
 	}
+#ifdef SAM_FRAMEWORK_ENABLED
+	SAMLoot::afterChestFill(my, chesttype);
+#endif
 }
 
 void Entity::actChest()

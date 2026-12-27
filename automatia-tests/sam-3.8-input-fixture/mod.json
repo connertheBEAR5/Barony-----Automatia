@@ -1,0 +1,9 @@
+{
+  "$schema": "https://spider12223.github.io/SAM-Framework/schemas/mod.schema.json",
+  "namespace": "automatia_input_acceptance",
+  "name": "Automatia SAM 3.8 Input Acceptance",
+  "author": "Barony Automatia acceptance",
+  "version": "1.0.0",
+  "framework_min_version": "3.8.0",
+  "description": "Disposable Lua runtime checks for SAM scripted gameplay input controls."
+}

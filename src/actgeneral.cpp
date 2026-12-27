@@ -1886,6 +1886,11 @@ void Entity::colliderAssignProperties(Entity* entity, bool mapGeneration, map_t*
 }
 
 std::unordered_set<Uint32> collidersToRaiseToHeight;
+bool automatiaColliderTransitionPending(const Uint32 uid)
+{
+	return collidersToRaiseToHeight.find(uid) != collidersToRaiseToHeight.end();
+}
+
 void actColliderDecoration(Entity* my)
 {
 	static thread_local std::vector<list_t*> nearbyTileLists;

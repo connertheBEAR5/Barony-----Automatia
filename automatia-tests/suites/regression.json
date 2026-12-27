@@ -1,0 +1,13 @@
+{
+  "automatia_suite_version": 1,
+  "name": "regression",
+  "description": "Initial unattended Automatia characterization regression suite.",
+  "tests": [
+    "automatia_foundation",
+    "logical_replay",
+    "bug_capsule_format",
+    "evidence_hashing",
+    "playable_z_characterization"
+  ],
+  "stop_on_failure": true
+}

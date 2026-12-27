@@ -67,33 +67,77 @@ void hudWeaponAnimateVariable(real_t& variable, real_t target, real_t speed)
 	}
 }
 
-struct HUDFlail_t
-{
-	real_t pitch = 0.0;
-	real_t roll = 0.0;
-	real_t yaw = 0.0;
-	real_t spin = 0.0;
-	real_t spin2 = 0.0;
-	real_t bounce = 0.0;
-	real_t rollSpin = 2 * PI;
-	real_t prevYaw = 0.0;
-	int spinState = 0;
-	bool needsInit = true;
-
-	static void reset(HUDFlail_t& my)
-	{
-		my = HUDFlail_t();
-	}
-};
-HUDFlail_t HUDFlail[MAXPLAYERS];
-
 #define HUDARM_PLAYERNUM my->skill[11]
 #define HUD_SHAPESHIFT_HIDE my->skill[12]
 #define HUD_LASTSHAPESHIFT_FORM my->skill[13]
 
+static void detachInvalidHudEntity(Entity* entity, const int playerNum,
+	const bool weaponEntity)
+{
+	if (!entity)
+	{
+		return;
+	}
+
+	Entity* companion = nullptr;
+	const Uint32 companionUid = entity->parent;
+	if (companionUid != 0)
+	{
+		const auto found = map.entities_map.find(static_cast<Sint32>(companionUid));
+		if (found != map.entities_map.end() && found->second
+			&& found->second->list == map.entities && found->second->element)
+		{
+			auto* const candidate = static_cast<Entity*>(found->second->element);
+			const bool expectedRole = weaponEntity
+				? candidate->behavior == &actHudArm
+				: candidate->behavior == &actHudWeapon;
+			if (candidate != entity && candidate->getUID() == companionUid
+				&& candidate->parent == entity->getUID()
+				&& candidate->skill[11] == entity->skill[11]
+				&& candidate->mynode == found->second && expectedRole)
+			{
+				companion = candidate;
+			}
+		}
+	}
+
+	if (playerNum >= 0 && playerNum < MAXPLAYERS && players[playerNum])
+	{
+		Player::HUD_t& hud = players[playerNum]->hud;
+		if (hud.weapon == entity || hud.weapon == companion)
+		{
+			hud.weapon = nullptr;
+		}
+		if (hud.arm == entity || hud.arm == companion)
+		{
+			hud.arm = nullptr;
+		}
+	}
+
+	// This is an explicit reciprocal UID relationship, not Entity::children
+	// ownership. Remove only a companion verified in the active map.
+	if (companion && companion->mynode)
+	{
+		list_RemoveNode(companion->mynode);
+	}
+	if (entity->mynode)
+	{
+		list_RemoveNode(entity->mynode);
+	}
+}
+
 void actHudArm(Entity* my)
 {
+	if (!my)
+	{
+		return;
+	}
 	const int playerNum = HUDARM_PLAYERNUM;
+	if (playerNum < 0 || playerNum >= MAXPLAYERS || !players[playerNum] || !stats[playerNum])
+	{
+		detachInvalidHudEntity(my, playerNum, false);
+		return;
+	}
 	Player* const playerObject = players[playerNum];
 	playerObject->hud.arm = my;
 	Entity* parent = playerObject->hud.weapon;
@@ -435,8 +479,18 @@ enum CrossbowHudweaponChop : int
 
 void actHudWeapon(Entity* my)
 {
+	if (!my)
+	{
+		return;
+	}
 	double result = 0;
 	const int playerNum = HUDWEAPON_PLAYERNUM;
+	if (playerNum < 0 || playerNum >= MAXPLAYERS
+		|| !players[playerNum] || !stats[playerNum])
+	{
+		detachInvalidHudEntity(my, playerNum, true);
+		return;
+	}
 	Player* const playerObject = players[playerNum];
 	Stat* const playerStats = stats[playerNum];
 	auto& castAnimation = cast_animation[playerNum];
@@ -3903,10 +3957,10 @@ void actHudWeapon(Entity* my)
 				my->pitch = defaultpitch + HUDWEAPON_PITCH - camera_shakey2 / 200.f;
 				my->roll = HUDWEAPON_ROLL + (PI / 2) * itemIsPotion;
 
-				static real_t bolasSpinVars[MAXPLAYERS] = { 0.0 };
-				static real_t bolasSpinVars2[MAXPLAYERS] = { 0.0 };
-				real_t& bolasSpinScale = bolasSpinVars[HUDWEAPON_PLAYERNUM];
-				real_t& bolasSpinYaw = bolasSpinVars2[HUDWEAPON_PLAYERNUM];
+				auto& bolasAnimation = playerHud.bolasAnimation;
+				real_t& bolasSpinScale = bolasAnimation.spinScale;
+				real_t& bolasSpinYaw = bolasAnimation.spinYaw;
+
 				if ( HUDWEAPON_CHOP == 1 || HUDWEAPON_CHOP == 4	|| HUDWEAPON_CHOP == 7 )
 				{
 					bolasSpinScale += 0.05;
@@ -3960,8 +4014,9 @@ void actHudWeapon(Entity* my)
 				my->roll = HUDWEAPON_ROLL + (PI / 2) * itemIsPotion;
 				if ( flail )
 				{
-					my->roll += 0.05 * sin(HUDFlail[HUDWEAPON_PLAYERNUM].rollSpin);
-					my->pitch += -0.05 * cos(HUDFlail[HUDWEAPON_PLAYERNUM].rollSpin);
+					const auto& flailAnimation = playerHud.flailAnimation;
+					my->roll += 0.05 * sin(flailAnimation.rollSpin);
+					my->pitch += -0.05 * cos(flailAnimation.rollSpin);
 				}
 				my->focalx = 0;
 			}
@@ -5244,7 +5299,8 @@ void actHudAdditional2(Entity* my)
 
 	auto& camera_shakex2 = cameravars[playerNum].shakex2;
 	auto& camera_shakey2 = cameravars[playerNum].shakey2;
-	auto& hudFlail = HUDFlail[playerNum];
+	auto* const hudFlail = playerObject
+		? &playerObject->hud.flailAnimation : nullptr;
 
 	my->flags[INVISIBLE_DITHER] = false;
 
@@ -5252,7 +5308,10 @@ void actHudAdditional2(Entity* my)
 	if ( intro == true )
 	{
 		my->flags[INVISIBLE] = true;
-		hudFlail.needsInit = true;
+		if ( hudFlail )
+		{
+			hudFlail->needsInit = true;
+		}
 		return;
 	}
 	else
@@ -5263,7 +5322,10 @@ void actHudAdditional2(Entity* my)
 			{
 				my->flags[INVISIBLE] = true;
 				my->flags[INVISIBLE_DITHER] = false;
-				hudFlail.needsInit = true;
+				if ( hudFlail )
+				{
+					hudFlail->needsInit = true;
+				}
 				return;
 			}
 		}
@@ -5272,7 +5334,10 @@ void actHudAdditional2(Entity* my)
 		if ( playerObject == nullptr || playerEntity == nullptr || !playerObject->hud.weapon )
 		{
 			list_RemoveNode(my->mynode);
-			hudFlail.needsInit = true;
+			if ( hudFlail )
+			{
+				hudFlail->needsInit = true;
+			}
 			return;
 		}
 
@@ -5280,7 +5345,7 @@ void actHudAdditional2(Entity* my)
 		{
 			my->flags[INVISIBLE] = true;
 			my->flags[INVISIBLE_DITHER] = false;
-			hudFlail.needsInit = true;
+			hudFlail->needsInit = true;
 			return;
 		}
 	}
@@ -5291,14 +5356,14 @@ void actHudAdditional2(Entity* my)
 	auto& weaponLimb = playerObject->hud.weapon;
 	if ( (my->flags[INVISIBLE] && !my->flags[INVISIBLE_DITHER]) || weaponLimb->skill[6] != 0 ) // HUDWEAPON_HIDEWEAPON
 	{
-		hudFlail.needsInit = true;
+		hudFlail->needsInit = true;
 		return;
 	}
 
-	if ( hudFlail.needsInit )
+	if ( hudFlail->needsInit )
 	{
-		HUDFlail_t::reset(hudFlail);
-		hudFlail.needsInit = false;
+		hudFlail->reset();
+		hudFlail->needsInit = false;
 	}
 
 	my->mistformGLRender = weaponLimb->mistformGLRender;
@@ -5325,8 +5390,8 @@ void actHudAdditional2(Entity* my)
 				bounce = var / 100.0;
 			}
 		});*/
-	auto& bounce = hudFlail.bounce;
-	auto& prevYaw = hudFlail.prevYaw;
+	auto& bounce = hudFlail->bounce;
+	auto& prevYaw = hudFlail->prevYaw;
 
 	if ( playerEntity )
 	{
@@ -5378,15 +5443,15 @@ void actHudAdditional2(Entity* my)
 	static ConsoleVariable<float> cvar_anim_flail_mult("/anim_flail_mult", .1f);
 	// spring motion
 	{
-		real_t accel = (-*cvar_anim_flail_damp * bounce - *cvar_anim_flail_spring * hudFlail.roll) / *cvar_anim_flail_mass;
+		real_t accel = (-*cvar_anim_flail_damp * bounce - *cvar_anim_flail_spring * hudFlail->roll) / *cvar_anim_flail_mass;
 		bounce += accel * *cvar_anim_flail_mult;
-		hudFlail.roll += bounce * *cvar_anim_flail_mult;
+		hudFlail->roll += bounce * *cvar_anim_flail_mult;
 	}
 
-	auto& spin = hudFlail.spin;
-	auto& spin2 = hudFlail.spin2;
-	auto& rollSpin = hudFlail.rollSpin;
-	auto& spinState = hudFlail.spinState;
+	auto& spin = hudFlail->spin;
+	auto& spin2 = hudFlail->spin2;
+	auto& rollSpin = hudFlail->rollSpin;
+	auto& spinState = hudFlail->spinState;
 
 	if ( weaponLimb->skill[0] == 1 ) // HUDWEAPON_CHOP
 	{
@@ -5454,12 +5519,12 @@ void actHudAdditional2(Entity* my)
 	spin2 -= std::max(0.01, (spin2) / 20);
 	spin2 = std::max(0.0, spin2);
 
-	hudFlail.pitch = -(4 * PI / 8) * spin;
+	hudFlail->pitch = -(4 * PI / 8) * spin;
 
 	float basePitch = 0.15;
-	my->pitch = hudFlail.pitch - (1.0 - spin) * (PI * basePitch);
-	my->roll = hudFlail.roll + rollSpin;
-	my->yaw = hudFlail.yaw + sin(spin2 * PI / 2);
+	my->pitch = hudFlail->pitch - (1.0 - spin) * (PI * basePitch);
+	my->roll = hudFlail->roll + rollSpin;
+	my->yaw = hudFlail->yaw + sin(spin2 * PI / 2);
 
 	// target focal x/y/z relative to weapon's position
 	real_t focalx = 1.5 + weaponLimb->focalx;

@@ -1,0 +1,95 @@
+
+╔══════════════════════════════════════════════════════╗
+║  S.A.M Framework v3.7.0                              ║
+║  Session #4 - 2026-10-27 20:35:32                    ║
+║  Barony v5.0.2 - PID 23668                           ║
+╚══════════════════════════════════════════════════════╝
+  Every function and event, with arguments and return values:
+  https://github.com/spider12223/SAM-Framework/blob/main/docs/function-reference.md
+
+
+── INIT ────────────────────────────────────────────────
+[20:35:32] INFO  [CORE    ] S.A.M logger ready - v3.7.0, session #4
+
+── MOD LOAD ────────────────────────────────────────────
+[20:35:32] INFO  [CORE    ] Automatia S.A.M manifest loader active
+[20:35:32] INFO  [CORE    ] S.A.M framework version 3.7.0
+[20:35:32] INFO  [CORE    ] Barony version v5.0.2
+[20:35:32] INFO  [CORE    ] Scanning mounted mod paths: 1
+[20:35:32] INFO  [ITEMS   ] Reserved framework item [sam:hunters_workbench] as runtime id 6000
+[20:35:32] INFO  [ITEMS   ] Runtime item boundary verified: vanilla [0, 539], total slots 25000, S.A.M [5000, 24999], capacity 20000
+[20:35:32] INFO  [CORE    ] Load order 1: [punin_scroll_writer] Scroll Writer mod v1.0.0
+!!! [20:35:32] ERROR [CLASSES ] Class id must use namespace 'punin_scroll_writer': punin_necromancer:scroll_writer in .//mods/3766055424/classes/scroll_writer.json
+[20:35:32] INFO  [CORE    ] Valid S.A.M manifests ready: 1
+[20:35:32] INFO  [CORE    ] Class declarations registered: 0
+[20:35:34] INFO  [CATALOG ] Stable content entries: 2
+[20:35:34] INFO  [CATALOG ]   item:sam:hunters_workbench
+[20:35:34] INFO  [CATALOG ]   mod:punin_scroll_writer@1.0.0#27c07be58abb8491
+[20:35:34] INFO  [CATALOG ] Content fingerprint: bd8bd333ec692066
+[20:35:34] INFO  [ITEMS   ] Installed live item definition [sam:hunters_workbench] into items[6000] using visual template 125
+[20:35:34] INFO  [ITEMS   ] Live S.A.M item definitions installed: 1
+[20:35:34] INFO  [ITEMS   ] Controlled construction passed [sam:hunters_workbench] runtime id 6000 name 'hunter's workbench'
+[20:35:34] INFO  [ITEMS   ] Controlled S.A.M item constructions passed: 1/1
+[20:35:34] INFO  [CATALOG ] Exported item catalog schema 1 with 1 item(s) to ./sam_item_catalog.json
+[20:35:34] INFO  [CORE    ] S.A.M initializing... (Barony v5.0.2)
+[20:35:34] INFO  [JS      ] runtime shut down.
+[20:35:34] INFO  [LUA     ] Lua 5.4 runtime initialized (mem cap 10MB, instr budget 500000, watchdog every 1000 instr).
+[20:35:34] INFO  [JS      ] QuickJS runtime initialized (mem cap 10MB, callback budget 250ms, watchdog on).
+[20:35:34] INFO  [WORKBENCH] Hunter's Workbench assets ready (35/35).
+[20:35:34] INFO  [ITEMS   ] Item [sam:hunters_workbench] custom inventory icon -> ./sam_builtin/workbench/Hunters_Toolkit.png
+[20:35:34] INFO  [ITEMS   ] Registering item: hunter's workbench [sam:hunters_workbench] -> slot 6000 (TOOL)
+[20:35:34] INFO  [WORKBENCH] Hunter's Workbench registered as item id 6000 [sam:hunters_workbench].
+[20:35:34] INFO  [WORKSHOP] Content id order: punin_scroll_writer
+[20:35:34] INFO  [WORKSHOP] Found mod: Scroll Writer mod [punin_scroll_writer] v1.0.0 (1 classes, 0 items, 0 monsters, 0 plugins)
+[20:35:34] INFO  [CLASSES ] Class [punin_necromancer:scroll_writer] portrait -> .//mods/3766055424/portraits/scroll_writer.png
+[20:35:34] INFO  [CLASSES ] Registering class: Scroll Writer [punin_necromancer:scroll_writer] -> runtime id 1000
+[20:35:34] INFO  [LUA     ] Loaded script './/mods/3766055424/classes/scroll_writer.lua' (on_event registered).
+[20:35:34] INFO  [LUA     ] Loaded script: scroll_writer.lua (Lua) for class [punin_scroll_writer:scroll_writer]
+
+── LOAD SUMMARY ────────────────────────────────────────
+  Mods loaded:    1
+  Classes:        1 registered (1 declared)
+  Items:          1 registered (0 declared)
+  Monsters:       0
+  Scripts:        1 (1 Lua, 0 JS/TS)
+  Patch ops:      0 applied across 0 file(s)
+  Plugins:        0 declared
+  Warnings:       0
+  Errors:         1
+  Load time:      1348ms
+[20:35:34] INFO  [CORE    ] Item declarations registered: 1
+[20:35:34] INFO  [ITEMS   ] Public item catalog API ready: 1 registered, range [5000, 24999], capacity 20000
+[20:35:34] INFO  [CORE    ] S.A.M 3.7.0 runtime registries and sandbox lifecycle active
+
+── LOAD SUMMARY ────────────────────────────────────────
+  Mods loaded:    1
+  Classes:        0 registered (1 declared)
+  Items:          1 registered (0 declared)
+  Monsters:       0
+  Scripts:        0 (0 Lua, 0 JS/TS)
+  Patch ops:      0 applied across 0 file(s)
+  Plugins:        0 declared
+  Warnings:       0
+  Errors:         1
+  Load time:      1349ms
+[20:36:03] INFO  [ITEMS   ] Re-applied 1 custom item(s) after a vanilla data reload (tooltips restored).
+[20:36:03] INFO  [MODELS  ]   model [sam_builtin/workbench/Hunters_Toolkit.vox] -> index 2411  (sam_builtin/workbench/Hunters_Toolkit.vox)
+[20:36:03] INFO  [MODELS  ]   model [sam_builtin/workbench/Hunters_Toolkit_FP.vox] -> index 2412  (sam_builtin/workbench/Hunters_Toolkit_FP.vox)
+[20:36:03] INFO  [MODELS  ] Registered 2 custom model(s); model table 2411 -> 2413.
+[20:36:03] INFO  [ITEMS   ] Item [sam:hunters_workbench] model 'sam_builtin/workbench/Hunters_Toolkit.vox' -> model index 2411
+[20:36:03] INFO  [ITEMS   ] Item [sam:hunters_workbench] model_fp 'sam_builtin/workbench/Hunters_Toolkit_FP.vox' -> model index 2412
+[20:36:08] INFO  [CLASSES ] Applied stats for [punin_necromancer:scroll_writer] (STR 2 DEX -2 CON 3 INT 0 PER -1 CHR -3 HP 10 MP -10 GOLD 0), 4 skill(s).
+[20:36:08] INFO  [CLASSES ] Applied loadout for [punin_necromancer:scroll_writer]: 8 item stack(s).
+[20:36:08] INFO  [CLASSES ] Applied 1 starting spell(s) for [punin_necromancer:scroll_writer].
+[20:36:08] INFO  [CLASSES ] Applied stats for [punin_necromancer:scroll_writer] (STR 2 DEX -2 CON 3 INT 0 PER -1 CHR -3 HP 10 MP -10 GOLD 0), 4 skill(s).
+[20:36:08] INFO  [CLASSES ] Applied loadout for [punin_necromancer:scroll_writer]: 8 item stack(s).
+[20:36:08] INFO  [CLASSES ] Applied 1 starting spell(s) for [punin_necromancer:scroll_writer].
+
+── SESSION SUMMARY ─────────────────────────────────────
+  Duration:       0m 37s
+  Hooks fired:    0 (Lua+JS dispatches, 0 script deliveries)
+  API calls:      0
+  Script errors:  0
+  Warnings:       0 (gameplay)
+  Errors:         0 (gameplay)
+╚══════════════════════════════════════════════════════╝

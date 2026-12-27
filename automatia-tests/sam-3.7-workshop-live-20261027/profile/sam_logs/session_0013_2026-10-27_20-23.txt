@@ -1,0 +1,96 @@
+
+╔══════════════════════════════════════════════════════╗
+║  S.A.M Framework v3.7.0                              ║
+║  Session #13 - 2026-10-27 20:23:50                   ║
+║  Barony v5.0.2 - PID 3148                            ║
+╚══════════════════════════════════════════════════════╝
+  Every function and event, with arguments and return values:
+  https://github.com/spider12223/SAM-Framework/blob/main/docs/function-reference.md
+
+
+── INIT ────────────────────────────────────────────────
+[20:23:50] INFO  [CORE    ] S.A.M logger ready - v3.7.0, session #13
+
+── MOD LOAD ────────────────────────────────────────────
+[20:23:50] INFO  [CORE    ] Automatia S.A.M manifest loader active
+[20:23:50] INFO  [CORE    ] S.A.M framework version 3.7.0
+[20:23:50] INFO  [CORE    ] Barony version v5.0.2
+[20:23:50] INFO  [CORE    ] Scanning mounted mod paths: 1
+[20:23:50] INFO  [ITEMS   ] Reserved framework item [sam:hunters_workbench] as runtime id 6000
+[20:23:50] INFO  [ITEMS   ] Runtime item boundary verified: vanilla [0, 539], total slots 25000, S.A.M [5000, 24999], capacity 20000
+[20:23:50] INFO  [CORE    ] Load order 1: [form_dominator] Form Dominator mod v1.0.0
+[20:23:50] INFO  [CLASSES ] Registered class [form_dominator:form_dominator] as runtime id 1000 (Form Dominator)
+[20:23:50] INFO  [CORE    ] Valid S.A.M manifests ready: 1
+[20:23:50] INFO  [CORE    ] Class declarations registered: 1
+[20:23:51] INFO  [CATALOG ] Stable content entries: 3
+[20:23:51] INFO  [CATALOG ]   class:form_dominator:form_dominator
+[20:23:51] INFO  [CATALOG ]   item:sam:hunters_workbench
+[20:23:51] INFO  [CATALOG ]   mod:form_dominator@1.0.0#94e4e9e97800ccfa
+[20:23:51] INFO  [CATALOG ] Content fingerprint: 343a9f09fbd44a56
+[20:23:51] INFO  [ITEMS   ] Installed live item definition [sam:hunters_workbench] into items[6000] using visual template 125
+[20:23:51] INFO  [ITEMS   ] Live S.A.M item definitions installed: 1
+[20:23:51] INFO  [ITEMS   ] Controlled construction passed [sam:hunters_workbench] runtime id 6000 name 'hunter's workbench'
+[20:23:51] INFO  [ITEMS   ] Controlled S.A.M item constructions passed: 1/1
+[20:23:51] INFO  [CATALOG ] Exported item catalog schema 1 with 1 item(s) to ./sam_item_catalog.json
+[20:23:51] INFO  [CORE    ] S.A.M initializing... (Barony v5.0.2)
+[20:23:51] INFO  [JS      ] runtime shut down.
+[20:23:51] INFO  [LUA     ] Lua 5.4 runtime initialized (mem cap 10MB, instr budget 500000, watchdog every 1000 instr).
+[20:23:51] INFO  [JS      ] QuickJS runtime initialized (mem cap 10MB, callback budget 250ms, watchdog on).
+[20:23:51] INFO  [WORKBENCH] Hunter's Workbench assets ready (35/35).
+[20:23:51] INFO  [ITEMS   ] Item [sam:hunters_workbench] custom inventory icon -> ./sam_builtin/workbench/Hunters_Toolkit.png
+[20:23:51] INFO  [ITEMS   ] Registering item: hunter's workbench [sam:hunters_workbench] -> slot 6000 (TOOL)
+[20:23:51] INFO  [WORKBENCH] Hunter's Workbench registered as item id 6000 [sam:hunters_workbench].
+[20:23:51] INFO  [WORKSHOP] Content id order: form_dominator
+[20:23:51] INFO  [WORKSHOP] Found mod: Form Dominator mod [form_dominator] v1.0.0 (1 classes, 0 items, 0 monsters, 0 plugins)
+[20:23:51] INFO  [CLASSES ] Class [form_dominator:form_dominator] portrait -> .//mods/3769010181/portraits/dominator.png
+[20:23:51] INFO  [CLASSES ] Registering class: Form Dominator [form_dominator:form_dominator] -> runtime id 1000
+[20:23:51] INFO  [LUA     ] Loaded script './/mods/3769010181/classes/form_dominator.lua' (on_event registered).
+[20:23:51] INFO  [LUA     ] Loaded script: form_dominator.lua (Lua) for class [form_dominator:form_dominator]
+
+── LOAD SUMMARY ────────────────────────────────────────
+  Mods loaded:    1
+  Classes:        1 registered (1 declared)
+  Items:          1 registered (0 declared)
+  Monsters:       0
+  Scripts:        1 (1 Lua, 0 JS/TS)
+  Patch ops:      0 applied across 0 file(s)
+  Plugins:        0 declared
+  Warnings:       0
+  Errors:         0
+  Load time:      960ms
+[20:23:51] INFO  [CORE    ] Item declarations registered: 1
+[20:23:51] INFO  [ITEMS   ] Public item catalog API ready: 1 registered, range [5000, 24999], capacity 20000
+[20:23:51] INFO  [CORE    ] S.A.M 3.7.0 runtime registries and sandbox lifecycle active
+
+── LOAD SUMMARY ────────────────────────────────────────
+  Mods loaded:    1
+  Classes:        1 registered (1 declared)
+  Items:          1 registered (0 declared)
+  Monsters:       0
+  Scripts:        0 (0 Lua, 0 JS/TS)
+  Patch ops:      0 applied across 0 file(s)
+  Plugins:        0 declared
+  Warnings:       0
+  Errors:         0
+  Load time:      960ms
+[20:24:16] INFO  [ITEMS   ] Re-applied 1 custom item(s) after a vanilla data reload (tooltips restored).
+[20:24:16] INFO  [MODELS  ]   model [sam_builtin/workbench/Hunters_Toolkit.vox] -> index 2411  (sam_builtin/workbench/Hunters_Toolkit.vox)
+[20:24:16] INFO  [MODELS  ]   model [sam_builtin/workbench/Hunters_Toolkit_FP.vox] -> index 2412  (sam_builtin/workbench/Hunters_Toolkit_FP.vox)
+[20:24:16] INFO  [MODELS  ] Registered 2 custom model(s); model table 2411 -> 2413.
+[20:24:16] INFO  [ITEMS   ] Item [sam:hunters_workbench] model 'sam_builtin/workbench/Hunters_Toolkit.vox' -> model index 2411
+[20:24:16] INFO  [ITEMS   ] Item [sam:hunters_workbench] model_fp 'sam_builtin/workbench/Hunters_Toolkit_FP.vox' -> model index 2412
+[20:24:20] INFO  [CLASSES ] Applied stats for [form_dominator:form_dominator] (STR -2 DEX 1 CON 0 INT -2 PER -2 CHR 2 HP 0 MP 20 GOLD 0), 6 skill(s).
+[20:24:20] INFO  [CLASSES ] Applied loadout for [form_dominator:form_dominator]: 7 item stack(s).
+[20:24:20] INFO  [CLASSES ] Applied 2 starting spell(s) for [form_dominator:form_dominator].
+[20:24:20] INFO  [CLASSES ] Applied stats for [form_dominator:form_dominator] (STR -2 DEX 1 CON 0 INT -2 PER -2 CHR 2 HP 0 MP 20 GOLD 0), 6 skill(s).
+[20:24:20] INFO  [CLASSES ] Applied loadout for [form_dominator:form_dominator]: 7 item stack(s).
+[20:24:20] INFO  [CLASSES ] Applied 2 starting spell(s) for [form_dominator:form_dominator].
+
+── SESSION SUMMARY ─────────────────────────────────────
+  Duration:       0m 31s
+  Hooks fired:    0 (Lua+JS dispatches, 0 script deliveries)
+  API calls:      0
+  Script errors:  0
+  Warnings:       0 (gameplay)
+  Errors:         0 (gameplay)
+╚══════════════════════════════════════════════════════╝

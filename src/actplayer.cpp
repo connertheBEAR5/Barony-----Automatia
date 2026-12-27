@@ -31,6 +31,9 @@
 #include "classdescriptions.hpp"
 #include "player_slot_map.hpp"
 #include "status_effect_owner_encoding.hpp"
+#ifdef SAM_FRAMEWORK_ENABLED
+#include "sam/framework/sam_rules.hpp"
+#endif
 #include "world_packet_scope.hpp"
 #include "player_movement_math.hpp"
 #include "ui/MainMenu.hpp"
@@ -553,6 +556,33 @@ bool Player::Ghost_t::isActive()
 		}
 	}
 	return false;
+}
+
+const char* Player::Ghost_t::firstUncapturedRuntimeStateField() const noexcept
+{
+	if (my) return "ghost Entity reference";
+	if (quickTurnRotation != 0.0) return "ghost quick-turn rotation";
+	if (quickTurnStartTicks != 0) return "ghost quick-turn start tick";
+	if (bDoingQuickTurn) return "ghost quick-turn transition";
+	if (castingSpellAnimation != GHOST_SPELL_NONE)
+	{
+		return "ghost spell-cast animation";
+	}
+	if (castingHeldDuration != 0) return "ghost spell-cast held duration";
+	if (spawnX != -1) return "ghost spawn X";
+	if (spawnY != -1) return "ghost spawn Y";
+	// startRoomX/Y are persisted by the Player HUD/runtime DTO. Other Ghost_t
+	// fields remain fail-closed until their pointer/resource semantics are modeled.
+	if (teleportToPlayer != -1) return "ghost teleport target slot";
+	if (uid != 0) return "ghost runtime UID";
+	if (cooldownPush != 0) return "ghost push cooldown";
+	if (cooldownChill != 0) return "ghost chill cooldown";
+	if (cooldownTeleport != 0) return "ghost teleport cooldown";
+	if (errorFlashPushTicks != 0) return "ghost push error-flash timer";
+	if (errorFlashTeleportTicks != 0) return "ghost teleport error-flash timer";
+	if (errorFlashChillTicks != 0) return "ghost chill error-flash timer";
+	if (pushPoints != MAX_PUSH_POINTS) return "ghost push-point count";
+	return nullptr;
 }
 
 bool Player::Ghost_t::isSpiritGhost()
@@ -4760,6 +4790,12 @@ real_t Player::PlayerMovement_t::getCurrentMovementSpeed()
 
 void Player::PlayerMovement_t::handlePlayerMovement(bool useRefreshRateDelta)
 {
+	handlePlayerMovement(useRefreshRateDelta, map);
+}
+
+void Player::PlayerMovement_t::handlePlayerMovement(
+	bool useRefreshRateDelta, const map_t& movementMap)
+{
 	Player* const playerObject = players[player.playernum];
 	Entity* const playerEntity = playerObject->entity;
 	if ( !playerEntity )
@@ -4809,7 +4845,7 @@ void Player::PlayerMovement_t::handlePlayerMovement(bool useRefreshRateDelta)
 	static ConsoleVariable<float> cvar_map_tile_slow("/map_tile_slow", 0.25);
 	const int movementTileX = static_cast<int>(my->x / 16);
 	const int movementTileY = static_cast<int>(my->y / 16);
-	const Uint32 movementTileAttributes = map.tileAttributeMask(
+	const Uint32 movementTileAttributes = movementMap.tileAttributeMask(
 		movementTileX, movementTileY, 0, my->playableFloor);
 	real_t movementDrag = 0.75;
 	if ( movementTileAttributes & map_t::TILE_ATTRIBUTE_SLIPPERY )
@@ -5010,6 +5046,10 @@ void Player::PlayerMovement_t::handlePlayerMovement(bool useRefreshRateDelta)
 		}
 
 		real_t speedFactor = getSpeedFactor(weightratio, statGetDEX(playerStats, my), lootBagSpeedFactor);
+#ifdef SAM_FRAMEWORK_ENABLED
+		speedFactor = static_cast<real_t>(SAMRules::apply(
+			playerStats, my, SAMRules::SAM_ST_SPEED, speedFactor));
+#endif
 
 		if ( ticks % TICKS_PER_SECOND == 0 )
 		{
@@ -6573,9 +6613,11 @@ static const char* playerHeldOrbLightFromRenderedLimbs(
 }
 
 static bool playerMovementWouldEnterMissingFloor(
+	const map_t& worldMap,
 	Entity* player,
 	const real_t moveX,
-	const real_t moveY
+	const real_t moveY,
+	bool (*supportsActorAt)(const Entity&, int, int)
 )
 {
 	if ( !player )
@@ -6616,18 +6658,19 @@ static bool playerMovementWouldEnterMissingFloor(
 		for ( int y = minTileY; y <= maxTileY; ++y )
 		{
 			if ( x < 0
-				|| x >= map.width
+				|| x >= worldMap.width
 				|| y < 0
-				|| y >= map.height )
+				|| y >= worldMap.height )
 			{
 				continue;
 			}
 
 			const int floorTile =
-				map.tileAt(x, y, FLOORLAYER, player->playableFloor);
+				worldMap.tileAt(x, y, FLOORLAYER, player->playableFloor);
 
 			if ( !floorTile
-				&& !IllusionMagic::supportsActorAt(*player, x, y) )
+				&& !(supportsActorAt
+					&& supportsActorAt(*player, x, y)) )
 			{
 				return true;
 			}
@@ -6636,6 +6679,18 @@ static bool playerMovementWouldEnterMissingFloor(
 
 	return false;
 }
+
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+bool automatiaPlayerMovementWouldEnterMissingFloorForTesting(
+	const map_t& worldMap,
+	Entity* player,
+	const real_t moveX,
+	const real_t moveY)
+{
+	return playerMovementWouldEnterMissingFloor(worldMap, player, moveX, moveY,
+		[](const Entity&, int, int) { return false; });
+}
+#endif
 
 void actPlayer(Entity* my)
 {
@@ -12254,9 +12309,11 @@ void actPlayer(Entity* my)
 					|| fabs(PLAYER_VELY) > 0.001
 				)
 				&& playerMovementWouldEnterMissingFloor(
+					map,
 					my,
 					PLAYER_VELX,
-					PLAYER_VELY
+					PLAYER_VELY,
+					&IllusionMagic::supportsActorAt
 				);
 
 			const bool forcedPitMovement =

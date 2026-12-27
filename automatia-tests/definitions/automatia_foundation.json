@@ -1,0 +1,11 @@
+{
+  "automatia_test_version": 1,
+  "name": "automatia_foundation",
+  "description": "Milestone 0 save, identity, and party boundary characterization.",
+  "type": "automation",
+  "classification": "HEADLESS",
+  "executable": "{build_dir}/{config}/automatia_foundation_tests.exe",
+  "result_mode": "process_exit",
+  "timeout_seconds": 10,
+  "expected_status": "PASS"
+}

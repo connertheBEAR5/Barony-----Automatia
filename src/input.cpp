@@ -9,9 +9,14 @@
 #endif
 #include "mod_tools.hpp"
 #include "ui/MainMenu.hpp"
+#ifdef SAM_FRAMEWORK_ENABLED
+#include "sam/framework/sam_mp_input.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <unordered_set>
 
 namespace {
 struct GlyphHash
@@ -506,6 +511,7 @@ const char* Input::bindingWithHash(const char* binding, const std::size_t hash) 
 }
 
 void Input::refresh() {
+	++actionSetRevision;
 	bindings.clear();
 	defaultBindings();
 #ifndef EDITOR
@@ -880,6 +886,10 @@ void Input::bind(const char* binding, const char* input) {
 	if (b == bindings.end()) {
 		auto result = bindings.emplace(binding, binding_t());
 		b = result.first;
+		if (result.second)
+		{
+			++actionSetRevision;
+		}
 	}
 	(*b).second.input.assign(input);
 	if (input == nullptr) {
@@ -1165,6 +1175,15 @@ void Input::update() {
 				semanticBinary = semantic->second.binary;
 			}
 		}
+#ifdef SAM_FRAMEWORK_ENABLED
+		float scriptAnalog = 0.f;
+		if ( SAMScriptInput::anyHeld()
+			&& SAMScriptInput::heldFor(player, pair.first.c_str(), &scriptAnalog) )
+		{
+			semanticAnalog = std::max(semanticAnalog, scriptAnalog);
+			semanticBinary = true;
+		}
+#endif
 		binding.analog = std::max(state.analog, semanticAnalog);
 		const bool oldBinary = binding.binary;
 		binding.binary = state.binary || semanticBinary;
@@ -1424,9 +1443,151 @@ void Input::setSemanticInput(const std::string& action, float analog, bool binar
 	state.binary = binary;
 }
 
+void Input::clearSemanticInput(const char* action)
+{
+	if (!action || !*action)
+	{
+		return;
+	}
+	clearSemanticInput(std::string(action));
+}
+
+void Input::clearSemanticInput(const std::string& action)
+{
+	if (!action.empty())
+	{
+		semantic_inputs.erase(action);
+	}
+}
+
 void Input::clearSemanticInputs()
 {
 	semantic_inputs.clear();
+}
+
+Input::PreparedReplaySnapshot::PreparedReplaySnapshot(
+	PreparedReplaySnapshot&& other) noexcept
+{
+	*this = std::move(other);
+}
+
+Input::PreparedReplaySnapshot& Input::PreparedReplaySnapshot::operator=(
+	PreparedReplaySnapshot&& other) noexcept
+{
+	if (this != &other)
+	{
+		actions_ = std::move(other.actions_);
+		owner_ = std::exchange(other.owner_, nullptr);
+		actionSetRevision_ = other.actionSetRevision_;
+		disabled_ = other.disabled_;
+		prepared_ = std::exchange(other.prepared_, false);
+	}
+	return *this;
+}
+
+bool Input::PreparedReplaySnapshot::readyForPublication() const noexcept
+{
+	return prepared_ && owner_
+		&& owner_->actionSetRevision == actionSetRevision_
+		&& owner_->bindings.size() == actions_.size()
+		&& std::all_of(actions_.begin(), actions_.end(),
+			[](const staged_action_state_t& action) {
+				return action.binding != nullptr;
+			});
+}
+
+bool Input::PreparedReplaySnapshot::publish() noexcept
+{
+	if (!readyForPublication())
+	{
+		return false;
+	}
+	Input* const target = owner_;
+	for (const staged_action_state_t& action : actions_)
+	{
+		action.binding->analog = action.analog;
+		action.binding->binary = action.binary;
+		action.binding->consumed = action.consumed;
+		action.binding->heldTicks = action.heldTicks;
+	}
+	target->semantic_inputs.clear();
+	target->disabled = disabled_;
+	owner_ = nullptr;
+	prepared_ = false;
+	actions_.clear();
+	return true;
+}
+
+bool Input::prepareReplaySnapshot(
+	const std::vector<replay_action_state_t>& snapshot,
+	const bool snapshotDisabled,
+	PreparedReplaySnapshot& prepared,
+	std::string& error)
+{
+	if (snapshot.size() != bindings.size())
+	{
+		error = "logical replay action set does not match configured Input actions";
+		return false;
+	}
+
+	std::unordered_set<std::string> seenActions;
+	seenActions.reserve(snapshot.size());
+	PreparedReplaySnapshot staged;
+	staged.actions_.reserve(snapshot.size());
+	for (const replay_action_state_t& state : snapshot)
+	{
+		if (state.action.empty() || !std::isfinite(state.analog)
+			|| state.analog < -1.f || state.analog > 1.f)
+		{
+			error = "logical replay action state contains an invalid name or analog value";
+			return false;
+		}
+		if (!seenActions.emplace(state.action).second)
+		{
+			error = "logical replay action set contains a duplicate action";
+			return false;
+		}
+		auto binding = bindings.find(state.action);
+		if (binding == bindings.end())
+		{
+			error = "logical replay action is not configured in this Input instance";
+			return false;
+		}
+		staged.actions_.push_back({&binding->second, state.analog, state.binary,
+			state.consumed, state.heldTicks});
+	}
+	if (seenActions.size() != bindings.size())
+	{
+		error = "logical replay action set omits a configured Input action";
+		return false;
+	}
+
+	staged.owner_ = this;
+	staged.actionSetRevision_ = actionSetRevision;
+	staged.disabled_ = snapshotDisabled;
+	staged.prepared_ = true;
+	prepared = std::move(staged);
+	error.clear();
+	return true;
+}
+
+bool Input::applyReplaySnapshot(
+	const std::vector<replay_action_state_t>& snapshot,
+	const bool snapshotDisabled,
+	std::string& error)
+{
+	PreparedReplaySnapshot prepared;
+	if (!prepareReplaySnapshot(snapshot, snapshotDisabled, prepared, error))
+	{
+		return false;
+	}
+	if (!prepared.publish())
+	{
+		error = "configured Input action set changed before logical snapshot publication";
+		return false;
+	}
+	error.clear();
+	return true;
 }
 
 Input::playerControlType_t Input::getPlayerControlType()

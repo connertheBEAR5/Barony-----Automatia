@@ -1,0 +1,4 @@
+{"created_at":"2026-10-28T04:17:59Z","event":"run_started","record_type":"event"}
+{"created_at":"2026-10-28T04:17:59Z","event":"automation_started","record_type":"event","tick":0}
+{"authored_map_layer":0,"captured":true,"created_at":"2026-10-28T04:17:59Z","event":"screenshot","game_mode":"single_player","map":"","path":"C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-greaterimp-isolation-20261027\\profile\\automatia-evidence\\run-1793161079-1\\screenshots\\tick_000000000000_start.png","playable_floor":0,"reason":"start","record_type":"event","resolution":[1280,720],"tick":5,"vr_provider":"LIVE","vr_replay_version":1,"vr_tracking_space":"recentered_local"}
+{"created_at":"2026-10-28T04:19:03Z","end_tick":282,"event":"run_completed","record_type":"event","status":"ABORTED"}

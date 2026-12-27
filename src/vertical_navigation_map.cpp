@@ -50,8 +50,7 @@ bool resolveVerticalLayerStairDestination(
     int& destinationTileX,
     int& destinationTileY)
 {
-    if ((sourceStair.verticalLayerTransitionDelta != -1
-            && sourceStair.verticalLayerTransitionDelta != 1)
+    if (sourceStair.verticalLayerTransitionDelta == 0
         || destinationFloor != sourceStair.playableFloor
             + sourceStair.verticalLayerTransitionDelta
         || !pointIsInMap(loadedMap, sourceStair.x, sourceStair.y)
@@ -64,38 +63,12 @@ bool resolveVerticalLayerStairDestination(
     static constexpr int stairExitDY[8] = {0, 1, 1, 1, 0, -1, -1, -1};
     const int stairRotation = std::clamp(
         static_cast<int>(sourceStair.verticalLayerTransitionRotation), 0, 7);
-    const int candidateRotations[8] = {
-        stairRotation,
-        (stairRotation + 4) & 7,
-        (stairRotation + 2) & 7,
-        (stairRotation + 6) & 7,
-        (stairRotation + 1) & 7,
-        (stairRotation + 7) & 7,
-        (stairRotation + 3) & 7,
-        (stairRotation + 5) & 7
-    };
     const int sourceTileX = static_cast<int>(sourceStair.x / 16.0);
     const int sourceTileY = static_cast<int>(sourceStair.y / 16.0);
-    for (const int candidateRotation : candidateRotations)
-    {
-        const int tileX = sourceTileX + stairExitDX[candidateRotation];
-        const int tileY = sourceTileY + stairExitDY[candidateRotation];
-        if (tileIsPassable(loadedMap, destinationFloor, tileX, tileY))
-        {
-            destinationTileX = tileX;
-            destinationTileY = tileY;
-            return true;
-        }
-    }
-
-    if (tileIsPassable(
-            loadedMap, destinationFloor, sourceTileX, sourceTileY))
-    {
-        destinationTileX = sourceTileX;
-        destinationTileY = sourceTileY;
-        return true;
-    }
-    return false;
+    destinationTileX = sourceTileX + stairExitDX[stairRotation];
+    destinationTileY = sourceTileY + stairExitDY[stairRotation];
+    return tileIsPassable(
+        loadedMap, destinationFloor, destinationTileX, destinationTileY);
 }
 
 bool rebuildVerticalNavigationGraphFromMap(

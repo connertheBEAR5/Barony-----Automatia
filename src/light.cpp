@@ -79,6 +79,148 @@ struct LightFalloffCache
 static thread_local LightFalloffCache lightFalloffCache;
 }
 
+std::uint64_t runtimeLightFieldFingerprint(const light_t& light) noexcept
+{
+	if (light.radius <= 0 || light.radius > 128
+		|| light.contributionLayerCount <= 0
+		|| light.contributionLayerCount > MAPLAYERS || !light.tiles)
+	{
+		return 0;
+	}
+	std::uint64_t hash = UINT64_C(14695981039346656037);
+	const auto mixBytes = [&hash](const auto& value) {
+		const auto* const bytes = reinterpret_cast<const unsigned char*>(&value);
+		for (std::size_t index = 0; index < sizeof(value); ++index)
+		{
+			hash ^= bytes[index];
+			hash *= UINT64_C(1099511628211);
+		}
+	};
+	mixBytes(light.x);
+	mixBytes(light.y);
+	mixBytes(light.radius);
+	mixBytes(light.layer);
+	mixBytes(light.contributionLayerCount);
+	for (int index = 0; index < light.contributionLayerCount; ++index)
+	{
+		if (light.contributionLayers[index] < 0
+			|| light.contributionLayers[index] >= MAPLAYERS)
+		{
+			return 0;
+		}
+		mixBytes(light.contributionLayers[index]);
+	}
+	mixBytes(light.playableFloor);
+	mixBytes(light.index);
+	mixBytes(light.sourceTag);
+	const std::size_t diameter = static_cast<std::size_t>(light.radius) * 2 + 1;
+	const std::size_t tilesPerLayer = diameter * diameter;
+	for (int layer = 0; layer < light.contributionLayerCount; ++layer)
+	{
+		for (std::size_t tileIndex = 0; tileIndex < tilesPerLayer; ++tileIndex)
+		{
+			const vec4_t& tile = light.tiles[
+				static_cast<std::size_t>(layer) * tilesPerLayer + tileIndex];
+			mixBytes(tile.x);
+			mixBytes(tile.y);
+			mixBytes(tile.z);
+			mixBytes(tile.w);
+		}
+	}
+	return hash == 0 ? UINT64_C(1) : hash;
+}
+
+bool restoreRuntimeLightContributionField(
+	light_t& light,
+	const Sint32* const contributionLayers,
+	const Sint32 contributionLayerCount,
+	const vec4_t* const contributions,
+	const std::size_t contributionCount)
+{
+	if (!contributionLayers || !contributions
+		|| light.radius <= 0 || light.radius > 128
+		|| light.x < 0 || light.y < 0
+		|| light.x >= static_cast<Sint32>(map.width)
+		|| light.y >= static_cast<Sint32>(map.height)
+		|| light.layer < 0 || light.layer >= MAPLAYERS
+		|| !map.playableFloors.hasFloor(light.playableFloor)
+		|| light.index < 0 || light.index > MAXPLAYERS
+		|| contributionLayerCount <= 0
+		|| contributionLayerCount > MAPLAYERS
+		|| contributionLayers[0] != light.layer
+		|| !light.tiles
+		|| light.contributionLayerCount <= 0
+		|| light.contributionLayerCount > MAPLAYERS)
+	{
+		return false;
+	}
+	const std::size_t diameter = static_cast<std::size_t>(light.radius) * 2U + 1U;
+	const std::size_t tilesPerLayer = diameter * diameter;
+	if (tilesPerLayer > std::numeric_limits<std::size_t>::max()
+		/ static_cast<std::size_t>(contributionLayerCount)
+		|| contributionCount != tilesPerLayer
+			* static_cast<std::size_t>(contributionLayerCount)
+		|| contributionCount > std::numeric_limits<std::size_t>::max()
+			/ sizeof(vec4_t))
+	{
+		return false;
+	}
+	bool seenLayers[MAPLAYERS] = {};
+	for (Sint32 index = 0; index < contributionLayerCount; ++index)
+	{
+		const Sint32 layer = contributionLayers[index];
+		if (layer < 0 || layer >= MAPLAYERS || seenLayers[layer])
+		{
+			return false;
+		}
+		seenLayers[layer] = true;
+	}
+	for (std::size_t index = 0; index < contributionCount; ++index)
+	{
+		const vec4_t& value = contributions[index];
+		if (!std::isfinite(value.x) || !std::isfinite(value.y)
+			|| !std::isfinite(value.z) || !std::isfinite(value.w))
+		{
+			return false;
+		}
+	}
+	const std::size_t oldCount = tilesPerLayer
+		* static_cast<std::size_t>(light.contributionLayerCount);
+	for (std::size_t index = 0; index < oldCount; ++index)
+	{
+		const vec4_t& value = light.tiles[index];
+		if (!std::isfinite(value.x) || !std::isfinite(value.y)
+			|| !std::isfinite(value.z) || !std::isfinite(value.w))
+		{
+			return false;
+		}
+	}
+	for (Sint32 index = 0; index < light.contributionLayerCount; ++index)
+	{
+		const Sint32 layer = light.contributionLayers[index];
+		if (layer < 0 || layer >= MAPLAYERS)
+		{
+			return false;
+		}
+	}
+	const std::size_t newBytes = contributionCount * sizeof(vec4_t);
+	auto* const replacement = static_cast<vec4_t*>(std::malloc(newBytes));
+	if (!replacement)
+	{
+		return false;
+	}
+	std::memcpy(replacement, contributions, newBytes);
+
+	std::free(light.tiles);
+	light.tiles = replacement;
+	light.contributionLayerCount = contributionLayerCount;
+	std::fill(std::begin(light.contributionLayers),
+		std::end(light.contributionLayers), 0);
+	std::copy(contributionLayers,
+		contributionLayers + contributionLayerCount, light.contributionLayers);
+	return true;
+}
+
 std::vector<vec4_t>& lightmapForPlayableFloor(
 	int index,
 	PlayableFloorId playableFloor,
@@ -417,7 +559,7 @@ light_t* lightSphereShadow(
 	);
 }
 
-light_t* lightSphereShadowOnPlayableFloor(
+static light_t* lightSphereShadowOnPlayableFloorInternal(
 	int index,
 	Sint32 x,
 	Sint32 y,
@@ -428,7 +570,8 @@ light_t* lightSphereShadowOnPlayableFloor(
 	float g,
 	float b,
 	float a,
-	float exp
+	float exp,
+	const bool applyToLightmaps
 )
 {
 	light_t* light =
@@ -576,19 +719,39 @@ light_t* lightSphereShadowOnPlayableFloor(
 
 				const size_t doff = mapTileOffset
 					+ static_cast<size_t>(targetLayer) * layerArea;
-				for ( int player = 0; player < destinationCount; ++player )
+				if ( applyToLightmaps )
 				{
-					auto& destination = (*destinationLightmaps[player])[doff];
-					destination.x += source.x;
-					destination.y += source.y;
-					destination.z += source.z;
-					destination.w += source.w;
+					for ( int player = 0; player < destinationCount; ++player )
+					{
+						auto& destination = (*destinationLightmaps[player])[doff];
+						destination.x += source.x;
+						destination.y += source.y;
+						destination.z += source.z;
+						destination.w += source.w;
+					}
 				}
 			}
 		}
 	}
 
 	return light;
+}
+
+light_t* lightSphereShadowOnPlayableFloor(
+	int index,
+	Sint32 x,
+	Sint32 y,
+	PlayableFloorId playableFloor,
+	Sint32 layer,
+	Sint32 radius,
+	float r,
+	float g,
+	float b,
+	float a,
+	float exp)
+{
+	return lightSphereShadowOnPlayableFloorInternal(index, x, y, playableFloor,
+		layer, radius, r, g, b, a, exp, true);
 }
 
 light_t* lightSphereShadow(
@@ -645,7 +808,7 @@ light_t* lightSphere(
 	);
 }
 
-light_t* lightSphereOnPlayableFloor(
+static light_t* lightSphereOnPlayableFloorInternal(
 	int index,
 	Sint32 x,
 	Sint32 y,
@@ -656,7 +819,8 @@ light_t* lightSphereOnPlayableFloor(
 	float g,
 	float b,
 	float a,
-	float exp
+	float exp,
+	const bool applyToLightmaps
 )
 {
 	light_t* light =
@@ -794,13 +958,16 @@ light_t* lightSphereOnPlayableFloor(
 				source.w += a - a * falloff;
 				const size_t doff = mapTileOffset
 					+ static_cast<size_t>(targetLayer) * layerArea;
-				for ( int player = 0; player < destinationCount; ++player )
+				if ( applyToLightmaps )
 				{
-					auto& destination = (*destinationLightmaps[player])[doff];
-					destination.x += source.x;
-					destination.y += source.y;
-					destination.z += source.z;
-					destination.w += source.w;
+					for ( int player = 0; player < destinationCount; ++player )
+					{
+						auto& destination = (*destinationLightmaps[player])[doff];
+						destination.x += source.x;
+						destination.y += source.y;
+						destination.z += source.z;
+						destination.w += source.w;
+					}
 				}
 			}
 		}
@@ -808,6 +975,200 @@ light_t* lightSphereOnPlayableFloor(
 
 	return light;
 }
+
+light_t* lightSphereOnPlayableFloor(
+	int index,
+	Sint32 x,
+	Sint32 y,
+	PlayableFloorId playableFloor,
+	Sint32 layer,
+	Sint32 radius,
+	float r,
+	float g,
+	float b,
+	float a,
+	float exp)
+{
+	return lightSphereOnPlayableFloorInternal(index, x, y, playableFloor,
+		layer, radius, r, g, b, a, exp, true);
+}
+
+light_t* buildRuntimeLightFieldOnPlayableFloor(
+	const int index,
+	const Sint32 x,
+	const Sint32 y,
+	const PlayableFloorId playableFloor,
+	const Sint32 layer,
+	const Sint32 radius,
+	const float r,
+	const float g,
+	const float b,
+	const float a,
+	const float exp,
+	const bool shadows)
+{
+	return shadows
+		? lightSphereShadowOnPlayableFloorInternal(index, x, y, playableFloor,
+			layer, radius, r, g, b, a, exp, false)
+		: lightSphereOnPlayableFloorInternal(index, x, y, playableFloor,
+			layer, radius, r, g, b, a, exp, false);
+}
+
+bool applyRuntimeLightContributionFieldsInOrder(
+	const std::vector<const light_t*>& orderedLights)
+{
+	if (orderedLights.size() != light_l.size)
+	{
+		return false;
+	}
+	struct PendingLight
+	{
+		const light_t* light = nullptr;
+		std::array<std::vector<vec4_t>*, MAXPLAYERS + 1> destinations{};
+		int destinationCount = 0;
+	};
+	std::vector<PendingLight> pending;
+	try
+	{
+		pending.reserve(orderedLights.size());
+		const std::size_t expectedLightmapSize = lightmapSize3D(map.width, map.height);
+		node_t* node = light_l.first;
+		node_t* previous = nullptr;
+		for (const light_t* const light : orderedLights)
+		{
+			if (!light || !node || node->prev != previous || node->list != &light_l
+				|| node->element != light || node->deconstructor != &lightDeconstructor
+				|| node->size != sizeof(light_t) || light->node != node
+				|| light->radius <= 0 || light->radius > 128 || !light->tiles
+				|| light->x < 0 || light->y < 0
+				|| light->x >= static_cast<Sint32>(map.width)
+				|| light->y >= static_cast<Sint32>(map.height)
+				|| light->layer < 0 || light->layer >= MAPLAYERS
+				|| !map.playableFloors.hasFloor(light->playableFloor)
+				|| light->index < 0 || light->index > MAXPLAYERS
+				|| light->contributionLayerCount <= 0
+				|| light->contributionLayerCount > MAPLAYERS
+				|| light->contributionLayers[0] != light->layer)
+			{
+				return false;
+			}
+			const std::size_t diameter =
+				static_cast<std::size_t>(light->radius) * 2U + 1U;
+			if (diameter > std::numeric_limits<std::size_t>::max() / diameter
+				|| diameter * diameter > std::numeric_limits<std::size_t>::max()
+					/ static_cast<std::size_t>(light->contributionLayerCount))
+			{
+				return false;
+			}
+			const std::size_t tilesPerLayer = diameter * diameter;
+			std::array<bool, MAPLAYERS> seenLayers{};
+			for (int contribution = 0;
+				contribution < light->contributionLayerCount; ++contribution)
+			{
+				const Sint32 layer = light->contributionLayers[contribution];
+				if (layer < 0 || layer >= MAPLAYERS || seenLayers[layer])
+				{
+					return false;
+				}
+				seenLayers[layer] = true;
+			}
+			for (std::size_t index = 0;
+				index < tilesPerLayer
+					* static_cast<std::size_t>(light->contributionLayerCount);
+				++index)
+			{
+				const vec4_t& value = light->tiles[index];
+				if (!std::isfinite(value.x) || !std::isfinite(value.y)
+					|| !std::isfinite(value.z) || !std::isfinite(value.w))
+				{
+					return false;
+				}
+			}
+
+			PendingLight item;
+			item.light = light;
+			item.destinationCount = light->index ? 1 : MAXPLAYERS + 1;
+			if (light->index)
+			{
+				item.destinations[0] = &lightmapForPlayableFloor(
+					light->index, light->playableFloor, map.width, map.height);
+			}
+			else
+			{
+				for (int player = 0; player < MAXPLAYERS + 1; ++player)
+				{
+					item.destinations[player] = &lightmapForPlayableFloor(
+						player, light->playableFloor, map.width, map.height);
+				}
+			}
+			for (int destination = 0;
+				destination < item.destinationCount; ++destination)
+			{
+				if (!item.destinations[destination]
+					|| item.destinations[destination]->size() != expectedLightmapSize)
+				{
+					return false;
+				}
+			}
+			pending.push_back(item);
+			previous = node;
+			node = node->next;
+		}
+		if (node || previous != light_l.last)
+		{
+			return false;
+		}
+	}
+	catch (...)
+	{
+		return false;
+	}
+
+	const std::size_t layerArea = lightmapLayerArea(map.width, map.height);
+	for (const PendingLight& item : pending)
+	{
+		const light_t& light = *item.light;
+		const std::size_t diameter =
+			static_cast<std::size_t>(light.radius) * 2U + 1U;
+		const std::size_t tilesPerLayer = diameter * diameter;
+		for (std::size_t localX = 0; localX < diameter; ++localX)
+		{
+			const Sint32 mapX = light.x + static_cast<Sint32>(localX) - light.radius;
+			if (mapX < 0 || mapX >= static_cast<Sint32>(map.width)) continue;
+			for (std::size_t localY = 0; localY < diameter; ++localY)
+			{
+				const Sint32 mapY = light.y + static_cast<Sint32>(localY) - light.radius;
+				if (mapY < 0 || mapY >= static_cast<Sint32>(map.height)) continue;
+				const std::size_t localOffset = localY + localX * diameter;
+				const std::size_t mapTileOffset = static_cast<std::size_t>(mapY)
+					+ static_cast<std::size_t>(mapX) * map.height;
+				for (int contribution = 0;
+					contribution < light.contributionLayerCount; ++contribution)
+				{
+					const std::size_t sourceOffset =
+						static_cast<std::size_t>(contribution) * tilesPerLayer
+						+ localOffset;
+					const std::size_t destinationOffset =
+						static_cast<std::size_t>(light.contributionLayers[contribution])
+							* layerArea + mapTileOffset;
+					const vec4_t& source = light.tiles[sourceOffset];
+					for (int destination = 0;
+						destination < item.destinationCount; ++destination)
+					{
+						vec4_t& target = (*item.destinations[destination])
+							[destinationOffset];
+						target.x += source.x;
+						target.y += source.y;
+						target.z += source.z;
+						target.w += source.w;
+					}
+				}
+			}
+		}
+	}
+	return true;
+}
+
 light_t* lightSphere(
 	int index,
 	Sint32 x,
@@ -1017,7 +1378,16 @@ LightSourceTag lightSourceTagForName(const char* name)
 	{
 		return LIGHT_SOURCE_UNKNOWN;
 	}
-	if ( name[0] == 'n' )
+	if ( name[0] == 'a' )
+	{
+		if ( !strcmp(name, "assist_shrine") ) return LIGHT_SOURCE_ASSIST_SHRINE;
+	}
+	else if ( name[0] == 't' )
+	{
+		if ( !strcmp(name, "torch_wall") ) return LIGHT_SOURCE_WALL_TORCH;
+		if ( !strcmp(name, "torch_wall_flicker") ) return LIGHT_SOURCE_WALL_TORCH_FLICKER;
+	}
+	else if ( name[0] == 'n' )
 	{
 		if ( !strcmp(name, "npc_torch") ) return LIGHT_SOURCE_NPC_TORCH;
 		if ( !strcmp(name, "npc_lantern") ) return LIGHT_SOURCE_NPC_LANTERN;
@@ -1045,6 +1415,10 @@ LightSourceTag lightSourceTagForName(const char* name)
 	else if ( name[0] == 'm' )
 	{
 		if ( !strcmp(name, "mistform_glow") ) return LIGHT_SOURCE_MISTFORM_GLOW;
+		if ( !strcmp(name, "magic_light") ) return LIGHT_SOURCE_MAGIC_LIGHT;
+		if ( !strcmp(name, "magic_light_flicker") ) return LIGHT_SOURCE_MAGIC_LIGHT_FLICKER;
+		if ( !strcmp(name, "magic_shade") ) return LIGHT_SOURCE_MAGIC_SHADE;
+		if ( !strcmp(name, "magic_shade_flicker") ) return LIGHT_SOURCE_MAGIC_SHADE_FLICKER;
 		if ( !strcmp(name, "magic_foci_idle_red") ) return LIGHT_SOURCE_PLAYER_FOCI_RED;
 		if ( !strcmp(name, "magic_foci_idle_blue") ) return LIGHT_SOURCE_PLAYER_FOCI_BLUE;
 		if ( !strcmp(name, "magic_foci_idle_purple") ) return LIGHT_SOURCE_PLAYER_FOCI_PURPLE;
@@ -1074,4 +1448,62 @@ LightSourceTag lightSourceTagForName(const char* name)
 		if ( !strcmp(name, "ghost_white_sneaking_ambient") ) return LIGHT_SOURCE_GHOST_WHITE_SNEAKING_AMBIENT;
 	}
 	return LIGHT_SOURCE_UNKNOWN;
+}
+
+const char* lightSourceNameForTag(const LightSourceTag sourceTag)
+{
+	switch ( sourceTag )
+	{
+	case LIGHT_SOURCE_NPC_TORCH: return "npc_torch";
+	case LIGHT_SOURCE_NPC_LANTERN: return "npc_lantern";
+	case LIGHT_SOURCE_NPC_SHARD: return "npc_shard";
+	case LIGHT_SOURCE_NPC_BURNING: return "npc_burning";
+	case LIGHT_SOURCE_PLAYER_BURNING: return "player_burning";
+	case LIGHT_SOURCE_PLAYER_TORCH: return "player_torch";
+	case LIGHT_SOURCE_PLAYER_LANTERN: return "player_lantern";
+	case LIGHT_SOURCE_PLAYER_SHARD: return "player_shard";
+	case LIGHT_SOURCE_PLAYER_FOCI_RED: return "magic_foci_idle_red";
+	case LIGHT_SOURCE_PLAYER_FOCI_BLUE: return "magic_foci_idle_blue";
+	case LIGHT_SOURCE_PLAYER_FOCI_PURPLE: return "magic_foci_idle_purple";
+	case LIGHT_SOURCE_PLAYER_FOCI_YELLOW: return "magic_foci_idle_yellow";
+	case LIGHT_SOURCE_PLAYER_FOCI_BROWN: return "magic_foci_idle_brown";
+	case LIGHT_SOURCE_PLAYER_FOCI_DARK: return "magic_foci_idle_dark";
+	case LIGHT_SOURCE_PLAYER_FOCI_LIGHT: return "magic_foci_idle_light";
+	case LIGHT_SOURCE_PLAYER_SNEAKING: return "player_sneaking";
+	case LIGHT_SOURCE_PLAYER_AMBIENT: return "player_ambient";
+	case LIGHT_SOURCE_PLAYER_AMBIENT_ENSEMBLE: return "player_ambient_ensemble";
+	case LIGHT_SOURCE_PLAYER_AMBIENT_RAT: return "player_ambient_rat";
+	case LIGHT_SOURCE_PLAYER_AMBIENT_RAT_SNEAKING: return "player_ambient_rat_sneaking";
+	case LIGHT_SOURCE_PLAYER_AMBIENT_SPIDER: return "player_ambient_spider";
+	case LIGHT_SOURCE_PLAYER_AMBIENT_SPIDER_SNEAKING: return "player_ambient_spider_sneaking";
+	case LIGHT_SOURCE_PLAYER_AMBIENT_TROLL: return "player_ambient_troll";
+	case LIGHT_SOURCE_PLAYER_AMBIENT_TROLL_SNEAKING: return "player_ambient_troll_sneaking";
+	case LIGHT_SOURCE_PLAYER_AMBIENT_IMP: return "player_ambient_imp";
+	case LIGHT_SOURCE_PLAYER_AMBIENT_IMP_SNEAKING: return "player_ambient_imp_sneaking";
+	case LIGHT_SOURCE_MISTFORM_GLOW: return "mistform_glow";
+	case LIGHT_SOURCE_ORB_BLUE: return "orb_blue";
+	case LIGHT_SOURCE_ORB_RED: return "orb_red";
+	case LIGHT_SOURCE_ORB_PURPLE: return "orb_purple";
+	case LIGHT_SOURCE_ORB_GREEN: return "orb_green";
+	case LIGHT_SOURCE_GHOST_YELLOW: return "ghost_yellow";
+	case LIGHT_SOURCE_GHOST_GREEN: return "ghost_green";
+	case LIGHT_SOURCE_GHOST_RED: return "ghost_red";
+	case LIGHT_SOURCE_GHOST_PINK: return "ghost_pink";
+	case LIGHT_SOURCE_GHOST_WHITE: return "ghost_white";
+	case LIGHT_SOURCE_GHOST_YELLOW_SNEAKING_AMBIENT: return "ghost_yellow_sneaking_ambient";
+	case LIGHT_SOURCE_GHOST_GREEN_SNEAKING_AMBIENT: return "ghost_green_sneaking_ambient";
+	case LIGHT_SOURCE_GHOST_RED_SNEAKING_AMBIENT: return "ghost_red_sneaking_ambient";
+	case LIGHT_SOURCE_GHOST_PINK_SNEAKING_AMBIENT: return "ghost_pink_sneaking_ambient";
+	case LIGHT_SOURCE_GHOST_WHITE_SNEAKING_AMBIENT: return "ghost_white_sneaking_ambient";
+	case LIGHT_SOURCE_MAGIC_LIGHT: return "magic_light";
+	case LIGHT_SOURCE_MAGIC_LIGHT_FLICKER: return "magic_light_flicker";
+	case LIGHT_SOURCE_MAGIC_SHADE: return "magic_shade";
+	case LIGHT_SOURCE_MAGIC_SHADE_FLICKER: return "magic_shade_flicker";
+	case LIGHT_SOURCE_ASSIST_SHRINE: return "assist_shrine";
+	case LIGHT_SOURCE_WALL_TORCH: return "torch_wall";
+	case LIGHT_SOURCE_WALL_TORCH_FLICKER: return "torch_wall_flicker";
+	case LIGHT_SOURCE_UNKNOWN:
+	default:
+		return nullptr;
+	}
 }

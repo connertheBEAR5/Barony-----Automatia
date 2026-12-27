@@ -1,0 +1,9 @@
+{
+  "automatia_suite_version": 1,
+  "name": "multiplayer-soak",
+  "stop_on_failure": true,
+  "tests": [
+    "multiplayer_soak",
+    "multiplayer_fault_soak"
+  ]
+}

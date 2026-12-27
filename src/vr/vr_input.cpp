@@ -409,7 +409,7 @@ XrVector2f vectorAction(XrSession session, XrAction action, XrPath hand)
 
 bool actionPose(XrSession session, XrAction action, XrPath hand, XrSpace actionSpace,
     XrSpace localSpace, XrTime displayTime, const XrPosef& trackingOrigin,
-    const char* label, XrPosef& output)
+    const char* label, XrPosef& output, const bool applyVisualCorrection = true)
 {
     XrActionStateGetInfo getInfo{ XR_TYPE_ACTION_STATE_GET_INFO };
     getInfo.action = action;
@@ -428,42 +428,82 @@ bool actionPose(XrSession session, XrAction action, XrPath hand, XrSpace actionS
         | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
     if ((location.locationFlags & required) != required) return false;
     output = relativePose(trackingOrigin, location.pose);
-    output.position.x += state.visualPositionCorrection.x;
-    output.position.y += state.visualPositionCorrection.y;
-    output.position.z += state.visualPositionCorrection.z;
+	if (applyVisualCorrection)
+	{
+		output.position.x += state.visualPositionCorrection.x;
+		output.position.y += state.visualPositionCorrection.y;
+		output.position.z += state.visualPositionCorrection.z;
+	}
     return true;
 }
 
+TrackedPose applicationPose(const XrPosef& pose, const bool valid)
+{
+	TrackedPose result;
+	result.valid = valid;
+	result.position = { pose.position.x, pose.position.y, pose.position.z };
+	result.orientation = {
+		pose.orientation.x, pose.orientation.y,
+		pose.orientation.z, pose.orientation.w };
+	return result;
+}
+
+XrPosef runtimePose(const TrackedPose& pose)
+{
+	XrPosef result{};
+	result.orientation.w = 1.f;
+	result.position = XrVector3f{
+		pose.position.x, pose.position.y, pose.position.z };
+	result.orientation = XrQuaternionf{
+		pose.orientation.x, pose.orientation.y,
+		pose.orientation.z, pose.orientation.w };
+	return result;
+}
+
+void applyVisualCorrection(XrPosef& pose)
+{
+	pose.position.x += state.visualPositionCorrection.x;
+	pose.position.y += state.visualPositionCorrection.y;
+	pose.position.z += state.visualPositionCorrection.z;
+}
+
 bool rightAimPose(XrSession session, XrSpace localSpace, XrTime displayTime,
-    const XrPosef& trackingOrigin, XrPosef& output)
+    const XrPosef& trackingOrigin, XrPosef& output, const bool applyCorrection = true)
 {
     return actionPose(session, state.rightAim, state.rightHand, state.rightAimSpace,
-        localSpace, displayTime, trackingOrigin, "xrLocateSpace(right aim)", output);
+        localSpace, displayTime, trackingOrigin, "xrLocateSpace(right aim)", output,
+        applyCorrection);
 }
 
 bool leftAimPose(XrSession session, XrSpace localSpace, XrTime displayTime,
-    const XrPosef& trackingOrigin, XrPosef& output)
+    const XrPosef& trackingOrigin, XrPosef& output, const bool applyCorrection = true)
 {
     return actionPose(session, state.leftAim, state.leftHand, state.leftAimSpace,
-        localSpace, displayTime, trackingOrigin, "xrLocateSpace(left aim)", output);
+        localSpace, displayTime, trackingOrigin, "xrLocateSpace(left aim)", output,
+        applyCorrection);
 }
 
 bool rightGripPose(XrSession session, XrSpace localSpace, XrTime displayTime,
-    const XrPosef& trackingOrigin, XrPosef& output)
+    const XrPosef& trackingOrigin, XrPosef& output, const bool applyCorrection = true)
 {
     return actionPose(session, state.rightGripPose, state.rightHand, state.rightGripSpace,
-        localSpace, displayTime, trackingOrigin, "xrLocateSpace(right grip)", output);
+        localSpace, displayTime, trackingOrigin, "xrLocateSpace(right grip)", output,
+        applyCorrection);
 }
 
 bool leftGripPose(XrSession session, XrSpace localSpace, XrTime displayTime,
-    const XrPosef& trackingOrigin, XrPosef& output)
+    const XrPosef& trackingOrigin, XrPosef& output, const bool applyCorrection = true)
 {
     return actionPose(session, state.leftGripPose, state.leftHand, state.leftGripSpace,
-        localSpace, displayTime, trackingOrigin, "xrLocateSpace(left grip)", output);
+        localSpace, displayTime, trackingOrigin, "xrLocateSpace(left grip)", output,
+        applyCorrection);
 }
 
 void updateTabletPointer(XrSession session, XrSpace localSpace, XrTime displayTime,
-    const XrPosef& trackingOrigin, bool originValid, bool contextClick, bool primaryClick)
+    const XrPosef& trackingOrigin, bool originValid, bool contextClick, bool primaryClick,
+    PoseSample* poseSample, const bool recordedPoseProvider,
+    const XrPosef* capturedLeftAim, const bool capturedLeftAimValid,
+    const XrPosef* capturedRightAim, const bool capturedRightAimValid)
 {
     // A visible tablet is always pointable. Requiring the grip button made it
     // impossible to comfortably drag inventory items while aiming and using
@@ -483,9 +523,48 @@ void updateTabletPointer(XrSession session, XrSpace localSpace, XrTime displayTi
     if (!directTouch)
     {
         XrPosef rayPose{};
-        const bool aimValid = pointerHand == 0
-            ? leftAimPose(session, localSpace, displayTime, trackingOrigin, rayPose)
-            : rightAimPose(session, localSpace, displayTime, trackingOrigin, rayPose);
+        bool aimValid = false;
+        bool usedCapturedAim = false;
+        if (recordedPoseProvider && poseSample != nullptr)
+        {
+            const TrackedPose& recordedAim = pointerHand == 0
+                ? poseSample->left.aim : poseSample->right.aim;
+            aimValid = recordedAim.valid;
+            if (aimValid)
+            {
+                rayPose = runtimePose(recordedAim);
+                applyVisualCorrection(rayPose);
+            }
+        }
+        else
+        {
+            if (pointerHand == 0 && capturedLeftAim != nullptr)
+            {
+                aimValid = capturedLeftAimValid;
+                usedCapturedAim = true;
+                if (aimValid) rayPose = *capturedLeftAim;
+            }
+            else if (pointerHand == 1 && capturedRightAim != nullptr)
+            {
+                aimValid = capturedRightAimValid;
+                usedCapturedAim = true;
+                if (aimValid) rayPose = *capturedRightAim;
+            }
+            else
+            {
+                aimValid = pointerHand == 0
+                    ? leftAimPose(session, localSpace, displayTime, trackingOrigin, rayPose, false)
+                    : rightAimPose(session, localSpace, displayTime, trackingOrigin, rayPose, false);
+            }
+            if (aimValid && poseSample != nullptr && !usedCapturedAim)
+            {
+                if (pointerHand == 0)
+					poseSample->left.aim = applicationPose(rayPose, true);
+				else
+					poseSample->right.aim = applicationPose(rayPose, true);
+                applyVisualCorrection(rayPose);
+            }
+        }
         if (!aimValid)
         {
             hidePointer();
@@ -657,7 +736,9 @@ bool initializeTouchInput(XrInstance instance, XrSession session, XrSpace localS
 
 void updateTouchInput(XrSession session, XrSpace localSpace, XrTime displayTime,
     const XrPosef& trackingOrigin, const XrVector3f& visualPositionCorrection,
-    bool trackingOriginValid, bool sessionFocused, bool loading)
+    bool trackingOriginValid, bool sessionFocused, bool loading,
+    PoseSample* poseSample, const bool recordedPoseProvider,
+    const bool captureControllerAims)
 {
     if (!state.initialized) return;
 
@@ -745,12 +826,84 @@ void updateTouchInput(XrSession session, XrSpace localSpace, XrTime displayTime,
 
     XrPosef leftWrist{};
     XrPosef rightWrist{};
+    bool leftWristValid = false;
+    bool rightWristValid = false;
+    if (recordedPoseProvider && poseSample != nullptr)
+    {
+        leftWristValid = poseSample->left.grip.valid;
+        rightWristValid = poseSample->right.grip.valid;
+        if (leftWristValid)
+        {
+            leftWrist = runtimePose(poseSample->left.grip);
+            applyVisualCorrection(leftWrist);
+        }
+        if (rightWristValid)
+        {
+            rightWrist = runtimePose(poseSample->right.grip);
+            applyVisualCorrection(rightWrist);
+        }
+    }
+    else
+    {
+        leftWristValid = trackingOriginValid
+            && leftGripPose(session, localSpace, displayTime, trackingOrigin, leftWrist, false);
+        rightWristValid = trackingOriginValid
+            && rightGripPose(session, localSpace, displayTime, trackingOrigin, rightWrist, false);
+        if (leftWristValid && poseSample != nullptr)
+            poseSample->left.grip = applicationPose(leftWrist, true);
+        if (rightWristValid && poseSample != nullptr)
+            poseSample->right.grip = applicationPose(rightWrist, true);
+        if (leftWristValid) applyVisualCorrection(leftWrist);
+        if (rightWristValid) applyVisualCorrection(rightWrist);
+    }
     state.trackedHands[0] = TrackedHandPose{ leftWrist, leftTrigger, leftGrip,
-        trackingOriginValid && leftGripPose(session, localSpace, displayTime, trackingOrigin, leftWrist) };
+        leftWristValid };
     state.trackedHands[0].pose = leftWrist;
     state.trackedHands[1] = TrackedHandPose{ rightWrist, rightTrigger, rightGrip,
-        trackingOriginValid && rightGripPose(session, localSpace, displayTime, trackingOrigin, rightWrist) };
+        rightWristValid };
     state.trackedHands[1].pose = rightWrist;
+
+    // A pose capture must not depend on the tablet being open. Query the live
+    // aim spaces once per captured frame, before visual correction, so the
+    // replay contains the complete HMD/grip/aim trajectory rather than only
+    // the subset used by the pointer UI. Recorded poses never query OpenXR.
+    XrPosef capturedLeftAim{};
+    XrPosef capturedRightAim{};
+    bool capturedLeftAimValid = false;
+    bool capturedRightAimValid = false;
+    if (captureControllerAims)
+    {
+        if (recordedPoseProvider && poseSample != nullptr)
+        {
+            capturedLeftAimValid = poseSample->left.aim.valid;
+            capturedRightAimValid = poseSample->right.aim.valid;
+            if (capturedLeftAimValid)
+            {
+                capturedLeftAim = runtimePose(poseSample->left.aim);
+                applyVisualCorrection(capturedLeftAim);
+            }
+            if (capturedRightAimValid)
+            {
+                capturedRightAim = runtimePose(poseSample->right.aim);
+                applyVisualCorrection(capturedRightAim);
+            }
+        }
+        else if (trackingOriginValid)
+        {
+            capturedLeftAimValid = leftAimPose(
+                session, localSpace, displayTime, trackingOrigin,
+                capturedLeftAim, false);
+            capturedRightAimValid = rightAimPose(
+                session, localSpace, displayTime, trackingOrigin,
+                capturedRightAim, false);
+            if (capturedLeftAimValid && poseSample != nullptr)
+                poseSample->left.aim = applicationPose(capturedLeftAim, true);
+            if (capturedRightAimValid && poseSample != nullptr)
+                poseSample->right.aim = applicationPose(capturedRightAim, true);
+            if (capturedLeftAimValid) applyVisualCorrection(capturedLeftAim);
+            if (capturedRightAimValid) applyVisualCorrection(capturedRightAim);
+        }
+    }
     const XrPosef networkPoses[2]{ leftWrist, rightWrist };
     const bool networkPoseValid[2]{ state.trackedHands[0].valid, state.trackedHands[1].valid };
     NetworkHands::publishLocal(networkPoses, networkPoseValid,
@@ -1014,7 +1167,12 @@ void updateTouchInput(XrSession session, XrSpace localSpace, XrTime displayTime,
 
     updateTabletPointer(session, localSpace, displayTime, trackingOrigin,
         trackingOriginValid, state.routedInput.uiContextHeld,
-        state.routedInput.uiPrimaryHeld);
+        state.routedInput.uiPrimaryHeld, poseSample,
+        recordedPoseProvider,
+        captureControllerAims ? &capturedLeftAim : nullptr,
+        capturedLeftAimValid,
+        captureControllerAims ? &capturedRightAim : nullptr,
+        capturedRightAimValid);
 }
 
 void shutdownTouchInputSessionResources()

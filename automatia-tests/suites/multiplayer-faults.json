@@ -1,0 +1,10 @@
+{
+  "automatia_suite_version": 1,
+  "name": "multiplayer-faults",
+  "stop_on_failure": true,
+  "tests": [
+    "multiplayer_latency",
+    "multiplayer_jitter",
+    "multiplayer_loss"
+  ]
+}

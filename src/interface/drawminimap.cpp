@@ -1315,6 +1315,9 @@ void drawMinimap(const int player, SDL_Rect rect, bool drawingSharedMap)
 		y = (y - ymin) * unitY + rect.y;
 
 		auto& shader = minimap_shader;
+		// Drawing the map texture above may bind a different shader. Rebind before
+		// uploading triangle uniforms or OpenGL reports GL_INVALID_OPERATION.
+		shader.bind();
 
 		// upload color
 		Uint8 r, g, b, a;

@@ -1,0 +1,887 @@
+# Scripting reference
+
+What your script can be told, what it can decide, and what it can change.
+
+> **Looking for a specific function?** This page is a guide, organised by what you are trying
+> to do. For the complete list of every function and event, with arguments and return values,
+> see **[function-reference.md](function-reference.md)**. That page is generated from the API
+> definition, so it is never out of date, and every function and event there ends with a
+> **Multiplayer:** line. For co-op as a whole, see **[multiplayer.md](multiplayer.md)**.
+
+A script is a `.lua`, `.js` or `.ts` file. Put it next to a class or item JSON with the same
+name, or call it `main.lua` at your mod's root and it loads on its own.
+
+```lua
+function on_event(e)
+  if e.name == "player.on_kill" then
+    sam_log("killed something")
+  end
+end
+```
+
+---
+
+## The two kinds of hook
+
+**Notifications** tell you something happened. You react; the game carries on regardless.
+
+**Decisions** ask you what should happen. Return `false` and the game **skips what it was
+about to do**. Return anything else, or nothing at all, and it proceeds as normal.
+
+```lua
+function on_event(e)
+  if e.name == "player.on_item_use" and e.item_type == my_bomb then
+    do_my_own_thing()
+    return false        -- the game does NOT run its own item-use code
+  end
+end
+```
+
+Only a literal `false` cancels. Returning `nil`, `true`, or nothing means "carry on", so a
+script written before decisions existed behaves exactly as it always did.
+
+Every handler still runs even after one cancels, so two mods watching the same event both
+see it and neither can silently starve the other.
+
+### Hooks you can cancel
+
+| Hook | Returning false means |
+|---|---|
+| `player.on_item_use` | Don't run the item's normal use behaviour |
+| `player.on_before_item_pickup` | Refuse the pickup; the item stays on the floor |
+| `player.on_spell_cast` | Stop the cast: no bolt, no fizzle. Nothing is spent in multiplayer, but in single-player most of the mana is already gone (the casting animation spends it first) |
+| `world.on_item_deployed` | Don't build the engine's gadget; you built your own |
+
+Everything else is a notification. Returning `false` from one does nothing.
+
+---
+
+## New in 2.8: combat
+
+Twenty-nine functions and two hooks, chosen by reading Barony's damage code rather than by
+guessing what a combat API ought to contain. Three of them close gaps that had been quietly
+costing mods real capability.
+
+### Healing was unreachable
+
+`sam_deal_damage` forces its amount negative, so both signs damage. There was no relative heal
+at all: the only route was `sam_set_stat(player, "HP", n)`, which makes you read, add and clamp
+by hand, and does not exist for a monster that is not `actMonster`.
+
+```lua
+local restored = sam_heal(uid, 20)   -- returns what LANDED, not what you asked for
+```
+
+Health is clamped to the maximum, so a 20-point heal on something three short of full restores
+three, and `restored` says so. A lifesteal effect needs the real number.
+
+### Damage that respects what the target is
+
+```lua
+local dealt = sam_deal_damage_typed(uid, 10, "magic")
+```
+
+Ten magic damage is five against something that halves magic and twenty against something that
+doubles it, without your script needing to know which. Both stages the engine applies are
+applied here, in its order: the species damage table, then live effects like blood ward and
+sanctuary.
+
+**Barony's damage types are weapon classes, not elements.** There is no fire, ice or lightning
+axis anywhere in the damage funnel. The seven are `sword`, `mace`, `axe`, `polearm`, `ranged`,
+`magic` and `unarmed`. A mod that wants fire damage picks a class and keeps its own label.
+
+### Reading the combat maths
+
+Every one of these takes a uid, and answers `nil` for anything that is not a creature rather
+than 0, because a door does not have zero health, it has none.
+
+| Function | Answers |
+|---|---|
+| `sam_get_hp` / `sam_get_max_hp` | health, for any creature by uid |
+| `sam_get_mp` / `sam_get_max_mp` | mana, the same way |
+| `sam_get_attack` | the melee attack figure the engine would use |
+| `sam_get_ranged_attack` / `sam_get_thrown_attack` | the same for bows and throws |
+| `sam_get_bonus_attack_vs` | extra attack against one specific target |
+| `sam_get_damage_resist` | the multiplier a creature takes a weapon class at |
+| `sam_get_magic_resist` | the raw magic-resistance point count |
+| `sam_preview_damage` | what a swing would deal, dealing nothing |
+| `sam_get_regen_interval` / `sam_get_healring` | natural regeneration, exposed for the first time |
+
+`sam_get_hp` fills a real gap: `sam_get_stat` takes a player index and `sam_get_monster_stat`
+refuses anything that is not a monster, so a uid out of `sam_find_entities` could not reach
+another player's or a companion's health at all.
+
+`sam_get_stat` now also works on a **client**, for that client's own player. Its refusal used to
+be the whole function, which was stricter than the facts: a client holds a correct
+`stats[clientnum]` because the engine's own health and mana packets write into it. Every other
+player index stays refused, because a client is not sent those at all and would read zeroes.
+
+### Mana, with the verbs health already had
+
+```lua
+sam_mod_mp(uid, -3)        -- relative, returns the new total
+sam_consume_mp(uid, 5)     -- spends ONLY if affordable; false and nothing taken otherwise
+sam_drain_mp(uid, 5)       -- takes what it can, and the rest out of HEALTH
+```
+
+`sam_drain_mp` can kill. That overdraw is the point, it is how a blood-magic cost is expressed,
+and it has its own name rather than hiding inside `sam_mod_mp` behind a negative number.
+
+### Blocking, parrying, and aggro
+
+`sam_is_defending` has existed since 1.2 with no way to cause it. `sam_set_defending` is the
+other half — **and it lasts one frame**. The engine writes that field from the block input every
+single frame, so your value is an override for the current frame, not a latch: set it just
+before reading combat maths, or re-apply it from a per-frame handler. `sam_is_parrying` /
+`sam_set_parry` expose a field nothing could see, though the engine has always used it to
+produce parried damage.
+
+```lua
+sam_set_monster_target_uid(guard_uid, intruder_uid)
+```
+
+`sam_set_monster_target` takes a player **index**, so it can only ever aim a monster at a player.
+Monster-versus-monster aggro was unreachable even though the engine method accepts any entity.
+`sam_get_monster_target_uid` reads it back. The older `sam_get_monster_target` answers a player
+**index** and `-1` for everything else, so it is structurally blind to a monster hunting a
+monster: the new writer had no reader at all until the test mod could not assert its own round
+trip. `sam_clear_monster_target` passes the engine's refusal straight through: `false` means "it would
+not let go", not "nothing happened". `sam_alert_allies` wakes the room.
+
+### Consequences
+
+`sam_break_armor` gives `player.on_item_broken` a cause, and with no slot named it uses the
+engine's own picker, so the odds and exclusions match a real hit. `sam_gib` throws a chunk off a
+creature (the one member of the spawn family `sam_spawn_particle` could not carry: a gib takes a
+parent, not a position). `sam_obituary` gives a scripted kill a proper death message and credits
+the killer, which `sam_kill_monster` never did.
+
+`sam_revive_player` brings a dead player back at half health. **It works for a player whose body
+this machine owns**: singleplayer, and the host's own slot. A remote client is refused and says
+so, because reviving in Barony is client-initiated and driving it the other way leaves that
+machine still rendering a ghost.
+
+### A whole species' resistance
+
+```lua
+sam_set_species_damage_resist("skeleton", "mace", 2.0)   -- maces shatter bone
+sam_set_species_damage_resist("slime", "sword", 0.25)    -- swords barely cut
+```
+
+Every creature of that species, now and later. `1.0` is normal, `2.0` is double. Cleared when your
+mods unload, and undone with `sam_clear_species_damage_resist`.
+
+**It cannot grant immunity.** Your number only seeds the multiplier; the engine runs its own
+bonus pool over it and floors the result at `0.1`, so the least any species can be made to take
+is a tenth. Pass `0` and you get `0.1`. For real immunity use `sam_set_damage_immune`, or veto
+`on_before_damage` or `on_damage_multiplier`.
+
+Host-side and **not synced**: the damage is computed on the host so the game plays correctly for
+everyone, but a client's character sheet reads its own copy of the table and will show vanilla
+numbers while taking modded damage.
+
+### The two new hooks
+
+**`on_damage_multiplier`** is the one to reach for when you want to change how much damage
+something takes as a rule, rather than one hit at a time. It fires at the single point every
+damage path goes through, so melee, arrows and every spell all arrive here.
+
+```lua
+function on_event(e)
+  if e.name == "on_damage_multiplier" then
+    if sam_get_monster_type(e.target_uid) == "skeleton" and e.damage_type == 1 then
+      sam_add_damage_multiplier(1.0)      -- +100% mace damage to skeletons
+    end
+  end
+end
+```
+
+Positives **add** and negatives **multiply**, which is Barony's own rule for its bonus pool: two
+mods each contributing `+0.2` give +40%, and two each contributing `-0.5` give a quarter rather
+than nothing. `e.multiplier_x1000` carries the current value in thousandths (the event bus holds
+whole numbers only) and can be assigned directly for an absolute override; returning `false`
+makes the hit do nothing.
+
+**`player.on_before_hit`** fires when a player's melee swing has connected and the damage is
+decided but not yet applied. It is the only place in the engine where the attacker, the crit
+state and a writable damage figure are all available at once:
+
+```lua
+if e.name == "player.on_before_hit" and e.backstab == 1 then
+  e.damage = e.damage * 3      -- assassin
+end
+```
+
+`e.backstab` and `e.flanking` are Barony's nearest thing to a critical hit and die as stack
+locals everywhere else, so this is the only way to see one. `e.attacker_uid` is real here, unlike
+`on_before_damage` where it is always 0 — the engine's damage funnel carries no attacker, which
+is why every older damage event reports zero and still does.
+
+**Charged swings.** Holding the attack button winds a swing up. Both `player.on_before_hit` and
+`player.on_hit` say how far: `e.charge` runs from 0 to `e.max_charge`, and `e.fully_charged` is 1
+when the swing was held all the way. `max_charge` is 30 unless the Ensemble flute shortens it, so
+compare against it rather than against 30. A fully charged swing already does double damage in
+vanilla (a rapier a little more), and `e.damage` includes that.
+
+```lua
+if e.name == "player.on_before_hit" and e.fully_charged == 1 then
+  e.damage = e.damage + 5                          -- a heavier blow on top of the doubling
+end
+if e.name == "player.on_hit" then
+  local wound = e.charge / e.max_charge            -- 0.0 to 1.0
+end
+```
+
+The order for one melee swing is `on_damage_multiplier`, then `player.on_before_hit`, then
+`on_before_monster_damage`, then `player.on_hit`.
+
+---
+
+## New in 2.5: models at runtime, and richer bodies
+
+### Changing a model while the game runs
+
+Nothing could change a model after spawn before this, which ruled out transformations, boss
+phases, damage states and armour that visibly upgrades.
+
+`sam_set_model(uid, "ns:model")` gives any entity a model by id. `sam_clear_model(uid)` puts it
+back to whatever it would otherwise draw. `sam_get_model(uid)` returns the id a script set, or
+nil. What crosses the wire is the **id**, never a model index, so machines with different mod
+orders agree; every player sees the change.
+
+`sam_set_scale(uid, s)` scales an entity. In multiplayer it is clamped to 1.99 with a warning,
+because Barony quantises scale on the wire in steps of 1/128 with a cap just under 2 — anything
+larger would look right to you and be wrong for everyone else.
+
+`sam_set_visible(uid, shown)` hides a model without touching the entity, so it still collides
+and still acts. It **refuses** on players, monsters and ground items, whose visibility the game
+rewrites every frame — use `sam_apply_effect(uid, "INVISIBLE", ticks)` for a creature. On props,
+spawned entities and companions it works, custom model or not. (It used to refuse anything with
+a custom body; it no longer does, so there is no reason to `sam_clear_model` first.)
+
+### Custom monster bodies now reach every player
+
+A custom body used to be visible only to the host, because a client holds no stats for an
+ordinary monster and so could not tell what it was. The host now announces the body by **name**
+and each machine resolves it against its own registry. A client that does not have the mod
+falls back to the base creature, which is the correct outcome rather than a desync.
+
+`/sam_bodies` reports what this machine resolved, announced and received — run it on the host
+and on a client to tell "the host never sent it" apart from "the client could not resolve it".
+
+### New JSON
+
+| Where | Field | What it does |
+|---|---|---|
+| race | `first_person` | `{ arm, hand_left }` — what YOU see of your own body. Local only. |
+| race | `extra_limbs` | Up to 13 extra limbs: a tail, wings, horns. Seen by every player. |
+| race | `limb_models.<slot>` | May now be an object: `{ model, scale, offset, pitch, roll }`. |
+| monster | `body.cast` | Shown while casting. Seen by every player. |
+| monster | `body.death` | Shown on the corpse poof. Host-side only for now. |
+| item | `model_states` | `broken` / `cursed` / `blessed` / `unidentified` world models. |
+| item | `model_fp_states` | The same for the first-person view. |
+
+Item states are checked most specific first: **broken, then unidentified, then cursed, then
+blessed**. Unidentified deliberately outranks the two beatitude states, because a player who has
+not identified an item is not supposed to learn from its model whether it is blessed or cursed.
+
+
+## New in 2.4: the creature toolkit
+
+### Monsters
+
+`sam_spawn_monster(x, y, "ns:monster")` — the third argument now takes **your mod's own
+monster id** as well as a vanilla species name. It summons the variant's base creature and
+then runs the same routine the dungeon generator uses, so the stats, equipment, traits,
+body model and followers you declared all arrive with it. Returns the uid, or nil if that
+id was never declared.
+
+`sam_set_monster_name(uid, "Grimt the Proof")` — renames a living creature. **Host-side
+only**: clients hold no Stat for an ordinary monster, which is also why
+`sam_get_monster_name` already returns nil on a client. For an enemy that is enough — the
+host's own enemy HP bar and combat messages carry the new name to every player. A
+**follower** is the exception, because its name is drawn on its owner's own machine from a
+copy the engine sends once when it is recruited: S.A.M now carries the rename there too, so
+a renamed pet shows correctly in its owner's ally panel and nametag if that owner runs
+S.A.M. Vanilla has no rename packet, so an owner without S.A.M keeps the old name.
+Also note Barony treats a name containing `lesser`, `young`, `enslaved`,
+`damaged`, `corrupted`, `cultist` or `encased` as generic and falls back to the species
+name — vanilla behaviour, but surprising if your epithet table contains those words.
+
+`sam_monster_equip(uid, slot, item [, beatitude [, status [, count]]])` — puts a real item
+into one of the ten slots: `helmet breastplate gloves shoes shield weapon cloak amulet ring
+mask`. It is worn, used in combat, and dropped when the creature dies. Anything already in
+the slot is dropped on the floor rather than lost. Takes a vanilla name or a custom
+`ns:item`. `sam_monster_unequip(uid, slot)` drops what is there.
+
+`sam_attach_behavior(uid, "name")` / `sam_detach_behavior(uid)` — runs a registered
+behaviour every tick for one **living** monster, **after** its own AI rather than in place
+of it. This is the difference from `sam_register_behavior`, which replaces `behavior`
+outright: correct for an entity you created, fatal for a monster, because it would delete
+its AI, its death handling and its drops. Register the function with
+`sam_register_behavior` first.
+
+### Reading the run
+
+`sam_get_seed()` — the run seed. Stable for the whole run, identical on host and clients,
+0 on the main menu.
+
+`sam_random(stream, lo, hi)` — an integer in `[lo, hi]` from a stream seeded by the run
+seed, your namespace and the stream name. Two machines draw the same number without
+sending anything, so a roll is safe to act on in co-op. It never touches the engine's own
+dice: drawing from those would shift every later engine roll and change the dungeon.
+`math.random` gives a different answer per machine and must not decide anything the world
+can see.
+
+`sam_get_flag(name)` — a lobby setting: `cheats friendlyfire minotaurs hunger traps
+hardcore classic keep_inventory lifesaving assist_items`. Returns a boolean, or nil for an
+unknown name. Valid on clients.
+
+`sam_is_ghost(player)` / `sam_is_spirit_ghost(player)` — whether a player is a ghost that
+can act, and whether that ghost is Project Spirit (the player is still alive) rather than
+death. Use the second to avoid paying out a death reward to a living caster.
+
+`sam_list_data_keys()` — the key names this mod has written with `sam_save_data`.
+
+### Events
+
+| Event | Cancellable | Fields |
+|---|---|---|
+| `player.on_became_ghost` | no | player, uid, x, y, spirit |
+| `player.on_callout` | **yes** | player, cmd, type, target_uid, x, y, help_flags |
+| `player.on_before_revive` | **yes** | player, floor, keep_gear |
+| `world.on_before_chest_open` | **yes** | player, chest, x, y |
+| `player.on_game_over` | no | player, tutorial, survived, placement, made_top |
+
+`player.on_callout` carries the callout type Barony already computes for every ping (33 of
+them, from TRAP and CHEST through SECRET_EXIT and NPC_ENEMY). Refusing it stops the ping
+before it is sent.
+
+`player.on_before_revive` fires at the one place Barony's co-op death rule actually
+happens: the block that frees all ten equipment slots, purges the inventory and stands the
+player up on the next floor. Refuse it and that rebuild is skipped.
+
+
+## Hooks you can change the number of
+
+Some hooks hand you a value the engine is about to use. Rewrite it and the game uses yours.
+
+| Hook | Rewrite with |
+|---|---|
+| `on_before_damage` (player takes damage) | `sam_modify_damage(player, n)` |
+| `on_before_monster_damage` | `sam_modify_monster_damage(n)` |
+| `player.on_xp_gained` | `sam_modify_value(n)` |
+
+```lua
+if e.name == "on_before_monster_damage" and is_undead(e.monster_type) then
+  sam_modify_monster_damage(e.damage * 2)   -- smite
+end
+```
+
+Setting damage to `0` negates the hit entirely. Values are clamped at zero — you can't heal
+something by passing a negative.
+
+> `sam_modify_value` is the general form used by newer hooks. The two damage functions are
+> older and specific. Calling the wrong one is a no-op and logs a warning telling you which
+> hook you're actually inside.
+
+---
+
+## Every event
+
+Fields vary per event; `sam_log(e.name)` inside your handler and read the log if unsure.
+
+### Player
+
+`player.on_attack_start` `player.on_hit` `player.on_miss` `player.on_kill`
+`player.on_block` `player.on_damage_taken` `player.on_death` `player.on_level_up`
+`player.on_xp_gained` `player.on_gold_collected` `player.on_hunger_change`
+`player.on_floor_change` `player.on_player_joined` `player.on_player_left`
+`player.on_player_revived` `player.on_proficiency_increased`
+
+### Items
+
+`player.on_item_use` `player.on_before_item_pickup` `player.on_item_pickup`
+`player.on_item_dropped` `player.on_item_broken` `player.on_item_identified`
+`player.on_equip` `player.on_unequip` `player.on_item_bought` `player.on_item_sold`
+`player.on_shop_entered`
+
+> `on_before_item_pickup` fires **before** the item enters your inventory and can refuse it.
+> `on_item_pickup` fires **after** a successful world pickup and is a notification. They are
+> different moments — don't assume one is an alias of the other.
+
+### Magic and effects
+
+`player.on_spell_cast` `player.on_spell_failed` `player.on_spell_learned`
+`player.on_effect_applied` `player.on_effect_removed` `player.on_effect_expired`
+`player.on_status_effect_tick` `player.on_poison_tick` `player.on_bleed_tick`
+
+#### A custom spell that does something new
+
+A spell's JSON picks one of the 21 built-in payloads, so a bolt, a spread or a status is as far as
+JSON goes. For anything else (summoning, a teleport, a heal), give the spell any payload and let a
+script do the work from `player.on_spell_cast`, then cancel the bolt:
+
+```lua
+local SPELL = "mymod:summon_rats"        -- the id in the spell's JSON
+
+function on_event(e)
+  if e.name == "player.on_spell_cast" and e.spell_name == SPELL then
+    local x, y = sam_get_position(sam_get_player_uid(e.player))
+    for i = 1, 2 do
+      local rat = sam_spawn_monster(x, y, "rat")      -- returns the uid; a wild rat for now
+      if rat and not sam_make_follower(e.player, rat) then
+        sam_remove_entity(rat)            -- refused (over the follower cap): do not leave a wild rat behind
+      end
+    end
+    return false                          -- no bolt
+  end
+end
+```
+
+* `e.spell_name` is the id the spell's JSON declared, `"mymod:summon_rats"` (before 3.5.0 it was
+  an internal name like `spell_sam_mymod_summon_rats`). A vanilla spell answers with the
+  engine's name, such as `"spell_forcebolt"`.
+* The player has to know the spell: put its id in a class's or race's `starting_spells`, or call
+  `sam_grant_spell`. Otherwise the event never fires.
+* `return false` stops the bolt. It does not give the mana back in single-player, where the casting
+  animation has already spent most of it.
+* **Spawned monsters are wild until you recruit them.** `sam_spawn_monster` and `sam_spawn_monsters`
+  make ordinary monsters that hunt the player. `sam_make_follower(player, uid)` turns one into a
+  real follower, the way the Scroll of Summon does: on the player's side, in the follower list, on
+  the ally panel. Spawn with `sam_spawn_monster`, which returns the uid (`sam_spawn_monsters` returns
+  only a count). It returns `false` for a boss, a shopkeeper, a monster that already has a leader,
+  and when the player already leads as many followers as their Leadership allows (4 below
+  Leadership 60, 6 from 60, 8 from 80). The Scroll of Summon ignores that cap and this does not, so
+  the recipe above removes a rat that was refused. A monster variant with
+  `"force_player_recruitable": true` is the other route: it does not attack, and the player
+  recruits it by pressing Use. (`sam_make_follower` is new in 3.5.0.)
+* A custom spell can apply a status of your own: put the effect's exact id (for example
+  `"mymod:plague"`, lowercase, with the namespace) in the spell's `on_hit_effect`. A misspelled id
+  applies nothing and leaves one warning line in `sam_log.txt`.
+* **Innate spells on the hotbar (new in 3.6.0).** A race or class lists spells in `starting_spells`; when
+  a character is created they are also put on the first free hotbar slots, after the class's own
+  layout (which the game builds from a file that can name only vanilla classes and spells, so
+  before this a custom race's spells were in the spell list and never on the bar). Read the bar with
+  `sam_get_hotbar(player)`: an array of `{ slot, kind, name, type, uid }`, slots 0 to 9, for a player
+  who plays on this machine. Only a new game gets the placement: a loaded saved game keeps the bar it was
+  saved with. It happens even if the player has turned off the Add Items to Hotbar setting. The call is
+  read only: no script call sets a hotbar slot, though a spell or item a script grants can land on a free
+  slot through the game's own add-to-hotbar option. The player can still move or clear anything on the
+  bar. While a character is shapeshifted the game swaps the form's own bar in, and the call returns that.
+
+### Monsters
+
+`on_monster_damaged` `on_monster_died` `on_before_monster_damage`
+`world.on_monster_spawned`
+
+### World
+
+`world.on_door_opened` `world.on_chest_found` `player.on_chest_opened`
+`world.on_trap_triggered` `world.on_boulder_triggered` `world.on_switch_toggled`
+`world.on_fountain_used` `world.on_sink_used` `world.on_orb_placed`
+`world.on_projectile_hit` `world.on_teleport` `world.on_item_deployed`
+
+### Game
+
+`game.on_game_start` `game.on_game_end` `game.on_level_entered`
+
+Plus `on_tick` (every frame), input events, and `sam_fire_hook` for script-to-script calls.
+
+---
+
+## Never hardcode an id
+
+This is the single most common way to lose an evening. The enum values are not what you'd
+guess — `TOOL_TORCH` is 148, `RAT` is 2, and the status effect is `FAST`, not `EFF_FAST`.
+A wrong number doesn't error, it just silently never matches.
+
+```lua
+local torch = sam_item_id("TOOL_TORCH")      -- do this
+local torch = 8                              -- not this (it's 148)
+```
+
+`sam_item_id()` takes a vanilla name **or** your own `"namespace:item"`, so the same call
+works for both. If you must compare a monster type, log `e.monster_type` once and read it
+out of the log rather than guessing.
+
+### Player index is not a uid
+
+The other silent-failure trap, and the more common one. A **player index** is 0-3. A **uid**
+identifies any entity in the world. They are both integers, nothing type-checks them, and
+passing the wrong one gives you `nil` or somebody else's data rather than an error.
+
+```lua
+sam_get_position(e.player)                       -- wrong, silently
+sam_get_position(sam_get_player_uid(e.player))   -- right
+```
+
+Which one a function wants:
+
+| Wants a **player index** | Wants a **uid** |
+|---|---|
+| `sam_get_stat` `sam_set_stat` `sam_message` | `sam_get_position` `sam_set_position` |
+| `sam_grant_item` `sam_get_inventory` | `sam_get_monster_stat` `sam_kill_monster` |
+| `sam_apply_effect` `sam_has_effect` | `sam_monster_has_trait` `sam_monster_has_effect` |
+| `sam_get_equipped_item_id` `sam_get_class` | `sam_spawn_monsters` (spawns *near* a uid) |
+
+Two more that catch people:
+
+- `sam_spawn_monster(x, y, "RAT")` takes **tile coordinates**. `sam_spawn_monsters` (plural)
+  takes a **uid** to spawn near. Same prefix, different first argument.
+- `sam_play_sound(76)` takes the **sound first**. There is no player argument.
+
+Events differ too: `player.on_kill` gives you both `e.player` and `e.target_uid`, but
+`on_before_monster_damage` gives you `e.monster_uid` and **no player at all** — the engine
+doesn't record who swung. If your rule needs to know, capture it in `player.on_hit` and
+stash it.
+
+---
+
+## Item traits
+
+Barony decides what an item *is* from hardcoded lists of vanilla items. A custom item is
+never on those lists, so it can't be a bow, hold arrows, or be thrown as a gadget — however
+you configure it. Traits put it on the list.
+
+```json
+"traits": ["ranged"]
+```
+
+| Trait | Makes the item |
+|---|---|
+| `ranged` | Fire like a bow, train Ranged |
+| `quiver` | Hold ammo |
+| `foci` | A spell focus |
+| `instrument` | Playable |
+| `thrown_ball` | A throwable ball |
+| `shield_slot` | Go in the shield hand |
+| `potion_bad` | Recognised as a harmful potion |
+| `automaton_food` | Edible by an automaton |
+| `tinker_throwable` | Throwable/deployable, like a bomb or trap |
+| `usable` | Offer a **Use** option in the inventory |
+| `unbreakable` (new in 3.6.0) | Is not worn down by use, hits, blocks or burning, and is safe from a cursed Scroll of Repair, a cursed Scroll of Charging and a Scroll of Destroy Armor that is not cursed. Weapons, armour, shields, cloaks and spellbooks all count; a magic staff with it never runs out of charges. It only stops FUTURE wear, so an item that is already broken stays broken. A script can still set its condition with `sam_set_item_status`, and an Automaton monster that recycles items from its pack can still wear it down. A player running an older S.A.M ignores the trait |
+| `beatitude_ac` | Blessing or cursing it raises or lowers its AC. This is what a custom **mask** needs to gain armour from being blessed, and it also makes the mask breakable like a real one |
+
+A trait puts the item on one of the game's lists, and the game then treats it the way it treats the vanilla items on that list: a `ranged` item fires like a bow, a `quiver` holds ammo, an `unbreakable` item is not worn down, and none of that needs a script. Some traits only open the door and leave the work to your script — pair
+`tinker_throwable` with `world.on_item_deployed` to build a real trap.
+
+### A weapon that puts an effect on what it hits (new in 3.6.0)
+
+```json
+"category": "WEAPON",
+"slot": "EQUIPPABLE_IN_SLOT_WEAPON",
+"on_hit_effect": "mymod:plague",
+"on_hit_chance": 0.25,
+"on_hit_duration": 250
+```
+
+* `on_hit_effect` is one of your own effects by its exact id (lowercase, with the namespace) or a
+  vanilla name such as `EFF_SLOW`. A name that matches nothing is ignored and `sam_log.txt` says so.
+* `on_hit_chance` is a fraction, 0.0 to 1.0. Leave it out for every hit; an explicit 0 means never.
+  A spell's `on_hit_chance` is a whole percent, 0 to 100, and 0 means every hit there, so do not copy the
+  number from one to the other. A chance that is negative or not a number is read as left out, with no warning.
+* `on_hit_duration` is in ticks, 50 to a second. Leave it out for the effect's own `duration_ticks`,
+  otherwise 250 (5 seconds).
+* It works for melee hits by a player or by a monster wielding the weapon, as long as the hit does damage
+  (a blow that is fully blocked or absorbed down to 0 applies nothing) and the target survives it. It does
+  not work yet for thrown weapons or arrows. It does not apply to a monster's natural attacks (a bite, a
+  claw), to a bugbear's shield bash, or while the wielder is a shapeshifted player.
+* The usual effect rules apply: species immunities and the `on_before_effect_applied` event. It
+  never shortens an effect the target already has, and leaves a permanent one alone.
+* A player who lands a fully charged, damaging swing at skill 100 with a weapon whose `weapon_skill` is
+  sword, axe, mace or polearm can also trigger the game's own proc for that skill, on top of this. A
+  monster wielding the weapon never does.
+* (new in 3.7.0) The weapon's tooltip lists the effect by itself, once the item is identified, under the
+  stock effect line on a sword, axe, mace or polearm style tooltip (after the attributes heading, or last, on
+  others): `25% chance on hit: [Slowed] for 5s`, or `On hit: [Chill] for 3.5s` when it lands
+  every time. A weapon whose `on_hit_chance` is 0 gets no line. The line states what the item declares, so
+  it does not know about a target's immunities or a longer timer the target already has, and only a melee hit
+  applies the effect, so on a bow or a thrown weapon the line names an effect that never lands. Do not also
+  write the effect into `description` or it shows twice. `sam_log.txt` prints the line built for each item
+  whose effect is known.
+* Careful with item `attributes`: the keys S.A.M documents are `ATK`, `AC`, the two `TINKER_SALVAGE_` keys and
+  the four spell keys. The game reads a few more on its own items (for example `UNSELLABLE`, `UNVOIDABLE`,
+  `UNVANDALISABLE`, `UNBURNABLE`, `no_stack`), which S.A.M has not tested on a mod item, and a key the game
+  never reads does nothing. A stat key such as `"CHR": 2` on armor or a ring is printed in the tooltip as a
+  stat line but gives no bonus. To make an item give a stat, use a script with `sam_add_stat_modifier`.
+
+---
+
+### Spells: school, level, requirements, icon and spellbook (new in 3.7.0)
+
+```json
+{
+  "id": "mymod:summon_rat",
+  "name": "Summon Rat",
+  "payload": "force",
+  "school": "mysticism",
+  "difficulty": 40,
+  "learn_requirements": { "stats": { "CHR": 10 }, "skills": { "PRO_LEADERSHIP": 20 } },
+  "icon": "spells/summon_rat.png"
+}
+```
+
+* `school` is `sorcery` (the default, and what every custom spell was before this field), `mysticism` or
+  `thaumaturgy`. It decides which skill a learner needs and which skill a cast trains, which stats add to
+  the spell's power (Sorcery INT, Mysticism INT and CHR, Thaumaturgy INT and CON), which robes help it and
+  the school icon in the tooltip. A spell with `difficulty` 0 checks no skill when learned. An unknown word is
+  reported and the spell stays Sorcery.
+* `difficulty` is what your skill in the spell's school plus your INT must reach to learn it from a book.
+  It also sets the spell's level, shown as tier I to VI: difficulty divided by 20 (0 to 19 is I, 20 to 39
+  is II, up to 100 and more for VI). 0 means anyone can learn it. At skill 100 the game counts your skill
+  plus INT as exactly 100, so keep `difficulty` at 100 or below.
+* `learn_requirements` asks for more: the least `STR`, `DEX`, `CON`, `INT`, `PER` or `CHR` (gear and effects
+  count) and the least level in a skill by its `PRO_` name. A character who lacks one is told the first thing
+  they lack, and the book is not read. It is only checked when a spellbook or tome of the spell is read: a spell a class,
+  a race or `sam_grant_spell` hands over is always learned. A stat or skill name the game does not know is
+  reported and ignored.
+* A **spellbook** of the spell is an item with `"category": "SPELLBOOK"`, `"model_from_item"` set to a
+  vanilla spellbook for its look, `"attributes": { "spellbook_spell": "mymod:summon_rat" }`, and a
+  `level` of 0 or more so it can turn up in chests, in the general store and in the packs of monsters whose
+  map slot is a random spellbook, once the floor is deep enough for that level (the bookstore does not stock
+  it; leave `level` at -1 to keep it out of the dungeon). The Spell Editor has an "Also make a spellbook" tick box that writes this item.
+* `icon` is a PNG path written from the folder that holds `mod.json`, for example `spells/summon_rat.png`
+  (no leading slash, no `..`, and no `mods/yourfolder/` in front; that prefix is found only for a mod
+  installed by hand, with a warning, and not on a Steam Workshop install). It is drawn on the hotbar, in the
+  spell list, in the tooltip and in the new-spell popup. A path the game cannot find, or one that climbs out of
+  the mod folder, shows the generic spell orb and `sam_log.txt` names the path it looked for. The game reads
+  the picture when it starts, so restart it after changing the file.
+
+### Races: recruiting (new in 3.7.0)
+
+A race's `recruits` list names monster types the player can recruit as followers by pressing Use on them:
+
+```json
+{ "id": "mymod:ratkin", "name": "Ratkin", "host_body": "human", "recruits": ["rat", "spider"] }
+```
+
+The game normally decides who a player may recruit from the player's body (a spider body recruits spiders,
+scarabs and scorpions, and so on). `recruits` adds types on top of that for any body, and it keeps working
+at Legendary Leadership, where the body table alone decides. A listed type is also the race's ally, so it
+does not attack the player (the game counts it as a friend, and effects such as confusion can still override
+that); a type that is also under `enemies` or `neutral` is dropped from `recruits` with a warning. Bosses,
+shopkeepers, mimics, bats, the tinkering bots and holograms are types that can never be made followers and
+are dropped with a warning. The player's Leadership still caps how many followers they can have. For
+any other recruiting rule, handle `player.on_callout` or an action press yourself and call `sam_make_follower`.
+
+---
+
+## Monster traits
+
+Same idea. A custom monster is a variant of a vanilla creature, so it inherits that
+creature's type — traits are how you say it's something else.
+
+```json
+"traits": ["boss", "never_retreat"]
+```
+
+| Trait | Makes the monster |
+|---|---|
+| `boss` | A boss: health bar, music, boss death handling |
+| `trader` | Something you can shop with |
+| `untargetable` | Invisible to autoaim, AI and tooltips — scenery and props |
+| `immobile_turret` | Rooted in place, attacks from where it stands |
+| `never_retreat` | Fight to the death. Also immune to Fear, Pacify and Cowardice |
+| `water_walking` | Able to cross water **and lava** unharmed |
+| `undead` | Vulnerable to smite and holy damage |
+| `ally_recolour` | Take the ally tint even if its base race normally wouldn't |
+| `tinker_construct` | A tinkering construct: salvageable, repairable, commandable like a robot |
+| `no_digestion` | No gut. It never vomits and can't be made nauseous |
+| `pass_through` | Walk straight through it, and it won't block pathing, but it stays targetable and killable |
+
+**Before you tick `tinker_construct`:** a monster marked as a construct is worth **zero
+experience** to kill. That's how the engine treats robots, and it applies to your monster
+too. Fine for a summon or a turret, wrong for a boss.
+
+---
+
+## Giving a monster its own body
+
+A custom monster is a variant of a vanilla creature, so by default it wears that creature's
+model. Point it at one of your own `.vox` files instead:
+
+```json
+{
+  "id": "mymod:rathalos",
+  "base_type": "skeleton",
+  "traits": ["boss", "never_retreat"],
+  "body": { "model": "mymod:rathalos_body" }
+}
+```
+
+The model id is one you declared in your mod's top-level `models` list:
+
+```json
+"models": [
+  { "id": "mymod:rathalos_body", "file": "models/mymod/rathalos.vox" }
+]
+```
+
+Note this is **not** how item models work. An item's `model` field takes a path, and the path
+is its own id. A monster body needs a declared `ns:id`. See [custom-models.md](custom-models.md)
+for the whole picture, and run `/sam_models` in game to see what actually registered.
+
+It changes **only how the creature looks**. Its behaviour, AI, hitbox, speed and attacks all
+still come from `base_type` — so choose the base whose movement suits you, and set the stats
+you want. That is the honest trade: you get any body you can model, on top of an existing
+creature's brain.
+
+Three things worth knowing before you build around it:
+
+- **Pick the base for its behaviour, not its looks.** A boss on a `rat` base moves like a rat.
+- **In multiplayer, a player who does not have your mod sees the base creature.** The body is
+  announced by name and each machine resolves it against its own registry, so every player who
+  *does* have the mod sees your model; falling back to the base creature for the others is the
+  correct outcome rather than a desync. (See "Custom monster bodies now reach every player"
+  above — this used to be host-only.)
+- **Limbs stay vanilla on humanoid bases.** On a base creature built from separate body parts,
+  your model replaces the main body; the limbs still come from the base. Single-model bases
+  (rat, spider, scarab and similar) have no limbs and swap cleanly.
+
+There is no flight, and no way to replace a creature's AI. A monster that hovers (levitation
+plus a raised position) and has scripted, telegraphed attacks reads as a flying boss, and that
+is buildable today.
+
+`ally_recolour` only does anything for base races that are excluded by default (human,
+slime, and the robots). Every other monster already recolours.
+
+A script reads them back with `sam_monster_has_trait(uid, "undead")`. That's how you write
+a rule about a *kind* of monster rather than one specific monster — a custom boss is still
+a skeleton as far as `monster_type` is concerned, so the type would match every skeleton in
+the dungeon. The trait is the real question.
+
+---
+
+## Appearing in the world
+
+An item only shows up in chests, shops and floor loot if it says what depth it belongs to:
+
+```json
+"level": 3
+```
+
+`-1` (the default) keeps it out of random generation entirely — which is what you want for
+quest items and anything a class starts with.
+
+---
+
+## Your own pictures on screen
+
+A mod can put its **own** art on the screen. Two lifetimes, because the two uses want
+opposite things.
+
+**An overlay** covers the view for a set time and then removes itself. This is the
+jumpscare, the title card, the death splash. There is nothing to clean up.
+
+**A HUD picture** stays where you put it until you clear it. This is the portrait, the
+custom gauge, the marker.
+
+Declare the picture once in `mod.json`:
+
+```json
+"images": [
+  { "id": "mymod:jumpscare", "file": "art/jumpscare.png" }
+]
+```
+
+Then use it:
+
+```lua
+-- full screen on player 0 for 900 milliseconds, then gone
+sam_show_image(0, "mymod:jumpscare", 900)
+
+-- placed, and it stays until you clear it
+sam_hud_image("portrait", 24, 24, 96, 96, "mymod:jumpscare")
+sam_hud_clear("portrait")
+```
+
+PNG and JPG both work. PNG keeps transparency. Around 1280x720 is a good size for a
+full-screen overlay; pass `"contain"` as the last argument if you would rather letterbox
+it than stretch it to the screen shape.
+
+**Name a picture three ways**, tried in this order:
+
+| What you pass | What it means |
+|---|---|
+| `"mymod:jumpscare"` | an id from any loaded mod's `images` list |
+| `"jumpscare"` | the same id, with your own namespace assumed |
+| `"art/jumpscare.png"` | a path inside your own mod folder |
+
+The first two are worth preferring. A declared image is checked when the mod loads, so a
+typo is one line in `sam_log.txt` at load time. A raw path can only fail at the moment you
+try to draw it, which looks like nothing happening for no reason.
+
+`sam_get_image_size(image)` gives you the picture's own pixel size, so you can centre or
+scale it instead of hard-coding the numbers you exported at. It also returns nothing when
+the picture cannot be loaded, which makes it the cheapest way to check a name resolves.
+
+**In multiplayer** the picture appears on the screen of the player you named, even when
+that player is on another machine. Scripts run on the host, so the host sends the image
+**name** and the client draws it from its own copy of the mod. A client without the mod
+draws nothing rather than desyncing.
+
+---
+
+## Multiplayer
+
+Your script's runtime code (its events, `on_tick` and timers) runs on the **host**. You name
+players by index, and S.A.M carries each call to the machine it has to run on: a screen call to
+that player's screen, a backpack or spell change to their own game, a rule change to everyone.
+Every function carries one of seven kinds the game enforces, and every event says which machine
+it fires on and for whom.
+
+**[multiplayer.md](multiplayer.md)** is the whole model, with an example of each kind, what a
+player without S.A.M can and cannot receive, what a client-side script may do, and how to test a
+co-op game by yourself on one computer (two copies of the game, each with its own log file).
+
+---
+
+## Two other things worth knowing
+
+**Weapons need to say what they are.** A custom weapon with no `weapon_skill` trains no
+skill, gets no damage variance, and its tooltip claims Sword. Set `"weapon_skill": "axe"`
+(or `sword`, `mace`, `polearm`).
+
+**Spellbooks and foci teach by attribute:**
+
+```json
+"attributes": { "spellbook_spell": "mymod:summon_rat" }
+```
+
+The value is your own `"namespace:spell"`, a vanilla name such as `SPELL_FIREBALL`, or a numeric spell id.
+`foci_spell`, `tome_spell` and `magicstaff_spell` work the same way.
+
+---
+
+## Testing without playing
+
+| Command | Answers |
+|---|---|
+| `/sam_items` | What's registered, and can it appear as loot? |
+| `/sam_loot RING 100` | Does my item actually roll in the loot table? |
+| `/sam_traits ns:item` | Which traits did this item really get? |
+| `/sam_montraits` | What traits do nearby monsters have? |
+| `/sam_spell ns:item` | What spell does this book teach? |
+| `/sam_testhooks` | Fire the hooks directly and report what happened |
+| `/sam_reload` | Re-read mods from disk (main menu only) |
+
+Everything these print also goes to `sam_log.txt`, and so does `sam_log()` from your script.
+The log is one file per session, with older runs archived in `sam_logs/`. A second copy of the
+game started from the same folder (how you test co-op alone) writes `sam_log_2.txt` and leaves
+the first copy's log alone; see [multiplayer.md](multiplayer.md).
+
+---
+
+## A worked example
+
+`examples/BoneHunter/` is a small complete mod that uses every capability on this page
+exactly once, each in its own numbered section: a monster drop, an item that appears in
+world loot, a thrown item that becomes a real trap, a rewritten damage number, a refused
+equip, monster traits, and crafting at the Hunter's Workbench.
+
+Copy the folder, change `namespace` in `mod.json`, delete the sections you don't want.
+
+`examples/SkeletonScare/` is the smallest useful mod on this page: one skeleton runs you
+down the corridor, and when it reaches you the mod's own picture takes the whole screen.
+Replace `art/scare.png` with your own picture and it is your mod.

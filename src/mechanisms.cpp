@@ -1123,12 +1123,38 @@ list_t* Entity::getPowerableNeighbors()
 	 * second wire on floor 2 can continue that circuit to floor 3, but floor 1
 	 * never connects directly to floor 3.
 	 */
+	const bool sourceWireInsulated = behavior == actCircuit && skill[29] != 0;
 	for ( const PlayableFloorId verticalFloor : { playableFloor - 1, playableFloor + 1 } )
 	{
-		if ( verticalFloor >= DEFAULT_PLAYABLE_FLOOR
+		if ( !sourceWireInsulated
+			&& verticalFloor >= DEFAULT_PLAYABLE_FLOOR
 			&& map.playableFloors.hasFloor(verticalFloor) )
 		{
-			getPowerablesOnTile(tx, ty, &return_val, verticalFloor);
+			list_t* verticalNeighbors = nullptr;
+			getPowerablesOnTile(tx, ty, &verticalNeighbors, verticalFloor);
+			for ( node_t* node = verticalNeighbors ? verticalNeighbors->first : nullptr;
+				node; node = node->next )
+			{
+				Entity* neighbor = static_cast<Entity*>(node->element);
+				if ( !neighbor || (neighbor->behavior == actCircuit && neighbor->skill[29] != 0) )
+				{
+					continue;
+				}
+				if ( !return_val )
+				{
+					return_val = static_cast<list_t*>(std::malloc(sizeof(list_t)));
+					return_val->first = nullptr;
+					return_val->last = nullptr;
+				}
+				node_t* copy = list_AddNodeLast(return_val);
+				copy->element = neighbor;
+				copy->deconstructor = &emptyDeconstructor;
+			}
+			if ( verticalNeighbors )
+			{
+				list_FreeAll(verticalNeighbors);
+				std::free(verticalNeighbors);
+			}
 		}
 	}
 	//getPowerablesOnTile(tx - 1, ty - 1, &return_val); //Check tile diagonal up left.

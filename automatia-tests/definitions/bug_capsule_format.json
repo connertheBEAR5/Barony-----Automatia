@@ -1,0 +1,11 @@
+{
+  "automatia_test_version": 1,
+  "name": "bug_capsule_format",
+  "description": "Milestone 2 versioned capsule serialization and restore characterization.",
+  "type": "capsule",
+  "classification": "HEADLESS",
+  "executable": "{build_dir}/{config}/automatia_bug_capsule_tests.exe",
+  "result_mode": "process_exit",
+  "timeout_seconds": 10,
+  "expected_status": "PASS"
+}

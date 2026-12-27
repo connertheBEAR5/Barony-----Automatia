@@ -21,8 +21,11 @@
 #pragma once
 
 #include <string>
+#include <utility>
+#include <vector>
 
 struct SAMModManifest;  // from sam_workshop.hpp (full type only needed in the .cpp)
+class Entity;
 
 namespace SAMSounds
 {
@@ -30,6 +33,12 @@ namespace SAMSounds
 	// engine sound array yet — appendSounds() does that at the safe point. Additive
 	// across manifests within one load cycle; call clear() first each cycle.
 	void loadFromManifest(const SAMModManifest& manifest);
+	// Keep item-specific sound overrides until all manifests have been read.
+	void stageItemSounds(const std::string& itemId, const std::string& ns,
+		const std::vector<std::pair<std::string, std::string>>& map, const std::string& where);
+	// Stage a monster's sound map. Resolved after the custom sounds are appended, and applied at playback in routeForEntity.
+	void stageMonsterSounds(const std::string& monsterName, const std::string& ns,
+		const std::vector<std::pair<std::string, std::string>>& map, const std::string& where);
 
 	// Drop the staged list + the id->index map (called on mod (un)load). Does not
 	// shrink the engine array — appendSounds() resets it back to the vanilla base
@@ -40,6 +49,9 @@ namespace SAMSounds
 	// map. Call ONCE from Mods::loadMods(), AFTER the vanilla sound-reload block.
 	// Returns how many sounds were appended. No-op / stub in a non-Barony build.
 	int appendSounds();
+	// Resolve an equipped item's map for a sound emitted by this entity.
+	// Returns the original index when no loaded override applies.
+	unsigned short routeForEntity(const Entity* entity, unsigned short soundIndex);
 
 	// Engine sound index for a registered "namespace:sound", or -1 if unknown.
 	int soundIndexForId(const std::string& id);
@@ -53,4 +65,9 @@ namespace SAMSounds
 	std::string idAtIndex(int index);
 	// The engine sound index for registry index 0..count()-1, or -1.
 	int engineIndexAtIndex(int index);
+	// The "namespace:sound" id for an engine sound index, or "" if unknown or out of range.
+	std::string idForEngineIndex(int index);
+	// Stop all locally playing copies of a registered custom sound. Returns the
+	// number of channels stopped; unknown or unloaded ids return zero.
+	int stopLocal(const std::string& id);
 }

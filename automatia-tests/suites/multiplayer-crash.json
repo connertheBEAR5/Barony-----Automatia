@@ -1,0 +1,9 @@
+{
+  "automatia_suite_version": 1,
+  "name": "multiplayer-crash",
+  "stop_on_failure": false,
+  "tests": [
+    "multiplayer_controlled_server_crash",
+    "multiplayer_controlled_client_crash"
+  ]
+}

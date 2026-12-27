@@ -217,7 +217,8 @@ void SAMFoundation::onModLoad(
     );
     SAM_INFO(
         "CORE",
-        "S.A.M 2.8 runtime registries and sandbox lifecycle active"
+        std::string("S.A.M ") + SAM_FRAMEWORK_VERSION
+            + " runtime registries and sandbox lifecycle active"
     );
 
     SAMLoadStats stats;

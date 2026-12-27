@@ -14,6 +14,8 @@
 #include "items.hpp"
 #include "interface/interface.hpp"
 #include "player.hpp"
+#include "automatia_entity_deletion_diagnostics.hpp"
+#include "automatia_detached_world.hpp"
 /*-------------------------------------------------------------------------------
 
 	list_FreeAll
@@ -55,28 +57,51 @@ void list_RemoveNode(node_t* node)
 	{
 		return;
 	}
-	const bool nodeIsMapEntity = node->list && node->list == map.entities;
+	const auto* registrationContext = node->list
+		? AutomatiaDetachedWorld::registrationContextFor(node->list)
+		: nullptr;
+	map_t* const registeredOwnerMap = registrationContext
+		? registrationContext->ownerMap : nullptr;
+	map_t* const entityOwnerMap = node->list && node->list == map.entities
+		? &map
+		: (registeredOwnerMap && registeredOwnerMap->entities == node->list
+			? registeredOwnerMap : nullptr);
+	const bool nodeIsMapEntity = entityOwnerMap != nullptr;
 	if ( nodeIsMapEntity )
 	{
-		Entity* entity = ((Entity*)node->element);
-		map.entities_map.erase(entity->getUID());
-#ifndef EDITOR
-		for ( int i = 0; i < MAXPLAYERS; ++i )
+		// A constructor rollback may clear this staged node's element before
+		// unlinking it. It still belongs to the map list, but has no Entity UID.
+		Entity* entity = static_cast<Entity*>(node->element);
+		if ( entity )
 		{
-			if ( FollowerMenu[i].recentEntity == entity )
+			const auto registered = entityOwnerMap->entities_map.find(
+				entity->getUID());
+			if ( registered != entityOwnerMap->entities_map.end()
+				&& registered->second == node )
 			{
-				FollowerMenu[i].recentEntity = nullptr;
+				entityOwnerMap->entities_map.erase(registered);
 			}
-			if ( FollowerMenu[i].followerToCommand == entity )
+#ifndef EDITOR
+			if ( node->list == map.entities )
 			{
-				FollowerMenu[i].followerToCommand = nullptr;
+				for ( int i = 0; i < MAXPLAYERS; ++i )
+				{
+					if ( FollowerMenu[i].recentEntity == entity )
+					{
+						FollowerMenu[i].recentEntity = nullptr;
+					}
+					if ( FollowerMenu[i].followerToCommand == entity )
+					{
+						FollowerMenu[i].followerToCommand = nullptr;
+					}
+					if ( FollowerMenu[i].entityToInteractWith == entity )
+					{
+						FollowerMenu[i].entityToInteractWith = nullptr;
+					}
+				}
 			}
-			if ( FollowerMenu[i].entityToInteractWith == entity )
-			{
-				FollowerMenu[i].entityToInteractWith = nullptr;
-			}
-		}
 #endif // !EDITOR
+		}
 	}
 
 #ifndef EDITOR
@@ -185,8 +210,23 @@ void list_RemoveNode(node_t* node)
 
 	// once the node is removed from the list, delete it
 	// If a node has a deconstructor, then deconstruct it.  Otherwise it's a class and we'll delete it (which calls the destructor)
-	if (*node->deconstructor)
+	if (node->deconstructor)
 	{
+		AutomatiaDeletionDiagnostics::Owner owner =
+			AutomatiaDeletionDiagnostics::currentOwner();
+		if (node->list == map.entities)
+		{
+			owner = AutomatiaDeletionDiagnostics::Owner::MapEntities;
+		}
+		else if (node->list == map.creatures)
+		{
+			owner = AutomatiaDeletionDiagnostics::Owner::MapCreatures;
+		}
+		else if (node->list == map.worldUI)
+		{
+			owner = AutomatiaDeletionDiagnostics::Owner::MapWorldUI;
+		}
+		AutomatiaDeletionDiagnostics::OwnerGuard ownerGuard(owner);
 		(*node->deconstructor)(node->element);
 	}
 	else

@@ -1,0 +1,22 @@
+{
+  "automation_version": 1,
+  "build": "v5.0.2",
+  "capsule_version": 1,
+  "game_mode": "single_player",
+  "map": "",
+  "metadata_version": 1,
+  "platform": "windows",
+  "replay_version": 1,
+  "resolution": [
+    1280,
+    720
+  ],
+  "run_id": "run-1793154088-1",
+  "sample_interval": 1,
+  "screenshots": true,
+  "started_at": "2026-10-28T02:21:28Z",
+  "test": "automatia_run",
+  "vr_provider": "LIVE",
+  "vr_replay_version": 1,
+  "vr_tracking_space": "recentered_local"
+}

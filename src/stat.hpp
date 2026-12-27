@@ -339,6 +339,11 @@ class Stat
 	Sint32 PROFICIENCIES[NUMPROFICIENCIES];
 	Uint8 EFFECTS[NUMEFFECTS];
 public:
+	enum class InitializationMode
+	{
+		GameplayDefaults,
+		DetachedCandidate
+	};
 Monster type;
 sex_t sex;
 Uint32 stat_appearance = 0;
@@ -511,7 +516,7 @@ char customDialogueID[64] = "";
 	std::map<Uint32, Lootbag_t> player_lootbags;
 	list_t void_chest_inventory;
 	list_t magic_effects; //Makes things like the invisibility spell work.
-	Stat(Sint32 sprite);
+	Stat(Sint32 sprite, InitializationMode mode = InitializationMode::GameplayDefaults);
 	~Stat();
 	void clearStats();
 	void freePlayerEquipment();

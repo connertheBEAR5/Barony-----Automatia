@@ -1,0 +1,8 @@
+{
+  "automatia_suite_version": 1,
+  "name": "capsules",
+  "description": "Bug Capsule serialization characterization.",
+  "tests": [
+    "bug_capsule_format"
+  ]
+}

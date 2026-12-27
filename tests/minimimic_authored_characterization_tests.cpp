@@ -142,7 +142,7 @@ bool testEditorAuthoringAndThirtyTwoLayers()
 	EXPECT(contains(editor, "newEntity(spriteIndex, 0, map.entities"));
 	EXPECT(contains(editor,
 		"entity->authoredMapLayer = static_cast<Sint16>"));
-	EXPECT(contains(editor, "std::min(drawlayer, MAPLAYERS - 1)"));
+	EXPECT(contains(editor, "std::min(placementDrawLayer, MAPLAYERS - 1)"));
 	EXPECT(contains(draw, "entity->sprite == EDITOR_SPRITE_MINIMIMIC"));
 
 	// Selection, copy/paste, delete, and map save/load remain generic entity

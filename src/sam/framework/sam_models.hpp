@@ -67,6 +67,13 @@ namespace SAMModels
 	// Engine model index for a registered "namespace:name", or -1 if unknown.
 	// This is what makes an item's `model` field resolvable.
 	int modelIndexForId(const std::string& id);
+	// Return the registered mod model id for an appended engine index, or empty for vanilla/unknown.
+	std::string idForModelIndex(int index);
+
+	// The reverse: the id a MOD model index was registered under, or "" for a vanilla index or
+	// one nothing registered. Multiplayer sends a spawned entity's model by this NAME, because
+	// the index is appended per machine and means another model under another mod list.
+	std::string idForModelIndex(int index);
 
 	// ---- naming a VANILLA model by path instead of by index --------------------------
 	//

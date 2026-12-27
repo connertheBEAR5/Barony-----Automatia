@@ -1,0 +1,28 @@
+{
+  "fingerprint": "4f493c6a7462b253",
+  "items": [
+    {
+      "category": "TOOL",
+      "description": "",
+      "gold_value": 0,
+      "level": -1,
+      "mod_namespace": "sam",
+      "name": "hunter's workbench",
+      "name_unidentified": "hunter's workbench",
+      "runtime_id": 6000,
+      "slot": "NO_EQUIP",
+      "stable_id": "sam:hunters_workbench",
+      "stackable": false,
+      "weight": 0
+    }
+  ],
+  "registered_item_count": 1,
+  "runtime_base": 5000,
+  "runtime_capacity": 20000,
+  "runtime_last_id": 24999,
+  "runtime_limit": 25000,
+  "runtime_limit_exclusive": 25000,
+  "schema_version": 1,
+  "total_item_slots": 25000,
+  "vanilla_item_count": 540
+}

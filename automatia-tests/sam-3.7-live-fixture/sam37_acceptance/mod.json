@@ -1,0 +1,12 @@
+{
+  "$schema": "https://spider12223.github.io/SAM-Framework/schemas/mod.schema.json",
+  "namespace": "automatia_acceptance",
+  "name": "Automatia SAM 3.7 Live Acceptance",
+  "author": "Barony Automatia acceptance",
+  "version": "1.0.0",
+  "framework_min_version": "3.7.0",
+  "description": "Disposable runtime fixture for SAM 3.7 race recruiting, custom spells, spellbook links, icons, and on-hit metadata.",
+  "races": ["races/ratcaller.json"],
+  "spells": ["spells/mystic_spark.json"],
+  "items": ["items/mystic_book.json", "items/rime_blade.json"]
+}

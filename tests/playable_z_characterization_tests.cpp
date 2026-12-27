@@ -4,6 +4,7 @@
 #include "late_join_state.hpp"
 #include "world_packet_scope.hpp"
 #include "playable_z.hpp"
+#include "editor_stair_properties.hpp"
 
 #include <array>
 #include <chrono>
@@ -82,6 +83,82 @@ std::string section(
 bool contains(const std::string& source, const std::string& value)
 {
     return source.find(value) != std::string::npos;
+}
+
+bool testAuthoredLayerStairFloorBounds()
+{
+    // Editor destination cap: 32 authored layers, floors 0..31 (shown as 1..32).
+    constexpr int highestPlayableFloor = 31;
+    EXPECT(EDITOR_STAIR_HIGHEST_FLOOR == highestPlayableFloor);
+    // The properties dialog also accepts multi-floor stairs, unlike the palette.
+    for (int layer = 0; layer < 32; ++layer)
+    {
+        const int source = layer > 0 ? layer - 1 : 0;
+        for (int delta = -34; delta <= 34; ++delta)
+        {
+            const bool valid = source <= highestPlayableFloor
+                && source + delta >= 0 && source + delta <= highestPlayableFloor;
+            EXPECT(editorStairDelta(std::to_string(delta), layer, highestPlayableFloor)
+                == (valid ? delta : 0));
+        }
+    }
+    EXPECT(editorStairDelta("+31", 1, highestPlayableFloor) == 31);
+    EXPECT(editorStairDelta("-30", 31, highestPlayableFloor) == -30);
+    EXPECT(editorStairDelta("-31", 31, highestPlayableFloor) == 0);
+    EXPECT(editorStairDelta("32", 1, highestPlayableFloor) == 0);
+    EXPECT(editorStairDelta("1", -1, highestPlayableFloor) == 0);
+    EXPECT(editorStairDelta("-3", 32, highestPlayableFloor) == 0);
+    for (const char* input : {"", "-", "+", "0", "-0", "+-1", "1x", " 1", "0001", "999"})
+    {
+        EXPECT(editorStairDelta(input, 3, highestPlayableFloor) == 0);
+    }
+
+    // Live hint: a partial value stays neutral; only a value that no further
+    // digit can fix is an error. Typing "23" must never flash an error on "2".
+    EXPECT(editorStairLiveState("", 3, highestPlayableFloor).hint == EditorStairHint::Neutral);
+    EXPECT(editorStairLiveState("-", 3, highestPlayableFloor).hint == EditorStairHint::Neutral);
+    EXPECT(editorStairLiveState("+", 3, highestPlayableFloor).hint == EditorStairHint::Neutral);
+    EXPECT(editorStairLiveState("2", 3, highestPlayableFloor).hint != EditorStairHint::Invalid);
+    EXPECT(editorStairLiveState("23", 3, highestPlayableFloor).hint == EditorStairHint::Valid);
+    EXPECT(editorStairLiveState("23", 3, highestPlayableFloor).delta == 23);
+    // Source floor for layer 3 is 2, so +29 reaches floor 31 and +30 does not.
+    EXPECT(editorStairLiveState("29", 3, highestPlayableFloor).hint == EditorStairHint::Valid);
+    EXPECT(editorStairLiveState("30", 3, highestPlayableFloor).hint == EditorStairHint::Invalid);
+    // "9" is already a complete, in-range move from floor 2.
+    EXPECT(editorStairLiveState("9", 3, highestPlayableFloor).hint == EditorStairHint::Valid);
+    EXPECT(editorStairLiveState("9", 3, highestPlayableFloor).delta == 9);
+    EXPECT(editorStairLiveState("99", 3, highestPlayableFloor).hint == EditorStairHint::Invalid);
+    EXPECT(editorStairLiveState("99", 1, highestPlayableFloor).hint == EditorStairHint::Invalid);
+    // Negative moves are bounded by the source floor, not the top floor.
+    EXPECT(editorStairLiveState("-2", 3, highestPlayableFloor).hint == EditorStairHint::Valid);
+    EXPECT(editorStairLiveState("-3", 3, highestPlayableFloor).hint == EditorStairHint::Invalid);
+EXPECT(authoredMapLayerStairSourceFloor(0) == 0);
+    EXPECT(authoredMapLayerStairSourceFloor(1) == 0);
+    EXPECT(authoredMapLayerStairSourceFloor(2) == 1);
+    // Palette transition rule. Layer L has source floor L-1, so +1 is valid
+    // while the destination L <= highestPlayableFloor, and -1 is valid while
+    // the source is at least one floor above zero (L >= 2).
+    EXPECT(authoredMapLayerStairTransitionIsInRange(
+        0, 1, highestPlayableFloor));
+    EXPECT(authoredMapLayerStairTransitionIsInRange(
+        31, 1, highestPlayableFloor) == (30 + 1 <= highestPlayableFloor));
+    EXPECT(authoredMapLayerStairTransitionIsInRange(
+        29, 1, highestPlayableFloor));
+    EXPECT(authoredMapLayerStairTransitionIsInRange(
+        30, 1, highestPlayableFloor));
+    EXPECT(!authoredMapLayerStairTransitionIsInRange(
+        1, -1, highestPlayableFloor));
+    EXPECT(authoredMapLayerStairTransitionIsInRange(
+        2, -1, highestPlayableFloor));
+    EXPECT(authoredMapLayerStairTransitionIsInRange(
+        30, -1, highestPlayableFloor));
+    EXPECT(authoredMapLayerStairTransitionIsInRange(
+        31, -1, highestPlayableFloor));
+    EXPECT(!authoredMapLayerStairTransitionIsInRange(
+        -1, 1, highestPlayableFloor));
+    EXPECT(!authoredMapLayerStairTransitionIsInRange(
+        2, 0, highestPlayableFloor));
+    return true;
 }
 
 bool testEntityLocalZContracts()
@@ -574,11 +651,12 @@ bool testPlayableZDataFoundationContract()
     const std::string net = readFile(sourcePath("src/net.cpp"));
     const std::string entity = readFile(sourcePath("src/entity.cpp"));
     const std::string maps = readFile(sourcePath("src/maps.cpp"));
+    const std::string playableZMap = readFile(sourcePath("src/playable_z_map.cpp"));
 
     EXPECT(!playableZ.empty());
     EXPECT(contains(playableZ, "using PlayableFloorId = std::int16_t;"));
     EXPECT(contains(playableZ, "DEFAULT_PLAYABLE_FLOOR = 0"));
-    EXPECT(contains(playableZ, "MAX_PLAYABLE_FLOORS_PER_MAP = 64"));
+    EXPECT(contains(playableZ, "MAX_PLAYABLE_FLOORS_PER_MAP = 32"));
     EXPECT(contains(playableZ, "struct SpatialSpawnContext"));
     EXPECT(contains(playableZ, "struct PlayableFloorData"));
     EXPECT(contains(playableZ, "struct PlayableFloorTable"));
@@ -623,8 +701,10 @@ bool testPlayableZDataFoundationContract()
     EXPECT(contains(draw, "entityVisibleOnCameraFloor"));
     EXPECT(contains(opengl, "chunksByPlayableFloor"));
     EXPECT(contains(opengl, "tilesForPlayableFloorRendering(playableFloor)"));
-    EXPECT(contains(opengl, "chunk.build(map, !shouldDrawClouds(map), x, y, chunkSize, chunkSize, playableFloor)"));
-    EXPECT(contains(player, "map.tileAttributeMask("));
+    EXPECT(contains(opengl, "shouldGenerateFallbackCeiling(rebuildClouds)"));
+    EXPECT(contains(opengl, "chunk.build("));
+    EXPECT(contains(opengl, "renderFloor"));
+    EXPECT(contains(player, "movementMap.tileAttributeMask("));
     EXPECT(contains(player, "movementTileAttributes & map_t::TILE_ATTRIBUTE_SLIPPERY"));
     EXPECT(contains(game, "originalFloorTiles"));
     EXPECT(contains(game, "PWTZ"));
@@ -632,6 +712,25 @@ bool testPlayableZDataFoundationContract()
     EXPECT(contains(entity, "mapTileDiggable(hit.mapx, hit.mapy, playableFloor)"));
     EXPECT(contains(entity, "\"WALZ\""));
     EXPECT(contains(net, "{'WALZ'"));
+    EXPECT(contains(maps,
+        "map->ensurePlayableFloorGeometryForEntity(entity->playableFloor)"));
+    EXPECT(contains(maps,
+        "if ( !map->ensurePlayableFloorGeometryForEntity(entity->playableFloor) )"));
+    EXPECT(contains(maps,
+        "Rejected entity on playable floor %d at layer %d"));
+    EXPECT(contains(maps,
+        "messagePlayer(0, MESSAGE_STATUS, \"Map error: an object on floor %d was skipped"));
+    const std::string mapEntityFloorGeometry = section(
+        playableZMap,
+        "bool map_t::ensurePlayableFloorGeometryForEntity(",
+        "bool map_t::findLowerPlayableFloorLanding(");
+    EXPECT(!mapEntityFloorGeometry.empty());
+    EXPECT(contains(mapEntityFloorGeometry,
+        "existingFloor && !existingFloor->derivedFromMapLayers"));
+    EXPECT(contains(mapEntityFloorGeometry,
+        "existingFloor->tiles.size() == tileCount"));
+    EXPECT(contains(mapEntityFloorGeometry,
+        "return ensurePlayableFloorGeometry(playableFloor, false)"));
     EXPECT(contains(maps, "newEntityWithSpatialContext"));
     EXPECT(contains(maps, "postProcessEntity->playableFloor"));
     EXPECT(contains(game, "transitionAutomatiaPlayerThroughPlayableFloorEndpoint"));
@@ -745,6 +844,469 @@ bool testZ2CRuntimeIsolationContracts()
     return true;
 }
 
+bool testStagedMapAmbienceOwnershipContracts()
+{
+	const std::string soundHeader =
+		readFile(sourcePath("src/engine/audio/sound.hpp"));
+	const std::string soundBackend =
+		readFile(sourcePath("src/engine/audio/sound.cpp"));
+	const std::string soundGame =
+		readFile(sourcePath("src/engine/audio/sound_game.cpp"));
+	const std::string drawHeader = readFile(sourcePath("src/draw.hpp"));
+	const std::string drawSource = readFile(sourcePath("src/draw.cpp"));
+	const std::string openGLSource = readFile(sourcePath("src/opengl.cpp"));
+	const std::string activationSource = readFile(
+		sourcePath("src/automatia_world_activation.cpp"));
+	const std::string worldState = readFile(sourcePath("src/world_state.cpp"));
+	EXPECT(!soundHeader.empty());
+	EXPECT(!soundBackend.empty());
+	EXPECT(!soundGame.empty());
+	EXPECT(!drawHeader.empty());
+	EXPECT(!drawSource.empty());
+	EXPECT(!openGLSource.empty());
+	EXPECT(!activationSource.empty());
+	EXPECT(!worldState.empty());
+
+	// Candidate activation may reserve the visibility-return registry, which
+	// invalidates unordered-map iterators. Check the explicit retained-entry
+	// discriminator and readiness gates before the irreversible active-key commit.
+	EXPECT(contains(drawHeader,
+		"bool readyFor(const map_t& sourceMap"));
+	const std::string chunkCacheReceipt = section(openGLSource,
+		"bool PreparedChunkCache::readyFor(",
+		"bool prepareChunkCache(");
+	EXPECT(!chunkCacheReceipt.empty());
+	EXPECT(contains(chunkCacheReceipt, "sourceTiles == nullptr"));
+	EXPECT(contains(chunkCacheReceipt,
+		"sourceMap.tilesForPlayableFloorRendering(playableFloor)"));
+	EXPECT(contains(chunkCacheReceipt, "mapInstanceKey != expectedMapInstanceKey"));
+	EXPECT(contains(chunkCacheReceipt,
+		"expectedChunkCount != chunksWide * chunksHigh"));
+	EXPECT(contains(chunkCacheReceipt,
+		"floorCache->second.chunks.size() != expectedChunkCount"));
+	EXPECT(contains(chunkCacheReceipt,
+		"IllusionMagic::visualRevision() != illusionVisualRevision"));
+	const std::string tileIndexReceipt = section(activationSource,
+		"bool PreparedWorldActivationPlan::tileIndexReadyFor(",
+		"bool PreparedWorldActivationPlan::preparePathMaps(");
+	EXPECT(!tileIndexReceipt.empty());
+	EXPECT(contains(tileIndexReceipt,
+		"candidate.entities != impl->preparedEntities"));
+	EXPECT(contains(activationSource,
+		"entity->myTileListNode == receipt.tileNode"));
+	EXPECT(contains(tileIndexReceipt,
+		"visitedEntityCount == candidate.entities->size"));
+	EXPECT(contains(tileIndexReceipt, "runtimeUid <= -3"));
+	EXPECT(contains(tileIndexReceipt,
+		"!isSupportedUnindexedSharedSentinel(*entity)"));
+	EXPECT(contains(tileIndexReceipt,
+		"isSupportedPlayerHudBehavior(*entity)"));
+	EXPECT(contains(tileIndexReceipt,
+		"hasFiniteCoordinatesOutsideTileIndex(*entity)"));
+	EXPECT(contains(activationSource,
+		"entity.behavior == &actLeftHandMagic"));
+	EXPECT(contains(tileIndexReceipt, "node->prev != previousEntityNode"));
+	EXPECT(contains(tileIndexReceipt, "entity != receipt.entity"));
+	EXPECT(contains(tileIndexReceipt,
+		"entity->playableFloor != receipt.playableFloor"));
+	EXPECT(contains(tileIndexReceipt, "receipt.tileNode->list != expectedBucket"));
+	EXPECT(contains(tileIndexReceipt,
+		"receiptIndex == impl->indexedEntities.size()"));
+	EXPECT(contains(activationSource,
+		"if (!tileIndexReadyFor(publishedMap) || !destination.isEmpty())"));
+	EXPECT(contains(openGLSource, "staged.sourceTiles = sourceTiles;"));
+	EXPECT(contains(openGLSource, "staged.mapInstanceKey = mapInstanceKey;"));
+	const std::string activateWorld = section(worldState,
+		"bool WorldState::activate(",
+		"\nconst MapInstance* WorldState::activeInstance()");
+	EXPECT(!activateWorld.empty());
+	EXPECT(contains(activateWorld,
+		"const bool retainedCandidateVisibility"));
+	EXPECT(contains(activateWorld,
+		"if (retainedCandidateVisibility && stagedVisibilityEntry->second)"));
+	EXPECT(contains(activateWorld, "stagedVisibilityEntry = inserted.first;"));
+	EXPECT(contains(activateWorld,
+		"if (!activationPlan.tileIndexReadyFor(*destinationStorage))"));
+	EXPECT(contains(activateWorld,
+		"if (!activationPlan.tileIndexReadyFor(map))"));
+	EXPECT(contains(activateWorld,
+		"preparedCandidateChunkCache.readyFor(map,"));
+	EXPECT(contains(activateWorld,
+		"!visibilityReturnEntry->second->ready()"));
+	const std::size_t preparedTileGate = activateWorld.find(
+		"if (!activationPlan.tileIndexReadyFor(*destinationStorage))");
+	const std::size_t stagedTileGate = activateWorld.find(
+		"if (!activationPlan.tileIndexReadyFor(map))");
+	const std::size_t chunkCacheGate = activateWorld.find(
+		"preparedCandidateChunkCache.readyFor(map,");
+	const std::size_t activeKeyCommit = activateWorld.find(
+		"publication.commit(activeKey);\n");
+	EXPECT(preparedTileGate != std::string::npos
+		&& stagedTileGate != std::string::npos
+		&& chunkCacheGate != std::string::npos
+		&& activeKeyCommit != std::string::npos
+		&& preparedTileGate < activeKeyCommit
+		&& stagedTileGate < activeKeyCommit
+		&& chunkCacheGate < activeKeyCommit);
+	const std::size_t candidatePlayerPreflight = activateWorld.find(
+		"bool candidatePlayerSlotsPublished = true;");
+	const std::size_t candidatePlayerPayloadReturn = activateWorld.find(
+		"returnPayloadToStagingForTransaction(");
+	const std::string candidatePlayerPreflightSource = section(activateWorld,
+		"bool candidatePlayerSlotsPublished = true;",
+		"/*\n     * Never change only the identity.");
+	EXPECT(!candidatePlayerPreflightSource.empty());
+	EXPECT(contains(candidatePlayerPreflightSource,
+		"binding.candidatePlayer->entity"));
+	EXPECT(contains(candidatePlayerPreflightSource,
+		"node->element == currentCandidateEntity"));
+	EXPECT(contains(candidatePlayerPreflightSource,
+		"map.entities_map.find(entityUid)"));
+	EXPECT(contains(candidatePlayerPreflightSource,
+		"currentCandidateEntity->getStats()"));
+	EXPECT(candidatePlayerPreflight != std::string::npos
+		&& candidatePlayerPayloadReturn != std::string::npos
+		&& candidatePlayerPreflight < candidatePlayerPayloadReturn
+		&& candidatePlayerPreflight < activeKeyCommit);
+
+	const std::size_t ambienceOutcomeGate = activateWorld.find(
+		"if (!preparedAmbience.readyForCommit())");
+	const std::size_t oldEntityIndexClear = activateWorld.find(
+		"clearEntityTileIndex(preparedCurrentReferences.entities)");
+	EXPECT(ambienceOutcomeGate != std::string::npos
+		&& oldEntityIndexClear != std::string::npos
+		&& ambienceOutcomeGate < oldEntityIndexClear
+		&& ambienceOutcomeGate < activeKeyCommit);
+	EXPECT(contains(activateWorld,
+		"prepared ambience has no complete commit outcome"));
+
+	const std::size_t runtimeReferencesPrepared = activateWorld.find(
+		"PreparedRuntimeReferences preparedCurrentReferences;");
+	const std::size_t currentRuntimeReferencesReady = activateWorld.find(
+		"preparedCurrentReferences.readyFor(*current, map)");
+	const std::size_t destinationRuntimeReferencesReady = activateWorld.find(
+		"preparedDestinationReferences.readyFor(");
+	EXPECT(runtimeReferencesPrepared != std::string::npos
+		&& currentRuntimeReferencesReady != std::string::npos
+		&& destinationRuntimeReferencesReady != std::string::npos
+		&& runtimeReferencesPrepared < currentRuntimeReferencesReady
+		&& currentRuntimeReferencesReady < oldEntityIndexClear
+		&& destinationRuntimeReferencesReady < oldEntityIndexClear
+		&& currentRuntimeReferencesReady < activeKeyCommit
+		&& destinationRuntimeReferencesReady < activeKeyCommit);
+	EXPECT(contains(activateWorld,
+		"runtime references could not be prepared"));
+
+	const std::string stagedRegistration = section(worldState,
+		"bool WorldState::registerStagedCandidateInstance(",
+		"bool WorldState::unregisterStagedCandidateInstance(");
+	EXPECT(!stagedRegistration.empty());
+	const std::size_t stagedReferencesReady = stagedRegistration.find(
+		"!preparedReferences.readyFor(preparedInstance, stagedMap)");
+	const std::size_t stagedReferencesPublished = stagedRegistration.find(
+		"publishRuntimeReferences(preparedInstance, preparedReferences);");
+	EXPECT(stagedReferencesReady != std::string::npos
+		&& stagedReferencesPublished != std::string::npos
+		&& stagedReferencesReady < stagedReferencesPublished);
+
+	const std::string runtimeReferenceReceipt = section(worldState,
+		"struct PreparedRuntimeReferences",
+		"bool mapListContainsEntityPointer(");
+	EXPECT(!runtimeReferenceReceipt.empty());
+	EXPECT(contains(runtimeReferenceReceipt,
+		"bool readyFor("));
+	EXPECT(contains(runtimeReferenceReceipt,
+		"instance.loadedMap != &loadedMap"));
+	EXPECT(contains(runtimeReferenceReceipt,
+		"instance.identity.mapFile != identity.mapFile"));
+	EXPECT(contains(runtimeReferenceReceipt,
+		"instance.identity.revision != identity.revision"));
+	EXPECT(contains(runtimeReferenceReceipt,
+		"instanceKey != verticalNavigation.instanceKey()"));
+	EXPECT(contains(runtimeReferenceReceipt,
+		"verticalNavigation.revision() == 0"));
+	EXPECT(contains(runtimeReferenceReceipt,
+		"tiles != loadedMap.tiles"));
+	EXPECT(contains(runtimeReferenceReceipt,
+		"width != loadedMap.width"));
+	EXPECT(contains(runtimeReferenceReceipt,
+		"playableFloors[index] != expectedFloor"));
+	EXPECT(contains(runtimeReferenceReceipt,
+		"!verticalNavigation.hasFloor(expectedFloor)"));
+
+	const std::string ambienceSync = section(soundGame,
+		"void syncMapAmbience(", "void updateMapAmbience()");
+	EXPECT(!ambienceSync.empty());
+	const std::size_t ambienceSyncGate = ambienceSync.find(
+		"if (!prepared.readyForCommit())");
+	const std::size_t ambienceSyncCommit = ambienceSync.find(
+		"commitPreparedMapAmbience(prepared)");
+	EXPECT(ambienceSyncGate != std::string::npos
+		&& ambienceSyncCommit != std::string::npos
+		&& ambienceSyncGate < ambienceSyncCommit);
+
+	const std::size_t ordinaryChunkPreparationGate = activateWorld.find(
+		"if (!headless && !activatingStagedCandidate)");
+	const std::size_t ordinaryChunkPreparation = activateWorld.find(
+		"prepareChunkCache(*destinationStorage,", ordinaryChunkPreparationGate);
+	const std::size_t ordinaryChunkReadiness = activateWorld.find(
+		"preparedCandidateChunkCache.readyFor(*destinationStorage,",
+		ordinaryChunkPreparationGate);
+	const std::size_t ordinaryChunkOwnershipTransfer = activateWorld.rfind(
+		"commitPreparedChunkCache(preparedCandidateChunkCache);");
+	EXPECT(ordinaryChunkPreparationGate != std::string::npos
+		&& ordinaryChunkPreparation != std::string::npos
+		&& ordinaryChunkReadiness != std::string::npos
+		&& ordinaryChunkOwnershipTransfer != std::string::npos
+		&& ordinaryChunkPreparation < activeKeyCommit
+		&& ordinaryChunkReadiness < activeKeyCommit
+		&& activeKeyCommit < ordinaryChunkOwnershipTransfer);
+	EXPECT(!contains(activateWorld, "clearChunks();"));
+	EXPECT(!contains(activateWorld, "createChunks();"));
+
+	const std::size_t ordinaryVisibilityPreparation = activateWorld.find(
+		"preparedOrdinaryVisibilityState.prepare(");
+	const std::size_t ordinaryVisibilityPublish = activateWorld.find(
+		"preparedOrdinaryVisibilityState.publish(*destinationStorage)");
+	const std::size_t ordinaryVisibilityRetirement = activateWorld.find(
+		"preparedOrdinaryVisibilityState.retireDisplaced()");
+	EXPECT(ordinaryVisibilityPreparation != std::string::npos
+		&& ordinaryVisibilityPublish != std::string::npos
+		&& ordinaryVisibilityRetirement != std::string::npos
+		&& ordinaryVisibilityPreparation < activeKeyCommit
+		&& ordinaryVisibilityPublish < activeKeyCommit
+		&& activeKeyCommit < ordinaryVisibilityRetirement);
+	const std::string ordinaryVisibilityDetachCall =
+		"preparedOrdinaryVisibilityState.detach();";
+	const std::size_t ordinaryVisibilityRollbackOne = activateWorld.find(
+		ordinaryVisibilityDetachCall, ordinaryVisibilityPublish);
+	const std::size_t ordinaryVisibilityRollbackTwo =
+		ordinaryVisibilityRollbackOne == std::string::npos
+			? std::string::npos
+			: activateWorld.find(ordinaryVisibilityDetachCall,
+				ordinaryVisibilityRollbackOne + 1);
+	const std::size_t ordinaryVisibilityRollbackThree =
+		ordinaryVisibilityRollbackTwo == std::string::npos
+			? std::string::npos
+			: activateWorld.find(ordinaryVisibilityDetachCall,
+				ordinaryVisibilityRollbackTwo + 1);
+	const std::size_t ordinaryVisibilityRollbackFour =
+		ordinaryVisibilityRollbackThree == std::string::npos
+			? std::string::npos
+			: activateWorld.find(ordinaryVisibilityDetachCall,
+				ordinaryVisibilityRollbackThree + 1);
+	EXPECT(ordinaryVisibilityRollbackOne != std::string::npos
+		&& ordinaryVisibilityRollbackTwo != std::string::npos
+		&& ordinaryVisibilityRollbackThree != std::string::npos
+		&& ordinaryVisibilityRollbackFour != std::string::npos
+		&& ordinaryVisibilityRollbackFour < activeKeyCommit);
+	EXPECT(!contains(activateWorld, "resetMapVisibilityState(map)"));
+	const std::string visibilityRetirement = section(drawSource,
+		"void PreparedMapVisibilityState::retireDisplaced()",
+		"bool PreparedMapVisibilityState::ready()");
+	EXPECT(!visibilityRetirement.empty());
+	EXPECT(contains(visibilityRetirement, "std::free(view.displacedVismap)"));
+	EXPECT(contains(visibilityRetirement, "view.bufferPublished = false"));
+	EXPECT(contains(visibilityRetirement, "view.cachePublished = false"));
+
+	const std::size_t ordinaryLightmapPreparation = activateWorld.find(
+		"ensureActiveLightmapDimensions(map)", ordinaryVisibilityPublish);
+	const std::size_t ordinaryAmbientPreparation = activateWorld.find(
+		"initializeMapAmbientLightmap(map)", ordinaryLightmapPreparation);
+	const std::size_t ordinaryLightmapRollback = activateWorld.find(
+		"swapLoadedMapState(map, *destinationStorage);",
+		ordinaryAmbientPreparation);
+	EXPECT(ordinaryLightmapPreparation != std::string::npos
+		&& ordinaryAmbientPreparation != std::string::npos
+		&& ordinaryLightmapRollback != std::string::npos
+		&& ordinaryLightmapPreparation < ordinaryAmbientPreparation
+		&& ordinaryAmbientPreparation < ordinaryLightmapRollback
+		&& ordinaryLightmapRollback < activeKeyCommit);
+	EXPECT(activateWorld.find("ensureActiveLightmapDimensions(map)",
+		activeKeyCommit) == std::string::npos);
+	EXPECT(activateWorld.find("initializeMapAmbientLightmap(map)",
+		activeKeyCommit) == std::string::npos);
+	const std::size_t destinationPathMapPreparation = activateWorld.find(
+		"activationPlan.preparePathMaps(");
+	const std::size_t destinationGateGraphPreparation = activateWorld.find(
+		"activationPlan.prepareGateGraphs(", destinationPathMapPreparation);
+	const std::size_t destinationPathRuntimePreparation = activateWorld.find(
+		"preparedDestinationPathRuntime.prepare(", destinationGateGraphPreparation);
+	const std::size_t destinationPathRuntimeReady = activateWorld.find(
+		"if (!preparedDestinationPathRuntime.ready(",
+		destinationPathRuntimePreparation);
+	const std::size_t destinationPathPayloadMatch = activateWorld.find(
+		"preparedDestinationPathRuntime.matchesCandidatePayload(",
+		destinationPathRuntimeReady);
+	const std::size_t ordinaryPathRuntimePublication = activateWorld.find(
+		"preparedDestinationPathRuntime.publish(map, pathPublicationError)");
+	const std::size_t displacedPathRuntimeReplacement = activateWorld.find(
+		"replaceDisplacedRuntime(");
+	const std::size_t pathMapOwnershipPreflight = activateWorld.find(
+		"canCommitPublishedOwnership()");
+	const std::size_t pathMapOwnershipTransfer = activateWorld.find(
+		"commitPublishedOwnership(");
+	const std::size_t pathOwnershipFinalization = activateWorld.find(
+		"preparedDestinationPathRuntime.commitPublishedOwnership(");
+	const std::size_t replacedPathMapRetirement = activateWorld.find(
+		"retireUnaliasedPathMaps(", activeKeyCommit);
+	EXPECT(destinationPathMapPreparation != std::string::npos
+		&& destinationGateGraphPreparation != std::string::npos
+		&& destinationPathRuntimePreparation != std::string::npos
+		&& destinationPathRuntimeReady != std::string::npos
+		&& destinationPathPayloadMatch != std::string::npos
+		&& ordinaryPathRuntimePublication != std::string::npos
+		&& displacedPathRuntimeReplacement != std::string::npos
+		&& pathMapOwnershipPreflight != std::string::npos
+		&& pathMapOwnershipTransfer != std::string::npos
+		&& pathOwnershipFinalization != std::string::npos
+		&& replacedPathMapRetirement != std::string::npos
+		&& destinationPathMapPreparation < activeKeyCommit
+		&& destinationGateGraphPreparation < activeKeyCommit
+		&& destinationPathRuntimePreparation < activeKeyCommit
+		&& destinationPathRuntimePreparation < destinationPathRuntimeReady
+		&& destinationPathRuntimeReady < destinationPathPayloadMatch
+		&& destinationPathPayloadMatch < activeKeyCommit
+		&& ordinaryPathRuntimePublication < activeKeyCommit
+		&& displacedPathRuntimeReplacement < activeKeyCommit
+		&& pathMapOwnershipPreflight < activeKeyCommit
+		&& activeKeyCommit < pathOwnershipFinalization
+		&& activeKeyCommit < pathMapOwnershipTransfer
+		&& pathMapOwnershipTransfer < replacedPathMapRetirement
+		&& pathOwnershipFinalization < replacedPathMapRetirement);
+	EXPECT(!contains(activateWorld, "generatePathMaps();"));
+	const std::size_t shopMaskPreparationFailure = activateWorld.find(
+		"if (!preparedShopArea)");
+	EXPECT(shopMaskPreparationFailure != std::string::npos
+		&& shopMaskPreparationFailure < activeKeyCommit
+		&& !contains(activateWorld, "shopAreaAllocationFailed"));
+
+	const std::string publicationPredicate = section(activationSource,
+		"bool PreparedWorldActivationPlan::completeForWorldPublication()",
+		"void PreparedWorldActivationPlan::publishTileIndex(");
+	EXPECT(!publicationPredicate.empty());
+	EXPECT(contains(publicationPredicate, "worldPublicationReceiptComplete"));
+	EXPECT(contains(publicationPredicate, "tileIndexReadyFor"));
+	EXPECT(!contains(publicationPredicate, "return false;"));
+	const std::size_t publicationReceiptRecord = activateWorld.find(
+		"activationPlan.recordWorldPublicationReadiness(map, readinessReceipt);");
+	const std::size_t publicationReceiptGate = activateWorld.find(
+		"if (!activationPlan.completeForWorldPublication())");
+	EXPECT(publicationReceiptRecord != std::string::npos
+		&& publicationReceiptGate != std::string::npos
+		&& activeKeyCommit != std::string::npos
+		&& publicationReceiptRecord < publicationReceiptGate
+		&& publicationReceiptGate < activeKeyCommit);
+	EXPECT(contains(activateWorld, "readinessReceipt.mapStorageAndRegistry"));
+	EXPECT(contains(activateWorld,
+		"stagedPublication->stagedStorage == destinationStorage"));
+	EXPECT(contains(activateWorld, "destination->loadedMap == destinationStorage"));
+	EXPECT(contains(activateWorld, "candidateShopAreaReadyForCommit"));
+	EXPECT(contains(activateWorld, "readinessReceipt.runtimeReferences"));
+	EXPECT(contains(activateWorld, "readinessReceipt.playerStatOwnership"));
+	EXPECT(contains(activateWorld, "readinessReceipt.playerOccupancy"));
+	EXPECT(contains(activateWorld, "readinessReceipt.pathRuntime"));
+	EXPECT(contains(activateWorld, "readinessReceipt.runtimeLights"));
+	EXPECT(contains(activateWorld, "readinessReceipt.rendererResources"));
+	EXPECT(contains(activateWorld, "readinessReceipt.rngStreams"));
+	EXPECT(contains(activateWorld, "readinessReceipt.ambienceToken"));
+	EXPECT(contains(activateWorld, "readinessReceipt.noFailAuthoritativeCommitTail"));
+
+	// This is a production-source contract test, not a claim that a physical
+	// audio device was opened. Readback must not consume OpenAL's global error
+	// queue, and logical gain may advance only after the backend value matches.
+	const std::string checkedGain = section(soundBackend,
+		"bool OPENAL_Channel_SetVolumeVerified(",
+		"\n#ifdef AUTOMATIA_GAME_TEST_SEAMS");
+	EXPECT(!checkedGain.empty());
+	EXPECT(contains(soundHeader, "bool OPENAL_Channel_SetVolumeVerified("));
+	EXPECT(contains(soundHeader, "bool OPENAL_Channel_SetLoopVerified("));
+	EXPECT(contains(checkedGain, "alSourcef(channel->id, AL_GAIN, expectedGain)"));
+	EXPECT(contains(checkedGain, "alGetSourcef(channel->id, AL_GAIN, &actualGain)"));
+	EXPECT(!contains(checkedGain, "alGetError"));
+	EXPECT(contains(checkedGain, "if (verified)"));
+	EXPECT(contains(checkedGain, "channel->volume = volume;"));
+
+	const std::string prepareAmbience = section(soundGame,
+		"bool prepareMapAmbience(", "MapAmbienceCommitResult commitPreparedMapAmbience(");
+	EXPECT(!prepareAmbience.empty());
+	EXPECT(contains(soundHeader, "bool readyForCommit() const noexcept;"));
+	const std::string ambienceReceipt = section(soundGame,
+		"bool PreparedMapAmbience::readyForCommit() const noexcept",
+		"\nvoid stopMapAmbience()");
+	EXPECT(!ambienceReceipt.empty());
+	EXPECT(contains(ambienceReceipt, "Impl::Action::NoChange"));
+	EXPECT(contains(ambienceReceipt, "Impl::Action::Stop"));
+	EXPECT(contains(ambienceReceipt, "Impl::Action::Replace"));
+	EXPECT(contains(ambienceReceipt, "staged.channel && staged.sound"));
+	EXPECT(contains(ambienceReceipt, "staged.signature.empty()"));
+	EXPECT(contains(ambienceReceipt, "staged.instanceKey.empty()"));
+	EXPECT(contains(prepareAmbience, "OPENAL_Channel_SetChannelGroup("));
+	EXPECT(contains(prepareAmbience, "OPENAL_Channel_SetLoopVerified("));
+	EXPECT(!contains(prepareAmbience, "OPENAL_SetLoop("));
+	EXPECT(contains(prepareAmbience, "OPENAL_Channel_SetVolumeVerified("));
+	EXPECT(contains(prepareAmbience, "staged.channel, staged.targetVolume"));
+	EXPECT(contains(prepareAmbience,
+		"OPENAL_Channel_SetVolumeVerified(staged.channel, 0.f)"));
+	EXPECT(contains(prepareAmbience, "OPENAL_Channel_Play(staged.channel)"));
+	EXPECT(contains(activateWorld,
+		"ambienceCommitResult == MapAmbienceCommitResult::PreviousRetained"));
+	EXPECT(contains(activateWorld, "presentation fallback"));
+	const std::size_t candidateGainArgument = prepareAmbience.find(
+		"staged.channel, staged.targetVolume");
+	const std::size_t candidateGainCall = prepareAmbience.rfind(
+		"OPENAL_Channel_SetVolumeVerified(", candidateGainArgument);
+	const std::size_t candidateStart = prepareAmbience.find(
+		"OPENAL_Channel_Play(staged.channel)");
+	EXPECT(candidateGainCall != std::string::npos
+		&& candidateGainArgument != std::string::npos
+		&& candidateGainCall < candidateGainArgument
+		&& candidateGainArgument < candidateStart);
+
+	const std::string commitAmbience = section(soundGame,
+		"MapAmbienceCommitResult commitPreparedMapAmbience(",
+		"\n#if defined(AUTOMATIA_GAME_TEST_SEAMS) && defined(USE_OPENAL)");
+	EXPECT(!commitAmbience.empty());
+	const std::size_t publicationGainArgument = commitAmbience.find(
+		"staged.channel, staged.targetVolume");
+	EXPECT(publicationGainArgument != std::string::npos);
+	const std::size_t verifiedPublicationGain = commitAmbience.rfind(
+		"OPENAL_Channel_SetVolumeVerified(", publicationGainArgument);
+	EXPECT(verifiedPublicationGain != std::string::npos);
+	const std::size_t oldChannelRetirement = commitAmbience.find(
+		"fadeAndStopMapAmbience(mapAmbienceFadeOutMilliseconds)",
+		verifiedPublicationGain);
+	EXPECT(oldChannelRetirement != std::string::npos);
+	EXPECT(verifiedPublicationGain < oldChannelRetirement);
+	EXPECT(commitAmbience.find("OPENAL_Channel_SetVolume(", oldChannelRetirement)
+		== std::string::npos);
+	EXPECT(contains(soundHeader, "MapAmbienceCommitResult commitPreparedMapAmbience("));
+	EXPECT(contains(commitAmbience, "MapAmbienceCommitResult::PreviousRetained"));
+	EXPECT(contains(commitAmbience, "MapAmbienceCommitResult::Applied"));
+	EXPECT(contains(commitAmbience, "retaining the prior channel"));
+	EXPECT(contains(soundGame, "mapAmbienceFailNextCommitGainForTesting = true;"));
+	EXPECT(contains(soundGame, "retained candidate is retired by token teardown only"));
+	EXPECT(contains(soundGame,
+		"failed commit preserves prior ambience identity so the destination can be retried"));
+	const std::string ambienceUpdate = section(soundGame,
+		"void updateMapAmbience()", "#endif\n}");
+	EXPECT(!ambienceUpdate.empty());
+	EXPECT(contains(ambienceUpdate,
+		"OPENAL_Channel_SetVolumeVerified("));
+	EXPECT(contains(ambienceUpdate,
+		"mapAmbienceChannel, mapAmbienceTargetVolume * progress"));
+	EXPECT(contains(ambienceUpdate,
+		"mapAmbienceFadingChannel,"));
+	EXPECT(contains(ambienceUpdate, "mayRetireFadingChannel"));
+	const std::size_t verifiedFadeOut = ambienceUpdate.find(
+		"mapAmbienceFadingChannel,");
+	const std::size_t retireOldSound = ambienceUpdate.find(
+		"OPENAL_Sound_Release(mapAmbienceFadingSound)");
+	EXPECT(verifiedFadeOut != std::string::npos && retireOldSound != std::string::npos
+		&& verifiedFadeOut < retireOldSound);
+	return true;
+}
+
 bool testZ3FloorTransitionContracts()
 {
     const std::string entityHeader = readFile(sourcePath("src/entity.hpp"));
@@ -845,16 +1407,33 @@ bool testZ33LayerAuthoringCorrectionContracts()
     EXPECT(!contains(editor, "buttonPlayableFloor"));
     EXPECT(!contains(buttons, "butPlayableFloor"));
 
+    // Zed keeps authored map-layer selection explicit and separately reports
+    // whether the corresponding playable-floor identity exists in this map.
+    EXPECT(contains(editor, "MAP LAYER"));
+    EXPECT(contains(editor, "PLAYABLE FLOOR"));
+    EXPECT(contains(editor, "map.playableFloors.hasFloor("));
+    EXPECT(contains(editor, "static_cast<PlayableFloorId>(drawlayer)"));
+    EXPECT(contains(editor, "ID: not mapped"));
+    EXPECT(contains(editor, "Change Current Map Layer:"));
+    EXPECT(contains(editor, "Tile Stack  Ctrl+L"));
+    EXPECT(contains(draw, "const bool lowerTileStackLayer = alllayers"));
+    EXPECT(contains(draw, "Map layer: %d"));
+
     // Dedicated stairs are authored directly on the ordinary drawlayer.
     EXPECT(contains(editor, "Z STAIR UP (next map layer)"));
     EXPECT(contains(editor, "Z STAIR DOWN (previous map layer)"));
+    EXPECT(contains(editor, "authoredMapLayerStairTransitionIsInRange("));
+    EXPECT(contains(editor, "source and destination floors must be within"));
     EXPECT(!contains(editor, "spriteLayerToEntityZ"));
     EXPECT(contains(editor, "entity->verticalLayerTransitionDelta = 1"));
     EXPECT(contains(editor, "entity->verticalLayerTransitionDelta = -1"));
+    EXPECT(contains(editor, "entity->verticalLayerTransitionPitch = 0"));
+    EXPECT(contains(editor, "entity->verticalLayerTransitionRoll = -90"));
+    EXPECT(contains(editor, "entity->floorDecorationHeightOffset = -35"));
     EXPECT(contains(editor,
-        "Z STAIR UP selected; switched map layer %d -> %d for valid placement."));
+        "Z STAIR UP selected on map layer %d -> %d."));
     EXPECT(contains(editor,
-        "Z STAIR DOWN selected; switched map layer %d -> %d for valid placement."));
+        "Z STAIR DOWN selected on map layer %d -> %d."));
     EXPECT(!contains(editor,
         "Z STAIR UP must be on a wall layer with room for floor/walls/ceiling above."));
     EXPECT(!contains(editor,
@@ -883,21 +1462,67 @@ bool testZ33LayerAuthoringCorrectionContracts()
     // Z3.3F makes stairs decoration-compatible: model, 8-way direction,
     // height/X/Y offsets, wall attachment and interaction text all persist.
     EXPECT(contains(entityHeader, "verticalLayerTransitionModel"));
-    EXPECT(contains(entityHeader, "decor-style 0..7"));
-    EXPECT(contains(buttons, "Z Stair Up Decoration Properties:"));
+    EXPECT(contains(entityHeader, "exit direction: E,SE,S,SW,W,NW,N,NE"));
+    EXPECT(contains(buttons, "Z Stair Properties:"));
+    EXPECT(contains(buttons, "verticalLayerTransitionDelta"));
+    EXPECT(contains(editor, "Floors (+up/-down)"));
+    EXPECT(contains(editor, "spacing = layerStair ? 32 : 36"));
+    EXPECT(contains(editor, "inputstr = spriteProperties[editproperty]"));
+    EXPECT(contains(entityHeader, "playableZStairTraversalActive = false"));
     EXPECT(contains(buttons, "floorDecorationHeightOffset"));
     EXPECT(contains(buttons, "floorDecorationXOffset"));
     EXPECT(contains(buttons, "floorDecorationYOffset"));
     EXPECT(contains(buttons, "floorDecorationDestroyIfNoWall"));
-    EXPECT(contains(buttons, "writeDecorationInteractTextFromSpriteProperties"));
+    const auto confirmation = section(buttons, "void buttonSpritePropertiesConfirm(button_t* my)",
+        "static void hideFocusedEditorButtons");
+    const auto stairEdit = section(confirmation, "case 41:", "case 42:");
+    // Properties 6..9 are numeric for stairs, not decoration text buffers.
+    EXPECT(!stairEdit.empty());
+    EXPECT(!contains(stairEdit, "writeDecorationInteractTextFromSpriteProperties"));
+    EXPECT(!contains(stairEdit, "->skill["));
+    EXPECT(contains(editor, "editorStairDelta("));
+    EXPECT(contains(stairEdit, "editorStairDelta("));
+    EXPECT(contains(stairEdit, "static_cast<Sint16>(delta)"));
+    const auto guard = section(stairEdit, "if ( !delta )", "->verticalLayerTransitionModel");
+    EXPECT(contains(guard, "return;"));
+    // A script-fired shot belongs to the shooter floor. Without the assignment it
+    // defaulted to floor 0, invisible to the active-floor scripting queries.
+    const std::string samLua = readFile(sourcePath("src/sam/framework/sam_lua_runtime.cpp"));
+    const std::string projectileSpawn = section(samLua,
+        "unsigned long long spawnProjectile(int owner",
+        "void dispatchProjectileHit");
+    EXPECT(!projectileSpawn.empty());
+    EXPECT(contains(projectileSpawn, "setPlayableFloor(shooter->playableFloor)"));
+    EXPECT(contains(projectileSpawn, "authoredMapLayer = shooter->authoredMapLayer"));
+    EXPECT(contains(projectileSpawn, "setPlayableFloor(activeRuntimePlayableFloor())"));
     EXPECT(contains(files, "decorationRecords"));
     EXPECT(contains(files, "220U"));
     EXPECT(contains(files, "interactText"));
     EXPECT(contains(maps, "entity->z = 7.5 - entity->floorDecorationHeightOffset * 0.25"));
     EXPECT(contains(maps, "entity->floorDecorationXOffset * 0.25"));
-    EXPECT(contains(maps, "stairRotation * (PI / 4.0)"));
+    EXPECT(contains(maps, "entity->yaw = entity->verticalLayerTransitionYawDegrees * (PI / 180.0)"));
+    EXPECT(contains(editor, "Yaw (-180..180)"));
+    EXPECT(contains(editor, "entity->verticalLayerTransitionYawDegrees"));
+    EXPECT(contains(actLadder, "selectedEntity[i] != my && client_selected[i] != my"));
+    EXPECT(contains(verticalNavigationMap, "destinationTileX = sourceTileX + stairExitDX[stairRotation]"));
     EXPECT(contains(actLadder, "playableLayerStairHasRequiredWall"));
     EXPECT(contains(actLadder, "playableLayerStairInteractText"));
+    EXPECT(contains(actLadder, "SV_FLAG_SMOOTH_STAIR_TRANSITIONS"));
+    EXPECT(contains(actLadder, "beginSmoothStairTraversal"));
+    EXPECT(contains(actLadder, "updateSmoothStairTraversals"));
+    // Traversal progress follows the player's authored exit-direction travel,
+    // not a fixed countdown. Keep checking the height interpolation, the
+    // in-progress retain path, and the terminal floor-commit cleanup together.
+    EXPECT(contains(actLadder,
+        "return std::clamp(forwardDistance / traversal.rampLength, 0.0, 1.0);"));
+    EXPECT(contains(actLadder,
+        "const real_t progress = stairRampProgress(traversal, *traveler);"));
+    EXPECT(contains(actLadder,
+        "traveler->z = traversal.startZ - 16.0 * traversal.floorDelta * progress;"));
+    EXPECT(contains(actLadder,
+        "if (progress < 1.0)\n\t\t{\n\t\t\t++it;\n\t\t\tcontinue;\n\t\t}"));
+    EXPECT(contains(actLadder,
+        "traveler->playableZStairTraversalActive = false;\n\t\tconst bool transitioned"));
 
     // Nonzero gameplay floors are derived from the existing map-layer stack,
     // not from a second editor-authored geometry stack.
@@ -1068,7 +1693,7 @@ bool testZ33LayerAuthoringCorrectionContracts()
     // local Entity::z survives creation/loading and world placement adds the
     // explicit authored structural layer for ordinary entities and stairs.
     EXPECT(contains(editor, "entity->authoredMapLayer = static_cast<Sint16>("));
-    EXPECT(contains(editor, "std::min(drawlayer, MAPLAYERS - 1)"));
+    EXPECT(contains(editor, "std::min(placementDrawLayer, MAPLAYERS - 1)"));
     EXPECT(contains(editor, "entityAuthoredSpriteLayer("));
     EXPECT(!contains(editor, "entityZToSpriteLayer("));
     EXPECT(contains(editor, "snapshot->playableFloor ="));
@@ -1452,7 +2077,8 @@ bool testStackedFollowerAndWorldSpriteContracts()
 
 int main()
 {
-    return testEntityLocalZContracts()
+    return testAuthoredLayerStairFloorBounds()
+        && testEntityLocalZContracts()
         && testOneFloorCollisionContracts()
         && testMapFormatContracts()
         && testWorldSaveAndPlacementContracts()
@@ -1461,6 +2087,7 @@ int main()
         && testPersistenceAndSpawnSourceContracts()
         && testPlayableZDataFoundationContract()
         && testZ2CRuntimeIsolationContracts()
+		&& testStagedMapAmbienceOwnershipContracts()
         && testZ3FloorTransitionContracts()
         && testZ33LayerAuthoringCorrectionContracts()
 		&& testStackedFollowerAndWorldSpriteContracts()

@@ -24,6 +24,9 @@
 #include "scores.hpp"
 #include "mod_tools.hpp"
 #include "files.hpp"
+#ifdef SAM_FRAMEWORK_ENABLED
+#include "sam/framework/sam_loot.hpp"
+#endif
 #define BOULDER_STOPPED my->skill[0]
 #define BOULDER_AMBIENCE my->skill[1]
 #define BOULDER_NOGROUND my->skill[3]
@@ -585,6 +588,15 @@ int boulderCheckAgainstEntity(Entity* my, Entity* entity, bool ignoreInsideEntit
 					int c;
 					for ( c = 0; c < i; c++ )
 					{
+						int rockType = GEM_ROCK;
+						int rockStatus = WORN;
+						int rockBeatitude = 0;
+						int rockCount = 1;
+						#ifdef SAM_FRAMEWORK_ENABLED
+						if ( !SAMLoot::fixtureLoot("boulder", -1,
+							(int)(my->x / 16), (int)(my->y / 16), rockType,
+							rockStatus, rockBeatitude, rockCount) ) { continue; }
+						#endif
 						Entity* entity = newEntity(-1, 1, map.entities, nullptr); //Rock/item entity.
 						entity->flags[INVISIBLE] = true;
 						entity->flags[UPDATENEEDED] = true;
@@ -600,10 +612,10 @@ int boulderCheckAgainstEntity(Entity* my, Entity* entity, bool ignoreInsideEntit
 						entity->flags[PASSABLE] = true;
 						entity->behavior = &actItem;
 						entity->flags[USERFLAG1] = true; // no collision: helps performance
-						entity->skill[10] = GEM_ROCK;    // type
-						entity->skill[11] = WORN;        // status
-						entity->skill[12] = 0;           // beatitude
-						entity->skill[13] = 1;           // count
+						entity->skill[10] = rockType;    // type
+						entity->skill[11] = rockStatus;  // status
+						entity->skill[12] = rockBeatitude; // beatitude
+						entity->skill[13] = rockCount;   // count
 						entity->skill[14] = 0;           // appearance
 						entity->skill[15] = false;       // identified
 					}

@@ -322,6 +322,8 @@ class AchievementObserver
 {
 public:
 	void updateGlobalStat(int index, int value); // dummy :<
+	int checkUidIsFromPlayer(Uint32 uid);
+	Uint32 playerUids[MAXPLAYERS] = { 0 };
 };
 extern AchievementObserver achievementObserver;
 void propertyPageTextAndInput(int numProperties, int width);

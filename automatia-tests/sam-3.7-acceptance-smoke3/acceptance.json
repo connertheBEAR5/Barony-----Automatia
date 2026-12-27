@@ -1,0 +1,57 @@
+{
+  "tool": "sam_workshop_acceptance",
+  "workshop_root": "C:\\Program Files (x86)\\Steam\\steamapps\\workshop\\content\\371970",
+  "barony_executable": "C:\\Users\\conne\\Barony-----Automatia\\build-codex-master\\Release\\barony.exe",
+  "datadir": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Barony",
+  "watchdog_seconds": 60,
+  "mods_tested": 1,
+  "results": [
+    {
+      "workshop_id": "3765143757",
+      "name": "Vanilla Plus",
+      "namespace": "vanillaplus",
+      "version": "1.0.0",
+      "framework_min_version": "0.7.0",
+      "custom_class_tested": "vanillaplus:ranger",
+      "custom_race_tested": "",
+      "status": "INTERACTIVE_CONTROLLED_EXIT",
+      "return_code": 2,
+      "mounted": true,
+      "elapsed_seconds": 79.44,
+      "process_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-acceptance-smoke3\\3765143757.process.log",
+      "sam_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-acceptance-smoke3\\3765143757.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 3,
+        "duration_seconds": 3,
+        "gameplay_state_reported_w_held": true,
+        "player_position_before": [
+          88.0,
+          136.0,
+          -1.0
+        ],
+        "player_position_during_walk": [
+          94.41180973317616,
+          136.0,
+          -1.0
+        ],
+        "player_position_after_release": [
+          100.84271331697973,
+          136.0,
+          -1.0
+        ],
+        "player_position_changed": true,
+        "controlled_quit_acknowledged": true,
+        "screenshot_count": 3,
+        "screenshots": [
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-acceptance-smoke3\\profile\\automatia-evidence\\run-1793153087-1\\screenshots\\tick_000000000010_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-acceptance-smoke3\\profile\\automatia-evidence\\run-1793153087-1\\screenshots\\tick_000000000022_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-acceptance-smoke3\\profile\\automatia-evidence\\run-1793153087-1\\screenshots\\tick_000000000032_computer_use.png"
+        ]
+      },
+      "error": ""
+    }
+  ]
+}

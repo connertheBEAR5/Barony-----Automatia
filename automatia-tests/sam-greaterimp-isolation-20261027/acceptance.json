@@ -1,0 +1,41 @@
+{
+  "tool": "sam_workshop_acceptance",
+  "workshop_root": "automatia-tests\\sam-single-greaterimp-root-20261027",
+  "barony_executable": "build-codex-master\\Release\\barony.exe",
+  "datadir": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Barony",
+  "watchdog_seconds": 60,
+  "mods_tested": 1,
+  "results": [
+    {
+      "workshop_id": "3788255639",
+      "name": "Greater Imp",
+      "namespace": "greater_imp",
+      "version": "1.0.0",
+      "framework_min_version": "0.1.0",
+      "custom_class_tested": "",
+      "custom_race_tested": "greater_imp:lesser_imp",
+      "status": "INTERACTIVE_ACCEPTANCE_FAILURE",
+      "return_code": 2,
+      "mounted": true,
+      "elapsed_seconds": 145.05,
+      "process_log": "automatia-tests\\sam-greaterimp-isolation-20261027\\3788255639.process.log",
+      "sam_log": "automatia-tests\\sam-greaterimp-isolation-20261027\\3788255639.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 2,
+        "duration_seconds": 3,
+        "gameplay_state_reported_w_held": false,
+        "player_position_before": null,
+        "player_position_during_walk": null,
+        "player_position_after_release": null,
+        "player_position_changed": false,
+        "controlled_quit_acknowledged": false,
+        "screenshot_count": 0,
+        "screenshots": []
+      },
+      "error": "Automatia did not report W held in live gameplay state"
+    }
+  ]
+}

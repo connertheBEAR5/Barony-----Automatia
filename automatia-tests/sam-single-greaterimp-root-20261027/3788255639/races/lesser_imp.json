@@ -1,0 +1,14 @@
+{
+  "$schema": "https://spider12223.github.io/SAM-Framework/schemas/race.schema.json",
+  "id": "greater_imp:lesser_imp",
+  "name": "Lesser Imp",
+  "host_body": "imp",
+  "stat_modifiers": {
+    "STR": -2,
+    "CON": -2,
+    "INT": 2,
+    "CHR": 2,
+    "HP": -5,
+    "MP": 10
+  }
+}

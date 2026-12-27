@@ -24,8 +24,15 @@
 #include "magic/magic.hpp" // addSpell
 #include "sam_spells.hpp"  // grant custom "ns:spell" innate race spells
 #include "sam_models.hpp"  // SAMModels::modelIndexForId (resolve a race's limb models)
+#include "sam_items.hpp"   // SAMItems::resolveModImage (a race's icon PNG)
+#include "files.hpp"       // openDataFile (models.txt, for the compendium pages)
+#include "ui/GameUI.hpp"   // camelCaseString (monster names on the compendium pages)
+#include "sam_sounds.hpp"  // soundIndexForId: a race's "emote_sounds"
+#include "prng.hpp"        // local_rng: which of a race's emote sounds plays
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <set>
 #include <fstream>
 #include <sstream>
@@ -33,6 +40,16 @@
 #include <cctype>
 
 using nlohmann::json;
+
+// Monster TYPES a "recruits" list can never usefully name: bosses, traders, mimics, the tinkering
+// bots, holograms and bats. neverAFollower() refuses these by looking at the entity; this is the
+// same list by type, so a race file that names one is told at load instead of failing quietly.
+static bool samTypeNeverFollows(int m)
+{
+	return m == SHOPKEEPER || m == MINOTAUR || m == LICH || m == LICH_ICE || m == LICH_FIRE
+		|| m == DEVIL || m == SHADOW || m == MIMIC || m == MINIMIMIC || m == SENTRYBOT
+		|| m == SPELLBOT || m == GYROBOT || m == DUMMYBOT || m == HOLOGRAM || m == BAT_SMALL;
+}
 static const char* MOD = "RACES";
 
 namespace
@@ -189,7 +206,30 @@ void SAMRaces::loadFromManifest(const SAMModManifest& manifest)
 
 		def.name = getStr("name").empty() ? def.id : getStr("name");
 		def.description = getStr("description");
+		def.lore = getStr("lore");
 		def.modNamespace = manifest.ns;
+
+		// "icon": find the PNG once, here, where a mistake can be reported, the way a spell's icon is.
+		// A wrong path used to be impossible to see: the saved-game card and the HUD bars simply kept
+		// the host body's icon.
+		def.icon = getStr("icon");
+		if ( !def.icon.empty() )
+		{
+			if ( SAMErrors::relPathEscapes(def.icon) )
+			{
+				SAM_WARN(MOD, "Race [" + def.id + "] icon path '" + def.icon + "' escapes the mod folder; "
+					"ignoring it. The host body's icon is used.");
+			}
+			else
+			{
+				def.iconResolved = SAMItems::resolveModImage(manifest.modPath, def.icon, "icon", def.id,
+					"RACES", "races/frostborn.png", "the host body's icon");
+				if ( !def.iconResolved.empty() )
+				{
+					SAM_INFO(MOD, "Race [" + def.id + "] custom icon -> " + def.iconResolved);
+				}
+			}
+		}
 
 		// host_body: the existing monster whose model this race wears. Restricted to
 		// the 18 bodies with a proper first-person arm; anything else falls to HUMAN.
@@ -217,6 +257,30 @@ void SAMRaces::loadFromManifest(const SAMModManifest& manifest)
 			rd("HP", def.hp); rd("MP", def.mp);
 		}
 		def.bloodDiet = getBool("blood_diet", false);
+
+		// vision / sneak_vision: whole tiles of light radius. Clamped rather than refused, with a
+		// warning, because a light's cost grows with the square of its radius and the engine's own
+		// largest sneaking bonus (a blessed eyepatch on a Gremlin) is +6.
+		auto readVision = [&](const char* k, int lo, int hi, int& out) {
+			auto v = j.find(k);
+			if ( v == j.end() ) { return; }
+			if ( !v->is_number() )
+			{
+				SAM_WARN(MOD, "Race '" + def.id + "' " + k + " is not a number; ignored.");
+				return;
+			}
+			const double d = v->get<double>();
+			if ( d < lo || d > hi )
+			{
+				SAM_WARN(MOD, "Race '" + def.id + "' " + k + " is outside "
+					+ std::to_string(lo) + ".." + std::to_string(hi) + "; clamped.");
+				out = d < lo ? lo : hi;
+				return;
+			}
+			out = (int)d;   // whole tiles; a fraction is dropped
+		};
+		readVision("vision", -4, 6, def.vision);
+		readVision("sneak_vision", -6, 6, def.sneakVision);
 
 		// allies / enemies: monster-type names, resolved to Monster enum values now so the
 		// hot path (checkEnemy, once per entity pair) never touches a string. An unknown
@@ -293,6 +357,33 @@ void SAMRaces::loadFromManifest(const SAMModManifest& manifest)
 					auto num = [&](const char* k, double d) -> double {
 						return ( o.contains(k) && o[k].is_number() ) ? o[k].get<double>() : d;
 					};
+					// The bent arm, if this race authored one. Reported rather than ignored on a
+					// slot that has no bent pose, because a modder who writes it on a leg has
+					// misunderstood something and silence would not tell them.
+					if ( o.contains("bent") )
+					{
+						const bool samArmSlot = ( it.key() == "arm_right" || it.key() == "arm_left" );
+						if ( !o["bent"].is_string() || o["bent"].get<std::string>().empty() )
+						{
+							SAMErrors::reportSemantic(MOD, fileLabel, "/limb_models/" + it.key() + "/bent",
+								o["bent"].dump(), "not a model reference",
+								"a path, a \"<ns>:model\" id, or a model index",
+								"give the model this arm uses while it holds something",
+								"that arm keeps one pose.", true);
+						}
+						else if ( !samArmSlot )
+						{
+							SAMErrors::reportSemantic(MOD, fileLabel, "/limb_models/" + it.key() + "/bent",
+								o["bent"].dump(), "a bent pose on a limb that never bends",
+								"\"bent\" on arm_right or arm_left",
+								"move it to an arm, or remove it", "ignored; the limb loaded.", true);
+						}
+						else
+						{
+							def.limbModelsBent[it.key()] = o["bent"].get<std::string>();
+						}
+					}
+
 					xf.scale = num("scale", 1.0);
 					if ( xf.scale <= 0.0 ) { xf.scale = 1.0; }
 					xf.pitch = num("pitch", 0.0);
@@ -399,7 +490,37 @@ void SAMRaces::loadFromManifest(const SAMModManifest& manifest)
 				lim.yawOffsetDeg = rd("yaw_offset", 0.0);
 				lim.scale = rd("scale", 1.0);
 				if ( lim.scale <= 0.0 ) { lim.scale = 1.0; }
-				if ( el.contains("sway") && el["sway"].is_boolean() ) { lim.sway = el["sway"].get<bool>(); }
+				if ( el.contains("sway") )
+				{
+					const auto& sw = el["sway"];
+					const std::string swayName = sw.is_string() ? sw.get<std::string>() : std::string();
+					if ( sw.is_boolean() )
+					{
+						lim.sway = sw.get<bool>() ? SAMRaceDef::SAMExtraLimb::SwayTilt : SAMRaceDef::SAMExtraLimb::SwayNone;
+					}
+					else if ( swayName == "tilt" ) { lim.sway = SAMRaceDef::SAMExtraLimb::SwayTilt; }
+					else if ( swayName == "side" ) { lim.sway = SAMRaceDef::SAMExtraLimb::SwaySide; }
+					else
+					{
+						SAM_WARN(MOD, "Race [" + def.id + "] extra limb sway must be true, false, \"tilt\" or"
+							" \"side\"; this limb does not sway.");
+					}
+				}
+				if ( el.contains("root") )
+				{
+					using L = SAMRaceDef::SAMExtraLimb;
+					static const std::map<std::string, int> kRoots = {
+						{ "top", L::RootTop }, { "bottom", L::RootBottom }, { "front", L::RootFront },
+						{ "back", L::RootBack }, { "left", L::RootLeft }, { "right", L::RootRight } };
+					const auto& rt = el["root"];
+					const auto it = rt.is_string() ? kRoots.find(rt.get<std::string>()) : kRoots.end();
+					if ( it != kRoots.end() ) { lim.root = it->second; }
+					else
+					{
+						SAM_WARN(MOD, "Race [" + def.id + "] extra limb root must be \"top\", \"bottom\", \"front\","
+							" \"back\", \"left\" or \"right\"; this limb turns about its middle.");
+					}
+				}
 				def.extraLimbs.push_back(lim);
 			}
 		}
@@ -422,25 +543,77 @@ void SAMRaces::loadFromManifest(const SAMModManifest& manifest)
 		}
 	}
 
-	readMonsterList("allies", def.allies);
+		readMonsterList("allies", def.allies);
 		readMonsterList("enemies", def.enemies);
+		readMonsterList("neutral", def.neutral);
+		readMonsterList("recruits", def.recruits);
 
-		// Declaring both is a contradiction the author needs to resolve, not something to
-		// resolve silently. enemies wins (hostility is the more consequential reading of
-		// an ambiguous file), and we say so.
+		// Declaring a type in two lists is a contradiction the author needs to resolve, not
+		// something to resolve silently. The least friendly wins (enemies, then neutral, then
+		// allies: hostility is the more consequential reading of an ambiguous file), and we say so.
+		auto listed = [](const std::vector<int>& v, int m) { return std::find(v.begin(), v.end(), m) != v.end(); };
 		for ( int m : def.enemies )
 		{
-			if ( std::find(def.allies.begin(), def.allies.end(), m) != def.allies.end() )
+			if ( listed(def.allies, m) || listed(def.neutral, m) )
 			{
 				SAM_WARN(MOD, "Race '" + def.id + "' lists '" + std::string(monstertypename[m])
-					+ "' as BOTH an ally and an enemy — treating it as an enemy.");
+					+ "' as an enemy AND as " + (listed(def.allies, m) ? "an ally" : "neutral")
+					+ " -- treating it as an enemy.");
 			}
 		}
+		for ( int m : def.neutral )
+		{
+			if ( listed(def.allies, m) && !listed(def.enemies, m) )
+			{
+				SAM_WARN(MOD, "Race '" + def.id + "' lists '" + std::string(monstertypename[m])
+					+ "' as BOTH an ally and neutral -- treating it as neutral.");
+			}
+		}
+		const std::vector<int> neverRecruit = {SHOPKEEPER, MINOTAUR, LICH, LICH_ICE, LICH_FIRE,
+			DEVIL, SHADOW, MIMIC, MINIMIMIC, SENTRYBOT, SPELLBOT, GYROBOT, DUMMYBOT, HOLOGRAM, BAT_SMALL};
+		for ( auto it = def.recruits.begin(); it != def.recruits.end(); )
+		{
+			const int m = *it;
+			if ( listed(def.enemies, m) || listed(def.neutral, m)
+				|| std::find(neverRecruit.begin(), neverRecruit.end(), m) != neverRecruit.end() )
+			{
+				SAM_WARN(MOD, "Race '" + def.id + "' cannot recruit '" + std::string(monstertypename[m])
+					+ "' because it is excluded or conflicts with its enemies/neutral lists; ignored.");
+				it = def.recruits.erase(it);
+			}
+			else { ++it; }
+		}
+		def.canOpenTins = getBool("can_open_tins", false);
 		if ( j.contains("starting_spells") && j["starting_spells"].is_array() )
 		{
 			for ( const json& e : j["starting_spells"] )
 			{
 				if ( e.is_string() ) { def.startingSpells.push_back(e.get<std::string>()); }
+			}
+		}
+		// (3.15.0) "starting_items": read exactly as a class's are (sam_classes.cpp), a field of the
+		// wrong type falling back to its default. An unknown item is reported when it is given.
+		if ( j.contains("starting_items") && j["starting_items"].is_array() )
+		{
+			for ( const json& e : j["starting_items"] )
+			{
+				if ( !e.is_object() || !e.contains("type") || !e["type"].is_string() ) { continue; }
+				auto num = [&](const char* k, int dv) { return ( e.contains(k) && e[k].is_number_integer() ) ? e[k].get<int>() : dv; };
+				auto flag = [&](const char* k, bool dv) { return ( e.contains(k) && e[k].is_boolean() ) ? e[k].get<bool>() : dv; };
+				SAMStartingItem si;
+				si.type = e["type"].get<std::string>();
+				if ( si.type.empty() ) { continue; }
+				if ( e.contains("status") && e["status"].is_string() && !e["status"].get<std::string>().empty() )
+				{
+					si.status = e["status"].get<std::string>();
+				}
+				si.beatitude = num("beatitude", 0);
+				si.count = num("count", 1);
+				si.appearance = num("appearance", 0);
+				si.identified = flag("identified", true);
+				si.equip = flag("equip", false);
+				si.hotbarSlot = num("hotbar_slot", -1);
+				def.startingItems.push_back(si);
 			}
 		}
 
@@ -473,7 +646,7 @@ void SAMRaces::loadFromManifest(const SAMModManifest& manifest)
 			+ " CON " + std::to_string(def.con) + " INT " + std::to_string(def.intel)
 			+ " PER " + std::to_string(def.per) + " CHR " + std::to_string(def.chr)
 			+ " HP " + std::to_string(def.hp) + " MP " + std::to_string(def.mp) + ")");
-		if ( !def.allies.empty() || !def.enemies.empty() )
+		if ( !def.allies.empty() || !def.enemies.empty() || !def.neutral.empty() )
 		{
 			std::string line = "  " + def.name + " allegiance:";
 			if ( !def.allies.empty() )
@@ -486,8 +659,14 @@ void SAMRaces::loadFromManifest(const SAMModManifest& manifest)
 				line += " hostile to";
 				for ( int m : def.enemies ) { line += " " + std::string(monstertypename[m]); }
 			}
+			if ( !def.neutral.empty() )
+			{
+				line += " neutral to";
+				for ( int m : def.neutral ) { line += " " + std::string(monstertypename[m]); }
+			}
 			SAM_INFO(MOD, line);
 		}
+		if ( def.canOpenTins ) { SAM_INFO(MOD, "  " + def.name + " opens tins without a tin opener."); }
 	}
 }
 
@@ -557,6 +736,7 @@ void SAMRaces::resolveLimbModels()
 	{
 		SAMRaceDef& def = kv.second;
 		def.limbModelIdx.clear();
+		def.limbBentIdx.clear();
 		def.headModelIdx = -1;
 		def.fpArmIdx = -1;
 		def.fpHandLeftIdx = -1;
@@ -586,6 +766,14 @@ void SAMRaces::resolveLimbModels()
 					"a humanoid, so torso/arm/leg models are ignored. Only 'head' applies on this "
 					"host body. Use a humanoid host_body if you need the limbs.");
 			}
+			// The extra limbs live in the same loop, so they are never drawn on these two either.
+			if ( !def.extraLimbs.empty() && (def.hostMonster == RAT || def.hostMonster == SPIDER) )
+			{
+				SAM_WARN(MOD, "Race [" + def.id + "] declares extra_limbs, but a rat/spider player is "
+					"drawn as one model with no limbs, so they are not drawn on this host body unless "
+					"the player ticks \"disable monster abilities\". Use a humanoid host_body if you "
+					"need them.");
+			}
 		}
 
 		for ( const LimbSlot& slot : kLimbSlots )
@@ -594,6 +782,13 @@ void SAMRaces::resolveLimbModels()
 			if ( it == def.limbModels.end() ) { continue; }
 			const int idx = resolveModelRef(it->second, def.id, slot.key);
 			if ( idx >= 0 ) { def.limbModelIdx[slot.limbType] = idx; }
+
+			auto bent = def.limbModelsBent.find(slot.key);
+			if ( bent != def.limbModelsBent.end() )
+			{
+				const int bentIdx = resolveModelRef(bent->second, def.id, std::string(slot.key) + " (bent)");
+				if ( bentIdx >= 0 ) { def.limbBentIdx[slot.limbType] = bentIdx; }
+			}
 		}
 
 		for ( size_t ei = 0; ei < def.extraLimbs.size(); ++ei )
@@ -648,6 +843,107 @@ int SAMRaces::limbModelFor(int raceId, int limbType)
 	return ( lit == it->second.limbModelIdx.end() ) ? -1 : lit->second;
 }
 
+namespace
+{
+	// The box around a model's FILLED voxels, in the engine's model units (one voxel = 1, centred the
+	// way files.cpp builds the mesh: x and y run from v - size/2 to v - size/2 + 1, z from
+	// v - size/2 - 1 to v - size/2). A .vox canvas is often bigger than what is drawn in it, so the
+	// canvas edge is not where the tail ends. Cached per model; a remount that swaps the model at an
+	// index swaps the voxel_t too, so the pointer is part of the key.
+	// face[root - 1]: for each side a "root" can name (top, bottom, front, back, left, right), the
+	// average position of the voxels on that outermost layer, on the box edge. A tail joins the body through
+	// whatever part of it reaches furthest that way, which is not always the middle of its width.
+	struct SAMFilledBox
+	{
+		const voxel_t* model = nullptr;
+		double lo[3] = { 0, 0, 0 }, hi[3] = { 0, 0, 0 };
+		double face[6][3] = {};
+	};
+
+	const SAMFilledBox& samFilledBox(int modelIdx)
+	{
+		static std::map<int, SAMFilledBox> cache;
+		static const SAMFilledBox kEmpty;
+		if ( modelIdx < 0 || (Uint32)modelIdx >= nummodels || !models || !models[modelIdx] ) { return kEmpty; }
+		const voxel_t* m = models[modelIdx];
+		SAMFilledBox& box = cache[modelIdx];
+		if ( box.model == m ) { return box; }
+		box = SAMFilledBox();
+		box.model = m;
+		if ( !m->data || m->sizex <= 0 || m->sizey <= 0 || m->sizez <= 0 ) { return box; }
+		int lo[3] = { m->sizex, m->sizey, m->sizez }, hi[3] = { -1, -1, -1 };
+		for ( int x = 0; x < m->sizex; ++x )
+			for ( int y = 0; y < m->sizey; ++y )
+				for ( int z = 0; z < m->sizez; ++z )
+				{
+					if ( m->data[z + y * m->sizez + x * m->sizey * m->sizez] == 255 ) { continue; }   // 255 = empty
+					const int v[3] = { x, y, z };
+					for ( int a = 0; a < 3; ++a ) { lo[a] = std::min(lo[a], v[a]); hi[a] = std::max(hi[a], v[a]); }
+				}
+		if ( hi[0] < 0 ) { return box; }   // nothing drawn at all
+		box.lo[0] = lo[0] - m->sizex / 2.0;     box.hi[0] = hi[0] + 1 - m->sizex / 2.0;
+		box.lo[1] = lo[1] - m->sizey / 2.0;     box.hi[1] = hi[1] + 1 - m->sizey / 2.0;
+		box.lo[2] = lo[2] - m->sizez / 2.0 - 1; box.hi[2] = hi[2] - m->sizez / 2.0;
+
+		// Root order: top (z = lo, z runs down), bottom, front (x = hi), back, left (y = lo), right.
+		const int axisOf[6] = { 2, 2, 0, 0, 1, 1 };
+		const int layer[6] = { lo[2], hi[2], hi[0], lo[0], lo[1], hi[1] };
+		const double edge[6] = { box.lo[2], box.hi[2], box.hi[0], box.lo[0], box.lo[1], box.hi[1] };
+		double sum[6][3] = {};
+		int count[6] = {};
+		for ( int x = lo[0]; x <= hi[0]; ++x )
+			for ( int y = lo[1]; y <= hi[1]; ++y )
+				for ( int z = lo[2]; z <= hi[2]; ++z )
+				{
+					if ( m->data[z + y * m->sizez + x * m->sizey * m->sizez] == 255 ) { continue; }
+					const int v[3] = { x, y, z };
+					// The voxel's middle in model units (z cells are shifted down by one, as above).
+					const double mid[3] = { x - m->sizex / 2.0 + 0.5, y - m->sizey / 2.0 + 0.5, z - m->sizez / 2.0 - 0.5 };
+					for ( int f = 0; f < 6; ++f )
+					{
+						if ( v[axisOf[f]] != layer[f] ) { continue; }
+						for ( int a = 0; a < 3; ++a ) { sum[f][a] += mid[a]; }
+						++count[f];
+					}
+				}
+		for ( int f = 0; f < 6; ++f )
+		{
+			for ( int a = 0; a < 3; ++a ) { box.face[f][a] = count[f] ? sum[f][a] / count[f] : (box.lo[a] + box.hi[a]) / 2.0; }
+			box.face[f][axisOf[f]] = edge[f];
+		}
+		return box;
+	}
+}
+
+void SAMRaces::extraLimbFocal(const SAMRaceDef::SAMExtraLimb& lim, double& fx, double& fy, double& fz,
+	double& mx, double& my, double& mz)
+{
+	fx = lim.focalX; fy = lim.focalY; fz = lim.focalZ;
+	mx = my = mz = 0.0;
+	const bool noFocal = ( fx == 0.0 && fy == 0.0 && fz == 0.0 );
+	// No root and no focal: the limb turns about its own middle, as it always has, and the
+	// middle stays reported as on the turning point so "side" turns it exactly as 3.9.1 did.
+	if ( lim.root == SAMRaceDef::SAMExtraLimb::RootNone && noFocal ) { return; }
+	const SAMFilledBox& box = samFilledBox(lim.modelIdx);
+	// Where model point q is drawn, from the turning point, in the limb's frame: focal + q * scale / 2
+	// (a model unit is half a world unit, and the scale is applied after the focal).
+	const double half = lim.scale / 2.0;
+	double c[3] = { 0.0, 0.0, 0.0 };   // the middle of the filled voxels, model units
+	if ( box.model ) { for ( int a = 0; a < 3; ++a ) { c[a] = (box.lo[a] + box.hi[a]) / 2.0; } }
+	if ( lim.root != SAMRaceDef::SAMExtraLimb::RootNone && box.model )
+	{
+		// The point of the model that must sit on the turning point: the average position of the voxels on the
+		// named side's outermost layer. Model axes: x forward, y right, z down (files.cpp builds the
+		// mesh as (x, -z, y) in GL).
+		const double* p = box.face[lim.root - 1];
+		fx -= p[0] * half; fy -= p[1] * half; fz -= p[2] * half;
+	}
+	// The line a "side" swing works from: turning point to the middle of what is drawn. The
+	// model's own origin can sit off that line (files.cpp shifts z by a voxel), and a swing worked
+	// out from it would dip as it went.
+	mx = fx + c[0] * half; my = fy + c[1] * half; mz = fz + c[2] * half;
+}
+
 const std::vector<SAMRaceDef::SAMExtraLimb>* SAMRaces::extraLimbsFor(int raceId)
 {
 	if ( raceId < SAM_RACE_ID_BASE || s_byId.empty() ) { return nullptr; }
@@ -678,6 +974,15 @@ const SAMRaceDef::LimbXform* SAMRaces::limbXformFor(int raceId, int limbType)
 	auto xit = it->second.limbXform.find(limbType);
 	if ( xit == it->second.limbXform.end() || !xit->second.any ) { return nullptr; }
 	return &xit->second;
+}
+
+int SAMRaces::limbBentModelFor(int raceId, int limbType)
+{
+	if ( raceId < SAM_RACE_ID_BASE || s_byId.empty() ) { return -1; }
+	auto it = s_byId.find(raceId);
+	if ( it == s_byId.end() ) { return -1; }
+	auto bit = it->second.limbBentIdx.find(limbType);
+	return ( bit == it->second.limbBentIdx.end() ) ? -1 : bit->second;
 }
 
 bool SAMRaces::usesLimbOverride(int raceId, int limbType)
@@ -768,7 +1073,12 @@ std::vector<std::string> SAMRaces::limbModelPaths()
 			if ( SAMModels::vanillaModelIndexForPath(fpRef) >= 0 ) { continue; }
 			if ( std::find(out.begin(), out.end(), fpRef) == out.end() ) { out.push_back(fpRef); }
 		}
-		for ( const auto& lm : kv.second.limbModels )
+		// Both maps: a bent arm is a model this mod ships like any other, and if it is not
+		// collected here its .vox is never appended to the model table and the arm resolves
+		// to nothing.
+		std::vector<const std::map<std::string, std::string>*> samLimbMaps = { &kv.second.limbModels, &kv.second.limbModelsBent };
+		for ( const auto* samMap : samLimbMaps )
+		for ( const auto& lm : *samMap )
 		{
 			const std::string& ref = lm.second;
 			if ( ref.size() < 5 || ref.find('/') == std::string::npos ) { continue; }
@@ -795,10 +1105,26 @@ int SAMRaces::declaredAllegiance(int raceId, int monsterType)
 	if ( it == s_byId.end() ) { return -1; }
 	const SAMRaceDef& def = it->second;
 
-	// enemies first: a type in both lists is hostile, matching the load-time warning.
+	// The least friendly list first, matching the load-time warnings: enemies, neutral, allies.
 	for ( int m : def.enemies ) { if ( m == monsterType ) { return 0; } }
+	for ( int m : def.neutral ) { if ( m == monsterType ) { return 2; } }
 	for ( int m : def.allies )  { if ( m == monsterType ) { return 1; } }
+	for ( int m : def.recruits ) { if ( m == monsterType ) { return 1; } }
 	return -1;
+}
+
+bool SAMRaces::canRecruit(int raceId, int monsterType, int statAppearance)
+{
+	if ( statAppearance != 0 || raceId < SAM_RACE_ID_BASE || monsterType <= 0 || monsterType >= NUMMONSTERS ) { return false; }
+	const SAMRaceDef* def = get(raceId);
+	return def && std::find(def->recruits.begin(), def->recruits.end(), monsterType) != def->recruits.end();
+}
+
+bool SAMRaces::canOpenTins(int raceId, int statAppearance)
+{
+	if ( raceId < SAM_RACE_ID_BASE || statAppearance != 0 || s_byId.empty() ) { return false; }
+	const SAMRaceDef* def = get(raceId);
+	return def && def->canOpenTins;
 }
 
 void SAMRaces::clear()
@@ -820,6 +1146,20 @@ const SAMRaceDef* SAMRaces::get(int raceId)
 {
 	auto it = s_byId.find(raceId);
 	return (it != s_byId.end()) ? &it->second : nullptr;
+}
+
+int SAMRaces::visionBonus(int raceId, int statAppearance)
+{
+	if ( statAppearance != 0 ) { return 0; }
+	const SAMRaceDef* def = get(raceId);
+	return def ? def->vision : 0;
+}
+
+int SAMRaces::sneakVisionBonus(int raceId, int statAppearance)
+{
+	if ( statAppearance != 0 ) { return 0; }
+	const SAMRaceDef* def = get(raceId);
+	return def ? def->sneakVision : 0;
 }
 
 bool SAMRaces::requiresBloodDiet(int raceId)
@@ -893,6 +1233,51 @@ int SAMRaces::raceIdForKey(uint32_t key)
 	return ( it != s_byKey.end() ) ? it->second : -1;
 }
 
+std::string SAMRaces::saveIdTable()
+{
+	std::string out;
+	for ( const auto& kv : s_byId )
+	{
+		if ( kv.second.id.empty() ) { continue; }
+		if ( !out.empty() ) { out += ';'; }
+		out += std::to_string(kv.first) + "=" + kv.second.id;
+	}
+	return out;
+}
+
+bool SAMRaces::remapSavedRaceIds(const std::string& savedTable,
+	std::map<int, int>& oldToNew, std::map<int, std::string>& unresolved)
+{
+	oldToNew.clear();
+	unresolved.clear();
+	if ( savedTable.empty() ) { return false; }
+	// Same guard, for the same reason, as SAMItems::remapSavedItemIds: the registry only exists while a
+	// mod set is MOUNTED, and getSaveGameInfo also runs for the main menu's save-slot list after S.A.M
+	// has unloaded. Judging then would call every race "removed".
+	if ( SAMWorkshop::manifests().empty() ) { return false; }
+	size_t start = 0;
+	while ( start < savedTable.size() )
+	{
+		size_t end = savedTable.find(';', start);
+		if ( end == std::string::npos ) { end = savedTable.size(); }
+		const std::string entry = savedTable.substr(start, end - start);
+		const size_t eq = entry.find('=');
+		if ( eq != std::string::npos && eq > 0 )
+		{
+			const int savedId = std::atoi(entry.substr(0, eq).c_str());
+			const std::string name = entry.substr(eq + 1);
+			if ( savedId >= SAM_RACE_ID_BASE && !name.empty() )
+			{
+				const int now = raceIdForIdString(name);
+				if ( now >= 0 ) { oldToNew[savedId] = now; }
+				else { unresolved[savedId] = name; }
+			}
+		}
+		start = end + 1;
+	}
+	return true;
+}
+
 std::string SAMRaces::canonicalName(int raceId)
 {
 	if ( raceId >= SAM_RACE_ID_BASE )
@@ -929,6 +1314,66 @@ std::string SAMRaces::description(int raceId)
 	return (it != s_byId.end()) ? it->second.description : std::string();
 }
 
+std::string SAMRaces::iconPath(int raceId)
+{
+	// Resolved (and any problem reported) once when the race loaded, so this is a plain read: the HUD
+	// asks for it when a bar's name is refreshed.
+	auto it = s_byId.find(raceId);
+	return (it != s_byId.end()) ? it->second.iconResolved : std::string();
+}
+
+// A player of a registered custom race in the race's own form: in its own body (`creature`), its
+// abilities on and neither shapeshifted nor polymorphed. Null otherwise. The shopkeeper check's test
+// (actmonster.cpp): abilities off make the player a human to the game, as they do for a vanilla race,
+// and a shapeshift or polymorph can leave `type` equal to the host body.
+static const SAMRaceDef* samRaceInOwnForm(const Stat& stats, int creature)
+{
+	if ( stats.playerRace < SAM_RACE_ID_BASE || stats.stat_appearance != 0
+		|| stats.getEffectActive(EFF_SHAPESHIFT) || stats.getEffectActive(EFF_POLYMORPH) )
+	{
+		return nullptr;
+	}
+	auto it = s_byId.find(stats.playerRace);
+	return (it != s_byId.end() && it->second.hostMonster == creature) ? &it->second : nullptr;
+}
+
+std::string SAMRaces::speciesNameFor(const Stat& stats, int creature)
+{
+	const SAMRaceDef* d = samRaceInOwnForm(stats, creature);
+	return d ? d->name : std::string();
+}
+
+int SAMRaces::emoteSound(const Stat& stats)
+{
+	const SAMRaceDef* d = samRaceInOwnForm(stats, (int)stats.type);
+	if ( !d || d->emoteSounds.empty() ) { return -1; }
+	// A race that names its own sounds never falls back to its body's noise: a pick no loaded mod can play
+	// is 0, which the engine's emote code reads as "no noise" (a goblin-bodied race with a typo would
+	// otherwise grunt like a goblin half the time).
+	const int slot = emoteSoundForRace(stats.playerRace);
+	return slot >= 0 ? slot : 0;
+}
+
+int SAMRaces::emoteSoundForRace(int raceId)
+{
+	auto it = s_byId.find(raceId);
+	if ( it == s_byId.end() || it->second.emoteSounds.empty() ) { return -1; }
+	const std::vector<std::string>& sounds = it->second.emoteSounds;
+	const std::string& id = sounds[sounds.size() == 1 ? 0 : (size_t)local_rng.uniform(0, (int)sounds.size() - 1)];
+	const int slot = SAMSounds::soundIndexForId(id);
+	if ( slot < 0 )
+	{
+		// Once per sound: a player can press Use on nothing every five seconds for a whole run.
+		static std::set<std::string> warned;
+		if ( warned.insert(id).second )
+		{
+			SAM_WARN(MOD, "Race '" + it->second.id + "' lists \"" + id + "\" under emote_sounds, but no loaded mod"
+				" registers that sound (or none of its files loaded) -- that noise is silent.");
+		}
+	}
+	return slot;
+}
+
 void SAMRaces::applyStats(int raceId, Stat* myStats)
 {
 	if ( !myStats || raceId < SAM_RACE_ID_BASE ) { return; }
@@ -948,4 +1393,416 @@ void SAMRaces::applyStats(int raceId, Stat* myStats)
 	myStats->HP += d.hp;   myStats->MAXHP += d.hp;
 	myStats->MP += d.mp;   myStats->MAXMP += d.mp;
 	// The caller's unconditional std::max(1, ...) clamp runs right after this.
+}
+
+// ---- compendium pages (from 3.11.0) ---------------------------------------------------------
+
+namespace
+{
+	// Every page key starts with this, so no page can take a game page's key and the engine can tell
+	// them apart (a race id is not checked for a namespace, so "goblin" would otherwise be possible).
+	const char* const kCompendiumKeyPrefix = "sam:";
+	// The heading the pages sit under in the compendium's own order; the game writes its headings
+	// with the same four spaces ("    BEASTFOLK").
+	const char* const kCompendiumHeading = "    CUSTOM RACES";
+
+	// What models.txt says about each base-game model number: whether it is a thing a creature wears or
+	// holds (weapons, armour, hats, cloaks, quivers all live under models/items/) rather than part of its
+	// body, and whether it is a bent arm, the model the game draws for an arm that holds something (every
+	// one has "bent" in its file name: FemaleArmBentRight, GoblinArmLeftBent, gnome_rightarmbent, ...).
+	struct ModelKinds
+	{
+		std::vector<bool> item, bent;
+		bool isItem(int s) const { return s >= 0 && s < (int)item.size() && item[s]; }
+		bool isBent(int s) const { return s >= 0 && s < (int)bent.size() && bent[s]; }
+	};
+	ModelKinds compendiumModelKinds()
+	{
+		ModelKinds out;
+		const char* const list = "models/models.txt";
+		if ( !PHYSFS_getRealDir(list) ) { return out; }
+		std::string path = PHYSFS_getRealDir(list);
+		path.append(PHYSFS_getDirSeparator()).append(list);
+		File* fp = openDataFile(path.c_str(), "rb");
+		if ( !fp ) { return out; }
+		char name[PATH_MAX];
+		while ( !fp->eof() )
+		{
+			fp->gets2(name, PATH_MAX);
+			std::string file = name;
+			for ( char& c : file ) { c = (char)std::tolower((unsigned char)c); }
+			const std::size_t slash = file.find_last_of('/');
+			out.item.push_back(file.compare(0, 13, "models/items/") == 0);
+			out.bent.push_back(file.find("bent", slash == std::string::npos ? 0 : slash) != std::string::npos);
+		}
+		FileIO::close(fp);
+		return out;
+	}
+
+	// Where the game puts a player's body part (1 torso ... 5 left arm), relative to the body, when it holds
+	// this model under this head (actplayer.cpp: the body's limbs.txt turning point, an arm's bend, then
+	// Entity::setHumanoidLimbOffset, which moves and nudges the part per body, per model and per head; it is
+	// run here on a stand-in body and part, built the way the game builds its own compendium poses).
+	// holding: an arm that holds something is bent and turns about a point further forward and higher; an
+	// empty one hangs. The right arm's sideways nudges are the left arm's mirrored.
+	struct Placement { real_t x = 0, y = 0, z = 0, fx = 0, fy = 0, fz = 0; };
+	Placement gamePlacement(int host, std::size_t part, int model, int head, bool holding, real_t bodyYaw)
+	{
+		static const int kLimbType[6] = { -1, LIMB_HUMANOID_TORSO, LIMB_HUMANOID_RIGHTLEG, LIMB_HUMANOID_LEFTLEG,
+			LIMB_HUMANOID_RIGHTARM, LIMB_HUMANOID_LEFTARM };
+		Entity body(-1, 0, nullptr, nullptr);
+		body.sprite = head;
+		body.yaw = bodyYaw;
+		Entity limb(-1, 0, nullptr, nullptr);
+		limb.sprite = model;
+		limb.focalx = limbs[host][part][0];
+		limb.focaly = limbs[host][part][1];
+		limb.focalz = limbs[host][part][2];
+		if ( part >= 4 )
+		{
+			const real_t s = ( part == 4 ) ? 1.0 : -1.0;
+			if ( holding )
+			{
+				if ( host == AUTOMATON ) { limb.focalx += 1.5; limb.focaly += 0.25 * s; limb.focalz -= 1.0; }
+				else if ( host == MYCONID || host == SALAMANDER ) { limb.focalx += 0.75; limb.focaly += 0.25 * s; limb.focalz -= 0.75; }
+				else if ( host == GREMLIN || host == GNOME ) { limb.focalx += 1.0; limb.focaly += 0.25 * s; limb.focalz -= 0.75; }
+				else if ( host != INCUBUS && host != SUCCUBUS ) { limb.focalx += 0.75; limb.focalz -= 0.75; }
+			}
+			else if ( host == INCUBUS || host == SUCCUBUS ) { limb.focalx -= 0.25; limb.focaly -= 0.25 * s; }
+			else if ( host == DRYAD )
+			{
+				limb.focaly -= 0.25 * s;
+				if ( model == (part == 4 ? 1966 : 1965) || model == (part == 4 ? 1970 : 1969) ) { limb.focaly += 0.25 * s; }
+			}
+			else if ( host == MYCONID && model == (part == 4 ? 2000 : 1999) ) { limb.focaly += 0.25 * s; }
+		}
+		body.setHumanoidLimbOffset(&limb, (Monster)host, kLimbType[part]);
+		Placement p;
+		p.x = limb.x; p.y = limb.y; p.z = limb.z;
+		p.fx = limb.focalx; p.fy = limb.focaly; p.fz = limb.focalz;
+		return p;
+	}
+
+	// The head is the player entity itself, turned about the body's limbs.txt line 0 (actplayer.cpp); only
+	// three of the game's own heads move it further, and a troll's moves for every head.
+	real_t headFocalTweak(int host, int head)
+	{
+		if ( host == GOATMAN && head == 768 ) { return -0.25; }
+		if ( (host == DRYAD && (head == 1992 || head == 1993)) || (host == MYCONID && head == 1998) ) { return 0.5; }
+		return 0.0;
+	}
+
+	std::string monsterDisplayName(int type)
+	{
+		if ( type < 0 || type >= NUMMONSTERS ) { return std::string(); }
+		std::string s = getMonsterLocalizedName((Monster)type);
+		camelCaseString(s);
+		return s;
+	}
+
+	std::string monsterList(const std::vector<int>& types)
+	{
+		std::string out;
+		for ( int t : types )
+		{
+			const std::string n = monsterDisplayName(t);
+			if ( n.empty() ) { continue; }
+			if ( !out.empty() ) { out += ", "; }
+			out += n;
+		}
+		return out;
+	}
+
+	// A starting spell's name as the game shows it, from the same two places applySpells looks.
+	std::string spellDisplayName(const std::string& sp)
+	{
+		std::string lower = sp;
+		for ( char& c : lower ) { c = (char)std::tolower((unsigned char)c); }
+		for ( const auto& kv : ItemTooltips.spellItems )
+		{
+			if ( kv.second.internalName == lower ) { return kv.second.name; }
+		}
+		if ( const SAMSpellDef* s = SAMSpells::getSpellByName(sp) )
+		{
+			if ( !s->name.empty() ) { return s->name; }
+		}
+		return sp;
+	}
+
+	// What a race changes, a line each: the page's ABILITIES list. The page turns a '-' that starts a
+	// line into the game's bullet, and wraps a line too long for it.
+	std::vector<std::string> compendiumLines(const SAMRaceDef& d)
+	{
+		auto tiles = [](int n) { n = std::abs(n); return std::to_string(n) + (n == 1 ? " tile" : " tiles"); };
+		std::vector<std::string> lines;
+		lines.push_back("- " + monsterDisplayName(d.hostMonster) + " body");
+		std::string stats;
+		const std::pair<const char*, int> deltas[] = { { "STR", d.str }, { "DEX", d.dex }, { "CON", d.con },
+			{ "INT", d.intel }, { "PER", d.per }, { "CHR", d.chr }, { "HP", d.hp }, { "MP", d.mp } };
+		for ( const auto& p : deltas )
+		{
+			if ( p.second == 0 ) { continue; }
+			if ( !stats.empty() ) { stats += ", "; }
+			stats += std::string(p.second > 0 ? "+" : "") + std::to_string(p.second) + " " + p.first;
+		}
+		if ( !stats.empty() ) { lines.push_back("- " + stats); }
+		if ( d.vision != 0 )
+		{
+			lines.push_back("- Sees " + tiles(d.vision) + (d.vision > 0 ? " further" : " less far") + " in the dark");
+		}
+		if ( d.sneakVision != 0 )
+		{
+			lines.push_back("- Sees " + tiles(d.sneakVision) + (d.sneakVision > 0 ? " further" : " less far")
+				+ " sneaking without a light");
+		}
+		if ( d.bloodDiet ) { lines.push_back("- Drinks blood instead of eating"); }
+		if ( d.canOpenTins ) { lines.push_back("- Opens tins without a tin opener"); }
+		if ( !d.startingSpells.empty() )
+		{
+			std::string names;
+			for ( const std::string& sp : d.startingSpells )
+			{
+				if ( !names.empty() ) { names += ", "; }
+				names += spellDisplayName(sp);
+			}
+			lines.push_back("- Knows " + names);
+		}
+		if ( !d.recruits.empty() ) { lines.push_back("- Recruits " + monsterList(d.recruits)); }
+		if ( !d.allies.empty() ) { lines.push_back("- Allies: " + monsterList(d.allies)); }
+		if ( !d.enemies.empty() ) { lines.push_back("- Enemies: " + monsterList(d.enemies)); }
+		if ( !d.neutral.empty() ) { lines.push_back("- Neutral: " + monsterList(d.neutral)); }
+		return lines;
+	}
+
+	// The race's model for its page, into `out`: the host body's compendium pose wearing the least
+	// armour on its body, minus whatever it wears or holds past its six body parts, with the race's own
+	// head, limbs and extra limbs put on the way the player limb loop puts them on (actplayer.cpp),
+	// standing still. Returns the pose's name, or "" when the host body has none.
+	std::string buildCompendiumModel(int raceId, const SAMRaceDef& d, const std::string& hostEntry,
+		const ModelKinds& kinds, Compendium_t::ObjectLimbs_t& out, int& ownParts, int& extras)
+	{
+		ownParts = 0;
+		extras = 0;
+		out.entities.clear();
+		auto isItem = [&](int s) { return kinds.isItem(s); };
+		const auto host = CompendiumEntries.monsters.find(hostEntry);
+		if ( host == CompendiumEntries.monsters.end() ) { return std::string(); }
+
+		const Compendium_t::ObjectLimbs_t* pose = nullptr;
+		std::string poseName;
+		int leastArmour = 1 << 30;
+		for ( const std::string& name : host->second.models )
+		{
+			auto f = CompendiumEntries.compendiumObjectLimbs.find(name);
+			if ( f == CompendiumEntries.compendiumObjectLimbs.end() || f->second.entities.empty() ) { continue; }
+			int armour = 0;
+			for ( size_t i = 1; i < 6 && i < f->second.entities.size(); ++i )
+			{
+				if ( isItem(f->second.entities[i].sprite) ) { ++armour; }
+			}
+			if ( armour < leastArmour ) { leastArmour = armour; pose = &f->second; poseName = name; }
+		}
+		if ( !pose ) { return std::string(); }
+
+		out.baseCamera = pose->baseCamera;
+		out.currentCamera = pose->baseCamera;
+		// A pose lists the body first (the head), then torso, right leg, left leg, right arm, left arm,
+		// then what it wears or holds and any parts of its own (wings, fronds, a tail). With the race's
+		// abilities on, the game draws a rat or spider player as one model, with no limbs and no extra
+		// limbs (actplayer.cpp: the limb loop is under isHumanoid), so those two keep their pose as it is
+		// and get nothing added. The race's head would replace that whole one model in game, which a
+		// pose of parts cannot show.
+		const bool creatureBody = d.hostMonster == SPIDER || d.hostMonster == RAT;
+		const bool humanoid = !creatureBody && pose->entities.size() >= 6;
+		static const int kLimbFor[6] = { -1, LIMB_HUMANOID_TORSO, LIMB_HUMANOID_RIGHTLEG, LIMB_HUMANOID_LEFTLEG,
+			LIMB_HUMANOID_RIGHTARM, LIMB_HUMANOID_LEFTARM };
+		out.entities.reserve(pose->entities.size() + d.extraLimbs.size());
+		bool replaced[6] = { false, false, false, false, false, false };
+		for ( size_t i = 0; i < pose->entities.size(); ++i )
+		{
+			const Entity& src = pose->entities[i];
+			if ( i >= 6 && isItem(src.sprite) ) { continue; }   // a weapon, shield, hat, cloak or quiver
+			out.entities.push_back(Entity(-1, 0, nullptr, nullptr));
+			Entity& e = out.entities.back();
+			e.x = src.x; e.y = src.y; e.z = src.z;
+			e.focalx = src.focalx; e.focaly = src.focaly; e.focalz = src.focalz;
+			e.yaw = src.yaw; e.pitch = src.pitch; e.roll = src.roll;
+			e.scalex = src.scalex; e.scaley = src.scaley; e.scalez = src.scalez;
+			e.sprite = src.sprite;
+			if ( !humanoid || i > 5 ) { continue; }
+			const int model = ( i == 0 ) ? SAMRaces::headModelFor(raceId) : SAMRaces::limbModelFor(raceId, kLimbFor[i]);
+			if ( model >= 0 ) { e.sprite = model; replaced[i] = true; ++ownParts; }
+		}
+
+		if ( humanoid )
+		{
+			// A pose's numbers are the monster's own placement of the models it wears, which the game's player
+			// code mostly shares: but not for every model. A bent arm, holding something, turns about a point
+			// 0.75 further forward and higher than a hanging one, a gremlin turns a torso that is not its own
+			// about another point, and so on. So a part moves only by what the game would move it for its new
+			// model (or the new head), and a race's own arm holds nothing, so it hangs, unturned.
+			const int poseHead = pose->entities[0].sprite;
+			const int pageHead = out.entities[0].sprite;
+			const real_t bodyYaw = out.entities[0].yaw;
+			out.entities[0].focalz += headFocalTweak(d.hostMonster, pageHead) - headFocalTweak(d.hostMonster, poseHead);
+			for ( size_t i = 1; i <= 5; ++i )
+			{
+				Entity& e = out.entities[i];
+				const int poseModel = pose->entities[i].sprite;
+				if ( replaced[i] || pageHead != poseHead )
+				{
+					const bool arm = i >= 4;
+					const bool poseHolding = arm && kinds.isBent(poseModel);
+					const Placement was = gamePlacement(d.hostMonster, i, poseModel, poseHead, poseHolding, bodyYaw);
+					const Placement now = gamePlacement(d.hostMonster, i, e.sprite, pageHead, poseHolding && !replaced[i], bodyYaw);
+					e.x += now.x - was.x;
+					e.y += now.y - was.y;
+					e.z += now.z - was.z;
+					e.focalx += now.fx - was.fx;
+					e.focaly += now.fy - was.fy;
+					e.focalz += now.fz - was.fz;
+					if ( arm && replaced[i] ) { e.yaw = bodyYaw; e.pitch = 0.0; e.roll = 0.0; }
+				}
+				if ( const SAMRaceDef::LimbXform* xf = SAMRaces::limbXformFor(raceId, kLimbFor[i]) )
+				{
+					// The player limb loop's own transform, applied last, as there (actplayer.cpp).
+					e.scalex = e.scaley = e.scalez = (real_t)xf->scale;
+					e.focalx += xf->offX;
+					e.focaly += xf->offY;
+					e.focalz += xf->offZ;
+					e.pitch += xf->pitch;
+					e.roll += xf->roll;
+				}
+			}
+		}
+
+		// Extra limbs, as the default case of the player limb loop places them: on the body (the
+		// head's own position), turning with the head's pitch for "head", or on the torso; then moved
+		// by the offsets in the body's facing. No sway: the page's model stands still.
+		const real_t bodyX = out.entities[0].x, bodyY = out.entities[0].y, bodyZ = out.entities[0].z;
+		const real_t bodyYaw = out.entities[0].yaw, bodyPitch = out.entities[0].pitch;
+		const real_t torsoX = humanoid ? out.entities[1].x : bodyX;
+		const real_t torsoY = humanoid ? out.entities[1].y : bodyY;
+		const real_t torsoZ = humanoid ? out.entities[1].z : bodyZ;
+		for ( const SAMRaceDef::SAMExtraLimb& lim : d.extraLimbs )
+		{
+			if ( lim.modelIdx < 0 || creatureBody ) { continue; }
+			out.entities.push_back(Entity(-1, 0, nullptr, nullptr));
+			Entity& e = out.entities.back();
+			e.sprite = lim.modelIdx;
+			e.scalex = e.scaley = e.scalez = (real_t)lim.scale;
+			double fx = 0.0, fy = 0.0, fz = 0.0, mx = 0.0, my = 0.0, mz = 0.0;
+			SAMRaces::extraLimbFocal(lim, fx, fy, fz, mx, my, mz);
+			e.focalx = (real_t)fx;
+			e.focaly = (real_t)fy;
+			e.focalz = (real_t)fz;
+			e.yaw = bodyYaw + (real_t)(lim.yawOffsetDeg * PI / 180.0);
+			e.pitch = (real_t)lim.pitch;
+			e.roll = (real_t)lim.roll;
+			e.x = bodyX; e.y = bodyY; e.z = bodyZ;
+			if ( lim.attach == "torso" && humanoid ) { e.x = torsoX; e.y = torsoY; e.z = torsoZ; }
+			else if ( lim.attach == "head" ) { e.pitch = bodyPitch + (real_t)lim.pitch; }
+			e.x += lim.offSide * cos(bodyYaw + PI / 2) + lim.offFwd * cos(bodyYaw);
+			e.y += lim.offSide * sin(bodyYaw + PI / 2) + lim.offFwd * sin(bodyYaw);
+			e.z += lim.offUp;
+			++extras;
+		}
+		return poseName;
+	}
+}
+
+bool SAMRaces::isCompendiumPage(const std::string& key)
+{
+	return key.compare(0, strlen(kCompendiumKeyPrefix), kCompendiumKeyPrefix) == 0;
+}
+
+void SAMRaces::addCompendiumPages(bool arachnophobia)
+{
+	using Pages = Compendium_t::CompendiumMonsters_t;
+
+	// Out with what the last call added: the races may have changed since, and the game's own
+	// reloads leave the models and unlocks of old pages behind.
+	for ( auto& list : Pages::contents_unfiltered )
+	{
+		auto& v = list.second;
+		v.erase(std::remove_if(v.begin(), v.end(), [](const std::pair<std::string, std::string>& e) {
+			return isCompendiumPage(e.first) || (e.first == "-" && e.second == kCompendiumHeading);
+		}), v.end());
+	}
+	auto dropPages = [](auto& table) {
+		for ( auto it = table.begin(); it != table.end(); )
+		{
+			if ( isCompendiumPage(it->first) ) { it = table.erase(it); }
+			else { ++it; }
+		}
+	};
+	dropPages(CompendiumEntries.monsters);
+	dropPages(Pages::contentsMap);
+	dropPages(Pages::unlocks);
+	dropPages(CompendiumEntries.compendiumObjectLimbs);
+	if ( s_byId.empty() ) { return; }
+
+	const ModelKinds kinds = compendiumModelKinds();
+	auto& byKind = Pages::contents_unfiltered["default"];
+	auto alpha = Pages::contents_unfiltered.find("alphabetical");
+	byKind.push_back(std::make_pair(std::string("-"), std::string(kCompendiumHeading)));
+	for ( const auto& kv : s_byId )
+	{
+		const SAMRaceDef& d = kv.second;
+		const std::string key = kCompendiumKeyPrefix + d.id;
+		std::string title = d.name.empty() ? d.id : d.name;
+		for ( char& c : title ) { c = (char)std::toupper((unsigned char)c); }   // the game's entries are upper case
+		byKind.push_back(std::make_pair(key, title));
+		if ( alpha != Pages::contents_unfiltered.end() )
+		{
+			auto& v = alpha->second;
+			auto at = std::find_if(v.begin(), v.end(), [&](const std::pair<std::string, std::string>& e) {
+				return e.first != "-" && e.second > title;
+			});
+			v.insert(at, std::make_pair(key, title));
+		}
+		Pages::contentsMap[key] = title;
+		Pages::unlocks[key] = Compendium_t::UNLOCKED_VISITED;   // nothing to find or pay for: it is the player's own race
+
+		Pages::Monster_t page;
+		page.monsterType = d.hostMonster;   // the damage row reads the host body's table, as the race's players do
+		page.species = Pages::SPECIES_NONE;
+		page.resistances.fill(0);
+		// The game's own page for the host body, whose pose, kind and resistance marks the race's page
+		// takes; with the arachnophobia filter on, the spider's is the crab's.
+		const std::string hostEntry = ( d.hostMonster == SPIDER && arachnophobia ) ? std::string("crab")
+			: std::string(monstertypename[d.hostMonster]);
+		const auto host = CompendiumEntries.monsters.find(hostEntry);
+		if ( host != CompendiumEntries.monsters.end() )
+		{
+			page.species = host->second.species;
+			page.resistances = host->second.resistances;
+		}
+		{
+			// The race's lore, or else its description, a line per '\n' as written; the page wraps a line
+			// too long for it.
+			std::istringstream in(d.lore.empty() ? d.description : d.lore);
+			std::string line;
+			while ( std::getline(in, line) ) { page.blurb.push_back(line); }
+		}
+		page.abilities = compendiumLines(d);
+
+		int own = 0, extras = 0;
+		Compendium_t::ObjectLimbs_t& model = CompendiumEntries.compendiumObjectLimbs[key];
+		const std::string pose = buildCompendiumModel(kv.first, d, hostEntry, kinds, model, own, extras);
+		if ( pose.empty() )
+		{
+			CompendiumEntries.compendiumObjectLimbs.erase(key);
+			SAM_WARN(MOD, "Race [" + d.id + "]: the compendium has no picture of a " + d.hostBodyName
+				+ " body to dress, so its compendium page has no model.");
+		}
+		else
+		{
+			page.models.push_back(key);
+			SAM_INFO(MOD, "Compendium page for race [" + d.id + "]: " + d.hostBodyName + " body (pose " + pose + "), "
+				+ std::to_string((int)model.entities.size() - extras) + " parts, " + std::to_string(own)
+				+ " of them the race's own, " + std::to_string(extras) + " extra limb(s).");
+		}
+		CompendiumEntries.monsters[key] = page;
+	}
 }

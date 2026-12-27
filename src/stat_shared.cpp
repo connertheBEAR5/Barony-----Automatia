@@ -18,7 +18,7 @@ See LICENSE for details.
 #include "prng.hpp"
 
 // Constructor
-Stat::Stat(Sint32 sprite) :
+Stat::Stat(Sint32 sprite, const InitializationMode mode) :
 	sneaking(MISC_FLAGS[1]),
 	allyItemPickup(MISC_FLAGS[2]),
 	allyClass(MISC_FLAGS[3]),
@@ -42,7 +42,8 @@ Stat::Stat(Sint32 sprite) :
 {
 	this->type = NOTHING;
 	strcpy(this->name, "");
-	strcpy(this->obituary, Language::get(1500));
+	strcpy(this->obituary, mode == InitializationMode::GameplayDefaults
+		? Language::get(1500) : "");
 	this->defending = false;
 	this->poisonKiller = 0;
 	this->burningInflictedBy = 0;
@@ -52,7 +53,11 @@ Stat::Stat(Sint32 sprite) :
 	this->killer_uid = 0;
 	this->killer_item = WOODEN_SHIELD;
 	this->killer_name = "";
-	this->sex = static_cast<sex_t>(local_rng.rand() % 2);
+	// A detached checkpoint candidate must not advance the process RNG merely
+	// because an object is being staged. Its recorded state is applied after
+	// construction by the restoration path.
+	this->sex = mode == InitializationMode::GameplayDefaults
+		? static_cast<sex_t>(local_rng.rand() % 2) : MALE;
 	this->stat_appearance = 0;
 	this->HP = 10;
 	this->MAXHP = 10;
@@ -143,14 +148,15 @@ Stat::Stat(Sint32 sprite) :
 	this->amulet = NULL;
 	this->ring = NULL;
 	this->mask = NULL;
-#if defined(USE_FMOD) || defined(USE_OPENAL)
+	// A detached candidate must never carry an indeterminate backend channel
+	// into staged reconstruction. This is also safe in no-audio builds, where
+	// the field is an opaque void* and is otherwise unused.
 	this->monster_sound = nullptr;
-#endif
 	this->monster_idlevar = 1;
 	this->magic_effects.first = NULL;
 	this->magic_effects.last = NULL;
 
-	if ( multiplayer != CLIENT )
+	if ( mode == InitializationMode::GameplayDefaults && multiplayer != CLIENT )
 	{
 		setDefaultMonsterStats(this, (int)sprite);
 	}

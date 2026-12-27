@@ -1,77 +1,158 @@
-# Testing
+# Testing guide
 
-Last verified against 7ee728300eb7451150fd12efc48e75b3342ddcc9 on 2026-10-09.
+Historical baseline verified against `HEAD` `17d226ce` on 2026-10-13. The current dirty-worktree verification below is scoped to Automatia MCP/gameplay controls and is not a replacement for the full baseline.
 
-## Running CTest
+Automatia is layered so each result states what it proves:
 
-Configure with BUILD_TESTING=ON, build the chosen configuration, then run:
+```text
+CTest
+  -> characterization and format tests
+  -> logical replay
+  -> Bug Capsules and evidence/hashes
+  -> runner process/result validation
+  -> local multiplayer replay and fault orchestration
+  -> Steam/external/VR acceptance gates
+```
 
-~~~powershell
-ctest --test-dir <build-dir> -C Release --output-on-failure
-~~~
+## Required baseline
 
-The current registered tests are:
+```powershell
+cmake --build build-codex-master --config Release --parallel 6
+ctest --test-dir build-codex-master -C Release --output-on-failure
+python tools/automatia_test.py self-test --repo-root .
+python tools/automatia_test.py list --repo-root . `
+  --build-dir build-codex-master --config Release
+```
 
-- custom_dialogue_document and quest_ownership: JSON dialogue, quest schema,
-  ownership, and validation.
-- automatia_foundation: save envelopes, identities, party/late-join wire
-  boundaries, unknown-field/custom-item retention.
-- sam_21_integration_contract, sam_room_generation, sam_framework_refresh:
-  S.A.M. contracts, deterministic room injection, and refresh behavior.
-- text_source_script: native/extension script parsing and registry behavior.
-- minimimic_authored_characterization: authored Mini Mimic properties and
-  runtime characterization contracts.
-- room_group and procedural_room_generation: editor room-group and generated
-  room metadata.
-- vertical_navigation, cross_floor_path, playable_z_characterization:
-  vertical movement/path and Playable-Z/map/save compatibility.
-- party_backend, social_party_ui_model, party_chat: persistent party
-  operations, recipient UI state, and chat routing models.
-- illusion_magic, skill_books, player_movement_math: feature models and movement
-  calculations.
-- audio_backend_configuration: generated audio backend selection.
-- OpenXR-enabled builds additionally register vr_ui_math, vr_controls,
-  vr_gestures, vr_item_pose, and vr_model_profile.
+At that historical baseline, CTest had 33 registered, 32 runnable, 32 passed, and
+`playable_z_runtime_characterization` disabled. The disabled test launches the
+full graphical runtime and requires a display, audio device, and explicit exit
+control; it is not silently treated as a pass.
 
-## Graphical runtime characterization
+## Current Automatia MCP and gameplay-control checks
 
-playable_z_runtime_characterization launches the full game with
---automatia-stage4d-z3-transition-characterization. On Windows it is disabled
-by default because it requires a display, audio/device setup, and controlled
-interactive exit. Enable BARONY_ENABLE_GRAPHICAL_RUNTIME_CTEST=ON only on a
-runner prepared for that test. A disabled test is not a pass.
+Verification on 2026-11-02 in the intentionally dirty worktree. These focused
+checks do not establish live gameplay, actual SDL queue behavior, telemetry value
+correspondence, or deterministic same-build gameplay replay.
 
-## Live/manual tests
+Release build and native tests:
 
-The source contains Unix-only live probes for late join and cross-map party
-behavior plus shell runners in tests/. The manual quest procedure in
-docs/custom_dialogue_shared_quest_two_client_test.md requires an authoritative
-server and two real clients. VR requires a real OpenXR runtime/headset and
-manual checks of stereo projection, hand/item placement, UI, audio recovery,
-startup/shutdown, and non-VR fallback.
+```powershell
+cmake --build build-codex-master-steam-p3b --config Release `
+  --target barony automatia_ui_tests --parallel 4
+ctest --test-dir build-codex-master-steam-p3b -C Release `
+  -R "automatia_(ui|replay|bug_capsule)" --output-on-failure
+cmake --build build-codex-master-steam-p3b --config Release `
+  --target automatia_replay_tests --parallel 4
+ctest --test-dir build-codex-master-steam-p3b -C Release `
+  -R "^automatia_replay$" --output-on-failure
+```
 
-Manual coverage also remains necessary for:
+Observed results: the Release `barony` and UI test targets built; focused CTest
+passed `automatia_ui`, `automatia_replay`, and `automatia_bug_capsule` (3/3), and
+the enhanced replay CTest passed (1/1). Native coverage includes an offline
+record → serialize → deserialize → cursor-equivalence case, plus a mocked
+rejected-push policy and cleanup-retry behavior. The replay test also checks the
+shared event-to-dispatch-plan mapping for key down/up, mouse motion and button
+edges. These are cursor/policy/plan tests, not actual SDL keycode/queue dispatch
+or a gameplay acceptance run.
 
-- editor placement, Room Groups, ZED vertical navigation, and graphical light
-  previews;
-- legacy and V4.10 map load/save in a real game/editor session;
-- stairs, cross-floor lighting, AI/followers, multipart/generated entities;
-- Steam initialization, entitlement/DLC, lobby/session transport;
-- 15-player, late-join, reconnect, character restore, and party UI sessions;
-- headless LAN startup/autostart/autosave and safe rejection of unsupported
-  public/password modes.
+Python bridge and runner validation:
 
-## Audit result for the current primary
+```powershell
+python -B tests/automatia_game_control_tests.py
+python -B tests/automatia_mcp_tests.py
+python -B tests/automatia_mcp_execution_tests.py
+python -B tools/automatia_test.py self-test --repo-root .
+```
 
-On Windows, the current primary was independently verified in three fresh
-Release configurations:
+Observed results: 48 gameplay-control contract tests passed; MCP bridge tests
+passed 28 with one Windows symlink test skipped for missing privilege
+(`WinError 1314`); MCP execution lifecycle tests passed 11; runner self-test
+passed and retained its distinct outcome classifications, including
+`EXPECTED_FAIL`, `TIMEOUT`, `CRASH`, and `REQUIREMENT_NOT_AVAILABLE`. The runner
+self-test uses temporary fixtures and is not Barony gameplay acceptance.
 
-| Configuration | Build | Runnable tests |
+No game was launched, no test suite was run through MCP, and no graphical,
+Steam, external LAN, multiplayer, or VR test was executed. See
+[`AUTOMATIA_JCODE_OPERATOR_GUIDE.md`](AUTOMATIA_JCODE_OPERATOR_GUIDE.md) for the
+separate owner-approval gate and supervised operator workflow.
+
+## Runner suites
+
+Run a suite with:
+
+```powershell
+python tools/automatia_test.py suite <name> `
+  --build-dir build-codex-master `
+  --config Release `
+  --data-dir build/BaronyAutomatia-Windows-x64
+```
+
+Current definitions and suite membership are listed by `list`. The major
+suite inventory is:
+
+| Suite | Scope | Classification |
 | --- | --- | --- |
-| OpenXR ON, Steamworks OFF, OpenAL, 15-player, S.A.M. | passed game/editor/tests | 25/25 passed; graphical runtime disabled |
-| OpenXR OFF, Steamworks OFF, OpenAL, 15-player, S.A.M. | passed game/editor/tests | 20/20 passed; VR tests absent and graphical runtime disabled |
-| OpenXR ON, Steamworks ON, OpenAL, 15-player, S.A.M. | passed game/editor/tests | 25/25 passed; graphical runtime disabled |
+| `smoke` | foundation and logical replay | headless automated |
+| `regression` | stable native/runtime regression definitions | automated/slow where applicable |
+| `replay` | logical record/repeat/playback | deterministic automated |
+| `capsules` | application-level checkpoint/capsule validation | deterministic automated |
+| `evidence` | result files, hashes, and first-divergence behavior | deterministic automated |
+| `playable-z` | Playable-Z characterization | characterization/slow |
+| `vr-synthetic` | synthetic pose record/replay | VR_SYNTHETIC |
+| `multiplayer-smoke` | local server/client connection | MULTIPLAYER_LOCAL |
+| `multiplayer-scale` | 2/4/8/14 remote-client scale definitions | MULTIPLAYER_LOCAL/slow |
+| `multiplayer-soak` | long deterministic local sessions and fault soak | MULTIPLAYER_LOCAL/slow |
+| `multiplayer-recovery` | late join/catch-up/capsule | MULTIPLAYER_LOCAL |
+| `multiplayer-faults` | latency, jitter, and loss | MULTIPLAYER_LOCAL |
+| `multiplayer-crash` | controlled crash fixtures | expected-negative automated |
+| `steam-smoke` | capability and lifecycle gating | MULTIPLAYER_STEAM/requirement-gated |
 
-These results do not cover Linux, a headset, Steam runtime services, or live
-networked clients. MSVC emitted many existing legacy conversion/deprecation
-warnings; no new integration error was observed in the verified builds.
+The final cycle passed smoke, replay, capsules, evidence, Playable-Z,
+VR-synthetic, regression, multiplayer smoke/recovery/crash/fault/soak, and
+the accepted local 2/4/8/14-client scale evidence. A later interrupted scale
+attempt produced only a partial artifact and is not counted as a complete
+suite pass.
+
+## Result truthfulness
+
+Every runner child writes a result and artifacts under
+`automatia-tests/results/`. A suite can pass only when required children pass
+or are explicitly expected failures. The runner rejects missing required
+artifacts, incomplete timelines, missing final hashes, contradictory exit/result
+states, and malformed versioned inputs. `EXPECTED_FAIL`, `TIMEOUT`, `CRASH`,
+and `REQUIREMENT_NOT_AVAILABLE` are explicit statuses.
+
+The controlled server/client crash suite is a successful suite because its
+negative fixtures observed the expected crash classifications. That is not a
+claim that the game crashes during a normal run.
+
+## Evidence locations
+
+Native suite artifacts are written under `automatia-tests/results/`. Each run
+may contain `runner_result.json`, process logs, network timelines, replay or
+capsule files, manifests, evidence `result.json`, and child directories. Do
+not commit secrets, account identifiers, or proprietary data into artifacts.
+
+## Live/manual matrix
+
+| Check | Current status |
+| --- | --- |
+| Graphical Playable-Z runtime | Disabled by default; pending interactive environment |
+| GUI-assisted pointer/spatial workflows | Manual pending |
+| Physical OpenXR headset | Pending |
+| Steam two-party gameplay | `BLOCKED — LIVE SECOND STEAM PARTICIPANT REQUIRED` |
+| Two-machine LAN | `BLOCKED — SECOND NETWORK MACHINE REQUIRED` |
+| WAN/NAT/IPv6/discovery | Pending real network environment |
+| 15-active-player listen-server | Pending |
+
+Synthetic or local deterministic evidence must remain labeled separately from
+these live checks.
+
+## Safety
+
+Ordinary launches do not start Automatia capture, replay, evidence, UI control,
+VR recording, capsule loading, or network listeners. External transports need
+an explicit allow flag. Steam tests do not log in, switch accounts, persist
+auth tickets, or automate Steam Guard.

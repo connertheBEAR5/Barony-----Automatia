@@ -23,6 +23,9 @@
 #include "prng.hpp"
 #include "mod_tools.hpp"
 #include "collision.hpp"
+#ifdef SAM_FRAMEWORK_ENABLED
+#include "sam/framework/sam_loot.hpp"
+#endif
 
 void Item::applySkeletonKey(int player, Entity& entity)
 {
@@ -367,9 +370,27 @@ void Item::applyLockpick(int player, Entity& entity)
 				{
 					if ( rng.rand() % 2 == 0 )
 					{
-						Item* generated = newItem(itemTypeWithinGoldValue(-1, 80, 600, rng), static_cast<Status>(SERVICABLE + rng.rand() % 2), 0 + rng.rand() % 2, 1, rng.rand(), false, nullptr);
-						entity.addItemToChest(generated, true, nullptr);
-						messagePlayer(player, MESSAGE_INTERACTION, Language::get(3897));
+						int itemType = itemTypeWithinGoldValue(-1, 80, 600, rng);
+						int itemStatus = SERVICABLE + rng.rand() % 2;
+						int itemBeatitude = rng.rand() % 2;
+						int itemCount = 1;
+						bool makeLoot = true;
+						#ifdef SAM_FRAMEWORK_ENABLED
+						makeLoot = SAMLoot::fixtureLoot("lockpick", player,
+							(int)(entity.x / 16), (int)(entity.y / 16), itemType,
+							itemStatus, itemBeatitude, itemCount);
+						#endif
+						if ( makeLoot )
+						{
+							Item* generated = newItem(static_cast<ItemType>(itemType),
+								static_cast<Status>(itemStatus), itemBeatitude, itemCount,
+								rng.rand(), false, nullptr);
+							if ( generated )
+							{
+								entity.addItemToChest(generated, true, nullptr);
+								messagePlayer(player, MESSAGE_INTERACTION, Language::get(3897));
+							}
+						}
 					}
 					else
 					{

@@ -1,0 +1,11 @@
+{
+  "automatia_test_version": 1,
+  "name": "vr_pose_replay_synthetic",
+  "description": "Offline device-independent VR pose format/provider characterization; no headset required.",
+  "type": "automation",
+  "classification": "VR_SYNTHETIC",
+  "executable": "{build_dir}/{config}/vr_pose_replay_tests.exe",
+  "result_mode": "process_exit",
+  "timeout_seconds": 10,
+  "expected_status": "PASS"
+}

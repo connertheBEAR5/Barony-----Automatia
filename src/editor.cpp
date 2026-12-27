@@ -13,6 +13,7 @@
 #include "draw.hpp"
 #include "light.hpp"
 #include "editor.hpp"
+#include "editor_stair_properties.hpp"
 #include "entity.hpp"
 #include "items.hpp"
 #include "player.hpp"
@@ -172,6 +173,7 @@ static bool proceduralRoomCustomLevelsetMode = false;
 Uint32 timerCallback(Uint32 interval, void* param);
 bool handleEvents(void);
 void mainLogic(void);
+static void editorUpdateLayerStatus();
 std::vector<Entity*> groupedEntities;
 bool moveSelectionNegativeX = false;
 bool moveSelectionNegativeY = false;
@@ -1532,6 +1534,7 @@ static QuestDialogueMarkerPickKind questDialogueEditorMarkerPick =
 static int questDialogueEditorMarkerPickObjective = -1;
 static int questDialogueEditorMarkerPickPlayableFloor = DEFAULT_PLAYABLE_FLOOR;
 static bool questDialogueEditorMarkerPickRestore3D = false;
+static int questDialogueEditorMarkerPickRestoreDrawLayer = 0;
 static bool questDialogueEditorPreserveModelOnOpen = false;
 static bool questDialogueEditorBeginMarkerPick(
 	QuestDialogueMarkerPickKind kind);
@@ -3585,15 +3588,18 @@ static bool questDialogueEditorBeginMarkerPick(
 	questDialogueEditorMarkerPickObjective =
 		kind == QUEST_DIALOGUE_MARKER_PICK_OBJECTIVE
 			? questDialogueEditorSelectedObjective : -1;
+	questDialogueEditorMarkerPickRestoreDrawLayer = drawlayer;
 	questDialogueEditorMarkerPickRestore3D = mode3d;
 	questDialogueEditorMarkerPickPlayableFloor =
 		map.playableFloors.hasFloor(static_cast<PlayableFloorId>(drawlayer))
 			? drawlayer : DEFAULT_PLAYABLE_FLOOR;
+	drawlayer = questDialogueEditorMarkerPickPlayableFloor;
+	editorUpdateLayerStatus();
 	mode3d = false;
 	SDL_StopTextInput();
 	inputstr = nullptr;
 	std::snprintf(message, sizeof(message),
-		"MARKER PICK floor %d: click tile; U/P changes floor; right-click/Esc cancels.",
+		"MARKER PICK playable floor %d: matching map layer preview; U/P changes floor; right-click/Esc cancels.",
 		questDialogueEditorMarkerPickPlayableFloor);
 	messagetime = 1000000;
 	buttonCloseSubwindow(nullptr);
@@ -8016,6 +8022,9 @@ static void questDialogueEditorApplyGuidedAction(
 
 	const std::string objectiveID =
 		questDialogueEditorDefaultObjectiveID();
+	const bool clearAction =
+		questDialogueEditorActionGroup == QUEST_DIALOGUE_ACTION_GROUP_NPC
+			&& slot != 0;
 
 	switch ( questDialogueEditorActionGroup )
 	{
@@ -8306,11 +8315,18 @@ static void questDialogueEditorApplyGuidedAction(
 
 	questDialogueEditorSaveDocument();
 
-	questDialogueEditorSetMessage(
-		std::string("Added ")
-		+ questDialogueEditorChoiceActionName()
-		+ " action."
-	);
+	if ( clearAction )
+	{
+		questDialogueEditorSetMessage("Cleared choice action.");
+	}
+	else
+	{
+		questDialogueEditorSetMessage(
+			std::string("Added ")
+			+ questDialogueEditorChoiceActionName()
+			+ " action."
+		);
+	}
 }
 
 
@@ -9640,7 +9656,7 @@ static const char* questDialogueEditorGuidedActionLabel(
 		case QUEST_DIALOGUE_ACTION_GROUP_NPC:
 			return slot == 0
 				? "RECRUIT NPC"
-				: "EMPTY ACTION";
+				: "CLEAR ACTION";
 
 		case QUEST_DIALOGUE_ACTION_GROUP_MECHANISMS:
 			return slot == 0
@@ -19651,6 +19667,25 @@ void closeNetworkInterfaces()
 view_t camera_vel;
 view_t camera;
 
+static void editorUpdateLayerStatus()
+{
+	switch ( drawlayer )
+	{
+		case 0:
+			strcpy(layerstatus, "FLOOR");
+			break;
+		case 1:
+			strcpy(layerstatus, "WALLS");
+			break;
+		case 2:
+			strcpy(layerstatus, "CEILING");
+			break;
+		default:
+			strcpy(layerstatus, "LAYER");
+			break;
+	}
+}
+
 static void questDialogueEditorFinishMarkerPick(
 	const bool canceled,
 	const bool applied
@@ -19662,6 +19697,9 @@ static void questDialogueEditorFinishMarkerPick(
 	questDialogueEditorMarkerPickRestore3D = false;
 	messagetime = 0;
 	mode3d = restore3D;
+	drawlayer = questDialogueEditorMarkerPickRestoreDrawLayer;
+	questDialogueEditorMarkerPickRestoreDrawLayer = 0;
+	editorUpdateLayerStatus();
 	questDialogueEditorPreserveModelOnOpen = true;
 	openQuestDialogueEditor();
 	if ( canceled )
@@ -19680,7 +19718,10 @@ static void questDialogueEditorCycleMarkerPickFloor(const int direction)
 	floorIDs.reserve(map.playableFloors.floors.size());
 	for ( const PlayableFloorData& floor : map.playableFloors.floors )
 	{
-		floorIDs.push_back(floor.id);
+		if ( floor.id >= 0 && floor.id < MAPLAYERS )
+		{
+			floorIDs.push_back(floor.id);
+		}
 	}
 	if ( floorIDs.empty() )
 	{
@@ -19695,8 +19736,10 @@ static void questDialogueEditorCycleMarkerPickFloor(const int direction)
 	index = std::max(0, std::min(static_cast<int>(floorIDs.size()) - 1,
 		index + direction));
 	questDialogueEditorMarkerPickPlayableFloor = floorIDs[index];
+	drawlayer = questDialogueEditorMarkerPickPlayableFloor;
+	editorUpdateLayerStatus();
 	std::snprintf(message, sizeof(message),
-		"MARKER PICK floor %d: click tile; U/P changes floor; right-click/Esc cancels.",
+		"MARKER PICK playable floor %d: matching map layer preview; U/P changes floor; right-click/Esc cancels.",
 		questDialogueEditorMarkerPickPlayableFloor);
 	messagetime = 1000000;
 }
@@ -21448,7 +21491,7 @@ int main(int argc, char** argv)
 	button->visible = 0;
 
 	butAllLayers = button = newButton();
-	strcpy(button->label, "All Layers  Ctrl+L");
+	strcpy(button->label, "Tile Stack  Ctrl+L");
 	button->x = 96;
 	button->y = 48;
 	button->sizex = 152;
@@ -22123,6 +22166,11 @@ int main(int argc, char** argv)
 						real_t,
 						real_t,
 						real_t,
+						real_t,
+						real_t,
+						real_t,
+						real_t,
+						real_t,
 						real_t
 					>;
 
@@ -22158,7 +22206,12 @@ int main(int argc, char** argv)
 						entity->x,
 						entity->y,
 						entity->z,
-						entity->yaw
+						entity->yaw,
+						entity->pitch,
+						entity->roll,
+						entity->scalex,
+						entity->scaley,
+						entity->scalez
 					);
 
 					const int editorSpriteType =
@@ -22213,7 +22266,9 @@ int main(int argc, char** argv)
 						// stair, so mirror the runtime default before drawing the preview.
 						editor3DModelIndex = entity->verticalLayerTransitionModel > 0
 							? entity->verticalLayerTransitionModel
-							: (entity->verticalLayerTransitionDelta > 0 ? 161 : 253);
+							: (automatiaStairVoxelModelIndex >= 0
+								? automatiaStairVoxelModelIndex
+								: (entity->verticalLayerTransitionDelta > 0 ? 161 : 253));
 					}
 
 					const bool hasEditorPreviewModel =
@@ -22272,7 +22327,7 @@ int main(int argc, char** argv)
 								: (isFloorDecoration ? entity->floorDecorationYOffset
 									: entity->colliderDecorationYOffset);
 							int decorationRotation = isVerticalLayerStair
-								? entity->verticalLayerTransitionRotation
+								? entity->verticalLayerTransitionYawDegrees
 								: (isFloorDecoration ? entity->floorDecorationRotation
 									: entity->colliderDecorationRotation);
 
@@ -22283,7 +22338,18 @@ int main(int argc, char** argv)
 							{
 								decorationRotation = 0;
 							}
-							entity->yaw = decorationRotation * (PI / 4);
+							entity->yaw = isVerticalLayerStair
+								? decorationRotation * (PI / 180.0)
+								: decorationRotation * (PI / 4);
+							if ( isVerticalLayerStair )
+							{
+								entity->pitch = entity->verticalLayerTransitionPitch * (PI / 180.0);
+								entity->roll = entity->verticalLayerTransitionRoll * (PI / 180.0);
+								const real_t stairScale = entity->verticalLayerTransitionScalePercent / 100.0;
+								entity->scalex = stairScale;
+								entity->scaley = stairScale;
+								entity->scalez = stairScale;
+							}
 						}
 
 						++editor3DModelCount;
@@ -22359,6 +22425,11 @@ int main(int argc, char** argv)
 						std::get<5>(previewState);
 					editorEntity->yaw =
 						std::get<6>(previewState);
+					editorEntity->pitch = std::get<7>(previewState);
+					editorEntity->roll = std::get<8>(previewState);
+					editorEntity->scalex = std::get<9>(previewState);
+					editorEntity->scaley = std::get<10>(previewState);
+					editorEntity->scalez = std::get<11>(previewState);
 				}
 			}
 
@@ -22375,6 +22446,42 @@ int main(int argc, char** argv)
 					drawWindowFancy(xres - 128, 16, xres, yres);
 				}
 				drawEditormap(camx, camy);
+
+				/*
+				 * Keep authored map-layer navigation distinct from playable-floor
+				 * identity. The layer selector controls where Zed edits tiles and
+				 * sprites; a same-numbered playable floor exists only when the map
+				 * has that floor registered.
+				 */
+				drawWindowFancy(xres - 124, 144, xres - 4, 200);
+				printText(font8x8_bmp, xres - 120, 148, "MAP LAYER");
+				printTextFormatted(
+					font8x8_bmp,
+					xres - 120,
+					160,
+					"%d / %s",
+					drawlayer + 1,
+					layerstatus
+				);
+				printText(font8x8_bmp, xres - 120, 176, "PLAYABLE FLOOR");
+				const bool editorLayerHasPlayableFloor =
+					map.playableFloors.hasFloor(
+						static_cast<PlayableFloorId>(drawlayer)
+					);
+				if ( editorLayerHasPlayableFloor )
+				{
+					printTextFormatted(
+						font8x8_bmp,
+						xres - 120,
+						188,
+						"ID: %d",
+						drawlayer
+					);
+				}
+				else
+				{
+					printText(font8x8_bmp, xres - 120, 188, "ID: not mapped");
+				}
 
 				if ( selectedTool == 3 )
 				{
@@ -25267,7 +25374,7 @@ int main(int argc, char** argv)
 								if ( !SDL_IsTextInputActive() )
 								{
 									SDL_StartTextInput();
-									inputstr = spriteProperties[0];
+				inputstr = spriteProperties[editproperty];
 								}
 								//strncpy(nametext,inputstr,31);
 
@@ -25593,7 +25700,7 @@ int main(int argc, char** argv)
 							if ( !SDL_IsTextInputActive() )
 							{
 								SDL_StartTextInput();
-								inputstr = spriteProperties[0];
+								inputstr = spriteProperties[editproperty];
 							}
 							if ( editproperty == 2 || editproperty == 3 )
 							{
@@ -26736,7 +26843,6 @@ int main(int argc, char** argv)
 						Uint32 color = makeColorRGB(0, 255, 0);
 						Uint32 colorRandom = makeColorRGB(0, 168, 255);
 						Uint32 colorError = makeColorRGB(255, 0, 0);
-
 						for ( int i = 0; i < numProperties; i++ )
 						{
 							int propertyInt = atoi(spriteProperties[i]);
@@ -27851,9 +27957,10 @@ int main(int argc, char** argv)
 				{
 					if ( selectedEntity[0] != nullptr )
 					{
-						int numProperties = sizeof(floorDecorationPropertyNames) / sizeof(floorDecorationPropertyNames[0]); //find number of entries in property list
+						const bool layerStair = selectedEntity[0]->verticalLayerTransitionDelta != 0;
+						int numProperties = layerStair ? 11 : static_cast<int>(sizeof(floorDecorationPropertyNames) / sizeof(floorDecorationPropertyNames[0]));
 						const int lenProperties = sizeof(floorDecorationPropertyNames[0]) / sizeof(char); //find length of entry in property list
-						int spacing = 36; // 36 px between each item in the list.
+						int spacing = layerStair ? 32 : 36;
 						int inputFieldHeader_y = suby1 + 28; // 28 px spacing from subwindow start.
 						int inputField_x = subx1 + 8; // 8px spacing from subwindow start.
 						int inputField_y = inputFieldHeader_y + 16;
@@ -27866,9 +27973,12 @@ int main(int argc, char** argv)
 						std::string rotationStr = "";
 						for ( int i = 0; i < numProperties; i++ )
 						{
-							int propertyInt = atoi(spriteProperties[i]);
+							int propertyInt = layerStair && i == 6
+								? editorStairDelta(spriteProperties[i], selectedEntity[0]->authoredMapLayer,
+									EDITOR_STAIR_HIGHEST_FLOOR)
+								: atoi(spriteProperties[i]);
 
-							if ( i >= 6 && i <= 9 )
+							if ( !layerStair && i >= 6 && i <= 9 )
 							{
 								inputFieldWidth = subx2 - inputField_x; // width of the text field
 								if ( i > 6 )
@@ -27883,13 +27993,13 @@ int main(int argc, char** argv)
 							else
 							{
 								inputFieldWidth = 64; // width of the text field
-								spacing = 36;
+				spacing = layerStair ? 32 : 36;
 							}
 
 							inputFieldHeader_y = suby1 + 28 + i * spacing;
 							inputField_y = inputFieldHeader_y + 16;
 
-							if ( i > 6 && i <= 9 )
+							if ( !layerStair && i > 6 && i <= 9 )
 							{
 								int offsetBoxes = 3 * 36;
 								inputFieldHeader_y = suby1 + 28 + i * spacing + offsetBoxes;
@@ -27905,7 +28015,19 @@ int main(int argc, char** argv)
 								drawDepressed(inputField_x - 4, inputField_y - 4, inputField_x - 4 + inputFieldWidth, inputField_y + 16 - 4);
 								// print values on top of boxes
 								printText(font8x8_bmp, inputField_x, suby1 + 44 + i * spacing, spriteProperties[i]);
-								strcpy(tmpPropertyName, floorDecorationPropertyNames[i]);
+								if ( layerStair )
+								{
+									static const char* stairPropertyNames[11] = {
+										"Model ID", "Direction (0-7)", "Height offset", "X offset", "Y offset",
+										"Wall attachment", "Floors (+up/-down)", "Scale (25-300%)", "Pitch (-180..180)", "Roll (-180..180)", "Yaw (-180..180)"
+									};
+									strncpy(tmpPropertyName, stairPropertyNames[i], lenProperties - 1);
+									tmpPropertyName[lenProperties - 1] = '\0';
+								}
+								else
+								{
+									strcpy(tmpPropertyName, floorDecorationPropertyNames[i]);
+								}
 								printText(font8x8_bmp, inputField_x, inputFieldHeader_y, tmpPropertyName);
 							}
 
@@ -27932,7 +28054,7 @@ int main(int argc, char** argv)
 								}
 								else if ( i == 1 )
 								{
-									if ( propertyInt > 7 || propertyInt < -1 )
+										if ( propertyInt > 7 || propertyInt < 0 )
 									{
 										propertyPageError(i, 0); // reset to default 0.
 									}
@@ -27941,9 +28063,6 @@ int main(int argc, char** argv)
 										char tmpStr[32] = "";
 										switch ( propertyInt )
 										{
-											case -1:
-												strcpy(tmpStr, "random");
-												break;
 											case 0:
 												strcpy(tmpStr, "East");
 												break;
@@ -28029,6 +28148,38 @@ int main(int argc, char** argv)
 										printTextFormattedColor(font8x8_bmp, inputFieldFeedback_x, inputField_y, color, tmpStr);
 									}
 								}
+								else if ( i == 6 && layerStair )
+								{
+																		// Live hint: only a value no continuation can fix shows an error.
+									// Empty, partial, and lone-sign input stays neutral while typing.
+									const int source = authoredMapLayerStairSourceFloor(selectedEntity[0]->authoredMapLayer);
+									const EditorStairLiveState liveStair = editorStairLiveState(
+									    spriteProperties[i], selectedEntity[0]->authoredMapLayer, EDITOR_STAIR_HIGHEST_FLOOR);
+									if ( liveStair.hint == EditorStairHint::Valid )
+									{
+									    printTextFormattedColor(font8x8_bmp, inputFieldFeedback_x, inputField_y,
+									        color, "Floor %d -> %d", source + 1, source + liveStair.delta + 1);
+									}
+									else if ( liveStair.hint == EditorStairHint::Invalid )
+									{
+									    printTextFormattedColor(font8x8_bmp, inputFieldFeedback_x, inputField_y,
+									        colorError, "Floor %d: keep the destination within floors 1..%d", source + 1, EDITOR_STAIR_HIGHEST_FLOOR + 1);
+									}
+									else
+									{
+									    printTextFormattedColor(font8x8_bmp, inputFieldFeedback_x, inputField_y,
+									        colorRandom, "Floor %d: type a destination, then Enter", source + 1);
+									}
+								}
+								else if ( layerStair && (i >= 7 && i <= 10) )
+								{
+									const int low = (i == 7) ? 25 : -180;
+									const int high = (i == 7) ? 300 : 180;
+									if ( propertyInt < low || propertyInt > high )
+									{
+										propertyPageError(i, i == 7 ? 100 : 0);
+									}
+								}
 								else
 								{
 									// enter other row entries here
@@ -28044,7 +28195,7 @@ int main(int argc, char** argv)
 							}
 						}
 
-						spacing = 36;
+						spacing = layerStair ? 32 : 36;
 
 						// Cycle properties with TAB.
 						if ( keystatus[SDLK_TAB] )
@@ -28066,7 +28217,7 @@ int main(int argc, char** argv)
 							for ( int i = 0; i < numProperties; i++ )
 							{
 								inputField_x = subx1 + 8;
-								if ( i > 6 && i <= 9 )
+								if ( !layerStair && i > 6 && i <= 9 )
 								{
 									spacing = 18;
 									int offsetBoxes = 3 * 36;
@@ -28089,7 +28240,7 @@ int main(int argc, char** argv)
 									{
 										inputFieldWidth = 64; // width of the text field
 									}
-									spacing = 36;
+									spacing = layerStair ? 32 : 36;
 
 									if ( mouseInBounds(inputField_x - 4, inputField_x - 4 + inputFieldWidth,
 										suby1 + 40 + i * spacing, suby1 + 56 + i * spacing) )
@@ -28107,11 +28258,15 @@ int main(int argc, char** argv)
 							if ( !SDL_IsTextInputActive() )
 							{
 								SDL_StartTextInput();
-								inputstr = spriteProperties[0];
+								inputstr = spriteProperties[editproperty];
 							}
 
 							// set the maximum length allowed for user input
-							if ( editproperty >= 6 && editproperty <= 9 )
+							if ( layerStair && editproperty == 6 )
+							{
+								inputlen = 3;
+							}
+							else if ( !layerStair && editproperty >= 6 && editproperty <= 9 )
 							{
 								inputlen = 48;
 							}
@@ -28121,7 +28276,7 @@ int main(int argc, char** argv)
 							}
 							if ( (ticks - cursorflash) % TICKS_PER_SECOND < TICKS_PER_SECOND / 2 )
 							{
-								if ( editproperty > 6 && editproperty <= 9 )
+								if ( !layerStair && editproperty > 6 && editproperty <= 9 )
 								{
 									spacing = 18;
 									int offsetBoxes = 3 * 36;
@@ -28132,7 +28287,7 @@ int main(int argc, char** argv)
 								}
 								else
 								{
-									spacing = 36;
+									spacing = layerStair ? 32 : 36;
 									propertyPageCursorFlash(spacing);
 								}
 							}
@@ -31297,12 +31452,20 @@ int main(int argc, char** argv)
 						Uint32 color = makeColorRGB(0, 255, 0);
 						Uint32 colorRandom = makeColorRGB(0, 168, 255);
 						Uint32 colorError = makeColorRGB(255, 0, 0);
+						const bool insulatedWire = selectedEntity[0]->flags[PASSABLE]
+							&& selectedEntity[0]->flags[INVISIBLE]
+							&& selectedEntity[0]->flags[NOUPDATE]
+							&& (selectedEntity[0]->skill[28] == 1 || selectedEntity[0]->skill[28] == 2);
 
 						for ( int i = 0; i < numProperties; i++ )
 						{
 							int propertyInt = atoi(spriteProperties[i]);
 
 							strcpy(tmpPropertyName, windPropertyNames[i]);
+							if ( insulatedWire )
+							{
+								strcpy(tmpPropertyName, "Insulated (0/1)");
+							}
 							inputFieldHeader_y = suby1 + 28 + i * spacing;
 							inputField_y = inputFieldHeader_y + 16;
 							// box outlines then text
@@ -31315,9 +31478,18 @@ int main(int argc, char** argv)
 							{
 								if ( i == 0 )
 								{
-									if ( propertyInt > 9 || propertyInt < -1 )
+									if ( insulatedWire && (propertyInt < 0 || propertyInt > 1) )
+									{
+										propertyPageError(i, 0);
+									}
+									else if ( !insulatedWire && (propertyInt > 9 || propertyInt < -1) )
 									{
 										propertyPageError(i, -1); // reset to default -1.
+									}
+									else if ( insulatedWire )
+									{
+										printTextFormattedColor(font8x8_bmp, inputFieldFeedback_x, inputField_y, color,
+											propertyInt ? "Vertical wire links blocked" : "Vertical wire links allowed");
 									}
 									else
 									{
@@ -31383,7 +31555,7 @@ int main(int argc, char** argv)
 							}
 
 							// set the maximum length allowed for user input
-							inputlen = 2;
+							inputlen = insulatedWire ? 1 : 2;
 							propertyPageCursorFlash(spacing);
 						}
 					}
@@ -31448,10 +31620,10 @@ int main(int argc, char** argv)
 						strcpy(helptext, "Move Camera/View:                   Arrow Keys");
 						printTextFormatted(font8x8_bmp, textColumnLeft, pady + spacing, helptext);
 						spacing += 12;
-						strcpy(helptext, "Change Current Wall Layer:          SHIFT + Scrollwheel");
+						strcpy(helptext, "Change Current Map Layer:           SHIFT + Scrollwheel");
 						printTextFormatted(font8x8_bmp, textColumnLeft, pady + spacing, helptext);
 						spacing += 12;
-						strcpy(helptext, "Change Current Wall Layer:          CTRL + U, CTRL + P");
+						strcpy(helptext, "Change Current Map Layer:           CTRL + U, CTRL + P");
 						printTextFormatted(font8x8_bmp, textColumnLeft, pady + spacing, helptext);
 						spacing += 12;
 						strcpy(helptext, "Toggle First Person Camera:         F");
@@ -32350,32 +32522,30 @@ int main(int argc, char** argv)
             if ( chooseCurrent && !editorPaletteMatches.empty() )
             {
                 const int objectIndex = editorPaletteMatches[editorPaletteSelectedMatch];
-                if ( paletteType == 1 )
+                const int placementDrawLayer = drawlayer;
+                const int layerStairDelta =
+                    objectIndex == EDITOR_VIRTUAL_Z_STAIR_UP ? 1 : -1;
+                const int highestPlayableFloor = EDITOR_STAIR_HIGHEST_FLOOR;
+                const bool invalidLayerStair = paletteType == 1
+                    && editorIsVirtualZStair(objectIndex)
+                    && !authoredMapLayerStairTransitionIsInRange(
+                        placementDrawLayer,
+                        layerStairDelta,
+                        highestPlayableFloor);
+                if ( invalidLayerStair )
                 {
-                    /*
-                     * Virtual Z stairs behave like ordinary sprite palette
-                     * entries: selecting one always gives the editor a held
-                     * sprite. If the current authored layer cannot host that
-                     * stair direction, move to the nearest valid layer rather
-                     * than rejecting the palette selection.
-                     */
-                    const int originalDrawLayer = drawlayer;
-                    if ( objectIndex == EDITOR_VIRTUAL_Z_STAIR_UP )
-                    {
-                        drawlayer = std::max(
-                            OBSTACLELAYER,
-                            std::min(drawlayer, MAPLAYERS - 3));
-                    }
-                    else if ( objectIndex == EDITOR_VIRTUAL_Z_STAIR_DOWN )
-                    {
-                        drawlayer = std::max(
-                            OBSTACLELAYER + 1,
-                            std::min(drawlayer, MAPLAYERS - 1));
-                    }
-                    if ( drawlayer != originalDrawLayer )
-                    {
-                        reselectEntityGroup();
-                    }
+                    snprintf(message, sizeof(message),
+                        "Cannot place Z STAIR %s on map layer %d: source and destination floors must be within 0..%d.",
+                        layerStairDelta > 0 ? "UP" : "DOWN",
+                        placementDrawLayer,
+                        highestPlayableFloor);
+                    messagetime = 100;
+                }
+                else if ( paletteType == 1 )
+                {
+                    // Palette selection must not change the active map layer.
+                    // All sprites, including Z stairs, are placed on the layer
+                    // the author selected; floor direction is independent.
 
                     const int spriteIndex = editorIsVirtualZStair(objectIndex)
                         ? editorVirtualSpriteVisual(objectIndex)
@@ -32385,55 +32555,45 @@ int main(int argc, char** argv)
                     lastSelectedEntity[0] = entity;
                     setSpriteAttributes(entity, nullptr, nullptr);
                     entity->authoredMapLayer = static_cast<Sint16>(
-                        std::max(0, std::min(drawlayer, MAPLAYERS - 1)));
+                        std::max(0, std::min(placementDrawLayer, MAPLAYERS - 1)));
                     if ( objectIndex == EDITOR_VIRTUAL_Z_STAIR_UP )
                     {
                         entity->verticalLayerTransitionDelta = 1;
-                        entity->verticalLayerTransitionModel = 161;
-                        entity->verticalLayerTransitionRotation = 0;
-                        entity->floorDecorationHeightOffset = 0;
+                        entity->verticalLayerTransitionModel = automatiaStairVoxelModelIndex >= 0
+                            ? automatiaStairVoxelModelIndex : 161;
+						entity->verticalLayerTransitionRotation = 0;
+                        entity->verticalLayerTransitionPitch = 0;
+									entity->verticalLayerTransitionRoll = -90;
+									entity->verticalLayerTransitionYawDegrees = 0;
+                        entity->floorDecorationHeightOffset = -35;
                         entity->floorDecorationXOffset = 0;
                         entity->floorDecorationYOffset = 0;
                         entity->floorDecorationDestroyIfNoWall = -1;
                         entity->playableFloorTransitionEnabled = false;
                         entity->playableFloorTransitionTargetPersistentID = 0;
-                        if ( drawlayer != originalDrawLayer )
-                        {
-                            snprintf(message, sizeof(message),
-                                "Z STAIR UP selected; switched map layer %d -> %d for valid placement.",
-                                originalDrawLayer, drawlayer);
-                        }
-                        else
-                        {
-                            snprintf(message, sizeof(message),
-                                "Z STAIR UP selected on map layer %d -> %d.",
-                                drawlayer, drawlayer + 1);
-                        }
+                        snprintf(message, sizeof(message),
+                            "Z STAIR UP selected on map layer %d -> %d.",
+                            placementDrawLayer, placementDrawLayer + 1);
                         messagetime = 100;
                     }
                     else if ( objectIndex == EDITOR_VIRTUAL_Z_STAIR_DOWN )
                     {
                         entity->verticalLayerTransitionDelta = -1;
-                        entity->verticalLayerTransitionModel = 253;
+                        entity->verticalLayerTransitionModel = automatiaStairVoxelModelIndex >= 0
+                            ? automatiaStairVoxelModelIndex : 253;
                         entity->verticalLayerTransitionRotation = 0;
-                        entity->floorDecorationHeightOffset = 0;
+                        entity->verticalLayerTransitionPitch = 0;
+                        entity->verticalLayerTransitionRoll = -90;
+                        entity->verticalLayerTransitionYawDegrees = 0;
+                        entity->floorDecorationHeightOffset = -35;
                         entity->floorDecorationXOffset = 0;
                         entity->floorDecorationYOffset = 0;
                         entity->floorDecorationDestroyIfNoWall = -1;
                         entity->playableFloorTransitionEnabled = false;
                         entity->playableFloorTransitionTargetPersistentID = 0;
-                        if ( drawlayer != originalDrawLayer )
-                        {
-                            snprintf(message, sizeof(message),
-                                "Z STAIR DOWN selected; switched map layer %d -> %d for valid placement.",
-                                originalDrawLayer, drawlayer);
-                        }
-                        else
-                        {
-                            snprintf(message, sizeof(message),
-                                "Z STAIR DOWN selected on map layer %d -> %d.",
-                                drawlayer, drawlayer - 1);
-                        }
+                        snprintf(message, sizeof(message),
+                            "Z STAIR DOWN selected on map layer %d -> %d.",
+                            placementDrawLayer, placementDrawLayer - 1);
                         messagetime = 100;
                     }
                     spritepalette = 0;

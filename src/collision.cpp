@@ -1150,8 +1150,28 @@ bool Entity::collisionProjectileMiss(Entity* parent, Entity* projectile)
 
 -------------------------------------------------------------------------------*/
 
-int barony_clear(real_t tx, real_t ty, Entity* my)
+// Keep world geometry explicit so detached candidate collision checks cannot
+// silently read the active map. Candidate entity broadphase and client/server
+// collision policy are also explicit inputs. Collision result state is caller-
+// owned. Gameplay policy, UID ancestry, and other services still use legacy
+// process-global state, so this is not a full simulation scope.
+static Entity* collisionMapUidToEntity(const map_t& collisionMap, Sint32 uid)
 {
+	const auto found = collisionMap.entities_map.find(uid);
+	return found != collisionMap.entities_map.end()
+		? static_cast<Entity*>(found->second->element)
+		: nullptr;
+}
+
+static int barony_clearWithMap(
+	real_t tx, real_t ty, Entity* my, const map_t& collisionMap,
+	TileEntityListHandler& entityTileIndex, bool clientMode,
+	bool playerCanEnterMissingFloor, bool friendlyFireEnabled,
+	real_t smallCollisionScale,
+	std::unordered_map<Uint32, std::map<Uint32, ParticleEmitterHit_t>>& emitterHitEntities,
+	Uint32 simulationTick, hit_t& collisionHit)
+{
+	hit_t& hit = collisionHit;
 	if (!my)
 	{
 		return 1;
@@ -1179,21 +1199,6 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 		);
 	}
 
-	const bool playerCanEnterMissingFloor =
-		myBehavior == &actPlayer
-		&& stats
-		&& (
-			(
-				*cvar_blind_players_fall_into_pits
-				&& stats->getEffectActiveUnchecked(EFF_BLIND)
-			)
-			|| (
-				my->skill[2] >= 0
-				&& my->skill[2] < MAXPLAYERS
-				&& playerAllowedToEnterPit[my->skill[2]]
-			)
-		);
-
 	bool isMonster = false;
 	if ( my )
 	{
@@ -1202,7 +1207,7 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 			isMonster = true;
 		}
 	}
-	if ( isMonster && multiplayer == CLIENT )
+	if ( isMonster && clientMode )
 	{
 		if ( my->sprite == 289 || my->sprite == 274 || my->sprite == 413 )   // imp and lich and cockatrice
 		{
@@ -1234,12 +1239,12 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 				levitating = false;
 			}
 		}
-		if ( multiplayer != CLIENT )
+		if ( !clientMode )
 		{
 			if ( myBehavior == &actArrow || myBehavior == &actMagicMissile || myBehavior == &actThrown )
 			{
 				projectileAttack = true;
-				if ( parent = uidToEntity(my->parent) )
+				if ( parent = collisionMapUidToEntity(collisionMap, my->parent) )
 				{
 					Stat* tmpStats = parent->getStats();
 					if ( tmpStats )
@@ -1248,7 +1253,7 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 
 						if ( parent && parent->behavior == &actPlayer )
 						{
-							if ( !(svFlags & SV_FLAG_FRIENDLYFIRE) )
+							if ( !friendlyFireEnabled )
 							{
 								if ( !(myBehavior == &actMagicMissile
 									&& (my->actmagicTinkerTrapFriendlyFire == 1 || my->actmagicAllowFriendlyFireHit == 1))
@@ -1305,12 +1310,12 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 	const real_t tymin = ty - my->sizey, tymax = ty + my->sizey;
 	const real_t txmin = tx - my->sizex, txmax = tx + my->sizex;
 	const PlayableFloorId collisionFloor = my->playableFloor;
-	const bool authoredStack = map.playableFloorUsesAuthoredLayerStack(collisionFloor);
+	const bool authoredStack = collisionMap.playableFloorUsesAuthoredLayerStack(collisionFloor);
 	const Sint32* collisionTiles = authoredStack
-		? map.tiles
-		: map.tilesForPlayableFloor(collisionFloor);
+		? collisionMap.tiles
+		: collisionMap.tilesForPlayableFloor(collisionFloor);
 	const std::size_t collisionTileColumnStride = static_cast<std::size_t>(MAPLAYERS)
-		* static_cast<std::size_t>(map.height);
+		* static_cast<std::size_t>(collisionMap.height);
 	const int collisionLayerOffset = authoredStack ? collisionFloor : 0;
 	const int collisionObstacleLayer = collisionLayerOffset + OBSTACLELAYER;
 	const int collisionFloorLayer = collisionLayerOffset + FLOORLAYER;
@@ -1332,16 +1337,16 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 	const bool myIsThrown = myBehavior == &actThrown;
 	const bool myIsArrow = myBehavior == &actArrow;
 	const long clampedYMin = std::max<long>(0, ymin);
-	const long clampedYMax = std::min<long>(map.height - 1, ymax);
+	const long clampedYMax = std::min<long>(collisionMap.height - 1, ymax);
 	const long clampedXMin = std::max<long>(0, xmin);
-	const long clampedXMax = std::min<long>(map.width - 1, xmax);
+	const long clampedXMax = std::min<long>(collisionMap.width - 1, xmax);
 	if ( my && my->flags[NOCLIP_WALLS] )
 	{
 		for ( y = clampedYMin; y <= clampedYMax; y++ )
 		{
 			for ( x = clampedXMin; x <= clampedXMax; x++ )
 			{
-				if ( x == 0 || (x == map.width - 1) || y == 0 || (y == map.height - 1) )
+				if ( x == 0 || (x == collisionMap.width - 1) || y == 0 || (y == collisionMap.height - 1) )
 				{
 					// collides with map edges only
 					hit.x = x * 16 + 8;
@@ -1391,7 +1396,7 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 						myBehavior == &actPlayer
 						&& !floorTile
 						&& !playerCanEnterMissingFloor
-						&& map.findLowerPlayableFloorLanding(
+						&& collisionMap.findLowerPlayableFloorLanding(
 							static_cast<int>(x), static_cast<int>(y),
 							my->playableFloor, lowerLandingFloor, lowerFloorsFallen);
 
@@ -1431,13 +1436,13 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 	}
 
 	nearbyTileLists.clear();
-	if ( multiplayer == CLIENT )
+	if ( clientMode )
 	{
-		nearbyTileLists.push_back(map.entities); // clients use old map.entities method
+		nearbyTileLists.push_back(collisionMap.entities); // clients use old map.entities method
 	}
 	else
 	{
-		TileEntityList.getEntitiesWithinRadius(
+		entityTileIndex.getEntitiesWithinRadius(
 			static_cast<int>(tx) >> 4,
 			static_cast<int>(ty) >> 4,
 			2,
@@ -1492,7 +1497,8 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 						ownedByShooter = true;
 						break;
 					}
-					Entity* owner = uidToEntity(ownerUid);
+					Entity* owner = collisionMapUidToEntity(
+						collisionMap, static_cast<Sint32>(ownerUid));
 					if (!owner || owner == entity || owner->parent == ownerUid) break;
 					ownerUid = owner->parent;
 				}
@@ -1510,7 +1516,7 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 				}
 				else if ( (entity->sprite == 1478 || entity->sprite == 1786)
 					&& (projectileAttack 
-						|| (my && my->flags[BURNING] && (myIsMonster || myIsPlayer))) && multiplayer != CLIENT )
+					|| (my && my->flags[BURNING] && (myIsMonster || myIsPlayer))) && !clientMode )
 				{
 					// bell rope, check for burning
 					entityDodgeChance = true;
@@ -1667,7 +1673,7 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 				{
 					continue;
 				}
-			if ( entityIsMonster && yourStats->type == NOTHING && multiplayer == CLIENT )
+				if ( entityIsMonster && yourStats->type == NOTHING && clientMode )
 				{
 					// client doesn't know about the type of the monster.
 					yourStats->type = static_cast<Monster>(entity->getMonsterTypeFromSprite());
@@ -1742,7 +1748,7 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 					continue;
 				}
 			}
-			else if ( multiplayer != CLIENT )
+			else if ( !clientMode )
 			{
 				if ( entityDodgeChance || (projectileAttack && my->collisionIgnoreTargets.size()) )
 				{
@@ -1764,11 +1770,11 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 					{
 						if ( my->actmagicEmitter > 0 )
 						{
-							auto& emitterHit = particleTimerEmitterHitEntities[my->actmagicEmitter];
+							auto& emitterHit = emitterHitEntities[my->actmagicEmitter];
 							auto find = emitterHit.find(entityUid);
 							if ( find != emitterHit.end() )
 							{
-								if ( find->second.hits >= 3 || (ticks - find->second.tick) < 5 )
+								if ( find->second.hits >= 3 || (simulationTick - find->second.tick) < 5 )
 								{
 									continue;
 								}
@@ -1805,7 +1811,7 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 				}
 			}
 
-			if ( multiplayer == CLIENT )
+			if ( clientMode )
 			{
 				// fixes bug where clients can't move through humans
 				if ( entity->isPlayerHeadSprite() ||
@@ -1839,8 +1845,8 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 			real_t sizey = entity->sizey;
 			if ( reduceCollisionSize )
 			{
-				sizex /= *cvar_linetrace_smallcollision;
-				sizey /= *cvar_linetrace_smallcollision;
+				sizex /= smallCollisionScale;
+				sizey /= smallCollisionScale;
 			}
 			real_t eymin = entity->y - sizey, eymax = entity->y + sizey;
 			real_t exmin = entity->x - sizex, exmax = entity->x + sizex;
@@ -1874,7 +1880,7 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 			{
 				if ( (entity->sizey > 0) && ((tymin >= eymin && tymin < eymax) || (tymax >= eymin && tymax < eymax) || (tymin <= eymin && tymax > eymax)) )
 				{
-					if ( multiplayer != CLIENT )
+						if ( !clientMode )
 					{
 						if ( entityDodgeChance )
 						{
@@ -1893,9 +1899,9 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 							{
 								int tilex = entity->x / 16;
 								int tiley = entity->y / 16;
-								if ( tilex >= 0 && tilex < map.width && tiley >= 0 && tiley < map.height )
+								if ( tilex >= 0 && tilex < collisionMap.width && tiley >= 0 && tiley < collisionMap.height )
 								{
-									if ( !map.tileAt(tilex, tiley, CEILINGLAYER, my->playableFloor) )
+									if ( !collisionMap.tileAt(tilex, tiley, CEILINGLAYER, my->playableFloor) )
 									{
 									if ( entityIsMonster )
 										{
@@ -1924,7 +1930,7 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 					hit.mapx = entity->x / 16;
 					hit.mapy = entity->y / 16;
 					hit.entity = entity;
-					if ( multiplayer != CLIENT )
+						if ( !clientMode )
 					{
 					if ( my->flags[BURNING] && !hit.entity->flags[BURNING] && hit.entity->flags[BURNABLE] )
 					{
@@ -2071,6 +2077,41 @@ int barony_clear(real_t tx, real_t ty, Entity* my)
 
 	return 1;
 }
+
+int barony_clear(real_t tx, real_t ty, Entity* my)
+{
+	Stat* const playerStats = my && my->behavior == &actPlayer
+		? my->getStats() : nullptr;
+	const bool playerCanEnterMissingFloor =
+		my && my->behavior == &actPlayer && playerStats
+		&& (
+			(*cvar_blind_players_fall_into_pits
+				&& playerStats->getEffectActiveUnchecked(EFF_BLIND))
+			|| (my->skill[2] >= 0 && my->skill[2] < MAXPLAYERS
+				&& playerAllowedToEnterPit[my->skill[2]])
+		);
+	return barony_clearWithMap(
+		tx, ty, my, map, TileEntityList, multiplayer == CLIENT,
+		playerCanEnterMissingFloor, (svFlags & SV_FLAG_FRIENDLYFIRE) != 0,
+		*cvar_linetrace_smallcollision, particleTimerEmitterHitEntities,
+		static_cast<Uint32>(ticks), hit);
+}
+
+#if defined(AUTOMATIA_TESTING) || defined(AUTOMATIA_GAME_TEST_SEAMS)
+int automatiaBaronyClearWithMapForTesting(
+	const map_t& collisionMap, TileEntityListHandler& entityTileIndex,
+	bool clientMode, bool playerCanEnterMissingFloor,
+	bool friendlyFireEnabled, real_t smallCollisionScale,
+	std::unordered_map<Uint32, std::map<Uint32, ParticleEmitterHit_t>>& emitterHitEntities,
+	Uint32 simulationTick, hit_t& collisionHit,
+	real_t tx, real_t ty, Entity* my)
+{
+	return barony_clearWithMap(
+			tx, ty, my, collisionMap, entityTileIndex, clientMode,
+			playerCanEnterMissingFloor, friendlyFireEnabled,
+			smallCollisionScale, emitterHitEntities, simulationTick, collisionHit);
+}
+#endif
 
 /*-------------------------------------------------------------------------------
 

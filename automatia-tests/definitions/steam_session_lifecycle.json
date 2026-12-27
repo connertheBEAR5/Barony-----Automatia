@@ -1,0 +1,10 @@
+{
+  "automatia_test_version": 1,
+  "name": "steam_session_lifecycle",
+  "type": "native",
+  "classification": "MULTIPLAYER_STEAM",
+  "steam_probe": "session_lifecycle",
+  "timeout_seconds": 45,
+  "result_mode": "process_exit",
+  "required": true
+}

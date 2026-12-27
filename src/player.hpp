@@ -673,10 +673,15 @@ class Player
 	//Is this a hotseat player? If so, draw splitscreen and stuff. (Host player is automatically a hotseat player). If not, then this is a dummy container for the multiplayer client.
 	bool local_host;
 	view_t* cam;
+	// Detached startup candidates must not retain a mutable pointer into the
+	// active game's global camera array.
+	view_t detachedCandidateCamera{};
 
 	int playernum;
+	bool detachedCandidate = false;
 
 public:
+	struct DetachedCandidateTag {};
 	Entity* entity;
 	real_t player_last_x = 0.0;
 	real_t player_last_y = 0.0;
@@ -697,7 +702,18 @@ public:
     bool sharesWorldInstanceWith(const Player& other) const;
 
 	Player(int playernum = 0, bool local_host = true);
+	Player(int playernum, bool local_host, DetachedCandidateTag);
 	~Player();
+	int getPlayerNum() const { return playernum; }
+	bool attachDetachedCandidateEntity(Entity* candidateEntity);
+	bool isDetachedCandidate() const { return detachedCandidate; }
+	bool usesDetachedCandidateCamera() const noexcept
+	{
+		return detachedCandidate && cam == &detachedCandidateCamera;
+	}
+	bool usesActiveCandidateCamera() const noexcept;
+	void bindCandidateCameraToActiveSlot() noexcept;
+	void restoreCandidateCameraForStaging() noexcept;
 
 	void init();
 	void cleanUpOnEntityRemoval();
@@ -1853,6 +1869,36 @@ public:
 		bool bowIsBeingDrawn = false;
 		Uint32 bowStartDrawingTick = 0;
 		Uint32 bowDrawBaseTicks = 50;
+		struct FlailAnimation_t
+		{
+			real_t pitch = 0.0;
+			real_t roll = 0.0;
+			real_t yaw = 0.0;
+			real_t spin = 0.0;
+			real_t spin2 = 0.0;
+			real_t bounce = 0.0;
+			real_t rollSpin = 2 * PI;
+			real_t prevYaw = 0.0;
+			int spinState = 0;
+			bool needsInit = true;
+
+			void reset()
+			{
+				*this = FlailAnimation_t{};
+			}
+		};
+		FlailAnimation_t flailAnimation;
+		struct BolasAnimation_t
+		{
+			real_t spinScale = 0.0;
+			real_t spinYaw = 0.0;
+
+			void reset()
+			{
+				*this = BolasAnimation_t{};
+			}
+		};
+		BolasAnimation_t bolasAnimation;
 #ifdef USE_FMOD
 		FMOD::Channel* bowDrawingSoundChannel = NULL;
 		bool bowDrawingSoundPlaying = 0;
@@ -2038,6 +2084,8 @@ public:
 			bowIsBeingDrawn = false;
 			bowStartDrawingTick = 0;
 			bowDrawBaseTicks = 50;
+			flailAnimation.reset();
+			bolasAnimation.reset();
 			weaponSwitch = false;
 			shieldSwitch = false;
 		}
@@ -2141,7 +2189,7 @@ public:
 		bool doQuickCastSpell() { return quick_cast_spell != nullptr; }
 		void resetQuickCastSpell() { quick_cast_spell = nullptr; }
 		void resetQuickCastTome() { quick_cast_tome = 0; }
-		Uint32 quickCastTome() { return quick_cast_tome; }
+		Uint32 quickCastTome() const { return quick_cast_tome; }
 		bool doQuickCastTome();
 		spell_t* selectedSpell() const { return selected_spell; }
 		spell_t* quickCastSpell() const { return quick_cast_spell; }
@@ -2170,6 +2218,22 @@ public:
 		int monsterEmoteGimpTimer = 0;
 		int selectedEntityGimpTimer = 0;
 		bool insectoidLevitating = false;
+		struct RuntimeState
+		{
+			real_t quickTurnRotation = 0.0;
+			Uint32 quickTurnStartTicks = 0;
+			bool doingQuickTurn = false;
+		};
+		RuntimeState captureRuntimeState() const noexcept
+		{
+			return {quickTurnRotation, quickTurnStartTicks, bDoingQuickTurn};
+		}
+		void restoreRuntimeState(const RuntimeState& state) noexcept
+		{
+			quickTurnRotation = state.quickTurnRotation;
+			quickTurnStartTicks = state.quickTurnStartTicks;
+			bDoingQuickTurn = state.doingQuickTurn;
+		}
 		static real_t minimiseMaximiseCameraZ;
 
 		bool handleQuickTurn(bool useRefreshRateDelta);
@@ -2178,6 +2242,7 @@ public:
 		void handlePlayerCameraUpdate(bool useRefreshRateDelta);
 		void handlePlayerCameraBobbing(bool useRefreshRateDelta);
 		void handlePlayerMovement(bool useRefreshRateDelta);
+		void handlePlayerMovement(bool useRefreshRateDelta, const map_t& movementMap);
 		real_t getMaximumSpeed();
 		real_t getWeightRatio(int weight, Sint32 STR);
 		int getCharacterWeight(real_t* lootBagSpeedFactor = nullptr);
@@ -2251,6 +2316,7 @@ public:
 		static bool gamemodeAllowsGhosts();
 		void reset();
 		bool allowedInteractEntity(Entity& entity);
+		const char* firstUncapturedRuntimeStateField() const noexcept;
 		static const int GHOST_MODEL_P1 = 1238;
 		static const int GHOST_MODEL_P2 = 1239;
 		static const int GHOST_MODEL_P3 = 1240;
@@ -2755,6 +2821,7 @@ public:
 		auto& slotsAlternate(int alternate) { return hotbar_alternate[alternate]; };
 		auto& slotsAlternate() { return hotbar_alternate; }
 		void selectHotbarSlot(int slot);
+		const auto& slotsAlternate(int alternate) const { return hotbar_alternate[alternate]; }
 		bool hasEquippedMagicGrimoire() const;
 		int getUnlockedMagicHotbarSlots() const;
 		bool isMagicHotbarSlotUnlocked(int slot) const;

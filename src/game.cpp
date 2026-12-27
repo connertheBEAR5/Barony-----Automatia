@@ -11,6 +11,20 @@
 
 #include "main.hpp"
 #include "automatia_world_save.hpp"
+#include "automatia_bug_capsule.hpp"
+#include "automatia_runtime_graph.hpp"
+#include "automatia_detached_world.hpp"
+#include "automatia_restore_lifecycle.hpp"
+#include "automatia_world_activation.hpp"
+#include "automatia_entity_deletion_diagnostics.hpp"
+#include "automatia_performance.hpp"
+#include "automatia_replay.hpp"
+#include "automatia_evidence.hpp"
+#include "automatia_ui.hpp"
+#include "automatia_network_session.hpp"
+#include "automatia_network_game.hpp"
+#include "automatia_steam_capability.hpp"
+#include "vr/vr_pose_replay.hpp"
 #include "draw.hpp"
 #include "game.hpp"
 #include "stat.hpp"
@@ -43,6 +57,7 @@
 #include "paths.hpp"
 #include "player.hpp"
 #include "world_state.hpp"
+#include "world_state_storage.hpp"
 #include "party_persistence.hpp"
 #include "quest_ownership.hpp"
 #ifdef SAM_FRAMEWORK_ENABLED
@@ -51,6 +66,11 @@
 #include "sam/framework/sam_lua_runtime.hpp"
 #include "sam/framework/sam_js_runtime.hpp"
 #include "sam/framework/sam_sync.hpp"
+#include "sam/framework/sam_net.hpp"
+#include "sam/framework/sam_test.hpp"
+#include "sam/framework/sam_classes.hpp"
+#include "sam/framework/sam_speed.hpp"
+#include "sam/framework/sam_camera.hpp"
 #endif
 #include "mod_tools.hpp"
 #include "lobbies.hpp"
@@ -58,6 +78,7 @@
 #include "ui/GameUI.hpp"
 #include "ui/MainMenu.hpp"
 #include <limits>
+#include <cstdint>
 #include "ui/Frame.hpp"
 #include "ui/Field.hpp"
 #include "input.hpp"
@@ -88,6 +109,9 @@
 #include <ctime>
 #include <filesystem>
 #include <cstring>
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+#include <fstream>
+#endif
 #ifdef AUTOMATIA_STAGE4B_TEST_HOOK
 int runPlayableZRuntimeCharacterization();
 #endif
@@ -99,10 +123,1997 @@ void persistentSignalControllerBroadcastOutput(
     Entity* controller
 );
 static std::string normalizePersistentMapKey(std::string key);
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+void automatiaSetStartingMapForTesting(const std::string& mapName);
+#endif
 static void capturePersistentMinimap(bool requirePlayerOnActiveMap = true);
 static void capturePersistentMechanismStates();
 static void capturePersistentMapRemovals();
 static void resetAutomatiaInfiniteDungeonRouteHistories();
+static bool captureAutomatiaPersistentWorldDocument(
+	const std::string& sessionId,
+	AutomatiaSave::Json& capturedDocument,
+	std::string& error
+);
+
+namespace
+{
+
+struct PendingAutomatiaBugCapsule
+{
+	bool valid = false;
+	bool bootstrapDeletionBaselineValid = false;
+	std::size_t bootstrapDeletionBaseline = 0;
+	bool hasLogicalInputSnapshot = false;
+	int logicalInputSlot = -1;
+	bool logicalInputDisabled = false;
+	std::vector<Input::replay_action_state_t> logicalInputActions;
+	std::filesystem::path directory;
+	AutomatiaBugCapsule::LoadedCapsule capsule;
+	SaveGameInfo character;
+	AutomatiaDetachedWorld::CandidateRuntimeOwner nativeCandidate;
+	WorldInstanceIdentity nativeCandidateIdentity;
+};
+
+PendingAutomatiaBugCapsule pendingAutomatiaBugCapsule;
+std::size_t automatiaDeletionBootstrapQueueBaseline = 0;
+std::string automatiaBugCapsuleRestoreRequestedPath;
+bool automatiaBugCapsuleDebugMode = false;
+bool automatiaBugCapsuleRestoreActive = false;
+bool automatiaDiagnosticRestoreMode = false;
+bool automatiaDiagnosticRestoreOptionValid = true;
+std::string automatiaLastBugCapsulePathValue;
+bool automatiaLogicalReplayRecording = false;
+AutomatiaReplay::RingBuffer automatiaLogicalReplayRing;
+std::string automatiaEvidenceOutputPath;
+std::string automatiaEvidenceReferencePath;
+std::uint64_t automatiaEvidenceSampleInterval = 1;
+bool automatiaEvidenceScreenshotsRequested = false;
+std::vector<std::string> automatiaEvidenceAssertionExpressions;
+bool automatiaEvidenceReplayFinished = false;
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+std::string automatiaTestRestoreFailurePoint;
+std::string automatiaTestRestoreFailureObservedPoint;
+bool automatiaTestRestoreFailureInjected = false;
+bool automatiaTestRestoreFailureCandidateValidAtInjection = false;
+bool automatiaTestRestoreFailureCandidatePublishedAtInjection = false;
+bool automatiaTestRestoreFailurePlayerBindingAtInjection = false;
+bool testRestoreCandidateOwnedAtInjection = false;
+bool testRestoreCandidateRegisteredAtInjection = false;
+bool testRestoreCandidatePathRuntimeAvailableAtInjection = false;
+std::string testRestoreCandidateValidationErrorAtInjection;
+bool automatiaTestRestoreFailureReplayEnabledAtInjection = false;
+std::array<Player*, MAXPLAYERS> automatiaTestRestoreBaselinePlayers{};
+std::array<Stat*, MAXPLAYERS> automatiaTestRestoreBaselineStats{};
+bool automatiaTestRestoreBaselineBindingsCaptured = false;
+#endif
+std::string vrPoseRecordPath;
+std::string vrPoseReplayPath;
+std::string vrPoseConfigError;
+
+struct AutomatiaBugCapsuleCheckpoint
+{
+	bool valid = false;
+	std::string name;
+	std::uint64_t checkpointTick = 0;
+	AutomatiaSave::Json document;
+	SaveGameInfo character;
+};
+
+AutomatiaBugCapsuleCheckpoint pendingAutomatiaBugCapsuleCheckpoint;
+
+struct AutomatiaReplayPlayback
+{
+	bool active = false;
+	AutomatiaReplay::Log log;
+	std::size_t nextFrame = 0;
+	bool hasLatestExactSnapshot = false;
+	std::size_t latestExactSnapshotFrame = 0;
+	bool exactSnapshotRequiredForTick = false;
+	bool exactSnapshotAvailableForTick = false;
+	bool exactSnapshotFailed = false;
+	Input::PreparedReplaySnapshot checkpointInputSnapshot;
+	bool checkpointInputSnapshotPending = false;
+};
+
+AutomatiaReplayPlayback automatiaReplayPlayback;
+
+struct AutomatiaBugCapsuleRestoreFailureCleanup
+{
+	bool succeeded = false;
+	std::string& error;
+
+	explicit AutomatiaBugCapsuleRestoreFailureCleanup(std::string& restoreError)
+		: error(restoreError) {}
+
+	~AutomatiaBugCapsuleRestoreFailureCleanup()
+	{
+		if (!succeeded)
+		{
+			AutomatiaUI::setDiagnosticNativeRestoreStatus(false,
+				error.empty() ? "native restore did not complete" : error);
+			pendingAutomatiaBugCapsule = PendingAutomatiaBugCapsule{};
+			automatiaReplayPlayback = AutomatiaReplayPlayback{};
+			automatiaBugCapsuleRestoreActive = false;
+		}
+	}
+};
+
+using AutomatiaJson = AutomatiaSave::Json;
+
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+void recordAutomatiaTestRestoreFailureInjection(
+	const char* point,
+	const bool candidateValid,
+	const bool candidatePublished,
+	const bool playerBindingPublished,
+	const bool candidateOwned,
+	const bool candidateRegistered,
+	const bool candidatePathRuntimeAvailable)
+{
+	automatiaTestRestoreFailureInjected = true;
+	automatiaTestRestoreFailureObservedPoint = point ? point : "unknown";
+	automatiaTestRestoreFailureCandidateValidAtInjection = candidateValid;
+	automatiaTestRestoreFailureCandidatePublishedAtInjection = candidatePublished;
+	automatiaTestRestoreFailurePlayerBindingAtInjection = playerBindingPublished;
+	testRestoreCandidateOwnedAtInjection = candidateOwned;
+	testRestoreCandidateRegisteredAtInjection = candidateRegistered;
+	testRestoreCandidatePathRuntimeAvailableAtInjection =
+		candidatePathRuntimeAvailable;
+	automatiaTestRestoreFailureReplayEnabledAtInjection =
+		automatiaReplayPlayback.active;
+}
+#endif
+
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+bool automatiaTestFirstTickTraceEnabled = false;
+Entity* automatiaTestCurrentBehaviorOwner = nullptr;
+void (*automatiaTestCurrentBehavior)(Entity*) = nullptr;
+AutomatiaJson automatiaTestFirstTickSentinelUidEvents = AutomatiaJson::array();
+std::uint64_t automatiaTestActHudWeaponCallbackCount = 0;
+std::uint64_t automatiaTestActHudArmCallbackCount = 0;
+
+class AutomatiaTestBehaviorTraceScope
+{
+public:
+	AutomatiaTestBehaviorTraceScope(Entity* owner, void (*behavior)(Entity*))
+		: previousOwner(automatiaTestCurrentBehaviorOwner),
+		  previousBehavior(automatiaTestCurrentBehavior)
+	{
+		if (automatiaTestFirstTickTraceEnabled)
+		{
+			if (behavior == &actHudWeapon)
+			{
+				++automatiaTestActHudWeaponCallbackCount;
+			}
+			else if (behavior == &actHudArm)
+			{
+				++automatiaTestActHudArmCallbackCount;
+			}
+			automatiaTestCurrentBehaviorOwner = owner;
+			automatiaTestCurrentBehavior = behavior;
+		}
+	}
+
+	~AutomatiaTestBehaviorTraceScope()
+	{
+		automatiaTestCurrentBehaviorOwner = previousOwner;
+		automatiaTestCurrentBehavior = previousBehavior;
+	}
+
+private:
+	Entity* previousOwner;
+	void (*previousBehavior)(Entity*);
+};
+
+static const char* automatiaTestBehaviorTag(void (*behavior)(Entity*))
+{
+	if (!behavior) return "none";
+	if (behavior == &actPlayer) return "actPlayer";
+	if (behavior == &actMonster) return "actMonster";
+	if (behavior == &actFlame) return "actFlame";
+	if (behavior == &actTorch) return "actTorch";
+	if (behavior == &actLadder) return "actLadder";
+	if (behavior == &actSoundSource) return "actSoundSource";
+	if (behavior == &actFurniture) return "actFurniture";
+	if (behavior == &actMagicRangefinder) return "actMagicRangefinder";
+	return "other";
+}
+#endif
+
+// Defined with the evidence snapshot builder below. Capsule capture calls the
+// same production projection used by canonical hashing so its serialized state
+// cannot silently drift from the current hash contract.
+AutomatiaEvidence::Snapshot automatiaBuildEvidenceSnapshot(int playerIndex);
+
+bool automatiaReadRngByteArray(
+	const AutomatiaJson& document,
+	const char* name,
+	std::array<std::uint8_t, 256>& destination,
+	std::string& error
+)
+{
+	if (!document.contains(name) || !document[name].is_array()
+		|| document[name].size() != destination.size())
+	{
+		error = std::string("RNG field '") + name + "' must contain 256 bytes";
+		return false;
+	}
+	for (std::size_t index = 0; index < destination.size(); ++index)
+	{
+		const AutomatiaJson& value = document[name][index];
+		if (!value.is_number_unsigned() || value.get<std::uint64_t>() > 255)
+		{
+			error = std::string("RNG field '") + name + "' contains an invalid byte";
+			return false;
+		}
+		destination[index] = value.get<std::uint8_t>();
+	}
+	return true;
+}
+
+AutomatiaJson automatiaSerializeRng(const BaronyRNG& rng)
+{
+	const BaronyRNG::State state = rng.snapshot();
+	AutomatiaJson document = AutomatiaJson::object();
+	document["state_version"] = 1;
+	document["seeded"] = state.seeded;
+	document["seed_size"] = state.seed_size;
+	document["index_1"] = state.i1;
+	document["index_2"] = state.i2;
+	document["bytes_read"] = state.bytes_read;
+	document["seed"] = AutomatiaJson::array();
+	document["buffer"] = AutomatiaJson::array();
+	for (const std::uint8_t byte : state.seed)
+	{
+		document["seed"].push_back(byte);
+	}
+	for (const std::uint8_t byte : state.buffer)
+	{
+		document["buffer"].push_back(byte);
+	}
+	return document;
+}
+
+bool automatiaParseRngState(
+	const AutomatiaJson& document,
+	BaronyRNG::State& state,
+	std::string& error
+)
+{
+	if (!document.is_object()
+		|| document.value("state_version", 0U) != 1U
+		|| !document.contains("seeded")
+		|| !document["seeded"].is_boolean()
+		|| !document.contains("seed_size")
+		|| !document["seed_size"].is_number_unsigned()
+		|| document["seed_size"].get<std::uint64_t>() > 255
+		|| !document.contains("index_1")
+		|| !document["index_1"].is_number_unsigned()
+		|| !document.contains("index_2")
+		|| !document["index_2"].is_number_unsigned()
+		|| !document.contains("bytes_read")
+		|| !document["bytes_read"].is_number_unsigned())
+	{
+		error = "RNG state is missing required versioned fields";
+		return false;
+	}
+	state = BaronyRNG::State{};
+	state.seeded = document["seeded"].get<bool>();
+	state.seed_size = document["seed_size"].get<std::uint8_t>();
+	state.i1 = document["index_1"].get<std::uint8_t>();
+	state.i2 = document["index_2"].get<std::uint8_t>();
+	state.bytes_read = document["bytes_read"].get<std::uint64_t>();
+	if (!automatiaReadRngByteArray(document, "seed", state.seed, error)
+		|| !automatiaReadRngByteArray(document, "buffer", state.buffer, error))
+	{
+		return false;
+	}
+	BaronyRNG validator;
+	if (!validator.restore(state))
+	{
+		error = "RNG state could not be restored";
+		return false;
+	}
+	return true;
+}
+
+std::string automatiaCapsuleTimestamp()
+{
+	const std::time_t now = std::time(nullptr);
+	std::tm utc{};
+#ifdef WINDOWS
+	gmtime_s(&utc, &now);
+#else
+	gmtime_r(&now, &utc);
+#endif
+	char buffer[64] = {};
+	std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%SZ", &utc);
+	return buffer;
+}
+
+std::string automatiaSafeCapsuleName(const std::string& requested)
+{
+	std::string result;
+	for (const unsigned char character : requested)
+	{
+		if ((character >= 'a' && character <= 'z')
+			|| (character >= 'A' && character <= 'Z')
+			|| (character >= '0' && character <= '9')
+			|| character == '-' || character == '_')
+		{
+			result.push_back(static_cast<char>(character));
+		}
+	}
+	if (result.empty())
+	{
+		result = "capsule_" + std::to_string(ticks);
+	}
+	return result.substr(0, 96);
+}
+
+bool automatiaCaptureLogicalInputSnapshot(
+	int playerIndex,
+	AutomatiaJson& snapshot,
+	std::string& error
+);
+
+bool automatiaCaptureBugCapsuleCheckpoint(
+	AutomatiaJson& checkpoint,
+	SaveGameInfo& character,
+	std::string& error,
+	int playerIndex = -1
+)
+{
+	if (playerIndex < 0) playerIndex = clientnum;
+	if (playerIndex < 0 || playerIndex >= MAXPLAYERS)
+	{
+		error = "checkpoint player slot is invalid";
+		return false;
+	}
+	AutomatiaJson world;
+	if (!captureAutomatiaPersistentWorldDocument(
+		std::to_string(uniqueGameKey), world, error))
+	{
+		return false;
+	}
+	if (character.populateFromSession(playerIndex) != 0)
+	{
+		error = "could not serialize the active character state";
+		return false;
+	}
+	if (!world.contains("active_instance")
+		|| !world["active_instance"].is_string()
+		|| !players[playerIndex] || !players[playerIndex]->entity)
+	{
+		error = "checkpoint has no active world instance or player entity";
+		return false;
+	}
+#ifdef SAM_FRAMEWORK_ENABLED
+	AutomatiaBugCapsule::stampSamFingerprint(
+		world, SAMSync::generateFingerprint());
+#endif
+	const Entity& playerEntity = *players[playerIndex]->entity;
+	const std::string activeInstance = world["active_instance"].get<std::string>();
+	checkpoint = AutomatiaJson::object();
+	checkpoint["format"] = "barony-automatia-checkpoint";
+	checkpoint["checkpoint_version"] = AutomatiaBugCapsule::FULL_STATE_CHECKPOINT_VERSION;
+	checkpoint["session_id"] = std::to_string(uniqueGameKey);
+	checkpoint["world"] = std::move(world);
+	checkpoint["character_file"] = "character.json";
+	checkpoint["map"] = map.filename[0] ? map.filename : map.name;
+	checkpoint["map_instance"] = activeInstance;
+	checkpoint["player"] = {
+		{"slot", playerIndex},
+		{"position", {playerEntity.x, playerEntity.y, playerEntity.z}},
+		{"rotation", {playerEntity.yaw, playerEntity.pitch, playerEntity.roll}},
+		{"velocity", {playerEntity.vel_x, playerEntity.vel_y, playerEntity.vel_z}},
+		{"playable_floor", playerEntity.playableFloor},
+		{"authored_map_layer", playerEntity.structuralMapLayer()},
+		{"entity_uid", playerEntity.getUID()}
+	};
+	checkpoint["timing"] = {
+		{"ticks", ticks},
+		{"completion_time", completionTime},
+		{"current_level", currentlevel},
+		{"secret_level", secretlevel},
+		{"map_seed", mapseed}
+	};
+	checkpoint["rng"] = {
+		{"local", automatiaSerializeRng(local_rng)},
+		{"net", automatiaSerializeRng(net_rng)},
+		{"map", automatiaSerializeRng(map_rng)},
+		{"map_server", automatiaSerializeRng(map_server_rng)},
+		{"map_sequence", automatiaSerializeRng(map_sequence_rng)}
+	};
+	AutomatiaEvidence::Snapshot canonicalState =
+		automatiaBuildEvidenceSnapshot(playerIndex);
+	if (!AutomatiaBugCapsule::makeFullRuntimeState(canonicalState,
+		entity_uids, itemuids, checkpoint["runtime_state"], error))
+	{
+		checkpoint = AutomatiaJson::object();
+		return false;
+	}
+	checkpoint["runtime_state"]["entities_representation"] =
+		"canonical_snapshot_diagnostic_projection";
+	AutomatiaRuntimeGraph::Json engineObjectGraph;
+	std::string graphError;
+	if (stats[playerIndex]
+		&& AutomatiaRuntimeGraph::captureRegisteredObjectGraph(
+			map, activeInstance, stats[playerIndex]->inventory,
+			playerEntity.getUID(), entity_uids, itemuids,
+			engineObjectGraph, graphError))
+	{
+		checkpoint["runtime_state"]["engine_object_graph"] =
+			std::move(engineObjectGraph);
+	}
+	else
+	{
+		if (graphError.empty())
+		{
+			graphError = "checkpoint player inventory owner is unavailable";
+		}
+		checkpoint = AutomatiaJson::object();
+		error = "version-2 checkpoint capture is incomplete: " + graphError;
+		return false;
+	}
+	if (!automatiaCaptureLogicalInputSnapshot(playerIndex,
+		checkpoint["logical_input_snapshot"], error))
+	{
+		checkpoint = AutomatiaJson::object();
+		return false;
+	}
+	error.clear();
+	return true;
+}
+
+bool automatiaCaptureLogicalInputSnapshot(
+	int playerIndex,
+	AutomatiaJson& snapshot,
+	std::string& error
+)
+{
+	if (playerIndex < 0 || playerIndex >= MAXPLAYERS)
+	{
+		error = "checkpoint logical Input snapshot player slot is invalid";
+		return false;
+	}
+	const Input& input = Input::inputs[playerIndex];
+	std::vector<Input::replay_action_state_t> actions;
+	const auto& bindings = input.getBindings();
+	actions.reserve(bindings.size());
+	for (const auto& [actionName, binding] : bindings)
+	{
+		if (actionName.empty() || !std::isfinite(binding.analog)
+			|| binding.analog < -1.f || binding.analog > 1.f)
+		{
+			error = "checkpoint logical Input snapshot contains an invalid action state";
+			return false;
+		}
+		actions.push_back({actionName, binding.analog, binding.binary,
+			binding.consumed, binding.heldTicks});
+	}
+	std::sort(actions.begin(), actions.end(),
+		[](const Input::replay_action_state_t& left,
+			const Input::replay_action_state_t& right) {
+			return left.action < right.action;
+		});
+	AutomatiaJson serializedActions = AutomatiaJson::array();
+	for (const Input::replay_action_state_t& action : actions)
+	{
+		serializedActions.push_back({
+			{"action", action.action}, {"analog", action.analog},
+			{"binary", action.binary}, {"consumed", action.consumed},
+			{"held_ticks", action.heldTicks}});
+	}
+	snapshot = {
+		{"version", 1}, {"slot", playerIndex},
+		{"disabled", input.isDisabled()}, {"actions", std::move(serializedActions)}};
+	error.clear();
+	return true;
+}
+
+bool automatiaParseCheckpointLogicalInputSnapshot(
+	const AutomatiaJson& checkpoint,
+	const AutomatiaJson& player,
+	bool& hasSnapshot,
+	int& playerSlot,
+	bool& disabled,
+	std::vector<Input::replay_action_state_t>& actions,
+	std::string& error
+)
+{
+	hasSnapshot = false;
+	playerSlot = -1;
+	disabled = false;
+	actions.clear();
+	if (!checkpoint.contains("logical_input_snapshot"))
+	{
+		error.clear();
+		return true;
+	}
+	const AutomatiaJson& snapshot = checkpoint["logical_input_snapshot"];
+	if (!snapshot.is_object())
+	{
+		error = "checkpoint logical Input snapshot must be an object";
+		return false;
+	}
+	const auto readUnsignedInteger = [](const AutomatiaJson& value,
+		std::uint64_t& result) {
+		if (!value.is_number_integer()) return false;
+		if (value.is_number_unsigned())
+		{
+			result = value.get<std::uint64_t>();
+			return true;
+		}
+		const std::int64_t signedValue = value.get<std::int64_t>();
+		if (signedValue < 0) return false;
+		result = static_cast<std::uint64_t>(signedValue);
+		return true;
+	};
+	std::uint64_t version = 0;
+	std::uint64_t slot = 0;
+	std::uint64_t checkpointPlayerSlot = 0;
+	if (!snapshot.contains("version")
+		|| !readUnsignedInteger(snapshot["version"], version)
+		|| version != 1
+		|| !snapshot.contains("slot")
+		|| !readUnsignedInteger(snapshot["slot"], slot)
+		|| slot >= MAXPLAYERS
+		|| !player.is_object()
+		|| !player.contains("slot")
+		|| !readUnsignedInteger(player["slot"], checkpointPlayerSlot)
+		|| checkpointPlayerSlot >= MAXPLAYERS
+		|| slot != checkpointPlayerSlot
+		|| !snapshot.contains("disabled")
+		|| !snapshot["disabled"].is_boolean()
+		|| !snapshot.contains("actions")
+		|| !snapshot["actions"].is_array())
+	{
+		error = "checkpoint logical Input snapshot version, slot, or shape is invalid";
+		return false;
+	}
+	std::vector<Input::replay_action_state_t> stagedActions;
+	stagedActions.reserve(snapshot["actions"].size());
+	std::unordered_set<std::string> seenActions;
+	seenActions.reserve(snapshot["actions"].size());
+	for (const AutomatiaJson& action : snapshot["actions"])
+	{
+		if (!action.is_object()
+			|| !action.contains("action") || !action["action"].is_string()
+			|| !action.contains("analog") || !action["analog"].is_number()
+			|| !action.contains("binary") || !action["binary"].is_boolean()
+			|| !action.contains("consumed") || !action["consumed"].is_boolean()
+			|| !action.contains("held_ticks"))
+		{
+			error = "checkpoint logical Input snapshot action has an invalid shape";
+			return false;
+		}
+		const std::string actionName = action["action"].get<std::string>();
+		const double analog = action["analog"].get<double>();
+		std::uint64_t heldTicks = 0;
+		if (actionName.empty() || !std::isfinite(analog)
+			|| analog < -1.0 || analog > 1.0
+			|| !readUnsignedInteger(action["held_ticks"], heldTicks)
+			|| heldTicks > std::numeric_limits<Uint32>::max()
+			|| !seenActions.emplace(actionName).second)
+		{
+			error = "checkpoint logical Input snapshot contains a duplicate or invalid action state";
+			return false;
+		}
+		stagedActions.push_back({actionName, static_cast<float>(analog),
+			action["binary"].get<bool>(), action["consumed"].get<bool>(),
+			static_cast<Uint32>(heldTicks)});
+	}
+	hasSnapshot = true;
+	playerSlot = static_cast<int>(slot);
+	disabled = snapshot["disabled"].get<bool>();
+	actions = std::move(stagedActions);
+	error.clear();
+	return true;
+}
+
+bool automatiaParseRngStreams(
+	const AutomatiaJson& document,
+	std::array<BaronyRNG::State, 5>& staged,
+	std::string& error
+)
+{
+	error.clear();
+	if (!document.is_object())
+	{
+		error = "capsule RNG streams must be an object";
+		return false;
+	}
+	constexpr std::array<const char*, 5> streamNames{{
+		"local", "net", "map", "map_server", "map_sequence"
+	}};
+	for (std::size_t index = 0; index < streamNames.size(); ++index)
+	{
+		if (!document.contains(streamNames[index])
+			|| !automatiaParseRngState(
+				document[streamNames[index]], staged[index], error))
+		{
+			if (error.empty())
+			{
+				error = std::string("capsule RNG stream is missing: ")
+					+ streamNames[index];
+			}
+			return false;
+		}
+	}
+	return true;
+}
+
+bool automatiaRestoreRngStreamsAtomically(
+	const AutomatiaJson& document,
+	std::string& error
+)
+{
+	std::array<BaronyRNG::State, 5> staged{};
+	if (!automatiaParseRngStreams(document, staged, error))
+	{
+		return false;
+	}
+
+	// No active stream is changed until every serialized stream validates.
+	local_rng.restore(staged[0]);
+	net_rng.restore(staged[1]);
+	map_rng.restore(staged[2]);
+	map_server_rng.restore(staged[3]);
+	map_sequence_rng.restore(staged[4]);
+	return true;
+}
+
+void automatiaApplyLogicalReplayForCurrentTick()
+{
+	automatiaReplayPlayback.exactSnapshotRequiredForTick = false;
+	automatiaReplayPlayback.exactSnapshotAvailableForTick = false;
+	if (AutomatiaUI::diagnosticRestoreMode() || !automatiaReplayPlayback.active
+		|| gamePaused || loading || multiplayer != SINGLE)
+	{
+		return;
+	}
+	const bool exactSnapshotReplay = automatiaReplayPlayback.log.version >= 2
+		&& !automatiaReplayPlayback.log.frames.empty();
+	automatiaReplayPlayback.exactSnapshotRequiredForTick = exactSnapshotReplay;
+	Input& input = Input::inputs[clientnum];
+	input.clearSemanticInputs();
+	while (automatiaReplayPlayback.nextFrame
+		< automatiaReplayPlayback.log.frames.size()
+		&& automatiaReplayPlayback.log.frames[
+			automatiaReplayPlayback.nextFrame].tick <= ticks)
+	{
+		const AutomatiaReplay::Frame& frame =
+			automatiaReplayPlayback.log.frames[
+			automatiaReplayPlayback.nextFrame++];
+		if (automatiaReplayPlayback.log.version == 1)
+		for (const AutomatiaReplay::ActionState& action : frame.actions)
+		{
+			input.setSemanticInput(action.action, action.analog, action.binary);
+		}
+	}
+	if (automatiaReplayPlayback.log.version >= 2
+		&& automatiaReplayPlayback.nextFrame > 0)
+	{
+		automatiaReplayPlayback.hasLatestExactSnapshot = true;
+		automatiaReplayPlayback.latestExactSnapshotFrame =
+			automatiaReplayPlayback.nextFrame - 1;
+	}
+	if (exactSnapshotReplay && automatiaReplayPlayback.hasLatestExactSnapshot)
+	{
+		automatiaReplayPlayback.exactSnapshotAvailableForTick = true;
+	}
+	if (automatiaReplayPlayback.nextFrame
+		>= automatiaReplayPlayback.log.frames.size()
+		&& !automatiaReplayPlayback.log.frames.empty()
+		&& ticks >= automatiaReplayPlayback.log.failureTick)
+	{
+		input.clearSemanticInputs();
+		printlog("[BUG CAPSULE] Logical replay tail reached failure tick %llu.",
+			static_cast<unsigned long long>(
+				automatiaReplayPlayback.log.failureTick));
+		automatiaReplayPlayback.active = false;
+		automatiaEvidenceReplayFinished = true;
+		AutomatiaEvidence::controller().recordEvent("logical_replay_completed",
+			AutomatiaEvidence::Json{
+				{"tick", ticks},
+				{"failure_tick", automatiaReplayPlayback.log.failureTick},
+				{"next_frame", automatiaReplayPlayback.nextFrame},
+				{"frame_count", automatiaReplayPlayback.log.frames.size()}
+			});
+	}
+}
+
+void automatiaRecordLogicalInputFrame()
+{
+	if (!automatiaLogicalReplayRecording
+		|| automatiaReplayPlayback.active
+		|| automatiaReplayPlayback.exactSnapshotFailed
+		|| gamePaused || loading || multiplayer != SINGLE
+		|| splitscreen || clientnum < 0 || clientnum >= MAXPLAYERS)
+	{
+		return;
+	}
+	const Input& input = Input::inputs[clientnum];
+	AutomatiaReplay::Frame frame;
+	frame.tick = ticks;
+	frame.inputDisabled = input.isDisabled();
+	frame.actions.reserve(input.getBindings().size());
+	for (const auto& binding : input.getBindings())
+	{
+		frame.actions.push_back({
+			binding.first,
+			binding.second.analog,
+			binding.second.binary,
+			binding.second.consumed,
+			binding.second.heldTicks
+		});
+	}
+	automatiaLogicalReplayRing.record(std::move(frame));
+}
+
+bool automatiaValidateRestoredBugCapsule(std::string& error)
+{
+	const AutomatiaJson& checkpoint = pendingAutomatiaBugCapsule.capsule.checkpoint;
+	const AutomatiaJson& player = checkpoint["player"];
+	if (!worldState.activeIdentity()
+		|| worldState.activeIdentity()->key()
+		!= pendingAutomatiaBugCapsule.capsule.manifest.mapInstance)
+	{
+		error = "restored active map instance does not match capsule manifest";
+		return false;
+	}
+	if (!players[clientnum] || !players[clientnum]->entity)
+	{
+		error = "restored player entity is missing";
+		return false;
+	}
+	if (!player.contains("playable_floor")
+		|| !player["playable_floor"].is_number_integer()
+		|| players[clientnum]->entity->playableFloor
+		!= player["playable_floor"].get<PlayableFloorId>())
+	{
+		error = "restored player Playable-Z floor does not match the capsule";
+		return false;
+	}
+	if (!std::isfinite(players[clientnum]->entity->x)
+		|| !std::isfinite(players[clientnum]->entity->y)
+		|| !std::isfinite(players[clientnum]->entity->z))
+	{
+		error = "restored player coordinates are not finite";
+		return false;
+	}
+	if (!player.contains("authored_map_layer")
+		|| !player["authored_map_layer"].is_number_integer()
+		|| players[clientnum]->entity->structuralMapLayer()
+			!= player["authored_map_layer"].get<int>())
+	{
+		error = "restored authored Playable-Z layer does not match the capsule";
+		return false;
+	}
+	if (checkpoint.value("checkpoint_version", 0U)
+		== AutomatiaBugCapsule::FULL_STATE_CHECKPOINT_VERSION)
+	{
+		if (!checkpoint.contains("runtime_state")
+			|| !checkpoint["runtime_state"].is_object()
+			|| !checkpoint["runtime_state"].contains("canonical_hashes")
+			|| !checkpoint["runtime_state"]["canonical_hashes"].is_object())
+		{
+			error = "restored full-state checkpoint has no canonical category hashes";
+			return false;
+		}
+		try
+		{
+			const auto& runtimeState = checkpoint["runtime_state"];
+			const auto& expectedHashes = runtimeState["canonical_hashes"];
+			const std::uint32_t hashVersion = runtimeState.value("hash_version", 0U);
+			const auto actualSnapshot = automatiaBuildEvidenceSnapshot(clientnum);
+			const auto actualHashes = AutomatiaEvidence::hashSnapshot(
+				actualSnapshot, hashVersion);
+			AutomatiaEvidence::Json actualCategoryHashes
+				= AutomatiaEvidence::Json::object();
+			for (const auto& categoryHash : actualHashes.categories)
+			{
+				actualCategoryHashes[categoryHash.first]
+					= AutomatiaEvidence::hashToHex(categoryHash.second);
+			}
+			if (!AutomatiaRestore::validateCanonicalCategoryHashes(
+				expectedHashes, actualCategoryHashes, hashVersion, error))
+			{
+				if (error.find("canonical PLAYABLE_Z") != std::string::npos
+					&& runtimeState.contains("playable_z_features")
+					&& runtimeState["playable_z_features"].is_array()
+					&& runtimeState.contains("player")
+					&& runtimeState["player"].is_object())
+				{
+					std::vector<std::string> expectedFeatures;
+					for (const auto& feature : runtimeState["playable_z_features"])
+					{
+						if (feature.is_string())
+						{
+							expectedFeatures.push_back(feature.get<std::string>());
+						}
+					}
+					std::vector<std::string> actualFeatures
+						= actualSnapshot.playableZFeatures;
+					std::sort(expectedFeatures.begin(), expectedFeatures.end());
+					std::sort(actualFeatures.begin(), actualFeatures.end());
+					std::size_t firstDifference = 0;
+					while (firstDifference < expectedFeatures.size()
+						&& firstDifference < actualFeatures.size()
+						&& expectedFeatures[firstDifference]
+							== actualFeatures[firstDifference])
+					{
+						++firstDifference;
+					}
+					const auto& expectedPlayer = runtimeState["player"];
+					const std::string expectedFeature
+						= firstDifference < expectedFeatures.size()
+							? expectedFeatures[firstDifference] : "<end>";
+					const std::string actualFeature
+						= firstDifference < actualFeatures.size()
+							? actualFeatures[firstDifference] : "<end>";
+					error += " [PLAYABLE_Z detail: expected_hash="
+						+ (expectedHashes.contains("PLAYABLE_Z")
+							? expectedHashes["PLAYABLE_Z"].dump() : "<missing>")
+						+ " actual_hash=" + actualCategoryHashes.value(
+							"PLAYABLE_Z", std::string("<missing>"))
+						+ " expected_player_floor=" + std::to_string(
+							expectedPlayer.value("playable_floor", -1))
+						+ " actual_player_floor=" + std::to_string(
+							actualSnapshot.player.playableFloor)
+						+ " expected_player_layer=" + std::to_string(
+							expectedPlayer.value("authored_map_layer", -1))
+						+ " actual_player_layer=" + std::to_string(
+							actualSnapshot.player.authoredMapLayer)
+						+ " expected_feature_count=" + std::to_string(
+							expectedFeatures.size())
+						+ " actual_feature_count=" + std::to_string(
+							actualFeatures.size())
+						+ " first_sorted_feature_difference_index="
+						+ std::to_string(firstDifference)
+						+ " expected_feature=" + AutomatiaEvidence::Json(
+							expectedFeature).dump()
+						+ " actual_feature=" + AutomatiaEvidence::Json(
+							actualFeature).dump() + "]";
+				}
+				return false;
+			}
+		}
+		catch (const std::exception& exception)
+		{
+			error = "restored full-state canonical verification failed: "
+				+ std::string(exception.what());
+			return false;
+		}
+	}
+	return true;
+}
+
+AutomatiaEvidence::InventoryState automatiaEvidenceItemState(const Item& item)
+{
+	AutomatiaEvidence::InventoryState state;
+	state.type = static_cast<std::int32_t>(item.type);
+	state.status = static_cast<std::int32_t>(item.status);
+	state.beatitude = item.beatitude;
+	state.count = item.count;
+	state.appearance = item.appearance;
+	state.uid = item.uid;
+	state.x = item.x;
+	state.y = item.y;
+	state.identified = item.identified;
+	state.ownerUid = item.ownerUid;
+	state.interactNpcUid = item.interactNPCUid;
+	state.forcedPickup = item.forcedPickupByPlayer;
+	state.droppable = item.isDroppable;
+	state.soldToShop = item.playerSoldItemToShop;
+	state.hiddenFromShop = item.itemHiddenFromShop;
+	state.notifyIcon = item.notifyIcon;
+	state.spellNotifyIcon = item.spellNotifyIcon;
+	state.tradingSkillRequirement = item.itemRequireTradingSkillInShop;
+	state.specialShopConsumable = item.itemSpecialShopConsumable;
+	return state;
+}
+
+void automatiaEvidenceAppendItem(
+	std::vector<AutomatiaEvidence::InventoryState>& destination,
+	const Item* item
+)
+{
+	if (item)
+	{
+		destination.push_back(automatiaEvidenceItemState(*item));
+	}
+}
+
+void automatiaEvidenceAppendEquipment(
+	AutomatiaEvidence::PlayerState& player,
+	const Item* item,
+	const char* slotName
+)
+{
+	if (item)
+	{
+		player.equipment.push_back(automatiaEvidenceItemState(*item));
+		player.equipmentSlots.emplace_back(slotName);
+	}
+}
+
+void automatiaEvidenceCaptureNonPlayerStat(
+	const Entity& entity,
+	AutomatiaEvidence::EntityState& entityState
+)
+{
+	auto& projection = entityState.nonPlayerStat;
+	projection.complete = false;
+	projection.levelStatBonuses.clear();
+	projection.levelStatTimers.clear();
+	projection.followerUids.clear();
+	projection.followerUidsCaptureValid = false;
+	projection.followerUidsCaptureTruncated = false;
+	projection.rangedAccuracyLastTarget = 0;
+	projection.rangedAccuracy = 0.0;
+	projection.rangedAccuracyLastTick = 0;
+	projection.itemLastDegradeTicks.clear();
+	projection.itemLastDegradeTicksCaptureValid = false;
+	projection.itemLastDegradeTicksCaptureTruncated = false;
+	projection.monsterSoundObservationAvailable = false;
+	projection.monsterSoundHandlePresent = false;
+	projection.monsterSoundPlaying = false;
+	projection.inventory.clear();
+	projection.voidChestInventory.clear();
+	projection.detachedEquipment.clear();
+	projection.equipmentBindings.fill({});
+	projection.inventoryItemCount = 0;
+	projection.voidChestItemCount = 0;
+	projection.ownedItemsCaptureValid = false;
+	projection.ownedItemsCaptureTruncated = false;
+	projection.activeSpellCount = 0;
+	projection.activeSpellsCaptureValid = false;
+	projection.activeSpellsCaptureTruncated = false;
+	projection.activeSpells.clear();
+	const Stat* sourceStats = nullptr;
+	if (multiplayer == CLIENT)
+	{
+		projection.source = "client_replica";
+		sourceStats = entity.clientStats;
+	}
+	else
+	{
+		projection.source = "entity_child_invalid";
+		const list_t& children = entity.children;
+		const node_t* const sentinel = children.first;
+		const node_t* const statNode = sentinel ? sentinel->next : nullptr;
+		const bool validSentinel = sentinel
+			&& sentinel->list == &children
+			&& sentinel->prev == nullptr
+			&& sentinel->element == nullptr
+			&& sentinel->deconstructor == &emptyDeconstructor;
+		const bool validStatNode = statNode
+			&& statNode->list == &children
+			&& statNode->prev == sentinel
+			&& statNode->deconstructor == &statDeconstructor
+			&& statNode->element != nullptr
+			&& (!statNode->next || statNode->next->prev == statNode);
+		constexpr std::size_t maxNonPlayerStatChildNodes = 65536;
+		bool validChildTopology = validSentinel && validStatNode
+			&& children.size >= 2
+			&& children.size <= maxNonPlayerStatChildNodes
+			&& children.last != nullptr;
+		if (validChildTopology)
+		{
+			const node_t* previous = nullptr;
+			std::size_t visited = 0;
+			std::size_t ownedStatNodes = 0;
+			for (const node_t* node = children.first; node; node = node->next)
+			{
+				if (visited >= children.size || node->prev != previous
+					|| node->list != &children)
+				{
+					validChildTopology = false;
+					break;
+				}
+				if (node->deconstructor == &statDeconstructor)
+				{
+					++ownedStatNodes;
+					if (node != statNode)
+					{
+						validChildTopology = false;
+						break;
+					}
+				}
+				previous = node;
+				++visited;
+			}
+			validChildTopology = validChildTopology
+				&& visited == children.size && previous == children.last
+				&& ownedStatNodes == 1;
+		}
+		if (validChildTopology)
+		{
+			projection.source = "entity_child";
+			sourceStats = static_cast<const Stat*>(statNode->element);
+		}
+	}
+	if (!sourceStats)
+	{
+		if (projection.source == "client_replica")
+		{
+			projection.source = "client_replica_missing";
+		}
+		projection.captureTruncated = false;
+		return;
+	}
+#if defined(USE_FMOD)
+	projection.monsterSoundObservationAvailable = true;
+	if (sourceStats->monster_sound)
+	{
+		projection.monsterSoundHandlePresent = true;
+		bool playing = false;
+		const FMOD_RESULT result = sourceStats->monster_sound->isPlaying(&playing);
+		projection.monsterSoundObservationAvailable = result == FMOD_OK;
+		projection.monsterSoundPlaying = result == FMOD_OK && playing;
+	}
+#elif defined(USE_OPENAL)
+	projection.monsterSoundObservationAvailable = true;
+	if (sourceStats->monster_sound)
+	{
+		projection.monsterSoundHandlePresent = true;
+		ALboolean playing = AL_FALSE;
+		OPENAL_Channel_IsPlaying(sourceStats->monster_sound, &playing);
+		projection.monsterSoundPlaying = playing == AL_TRUE;
+	}
+#else
+	// No audio backend can retain a monster channel in this build. Report that
+	// the observation is available, but do not interpret the opaque field as
+	// backend state when no audio channel exists.
+	projection.monsterSoundObservationAvailable = true;
+#endif
+
+	projection.present = true;
+	{
+		std::string spellCaptureError;
+		projection.activeSpellsCaptureValid =
+			AutomatiaDetachedWorld::captureNonPlayerStatActiveSpellProjection(
+				*sourceStats, projection.activeSpells, projection.activeSpellCount,
+				projection.activeSpellsCaptureTruncated, spellCaptureError);
+	}
+	{
+		constexpr std::size_t maxOwnedItemCount = 65536;
+		const auto captureItemList = [&projection, maxOwnedItemCount](const list_t& source,
+			std::vector<AutomatiaEvidence::InventoryState>& destination,
+			std::uint64_t& sourceCount)
+		{
+			sourceCount = static_cast<std::uint64_t>(source.size);
+			const std::size_t boundedCount = std::min<std::size_t>(
+				static_cast<std::size_t>(source.size), maxOwnedItemCount);
+			bool valid = source.size <= maxOwnedItemCount
+				&& ((source.size == 0) == (source.first == nullptr))
+				&& ((source.size == 0) == (source.last == nullptr));
+			if (source.size > maxOwnedItemCount)
+			{
+				projection.ownedItemsCaptureTruncated = true;
+			}
+			const node_t* previous = nullptr;
+			const node_t* node = source.first;
+			std::size_t count = 0;
+			while (node && count < boundedCount)
+			{
+				if (node->prev != previous || node->list != &source
+					|| !node->element || node->size != sizeof(Item)
+					|| node->deconstructor != &defaultDeconstructor)
+				{
+					valid = false;
+					break;
+				}
+				const Item* const item = static_cast<const Item*>(node->element);
+				if (item->node != node)
+				{
+					valid = false;
+					break;
+				}
+				destination.push_back(automatiaEvidenceItemState(*item));
+				previous = node;
+				node = node->next;
+				++count;
+			}
+			if (source.size <= maxOwnedItemCount)
+			{
+				valid = valid && node == nullptr && count == source.size
+					&& previous == source.last;
+			}
+			return valid;
+		};
+
+		const list_t& inventory = sourceStats->inventory;
+		const list_t& voidChestInventory = sourceStats->void_chest_inventory;
+		const bool inventoryValid = captureItemList(inventory,
+			projection.inventory, projection.inventoryItemCount);
+		const bool voidChestValid = captureItemList(voidChestInventory,
+			projection.voidChestInventory, projection.voidChestItemCount);
+		bool valid = inventoryValid && voidChestValid;
+		if (valid)
+		{
+			const Item* const equipmentItems[] = {
+				sourceStats->helmet, sourceStats->breastplate, sourceStats->gloves,
+				sourceStats->shoes, sourceStats->shield, sourceStats->weapon,
+				sourceStats->cloak, sourceStats->amulet, sourceStats->ring,
+				sourceStats->mask
+			};
+			std::array<const Item*, 10> seenEquipmentPointers{};
+			std::size_t seenEquipmentCount = 0;
+			const auto findOrdinal = [](const list_t& list,
+				const node_t* target, std::uint64_t& ordinal)
+			{
+				std::uint64_t current = 0;
+				for (const node_t* node = list.first; node; node = node->next, ++current)
+				{
+					if (node == target)
+					{
+						ordinal = current;
+						return true;
+					}
+				}
+				return false;
+			};
+			for (std::size_t slot = 0; slot < std::size(equipmentItems); ++slot)
+			{
+				const Item* const item = equipmentItems[slot];
+				if (!item)
+				{
+					continue;
+				}
+				if (std::find(seenEquipmentPointers.begin(),
+					seenEquipmentPointers.begin() + seenEquipmentCount, item)
+					!= seenEquipmentPointers.begin() + seenEquipmentCount)
+				{
+					// Stat::freePlayerEquipment owns each slot independently. Aliasing
+					// one Item across slots would make native destruction remove/free it
+					// more than once, so do not project it as reconstructible state.
+					valid = false;
+					break;
+				}
+				seenEquipmentPointers[seenEquipmentCount++] = item;
+				auto& binding = projection.equipmentBindings[slot];
+				if (!item->node)
+				{
+					binding.ordinal = projection.detachedEquipment.size();
+					projection.detachedEquipment.push_back(
+						automatiaEvidenceItemState(*item));
+					binding.container = AutomatiaEvidence::NonPlayerItemContainer::DETACHED_EQUIPMENT;
+					continue;
+				}
+				if (item->node->element != item)
+				{
+					valid = false;
+					break;
+				}
+				if (item->node->list == &inventory)
+				{
+					binding.container = AutomatiaEvidence::NonPlayerItemContainer::INVENTORY;
+					valid = findOrdinal(inventory, item->node, binding.ordinal);
+				}
+				else if (item->node->list == &voidChestInventory)
+				{
+					binding.container = AutomatiaEvidence::NonPlayerItemContainer::VOID_CHEST;
+					valid = findOrdinal(voidChestInventory, item->node,
+						binding.ordinal);
+				}
+				else
+				{
+					valid = false;
+				}
+				if (!valid)
+				{
+					break;
+				}
+			}
+		}
+		projection.ownedItemsCaptureValid = valid;
+	}
+	{
+		constexpr std::size_t maxLootbagCount = 65536;
+		constexpr std::size_t maxLootbagItemCount = 65536;
+		const auto& sourceLootbags = sourceStats->player_lootbags;
+		projection.lootbagCount = static_cast<std::uint64_t>(
+			sourceLootbags.size());
+		bool valid = sourceLootbags.size() <= maxLootbagCount;
+		if (!valid)
+		{
+			projection.lootbagsCaptureTruncated = true;
+		}
+		std::size_t capturedItems = 0;
+		std::size_t capturedBags = 0;
+		for (const auto& entry : sourceLootbags)
+		{
+			if (capturedBags >= maxLootbagCount)
+			{
+				break;
+			}
+			const std::int64_t spawnX = entry.second.spawn_x;
+			const std::int64_t spawnY = entry.second.spawn_y;
+			if (spawnX < std::numeric_limits<std::int32_t>::min()
+				|| spawnX > std::numeric_limits<std::int32_t>::max()
+				|| spawnY < std::numeric_limits<std::int32_t>::min()
+				|| spawnY > std::numeric_limits<std::int32_t>::max())
+			{
+				valid = false;
+			}
+			AutomatiaEvidence::LootbagState lootbag;
+			lootbag.key = entry.first;
+			lootbag.spawnX = static_cast<std::int32_t>(spawnX);
+			lootbag.spawnY = static_cast<std::int32_t>(spawnY);
+			lootbag.spawnedOnGround = entry.second.spawnedOnGround;
+			lootbag.looted = entry.second.looted;
+			const std::size_t remainingItems = maxLootbagItemCount - capturedItems;
+			const std::size_t itemCount = std::min(
+				entry.second.items.size(), remainingItems);
+			if (itemCount != entry.second.items.size())
+			{
+				valid = false;
+				projection.lootbagsCaptureTruncated = true;
+			}
+			lootbag.items.reserve(itemCount);
+			for (std::size_t index = 0; index < itemCount; ++index)
+			{
+				const Item& item = entry.second.items[index];
+				if (item.node != nullptr)
+				{
+					// Lootbag Items are value-owned. A list-node backlink would mean
+					// this value also claims another container's native ownership.
+					valid = false;
+				}
+				lootbag.items.push_back(automatiaEvidenceItemState(item));
+			}
+			capturedItems += itemCount;
+			projection.lootbags.push_back(std::move(lootbag));
+			++capturedBags;
+		}
+		projection.lootbagItemCount = static_cast<std::uint64_t>(capturedItems);
+		projection.lootbagsCaptureValid = valid;
+	}
+	{
+		constexpr Uint32 maxFollowerCount = 65536;
+		const list_t& followers = sourceStats->FOLLOWERS;
+		bool valid = followers.size <= maxFollowerCount
+			&& ((followers.size == 0) == (followers.first == nullptr))
+			&& ((followers.size == 0) == (followers.last == nullptr));
+		if (followers.size > maxFollowerCount)
+		{
+			projection.followerUidsCaptureTruncated = true;
+		}
+		const node_t* previous = nullptr;
+		const node_t* node = followers.first;
+		std::size_t count = 0;
+		while (valid && node && count < followers.size)
+		{
+			if (node->prev != previous || node->list != &followers
+				|| !node->element || node->size != sizeof(Uint32))
+			{
+				valid = false;
+				break;
+			}
+			const Uint32 followerUid = *static_cast<const Uint32*>(node->element);
+			if (followerUid == 0)
+			{
+				valid = false;
+				break;
+			}
+			projection.followerUids.push_back(followerUid);
+			previous = node;
+			node = node->next;
+			++count;
+		}
+		valid = valid && node == nullptr && count == followers.size
+			&& previous == followers.last;
+		if (valid)
+		{
+			projection.followerUidsCaptureValid = true;
+		}
+		else
+		{
+			projection.followerUids.clear();
+		}
+	}
+	projection.type = static_cast<std::int32_t>(sourceStats->type);
+	projection.sex = static_cast<std::int32_t>(sourceStats->sex);
+	projection.appearance = sourceStats->stat_appearance;
+	constexpr std::size_t maxStringBytes = 256;
+	const auto copyFixedString = [&projection](const char* value,
+		const std::size_t capacity)
+	{
+		const char* const end = std::find(value, value + capacity, '\0');
+		const std::size_t length = static_cast<std::size_t>(end - value);
+		constexpr std::size_t maxBytes = 256;
+		if (end == value + capacity || length > maxBytes)
+		{
+			projection.captureTruncated = true;
+		}
+		return std::string(value, std::min(length, maxBytes));
+	};
+	projection.name = copyFixedString(sourceStats->name, sizeof(sourceStats->name));
+	projection.customDialogueId = copyFixedString(
+		sourceStats->customDialogueID, sizeof(sourceStats->customDialogueID));
+	projection.hp = sourceStats->HP;
+	projection.maxHp = sourceStats->MAXHP;
+	projection.oldHp = sourceStats->OLDHP;
+	projection.mp = sourceStats->MP;
+	projection.maxMp = sourceStats->MAXMP;
+	projection.primaryAttributes = {{sourceStats->STR, sourceStats->DEX,
+		sourceStats->CON, sourceStats->INT, sourceStats->PER, sourceStats->CHR}};
+	projection.experience = sourceStats->EXP;
+	projection.level = sourceStats->LVL;
+	projection.gold = sourceStats->GOLD;
+	projection.hunger = sourceStats->HUNGER;
+	projection.randomAttributes = {{sourceStats->RANDOM_STR,
+		sourceStats->RANDOM_DEX, sourceStats->RANDOM_CON, sourceStats->RANDOM_INT,
+		sourceStats->RANDOM_PER, sourceStats->RANDOM_CHR}};
+	projection.randomVitals = {{sourceStats->RANDOM_MAXHP, sourceStats->RANDOM_HP,
+		sourceStats->RANDOM_MAXMP, sourceStats->RANDOM_MP}};
+	projection.randomLevel = sourceStats->RANDOM_LVL;
+	projection.randomGold = sourceStats->RANDOM_GOLD;
+	projection.editorItems.assign(std::begin(sourceStats->EDITOR_ITEMS),
+		std::end(sourceStats->EDITOR_ITEMS));
+	projection.editorItemStableIds.reserve(
+		sourceStats->EDITOR_ITEM_STABLE_IDS.size());
+	for (const std::string& stableId : sourceStats->EDITOR_ITEM_STABLE_IDS)
+	{
+		if (stableId.size() > maxStringBytes)
+		{
+			projection.editorTemplatesTruncated = true;
+		}
+		projection.editorItemStableIds.push_back(
+			stableId.substr(0, maxStringBytes));
+	}
+	projection.miscFlags.assign(std::begin(sourceStats->MISC_FLAGS),
+		std::end(sourceStats->MISC_FLAGS));
+	projection.levelStatBonuses.assign(
+		std::begin(sourceStats->PLAYER_LVL_STAT_BONUS),
+		std::end(sourceStats->PLAYER_LVL_STAT_BONUS));
+	projection.levelStatTimers.assign(
+		std::begin(sourceStats->PLAYER_LVL_STAT_TIMER),
+		std::end(sourceStats->PLAYER_LVL_STAT_TIMER));
+	projection.proficiencies.reserve(NUMPROFICIENCIES);
+	for (int proficiency = 0; proficiency < NUMPROFICIENCIES; ++proficiency)
+	{
+		projection.proficiencies.push_back(sourceStats->getProficiency(proficiency));
+	}
+	projection.effects.reserve(NUMEFFECTS);
+	projection.effectTimers.reserve(NUMEFFECTS);
+	projection.effectAccretionTimes.reserve(NUMEFFECTS);
+	projection.rangedAccuracyLastTarget =
+		sourceStats->monsterRangedAccuracy.lastTarget;
+	projection.rangedAccuracy =
+		sourceStats->monsterRangedAccuracy.accuracy;
+	projection.rangedAccuracyLastTick =
+		sourceStats->monsterRangedAccuracy.lastTick;
+	{
+		const std::size_t maxItemTypeCount = static_cast<std::size_t>(NUMITEMS);
+		const auto& sourceTicks = sourceStats->itemLastDegradeTick;
+		bool valid = sourceTicks.size() <= maxItemTypeCount;
+		if (!valid)
+		{
+			projection.itemLastDegradeTicksCaptureTruncated = true;
+		}
+		std::vector<std::pair<std::int32_t, std::uint32_t>> capturedTicks;
+		if (valid)
+		{
+			capturedTicks.reserve(sourceTicks.size());
+			for (const auto& entry : sourceTicks)
+			{
+				const std::int32_t itemType =
+					static_cast<std::int32_t>(entry.first);
+				if (itemType < 0
+					|| itemType >= static_cast<std::int32_t>(NUMITEMS))
+				{
+					valid = false;
+					break;
+				}
+				capturedTicks.emplace_back(itemType, entry.second);
+			}
+		}
+		if (valid)
+		{
+			projection.itemLastDegradeTicks = std::move(capturedTicks);
+			projection.itemLastDegradeTicksCaptureValid = true;
+		}
+		else
+		{
+			projection.itemLastDegradeTicks.clear();
+			projection.itemLastDegradeTicksCaptureTruncated = true;
+		}
+	}
+	for (int effect = 0; effect < NUMEFFECTS; ++effect)
+	{
+		projection.effects.push_back(sourceStats->getEffectActiveUnchecked(effect));
+		projection.effectTimers.push_back(sourceStats->EFFECTS_TIMERS[effect]);
+		projection.effectAccretionTimes.push_back(
+			sourceStats->EFFECTS_ACCRETION_TIME[effect]);
+	}
+	projection.defending = sourceStats->defending;
+	projection.parrying = sourceStats->parrying;
+	projection.leaderUid = sourceStats->leader_uid;
+	projection.poisonKillerUid = sourceStats->poisonKiller;
+	projection.killerUid = sourceStats->killer_uid;
+	projection.killerKind = static_cast<std::int32_t>(sourceStats->killer);
+	projection.killerMonster = static_cast<std::int32_t>(sourceStats->killer_monster);
+	projection.killerItem = static_cast<std::int32_t>(sourceStats->killer_item);
+	if (sourceStats->killer_name.size() > maxStringBytes)
+	{
+		projection.captureTruncated = true;
+	}
+	projection.killerName = sourceStats->killer_name.substr(0, maxStringBytes);
+	projection.obituary = copyFixedString(
+		sourceStats->obituary, sizeof(sourceStats->obituary));
+	projection.monsterIdleVar = sourceStats->monster_idlevar;
+	constexpr std::size_t maxAttributes = 256;
+	for (const auto& attribute : sourceStats->attributes)
+	{
+		if (projection.attributes.size() >= maxAttributes)
+		{
+			projection.captureTruncated = true;
+			break;
+		}
+		const std::string key = attribute.first.substr(0, maxStringBytes);
+		const std::string value = attribute.second.substr(0, maxStringBytes);
+		if (attribute.first.size() > maxStringBytes
+			|| attribute.second.size() > maxStringBytes)
+		{
+			projection.captureTruncated = true;
+		}
+		projection.attributes.emplace(key, value);
+	}
+}
+
+AutomatiaEvidence::RngState automatiaEvidenceRngState(
+	const std::string& name,
+	const BaronyRNG& rng
+)
+{
+	const BaronyRNG::State source = rng.snapshot();
+	AutomatiaEvidence::RngState state;
+	state.name = name;
+	state.seeded = source.seeded;
+	state.seedSize = source.seed_size;
+	state.index1 = source.i1;
+	state.index2 = source.i2;
+	state.bytesRead = source.bytes_read;
+	state.seed = source.seed;
+	state.buffer = source.buffer;
+	return state;
+}
+
+AutomatiaEvidence::Snapshot automatiaBuildEvidenceSnapshot(const int playerIndex = clientnum)
+{
+	AutomatiaEvidence::Snapshot snapshot;
+	snapshot.tick = ticks;
+	snapshot.map = map.filename[0] ? map.filename : map.name;
+	snapshot.mapInstance = worldState.activeIdentity()
+		? worldState.activeIdentity()->key() : std::string{};
+	snapshot.level = currentlevel;
+	snapshot.mapSeed = mapseed;
+
+	if (players[playerIndex] && players[playerIndex]->entity)
+	{
+		const Entity& entity = *players[playerIndex]->entity;
+		AutomatiaEvidence::PlayerState& player = snapshot.player;
+		player.slot = playerIndex;
+		player.x = entity.x;
+		player.y = entity.y;
+		player.z = entity.z;
+		player.yaw = entity.yaw;
+		player.pitch = entity.pitch;
+		player.roll = entity.roll;
+		player.velocityX = entity.vel_x;
+		player.velocityY = entity.vel_y;
+		player.velocityZ = entity.vel_z;
+		player.playableFloor = entity.playableFloor;
+		player.authoredMapLayer = entity.structuralMapLayer();
+		player.entityUid = entity.getUID();
+		player.selectedHotbar = players[playerIndex]->hotbar.magicHotbarActive
+			? players[playerIndex]->hotbar.magicHotbarSelectedSlot
+			: players[playerIndex]->hotbar.normalHotbarSelectedSlot;
+		for (const hotbar_slot_t& slot : players[playerIndex]->hotbar.normalSlots())
+			player.normalHotbarItemUids.push_back(slot.item);
+		for (const hotbar_slot_t& slot : players[playerIndex]->hotbar.magicSlots())
+			player.magicHotbarItemUids.push_back(slot.item);
+		for (int alternate = 0; alternate < NUM_HOTBAR_ALTERNATES; ++alternate)
+		{
+			std::vector<std::uint32_t> alternateItems;
+			for (const hotbar_slot_t& slot
+				: players[playerIndex]->hotbar.slotsAlternate(alternate))
+			{
+				alternateItems.push_back(slot.item);
+			}
+			player.alternateHotbarItemUids.push_back(std::move(alternateItems));
+		}
+	}
+
+	if (stats[playerIndex])
+	{
+		const Stat& playerStats = *stats[playerIndex];
+		AutomatiaEvidence::PlayerState& player = snapshot.player;
+		player.hp = playerStats.HP;
+		player.mp = playerStats.MP;
+		player.strength = playerStats.STR;
+		player.dexterity = playerStats.DEX;
+		player.constitution = playerStats.CON;
+		player.intelligence = playerStats.INT;
+		player.perception = playerStats.PER;
+		player.charisma = playerStats.CHR;
+		player.effects.reserve(NUMEFFECTS);
+		player.effectTimers.reserve(NUMEFFECTS);
+		for (int effect = 0; effect < NUMEFFECTS; ++effect)
+		{
+			player.effects.push_back(playerStats.getEffectActive(effect));
+			player.effectTimers.push_back(playerStats.EFFECTS_TIMERS[effect]);
+		}
+		for (node_t* node = playerStats.inventory.first; node; node = node->next)
+		{
+			if (node->element)
+			{
+				automatiaEvidenceAppendItem(
+					player.inventory, static_cast<const Item*>(node->element));
+			}
+		}
+		automatiaEvidenceAppendEquipment(player, playerStats.helmet, "helmet");
+		automatiaEvidenceAppendEquipment(player, playerStats.breastplate, "breastplate");
+		automatiaEvidenceAppendEquipment(player, playerStats.gloves, "gloves");
+		automatiaEvidenceAppendEquipment(player, playerStats.shoes, "shoes");
+		automatiaEvidenceAppendEquipment(player, playerStats.shield, "shield");
+		automatiaEvidenceAppendEquipment(player, playerStats.weapon, "weapon");
+		automatiaEvidenceAppendEquipment(player, playerStats.cloak, "cloak");
+		automatiaEvidenceAppendEquipment(player, playerStats.amulet, "amulet");
+		automatiaEvidenceAppendEquipment(player, playerStats.ring, "ring");
+		automatiaEvidenceAppendEquipment(player, playerStats.mask, "mask");
+	}
+
+	if (players[playerIndex] && players[playerIndex]->entity && stats[playerIndex]
+		&& players[playerIndex]->getPlayerNum() == playerIndex)
+	{
+		std::string playerCaptureError;
+		if (!AutomatiaDetachedWorld::capturePlayerRuntimeProjection(
+			*players[playerIndex], *stats[playerIndex], snapshot.player,
+			playerCaptureError))
+		{
+			// The full-state capsule path rejects this incomplete versioned payload.
+			snapshot.player.runtimeStat.complete = false;
+		}
+	}
+
+	// A map may own several active Player Start entities even when only one
+	// slot is connected to the network. Derive the restore roster from actual
+	// production Player entities and their map/creature list ownership, never
+	// from connected-client counts or the selected local slot alone.
+	if (map.entities)
+	{
+		std::array<bool, MAXPLAYERS> seenPlayerSlots{};
+		std::array<const Player*, MAXPLAYERS> seenPlayers{};
+		std::array<const Stat*, MAXPLAYERS> seenStats{};
+		const auto listContainsExactlyOnce = [](const list_t* owner,
+			const node_t* target, const void* element)
+		{
+			if (!owner || !target || target->list != owner || target->element != element)
+			{
+				return false;
+			}
+			std::size_t matches = 0;
+			for (const node_t* node = owner->first; node; node = node->next)
+			{
+				if (node == target && node->element == element)
+				{
+					++matches;
+				}
+			}
+			return matches == 1;
+		};
+		for (node_t* node = map.entities->first; node; node = node->next)
+		{
+			const Entity* const entity = static_cast<const Entity*>(node->element);
+			if (!entity || entity->behavior != &actPlayer)
+			{
+				continue;
+			}
+			AutomatiaEvidence::PlayerState slotState;
+			const int slot = entity->skill[2];
+			slotState.slot = slot;
+			const bool slotInRange = slot >= 0 && slot < MAXPLAYERS;
+			const bool validListOwnership = node->list == map.entities
+				&& entity->mynode == node
+				&& listContainsExactlyOnce(map.entities, node, entity)
+				&& entity->myCreatureListNode
+				&& listContainsExactlyOnce(map.creatures,
+					entity->myCreatureListNode, entity);
+			const auto registered = map.entities_map.find(
+				static_cast<Sint32>(entity->getUID()));
+			const bool validRegistryOwnership = entity->getUID() != 0
+				&& registered != map.entities_map.end()
+				&& registered->second == node;
+			const Player* const boundPlayer = slotInRange ? players[slot] : nullptr;
+			const Stat* const boundStats = slotInRange ? stats[slot] : nullptr;
+			const bool validSlotBinding = slotInRange
+				&& !seenPlayerSlots[slot]
+				&& boundPlayer && boundStats
+				&& boundPlayer->getPlayerNum() == slot
+				&& boundPlayer->entity == entity
+				&& entity->getStats() == boundStats
+				&& (!seenPlayers[slot] || seenPlayers[slot] == boundPlayer)
+				&& (!seenStats[slot] || seenStats[slot] == boundStats);
+			if (!validListOwnership || !validRegistryOwnership || !validSlotBinding)
+			{
+				// Preserve a fail-closed marker so full-state serialization cannot
+				// silently omit or normalize a malformed active Player slot.
+				slotState.runtimeStat.complete = false;
+				snapshot.playerSlots.push_back(std::move(slotState));
+				continue;
+			}
+			seenPlayerSlots[slot] = true;
+			seenPlayers[slot] = boundPlayer;
+			seenStats[slot] = boundStats;
+			std::string playerCaptureError;
+			if (!AutomatiaDetachedWorld::capturePlayerRuntimeProjection(
+				*boundPlayer, *boundStats, slotState, playerCaptureError))
+			{
+				slotState.runtimeStat.complete = false;
+			}
+			if (slot == snapshot.player.slot)
+			{
+				snapshot.player = slotState;
+			}
+			snapshot.playerSlots.push_back(std::move(slotState));
+		}
+		for (int slot = 0; slot < MAXPLAYERS; ++slot)
+		{
+			const Player* const boundPlayer = players[slot];
+			const Entity* const boundEntity = boundPlayer
+				? boundPlayer->entity : nullptr;
+			if (!boundEntity || seenPlayerSlots[slot]) continue;
+			bool mapOwnedEntity = false;
+			for (const node_t* node = map.entities->first; node; node = node->next)
+			{
+				if (node->list == map.entities && node->element == boundEntity)
+				{
+					mapOwnedEntity = true;
+					break;
+				}
+			}
+			if (mapOwnedEntity)
+			{
+				AutomatiaEvidence::PlayerState invalidSlot;
+				invalidSlot.slot = slot;
+				invalidSlot.entityUid = boundEntity->getUID();
+				invalidSlot.runtimeStat.complete = false;
+				snapshot.playerSlots.push_back(std::move(invalidSlot));
+			}
+		}
+		std::sort(snapshot.playerSlots.begin(), snapshot.playerSlots.end(),
+			[](const auto& lhs, const auto& rhs) { return lhs.slot < rhs.slot; });
+	}
+
+	std::unordered_map<Uint32, Sint32> persistentIds;
+	if (map.entities)
+	{
+		for (node_t* node = map.entities->first; node; node = node->next)
+		{
+			const Entity* entity = static_cast<const Entity*>(node->element);
+			if (entity)
+			{
+				persistentIds[entity->getUID()] = entity->persistentID;
+			}
+		}
+		for (node_t* node = map.entities->first; node; node = node->next)
+		{
+			const Entity* entity = static_cast<const Entity*>(node->element);
+			if (!entity)
+			{
+				continue;
+			}
+			AutomatiaEvidence::EntityState state;
+			state.uid = entity->getUID();
+			state.registrationOrder = snapshot.entities.size();
+			if (static_cast<Sint32>(entity->getUID()) == -3
+				&& entity->behavior == &actFlame && entity->sprite == SPRITE_FLAME
+				&& entity->parent != 0 && entity->myCreatureListNode == nullptr
+				&& entity->myWorldUIListNode == nullptr && entity->light == nullptr
+				&& entity->entity_rng == nullptr && entity->children.first == nullptr)
+			{
+				state.callbackIdentity = "flame";
+			}
+			else if (static_cast<Sint32>(entity->getUID()) == -3
+				&& entity->behavior == &actMagicRangefinder && entity->sprite == -1
+				&& entity->skill[2] >= 0 && entity->skill[2] < MAXPLAYERS
+				&& entity->skill[12] >= 1 && entity->skill[12] <= 4
+				&& entity->parent != 0 && entity->flags[NOUPDATE]
+				&& entity->flags[INVISIBLE] && entity->flags[PASSABLE]
+				&& entity->myCreatureListNode == nullptr
+				&& entity->myWorldUIListNode == nullptr && entity->light == nullptr
+				&& entity->entity_rng == nullptr && entity->children.first == nullptr)
+			{
+				state.callbackIdentity = "path_preview";
+			}
+
+			state.persistentId = entity->persistentID;
+			state.kind = "sprite:" + std::to_string(entity->sprite);
+			state.sprite = entity->sprite;
+			state.playableFloor = entity->playableFloor;
+			state.authoredMapLayer = entity->structuralMapLayer();
+			state.ticks = entity->ticks;
+			state.x = entity->x;
+			state.y = entity->y;
+			state.z = entity->z;
+			state.yaw = entity->yaw;
+			state.pitch = entity->pitch;
+			state.roll = entity->roll;
+			state.velocityX = entity->vel_x;
+			state.velocityY = entity->vel_y;
+			state.velocityZ = entity->vel_z;
+			state.parentUid = entity->parent;
+			const auto parent = persistentIds.find(entity->parent);
+			state.parentPersistentId = parent == persistentIds.end()
+				? 0 : parent->second;
+			state.skills.assign(
+				entity->skill, entity->skill + NUMENTITYSKILLS);
+			state.floatingSkills.assign(
+				entity->fskill, entity->fskill + NUMENTITYFSKILLS);
+			state.flags.reserve(24);
+			for (const bool flag : entity->flags)
+			{
+				state.flags.push_back(flag ? 1 : 0);
+			}
+			if (entity->string)
+			{
+				state.textOriginalSize = std::strlen(entity->string);
+				state.textCaptureTruncated = state.textOriginalSize > 256;
+				state.text = std::string(entity->string).substr(0, 256);
+			}
+			if (entity->behavior == &actMonster)
+			{
+				automatiaEvidenceCaptureNonPlayerStat(*entity, state);
+			}
+			snapshot.entities.push_back(std::move(state));
+
+			const std::string identity = entity->persistentID != 0
+				? "persistent:" + std::to_string(entity->persistentID)
+				: "runtime:" + std::to_string(entity->getUID());
+			snapshot.playableZFeatures.push_back(identity + ":floor="
+				+ std::to_string(entity->playableFloor) + ":layer="
+				+ std::to_string(entity->structuralMapLayer()));
+			if (entity->entity_rng)
+			{
+				const std::string rngName = entity->persistentID != 0
+					? "entity:persistent:" + std::to_string(entity->persistentID)
+					: "entity:runtime:" + std::to_string(entity->getUID());
+				snapshot.rng.push_back(
+					automatiaEvidenceRngState(rngName, *entity->entity_rng));
+			}
+		}
+	}
+
+	if (players[playerIndex] && players[playerIndex]->entity)
+	{
+		snapshot.playableZFeatures.push_back(
+			"player:floor=" + std::to_string(snapshot.player.playableFloor)
+			+ ":layer=" + std::to_string(snapshot.player.authoredMapLayer));
+	}
+	snapshot.mapFeatures.push_back(
+		"authored_stack=" + std::to_string(map.hasAuthoredPlayableFloorStack() ? 1 : 0));
+
+	snapshot.rng.push_back(automatiaEvidenceRngState("local", local_rng));
+	snapshot.rng.push_back(automatiaEvidenceRngState("net", net_rng));
+	snapshot.rng.push_back(automatiaEvidenceRngState("map", map_rng));
+	snapshot.rng.push_back(automatiaEvidenceRngState("map_server", map_server_rng));
+	snapshot.rng.push_back(automatiaEvidenceRngState("map_sequence", map_sequence_rng));
+	snapshot.gameplayTimers.emplace_back(
+		"simulation_tick", static_cast<std::uint64_t>(ticks));
+	snapshot.gameplayTimers.emplace_back(
+		"completion_time", static_cast<std::uint64_t>(completionTime));
+	snapshot.gameplayTimers.emplace_back(
+		"current_level", static_cast<std::uint64_t>(
+			currentlevel < 0 ? 0 : currentlevel));
+	snapshot.gameplayTimers.emplace_back(
+		"secret_level", static_cast<std::uint64_t>(
+			secretlevel ? 1 : 0));
+	return snapshot;
+}
+
+void automatiaEvidenceRecordSnapshot(const bool force = false,
+	const AutomatiaEvidence::SnapshotPhase phase =
+		AutomatiaEvidence::SnapshotPhase::POST_SIMULATION)
+{
+	AutomatiaEvidence::Controller& evidence = AutomatiaEvidence::controller();
+	if (evidence.enabled() && !evidence.completed())
+	{
+		AutomatiaEvidence::Snapshot snapshot;
+		{
+			AutomatiaPerformance::ScopedMeasurement measurement(
+				AutomatiaPerformance::Metric::SNAPSHOT_BUILD);
+			snapshot = automatiaBuildEvidenceSnapshot();
+		}
+		evidence.recordSnapshot(snapshot, force, phase);
+	}
+}
+
+} // namespace
+
+bool AutomatiaEvidence::captureOwnedStatWireV1FromEntity(
+	const Entity& entity, const std::uint32_t ownerEntityUid,
+	OwnedStatWireV1& output, std::string& error)
+{
+	output = {};
+	EntityState captured;
+	automatiaEvidenceCaptureNonPlayerStat(entity, captured);
+	return makeOwnedStatWireV1(ownerEntityUid, captured.nonPlayerStat,
+		output, error);
+}
+
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+void automatiaEvidenceCaptureNonPlayerStatForTesting(
+	const Entity& entity,
+	AutomatiaEvidence::EntityState& entityState
+)
+{
+	automatiaEvidenceCaptureNonPlayerStat(entity, entityState);
+}
+
+bool automatiaRestoreRngStreamsAtomicallyForTesting(
+	const AutomatiaBugCapsule::Json& document,
+	std::string& error
+)
+{
+	return automatiaRestoreRngStreamsAtomically(document, error);
+}
+#endif
+
+AutomatiaUI::Json AutomatiaUI::currentGameplayStateSnapshot(const bool gameplayContext)
+{
+	using AutomatiaUI::Json;
+	Json snapshot = {
+		{"gameplay_state_version", 1},
+		{"sample_tick", ticks},
+		{"session_mode", AutomatiaNetworkSession::enabled() ? "network"
+			: multiplayer == SINGLE ? "single_player" : multiplayer == SERVER ? "server"
+			: multiplayer == CLIENT ? "client" : "unknown"},
+		{"network_session_enabled", AutomatiaNetworkSession::enabled()},
+		{"map", nullptr},
+		{"local_player", nullptr},
+		{"unavailable", Json::object()}
+	};
+	if (!gameplayContext)
+	{
+		snapshot["unavailable"]["map"] = "UI context is not active gameplay";
+		snapshot["unavailable"]["local_player"] = "UI context is not active gameplay";
+		snapshot["unavailable"]["health"] = "UI context is not active gameplay";
+		return snapshot;
+	}
+
+	const std::string mapIdentity = map.filename[0] ? map.filename : map.name;
+	if (clientnum >= 0 && clientnum < MAXPLAYERS && stats[clientnum]
+		&& stats[clientnum]->HP <= 0)
+	{
+		snapshot["death"] = Json{{"hp", stats[clientnum]->HP},
+			{"killer", static_cast<int>(stats[clientnum]->killer)},
+			{"bottomless_pit", stats[clientnum]->killer == KilledBy::BOTTOMLESS_PIT}};
+	}
+	if (mapIdentity.empty())
+	{
+		snapshot["unavailable"]["map"] = "current map identity is unavailable";
+	}
+	else
+	{
+		snapshot["map"] = Json{{"identity", mapIdentity}, {"level", currentlevel}};
+	}
+
+	if (clientnum < 0 || clientnum >= MAXPLAYERS
+		|| !players[clientnum] || !players[clientnum]->entity)
+	{
+		snapshot["unavailable"]["local_player"] = "local player entity is unavailable";
+		snapshot["unavailable"]["health"] = "local player entity is unavailable";
+		return snapshot;
+	}
+
+	const Entity& entity = *players[clientnum]->entity;
+	Json player = {
+		{"slot", clientnum},
+		{"position", {{"x", entity.x}, {"y", entity.y}, {"render_z", entity.z}}},
+		{"rotation", {{"yaw", entity.yaw}, {"pitch", entity.pitch}, {"roll", entity.roll}}},
+		{"velocity", {{"x", entity.vel_x}, {"y", entity.vel_y}, {"z", entity.vel_z}}},
+		{"authored_map_layer", entity.structuralMapLayer()},
+		{"playable_floor", entity.playableFloor},
+		{"health", nullptr},
+		{"alive", nullptr}
+	};
+	if (stats[clientnum])
+	{
+		player["health"] = Json{{"hp", stats[clientnum]->HP}, {"mp", stats[clientnum]->MP}};
+		player["alive"] = stats[clientnum]->HP > 0;
+	}
+	else
+	{
+		snapshot["unavailable"]["health"] = "local player stats are unavailable";
+	}
+	snapshot["local_player"] = std::move(player);
+	return snapshot;
+}
+
+AutomatiaEvidence::Json automatiaNetworkStateSnapshot(int playerIndex)
+{
+	if (AutomatiaNetworkSession::enabled())
+	{
+		// The authoritative process owns the remote participant in slot 1;
+		// the client hashes the slot assigned by the normal join handshake.
+		playerIndex = AutomatiaNetworkSession::isServer() ? 1 : clientnum;
+	}
+	const AutomatiaEvidence::Snapshot snapshot =
+		automatiaBuildEvidenceSnapshot(playerIndex);
+	AutomatiaEvidence::Hashes hashes =
+		AutomatiaEvidence::hashSnapshot(snapshot);
+	auto result = AutomatiaEvidence::snapshotToJson(snapshot, &hashes);
+	if (AutomatiaNetworkSession::enabled() && AutomatiaNetworkSession::isServer())
+	{
+		result["participants"] = AutomatiaEvidence::Json::array();
+		for (int slot = 1; slot < MAXPLAYERS; ++slot)
+		{
+			if (client_disconnected[slot] || !players[slot] || !players[slot]->entity) continue;
+			const auto remote = automatiaBuildEvidenceSnapshot(slot);
+			const auto remoteHashes = AutomatiaEvidence::hashSnapshot(remote);
+			const auto document = AutomatiaEvidence::snapshotToJson(remote);
+			const auto identity = AutomatiaNetworkReplay::participantId(slot);
+			result["participants"].push_back({{"participant", identity}, {"player", document["player"]}});
+			if (slot == playerIndex) continue;
+			for (const std::string category : {"PLAYER", "INVENTORY", "PLAYABLE_Z"})
+			{
+				const auto key = category + "_" + identity;
+				const auto value = remoteHashes.categories.at(category);
+				hashes.categories[key] = value;
+				// Extend the same canonical M3 hashes with ordered remote-player
+				// categories. The one-client oracle remains byte-for-byte unchanged.
+				for (unsigned char byte : key + AutomatiaEvidence::hashToHex(value))
+				{ hashes.root ^= byte; hashes.root *= 1099511628211ULL; }
+			}
+		}
+		result["hashes"]["root"] = AutomatiaEvidence::hashToHex(hashes.root);
+		for (const auto& category : hashes.categories)
+			result["hashes"]["categories"][category.first] = AutomatiaEvidence::hashToHex(category.second);
+	}
+	return result;
+}
+
+bool automatiaNetworkCaptureCheckpoint(const std::string& directory,
+    AutomatiaEvidence::Json& checkpoint, std::string& error)
+{
+    if (!AutomatiaNetworkSession::enabled() || !AutomatiaNetworkSession::isServer()
+        || multiplayer != SERVER || ticks != 0)
+    { error = "network checkpoint capture requires the initial authoritative boundary"; return false; }
+    SaveGameInfo character;
+    if (!automatiaCaptureBugCapsuleCheckpoint(checkpoint, character, error, 1)) return false;
+    // Character persistence ordinarily includes reconnect credentials. Capsules
+    // have stable replay participants and never export those account/transport fields.
+    for (auto& player : character.players)
+    { player.reconnect_token.clear(); player.steam_id.clear(); }
+    checkpoint["network_checkpoint_version"] = 1;
+    checkpoint["authority"] = "SERVER";
+    checkpoint["resume_scope"] = "verified_initial_scene_reconstruction";
+    checkpoint["allocator"] = {{"entity_uids", entity_uids}, {"item_uids", itemuids}};
+    auto state = automatiaNetworkStateSnapshot();
+    checkpoint["runtime_state"] = state;
+    checkpoint["boundary_hashes"] = {{"root", state["hashes"]["root"]},
+        {"categories", state["hashes"]["categories"]}};
+    checkpoint["participants"] = AutomatiaEvidence::Json::array();
+    for (int slot = 1; slot < MAXPLAYERS; ++slot)
+    {
+        if (client_disconnected[slot] || !players[slot] || !players[slot]->entity) continue;
+        const auto playerState = AutomatiaEvidence::snapshotToJson(automatiaBuildEvidenceSnapshot(slot));
+        checkpoint["participants"].push_back({{"id", AutomatiaNetworkReplay::participantId(slot)},
+            {"player_slot", slot}, {"player", playerState["player"]}});
+    }
+    std::filesystem::create_directories(directory);
+    if (!FileHelper::writeObject((std::filesystem::path(directory) / "character.json").string().c_str(),
+        EFileFormat::Json, character))
+    { error = "network capsule character checkpoint write failed"; return false; }
+    error.clear();
+    return true;
+}
 
 static Image* getCachedGameImage(const char* path)
 {
@@ -4432,8 +6443,60 @@ bool prepareAutomatiaSavedPlayerSpawnMask(bool playerSpawnMask[MAXPLAYERS])
     return hasSavedPlacements;
 }
 
+void beginAutomatiaBugCapsuleBootstrapMapSetup()
+{
+	const AutomatiaDeletionDiagnostics::Operation bootstrapOperation =
+		automatiaBugCapsuleRestoreActive
+			? AutomatiaDeletionDiagnostics::Operation::CapsuleBootstrap
+			: AutomatiaDeletionDiagnostics::Operation::NormalMapBootstrap;
+	AutomatiaDeletionDiagnostics::setPhase(
+		automatiaBugCapsuleRestoreActive
+			? AutomatiaDeletionDiagnostics::Phase::CapsuleBootstrap
+			: AutomatiaDeletionDiagnostics::Phase::NormalMapBootstrap);
+	AutomatiaDeletionDiagnostics::setOperation(bootstrapOperation);
+	const WorldInstanceIdentity* activeIdentity = worldState.activeIdentity();
+	const std::string activeMapKey = activeIdentity ? activeIdentity->key() : std::string{};
+	AutomatiaDeletionDiagnostics::setMapIdentity(
+		activeMapKey.empty() ? nullptr : activeMapKey.c_str());
+	automatiaDeletionBootstrapQueueBaseline = static_cast<std::size_t>(
+		list_Size(&entitiesdeleted));
+	AutomatiaDeletionDiagnostics::recordBoundary(
+		bootstrapOperation,
+		automatiaDeletionBootstrapQueueBaseline,
+		automatiaDeletionBootstrapQueueBaseline);
+	AutomatiaDeletionDiagnostics::emitReport(
+		"bootstrap-map-setup-entry",
+		static_cast<std::size_t>(list_Size(&entitiesdeleted)), printlog);
+	if (!automatiaBugCapsuleRestoreActive || !pendingAutomatiaBugCapsule.valid)
+	{
+		return;
+	}
+	pendingAutomatiaBugCapsule.bootstrapDeletionBaseline = static_cast<std::size_t>(
+		list_Size(&entitiesdeleted));
+	pendingAutomatiaBugCapsule.bootstrapDeletionBaselineValid = true;
+	printlog(
+		"[BUG CAPSULE] Captured %zu pre-existing deferred entity deletion marker(s) before bootstrap map setup.",
+		pendingAutomatiaBugCapsule.bootstrapDeletionBaseline
+	);
+}
+
 bool restoreAutomatiaSavedPlayerInstances()
 {
+    const std::size_t queueBeforeDetachedRestore =
+        static_cast<std::size_t>(list_Size(&entitiesdeleted));
+    AutomatiaDeletionDiagnostics::recordBoundary(
+        automatiaBugCapsuleRestoreActive
+            ? AutomatiaDeletionDiagnostics::Operation::CapsuleBootstrap
+            : AutomatiaDeletionDiagnostics::Operation::NormalMapBootstrap,
+        automatiaDeletionBootstrapQueueBaseline,
+        queueBeforeDetachedRestore);
+	AutomatiaDeletionDiagnostics::emitReport(
+		"before-detached-map-restore",
+		static_cast<std::size_t>(list_Size(&entitiesdeleted)), printlog);
+	AutomatiaDeletionDiagnostics::setPhase(
+		AutomatiaDeletionDiagnostics::Phase::DetachedRestore);
+	AutomatiaDeletionDiagnostics::setOperation(
+		AutomatiaDeletionDiagnostics::Operation::DetachedMapRestore);
     if (multiplayer == CLIENT)
     {
         return false;
@@ -4441,9 +6504,64 @@ bool restoreAutomatiaSavedPlayerInstances()
     const WorldInstanceIdentity* initialIdentity = worldState.activeIdentity();
     const std::string initialKey =
         initialIdentity ? initialIdentity->key() : std::string{};
+    AutomatiaDeletionDiagnostics::setMapIdentity(
+        initialKey.empty() ? nullptr : initialKey.c_str());
     if (initialKey.empty())
     {
         return false;
+    }
+    /*
+     * Capsule restores bootstrap through the normal start map before loading
+     * saved player instances. assignActions() removes map entities while
+     * converting that bootstrap map, and Entity destruction is deliberately
+     * deferred in entitiesdeleted until the map traversal is complete. This
+     * function is the quiescent boundary after map setup/path generation and
+     * immediately before detached saved-instance loading. Retire only that
+     * completed deletion batch here; keep WorldState::loadDetachedMap's guard
+     * intact so callers cannot activate maps during an active entity teardown.
+     */
+    if (automatiaBugCapsuleRestoreActive)
+    {
+        std::size_t bootstrapDeletionCount = 0;
+        const std::size_t currentDeletionCount = static_cast<std::size_t>(
+            list_Size(&entitiesdeleted));
+        if (!pendingAutomatiaBugCapsule.bootstrapDeletionBaselineValid
+            || !AutomatiaRestore::bootstrapDeletionBatchSize(
+                pendingAutomatiaBugCapsule.bootstrapDeletionBaseline,
+                currentDeletionCount,
+                bootstrapDeletionCount))
+        {
+			printlog(
+				"[BUG CAPSULE] Could not identify a safe bootstrap deletion batch; preserving all pending deletion markers."
+			);
+			return false;
+		}
+		for (std::size_t i = 0; i < bootstrapDeletionCount; ++i)
+		{
+			if (!entitiesdeleted.last)
+			{
+				printlog(
+					"[BUG CAPSULE] Bootstrap deletion queue changed unexpectedly; preserving remaining markers."
+				);
+				return false;
+			}
+			// These queue nodes are tombstones whose Entity objects have already
+			// been destroyed. Clear the stale address before generic list removal
+			// so it cannot be mistaken for a selected Item pointer.
+			entitiesdeleted.last->element = nullptr;
+			list_RemoveNode(entitiesdeleted.last);
+		}
+		AutomatiaDeletionDiagnostics::recordDrained(
+			bootstrapDeletionCount,
+			AutomatiaDeletionDiagnostics::Operation::CapsuleBootstrap,
+			currentDeletionCount,
+			static_cast<std::size_t>(list_Size(&entitiesdeleted)));
+		pendingAutomatiaBugCapsule.bootstrapDeletionBaselineValid = false;
+        printlog(
+            "[BUG CAPSULE] Completed %zu deferred bootstrap-map entity deletion(s); preserved %zu pre-existing marker(s).",
+            bootstrapDeletionCount,
+			pendingAutomatiaBugCapsule.bootstrapDeletionBaseline
+        );
     }
 
     std::vector<std::string> destinationKeys;
@@ -5117,6 +7235,19 @@ void prepareAutomatiaReverseReturnSpawn(
 
 void resetPersistentWorldSession()
 {
+	AutomatiaDeletionDiagnostics::PhaseGuard deletionPhase(
+		AutomatiaDeletionDiagnostics::Phase::PersistentReset);
+	const WorldInstanceIdentity* resetMapIdentity = worldState.activeIdentity();
+	const std::string resetMapKey = resetMapIdentity
+		? resetMapIdentity->key()
+		: std::string{};
+	AutomatiaDeletionDiagnostics::setMapIdentity(
+		resetMapKey.empty() ? nullptr : resetMapKey.c_str());
+	const std::size_t queueAtResetEntry = static_cast<std::size_t>(
+		list_Size(&entitiesdeleted));
+	AutomatiaDeletionDiagnostics::emitReport(
+		"persistent-reset-entry",
+		static_cast<std::size_t>(list_Size(&entitiesdeleted)), printlog);
     const size_t clearedMaps =
         persistentMapRemovalRegistry.size();
 
@@ -5192,6 +7323,14 @@ void resetPersistentWorldSession()
         clearedPlayerLevelHistory,
         clearedPlayerLevelHistory == 1 ? "y" : "ies"
     );
+	AutomatiaDeletionDiagnostics::recordBoundary(
+		AutomatiaDeletionDiagnostics::Operation::PersistentWorldReset,
+		queueAtResetEntry,
+		static_cast<std::size_t>(list_Size(&entitiesdeleted)));
+	AutomatiaDeletionDiagnostics::emitReport(
+		"persistent-reset-exit",
+		static_cast<std::size_t>(list_Size(&entitiesdeleted)), printlog);
+	AutomatiaDeletionDiagnostics::setMapIdentity(nullptr);
 }
 /*
  * Normalize either a legacy map filename or a canonical map-instance key.
@@ -5954,6 +8093,993 @@ static bool captureAutomatiaPersistentWorldDocument(
     return true;
 }
 
+void automatiaSetBugCapsuleRestorePath(const std::string& path)
+{
+	automatiaBugCapsuleRestoreRequestedPath = path;
+}
+
+bool automatiaBugCapsuleRestoreRequested()
+{
+	return !automatiaBugCapsuleRestoreRequestedPath.empty();
+}
+
+const std::string& automatiaBugCapsuleRestorePath()
+{
+	return automatiaBugCapsuleRestoreRequestedPath;
+}
+
+bool automatiaBugCapsuleDebugEnabled()
+{
+	return automatiaBugCapsuleDebugMode;
+}
+
+void automatiaEnableBugCapsuleDebug(const bool enabled)
+{
+	automatiaBugCapsuleDebugMode = enabled;
+}
+
+bool automatiaBugCapsuleRestoreIsActive()
+{
+	return automatiaBugCapsuleRestoreActive;
+}
+
+bool automatiaBugCapsuleTakePendingSaveGameInfo(SaveGameInfo& info)
+{
+	if (!pendingAutomatiaBugCapsule.valid)
+	{
+		return false;
+	}
+	info = std::move(pendingAutomatiaBugCapsule.character);
+	return true;
+}
+
+static bool automatiaRequireFreshWorldForCapsuleRestore(
+	const WorldState& state,
+	std::string& error
+)
+{
+	if (state.activeIdentity() || state.instanceCount() != 0)
+	{
+		error = "native capsule restoration is supported only before a gameplay world is initialized";
+		return false;
+	}
+	error.clear();
+	return true;
+}
+
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+bool automatiaRequireFreshWorldForCapsuleRestoreForTesting(
+	const WorldState& state,
+	std::string& error
+)
+{
+	return automatiaRequireFreshWorldForCapsuleRestore(state, error);
+}
+#endif
+
+bool automatiaPrepareBugCapsuleRestore(
+	const std::string& path,
+	std::string& error
+)
+{
+	#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+	if (!automatiaTestRestoreFailurePoint.empty())
+	{
+		for (int slot = 0; slot < MAXPLAYERS; ++slot)
+		{
+			automatiaTestRestoreBaselinePlayers[slot] = players[slot];
+			automatiaTestRestoreBaselineStats[slot] = stats[slot];
+		}
+		automatiaTestRestoreBaselineBindingsCaptured = true;
+	}
+	#endif
+	if (!automatiaRequireFreshWorldForCapsuleRestore(worldState, error))
+	{
+		return false;
+	}
+	if (AutomatiaUI::diagnosticRestoreMode())
+	{
+		AutomatiaUI::setDiagnosticCapsuleContext(
+			std::filesystem::path(path).filename().string(), false);
+	}
+	try
+	{
+	if (path.empty())
+	{
+		error = "capsule path is empty";
+		return false;
+	}
+		AutomatiaBugCapsule::LoadedCapsule loaded;
+		AutomatiaDetachedWorld::CandidateRuntimeOwner reconstructedCandidate;
+		WorldInstanceIdentity reconstructedCandidateIdentity;
+		if (!AutomatiaBugCapsule::load(path, loaded, error))
+		{
+			return false;
+		}
+		if (AutomatiaUI::diagnosticRestoreMode())
+		{
+			AutomatiaUI::setDiagnosticCapsuleContext(
+				loaded.manifest.createdAt + "|" + loaded.manifest.mapInstance,
+				loaded.hasMcpActionStream);
+		}
+	if (loaded.hasNetworkReplay)
+	{ error = "multiplayer capsules require the local network session runner"; return false; }
+	if (loaded.hasVrReplay
+		&& !AutomatiaVR::importPoseReplayDocument(loaded.vrReplay, error))
+	{
+		error = "capsule VR pose replay is incompatible: " + error;
+		return false;
+	}
+	const AutomatiaJson& checkpoint = loaded.checkpoint;
+	const std::uint32_t checkpointVersion =
+		checkpoint.value("checkpoint_version", 0U);
+	if ((checkpointVersion != 1U
+			&& checkpointVersion != AutomatiaBugCapsule::FULL_STATE_CHECKPOINT_VERSION)
+		|| !checkpoint.contains("world")
+		|| !checkpoint["world"].is_object()
+		|| !checkpoint.contains("rng")
+		|| !checkpoint["rng"].is_object()
+		|| !checkpoint.contains("timing")
+		|| !checkpoint["timing"].is_object()
+		|| !checkpoint.contains("player")
+		|| !checkpoint["player"].is_object()
+		|| checkpoint.value("map_instance", std::string{})
+			!= loaded.manifest.mapInstance)
+	{
+		error = "checkpoint is missing required versioned world/player/timing state";
+		return false;
+	}
+	bool hasLogicalInputSnapshot = false;
+	int logicalInputSlot = -1;
+	bool logicalInputDisabled = false;
+	std::vector<Input::replay_action_state_t> logicalInputActions;
+	if (!automatiaParseCheckpointLogicalInputSnapshot(checkpoint,
+		checkpoint["player"], hasLogicalInputSnapshot, logicalInputSlot,
+		logicalInputDisabled, logicalInputActions, error))
+	{
+		return false;
+	}
+	if (checkpointVersion == AutomatiaBugCapsule::FULL_STATE_CHECKPOINT_VERSION)
+	{
+		if (!checkpoint.contains("runtime_state")
+			|| !AutomatiaBugCapsule::validateFullRuntimeState(
+				checkpoint["runtime_state"], loaded.manifest.mapInstance,
+				loaded.manifest.checkpointTick, error))
+		{
+			if (error.empty()) error = "version-2 checkpoint runtime state is incomplete";
+			return false;
+		}
+		const AutomatiaJson& runtimeState = checkpoint["runtime_state"];
+		if (!runtimeState.contains("engine_object_graph")
+			|| !AutomatiaRuntimeGraph::validateRegisteredObjectGraphPayload(
+				runtimeState["engine_object_graph"],
+				loaded.manifest.mapInstance, error))
+		{
+			if (error.empty())
+				error = "version-2 checkpoint is missing its validated engine object graph";
+			return false;
+		}
+			// Keep this owner outside WorldState across doNewGame(), which clears
+			// the registry. A brief retained startup preflight proves the native
+			// graph is consumable by production services. takeCandidate() then
+			// transfers the same ownership root back into this pending handoff.
+			std::unique_ptr<AutomatiaDetachedWorld::CandidateMap> candidate;
+			if (!AutomatiaDetachedWorld::prepareCheckpointCandidate(runtimeState,
+				loaded.manifest.mapInstance, candidate, error))
+			{
+				error = "version-2 native reconstruction failed: " + error;
+				return false;
+			}
+			AutomatiaDetachedWorld::CandidateRuntimeOwner candidateOwner;
+			if (!AutomatiaDetachedWorld::CandidateRuntimeOwner::adopt(
+				candidate, candidateOwner, error))
+			{
+				error = "version-2 candidate ownership transfer failed: " + error;
+				return false;
+			}
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+			if (automatiaTestRestoreFailurePoint == "after_candidate_reconstruction")
+			{
+				std::string candidateValidationError;
+				const bool candidateValid = candidateOwner.validate(candidateValidationError);
+				recordAutomatiaTestRestoreFailureInjection(
+					"after_candidate_reconstruction", candidateValid, false, false,
+					static_cast<bool>(candidateOwner), false, false);
+				error = "injected test failure after candidate reconstruction";
+				return false;
+			}
+#endif
+			const map_t* const candidateMap = candidateOwner.map();
+			if (!candidateMap || !worldState.retainCandidate(candidateOwner))
+			{
+				error = "version-2 candidate could not be retained for startup preflight";
+				return false;
+			}
+			AutomatiaIsolatedStartupServices startupServices;
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+			if (automatiaTestRestoreFailurePoint == "runtime_service_initialization")
+			{
+				startupServices.setFailurePointForTesting(
+					PreparedWorldActivationPlan::FailurePoint::HandlerAllocation);
+			}
+#endif
+			if (!startupServices.initialize(
+				worldState, *candidateMap, map, error))
+			{
+				const std::string startupError = error;
+				startupServices.teardown();
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+				if (automatiaTestRestoreFailurePoint == "runtime_service_initialization"
+					&& startupError.find("injected prepared tile-index allocation failure")
+						!= std::string::npos)
+				{
+					std::string candidateValidationError;
+					const AutomatiaDetachedWorld::CandidateMap* const retainedCandidate =
+						worldState.retainedCandidate(*candidateMap);
+					const bool candidateValid = retainedCandidate
+						&& retainedCandidate->validate(candidateValidationError);
+					recordAutomatiaTestRestoreFailureInjection(
+						"runtime_service_initialization", candidateValid, false, false,
+						worldState.ownsCandidate(*candidateMap), false, false);
+				}
+#endif
+				(void)worldState.releaseCandidate(*candidateMap);
+				error = "version-2 isolated startup service initialization failed: "
+					+ startupError;
+				return false;
+			}
+			startupServices.teardown();
+			if (!worldState.takeCandidate(
+				*candidateMap, candidateOwner, error))
+			{
+				(void)worldState.releaseCandidate(*candidateMap);
+				error = "version-2 candidate could not leave WorldState before bootstrap: "
+					+ error;
+				return false;
+			}
+			const std::string& candidateIdentity = candidateOwner.get()->identity();
+			const std::size_t identitySeparator = candidateIdentity.find('#');
+			if (identitySeparator == std::string::npos
+				|| !reconstructedCandidateIdentity.set(
+					candidateIdentity.substr(0, identitySeparator),
+					candidateIdentity.substr(identitySeparator + 1))
+				|| reconstructedCandidateIdentity.key() != loaded.manifest.mapInstance)
+			{
+				error = "version-2 reconstructed candidate has an invalid world identity";
+				return false;
+			}
+			reconstructedCandidate = std::move(candidateOwner);
+	}
+	const AutomatiaJson& player = checkpoint["player"];
+	const auto validFiniteVector = [](const AutomatiaJson& value) {
+		if (!value.is_array() || value.size() != 3)
+		{
+			return false;
+		}
+		for (const AutomatiaJson& component : value)
+		{
+			if (!component.is_number()
+				|| !std::isfinite(component.get<double>()))
+			{
+				return false;
+			}
+		}
+		return true;
+	};
+	if (!player.contains("playable_floor")
+		|| !player["playable_floor"].is_number_integer()
+		|| player["playable_floor"].get<std::int64_t>()
+			< std::numeric_limits<PlayableFloorId>::min()
+		|| player["playable_floor"].get<std::int64_t>()
+			> std::numeric_limits<PlayableFloorId>::max()
+		|| !validFiniteVector(player.value("position", AutomatiaJson{}))
+		|| !validFiniteVector(player.value("rotation", AutomatiaJson{}))
+		|| !validFiniteVector(player.value("velocity", AutomatiaJson{}))
+		|| !player.contains("authored_map_layer")
+		|| !player["authored_map_layer"].is_number_integer()
+		|| !player.contains("entity_uid")
+		|| !player["entity_uid"].is_number_unsigned())
+	{
+		error = "capsule player vectors or Playable-Z floor are invalid";
+		return false;
+	}
+	for (const char* stream : {"local", "net", "map", "map_server", "map_sequence"})
+	{
+		if (!checkpoint["rng"].contains(stream)
+			|| !checkpoint["rng"][stream].is_object())
+		{
+			error = std::string("capsule RNG stream is missing: ") + stream;
+			return false;
+		}
+	}
+	if (checkpoint.value("session_id", std::string{})
+		!= checkpoint["world"].value("session_id", std::string{}))
+	{
+		error = "checkpoint session ID does not match its world document";
+		return false;
+	}
+	if (checkpoint.value("character_file", std::string{}) != "character.json")
+	{
+		error = "checkpoint character file reference is unsupported";
+		return false;
+	}
+
+	SaveGameInfo character;
+	const std::filesystem::path directory(path);
+	const std::filesystem::path characterPath = directory / "character.json";
+	if (!FileHelper::readObject(characterPath.string().c_str(), character))
+	{
+		error = "capsule character.json could not be read";
+		return false;
+	}
+	if (character.magic_cookie != "BARONYJSONSAVE"
+		|| character.players.empty()
+		|| character.players_connected.empty()
+		|| character.players_connected[0] == 0
+		|| std::to_string(character.gamekey)
+		!= checkpoint.value("session_id", std::string{}))
+	{
+		error = "capsule character state is incompatible with its checkpoint";
+		return false;
+	}
+	std::string worldText;
+	try
+	{
+		worldText = checkpoint["world"].dump();
+	}
+	catch (const std::exception& exception)
+	{
+		error = "capsule world state could not be serialized for staging: "
+			+ std::string(exception.what());
+		return false;
+	}
+	if (!stageAutomatiaPersistentWorldSnapshot(
+		worldText, checkpoint["session_id"].get<std::string>(), error))
+	{
+		return false;
+	}
+
+	pendingAutomatiaBugCapsule = PendingAutomatiaBugCapsule{};
+	pendingAutomatiaBugCapsule.valid = true;
+	pendingAutomatiaBugCapsule.hasLogicalInputSnapshot = hasLogicalInputSnapshot;
+	pendingAutomatiaBugCapsule.logicalInputSlot = logicalInputSlot;
+	pendingAutomatiaBugCapsule.logicalInputDisabled = logicalInputDisabled;
+	pendingAutomatiaBugCapsule.logicalInputActions = std::move(logicalInputActions);
+	pendingAutomatiaBugCapsule.directory = directory;
+	pendingAutomatiaBugCapsule.capsule = std::move(loaded);
+	pendingAutomatiaBugCapsule.character = std::move(character);
+	pendingAutomatiaBugCapsule.nativeCandidate = std::move(reconstructedCandidate);
+	pendingAutomatiaBugCapsule.nativeCandidateIdentity =
+		std::move(reconstructedCandidateIdentity);
+	automatiaBugCapsuleRestoreActive = true;
+	loadingsavegame = 1;
+	multiplayer = SINGLE;
+	splitscreen = false;
+	clientnum = 0;
+	startfloor = 0;
+	loadingmap = false;
+	printlog(
+		"[BUG CAPSULE] Loaded manifest for build '%s'; waiting for normal game initialization.",
+		pendingAutomatiaBugCapsule.capsule.manifest.createdByBuild.c_str());
+	error.clear();
+	return true;
+	}
+	catch (const std::exception& exception)
+	{
+		pendingAutomatiaBugCapsule = PendingAutomatiaBugCapsule{};
+		automatiaBugCapsuleRestoreActive = false;
+		error = "capsule restore preparation failed: " + std::string(exception.what());
+		return false;
+	}
+}
+
+bool automatiaFinishBugCapsuleRestore(std::string& error)
+{
+	AutomatiaBugCapsuleRestoreFailureCleanup failureCleanup(error);
+	try
+	{
+	if (!pendingAutomatiaBugCapsule.valid)
+	{
+		error = "no prepared bug capsule restore is pending";
+		return false;
+	}
+	const AutomatiaJson& checkpoint = pendingAutomatiaBugCapsule.capsule.checkpoint;
+	AutomatiaBugCapsule::TimingState timing;
+	if (!AutomatiaBugCapsule::parseTimingState(
+		checkpoint.value("timing", AutomatiaJson{}), timing, error))
+	{
+		return false;
+	}
+	if (timing.ticks != pendingAutomatiaBugCapsule.capsule.manifest.checkpointTick
+		|| timing.currentLevel != pendingAutomatiaBugCapsule.capsule.manifest.level)
+	{
+		error = "checkpoint timing disagrees with capsule manifest";
+		return false;
+	}
+	const AutomatiaJson& rng = checkpoint["rng"];
+	std::array<BaronyRNG::State, 5> restoredRngStreams{};
+	if (!automatiaParseRngStreams(rng, restoredRngStreams, error))
+	{
+		return false;
+	}
+	const AutomatiaJson& player = checkpoint["player"];
+	const bool hasSerializedVelocity =
+		player.is_object() && player.contains("velocity");
+	const AutomatiaJson velocity = hasSerializedVelocity
+		? player["velocity"] : AutomatiaJson{};
+	const AutomatiaRestore::SerializedVelocityStatus velocityStatus =
+		AutomatiaRestore::validateSerializedVelocity(
+			hasSerializedVelocity, velocity);
+	if (velocityStatus == AutomatiaRestore::SerializedVelocityStatus::Missing)
+	{
+		error = "capsule checkpoint is missing serialized player velocity";
+		return false;
+	}
+	if (velocityStatus == AutomatiaRestore::SerializedVelocityStatus::InvalidShape)
+	{
+		error = "capsule serialized player velocity must be a three-number array";
+		return false;
+	}
+	if (velocityStatus == AutomatiaRestore::SerializedVelocityStatus::InvalidComponent)
+	{
+		error = "capsule serialized player velocity contains a non-finite or non-numeric component";
+		return false;
+	}
+	const std::string expectedPlayerMap =
+		pendingAutomatiaBugCapsule.capsule.manifest.mapInstance;
+	const AutomatiaDetachedWorld::CandidateMap* const restoredCandidate =
+		pendingAutomatiaBugCapsule.nativeCandidate.get();
+	const std::uint32_t restoredItemUidCursor = restoredCandidate
+		? restoredCandidate->nextItemUid() : 0;
+	if (pendingAutomatiaBugCapsule.nativeCandidate
+		&& restoredItemUidCursor == 0)
+	{
+		error = "retained native candidate has an invalid Item UID allocator cursor";
+		return false;
+	}
+	Input::PreparedReplaySnapshot preparedCheckpointInputSnapshot;
+	bool hasPreparedCheckpointInputSnapshot = false;
+	if (pendingAutomatiaBugCapsule.hasLogicalInputSnapshot)
+	{
+		if (pendingAutomatiaBugCapsule.logicalInputSlot != clientnum
+			|| clientnum < 0 || clientnum >= MAXPLAYERS)
+		{
+			error = "checkpoint logical Input snapshot does not target the local player slot";
+			return false;
+		}
+		std::string inputSnapshotError;
+		Input& input = Input::inputs[pendingAutomatiaBugCapsule.logicalInputSlot];
+		if (!input.prepareReplaySnapshot(
+			pendingAutomatiaBugCapsule.logicalInputActions,
+			pendingAutomatiaBugCapsule.logicalInputDisabled,
+			preparedCheckpointInputSnapshot, inputSnapshotError)
+			|| !preparedCheckpointInputSnapshot.readyForPublication())
+		{
+			error = "checkpoint logical Input snapshot is incompatible: "
+				+ (inputSnapshotError.empty()
+					? std::string("prepared Input publication token is not ready")
+					: inputSnapshotError);
+			return false;
+		}
+		hasPreparedCheckpointInputSnapshot = true;
+	}
+	if (pendingAutomatiaBugCapsule.nativeCandidate)
+	{
+		if (!pendingAutomatiaBugCapsule.nativeCandidateIdentity.isValid()
+			|| pendingAutomatiaBugCapsule.nativeCandidateIdentity.key()
+				!= expectedPlayerMap
+			|| !pendingAutomatiaBugCapsule.nativeCandidate.validate(error))
+		{
+			if (error.empty())
+			{
+				error = "retained native candidate identity or ownership is invalid";
+			}
+			return false;
+		}
+		const AutomatiaDetachedWorld::CandidateMap* const callbackValidatedCandidate =
+			pendingAutomatiaBugCapsule.nativeCandidate.get();
+		if (!callbackValidatedCandidate
+			|| !callbackValidatedCandidate->validateRuntimeCallbackBindings(error))
+		{
+			if (error.empty())
+			{
+				error = "retained native candidate Spell callbacks are not bound to initialized production registries";
+			}
+			return false;
+		}
+		Player* const candidatePlayer = const_cast<Player*>(
+			pendingAutomatiaBugCapsule.nativeCandidate.player());
+		Stat* const candidateStats = const_cast<Stat*>(
+			pendingAutomatiaBugCapsule.nativeCandidate.stats());
+		if (!candidatePlayer || !candidateStats || !candidatePlayer->entity
+			|| candidatePlayer->getPlayerNum() != clientnum
+			|| candidatePlayer->entity->getUID()
+				!= player["entity_uid"].get<Uint32>())
+		{
+			error = "retained native candidate is missing its expected Player/Stat/entity binding";
+			return false;
+		}
+		Entity& candidateEntity = *candidatePlayer->entity;
+		candidateEntity.x = player["position"][0].get<real_t>();
+		candidateEntity.y = player["position"][1].get<real_t>();
+		candidateEntity.z = player["position"][2].get<real_t>();
+		candidateEntity.yaw = player["rotation"][0].get<real_t>();
+		candidateEntity.pitch = player["rotation"][1].get<real_t>();
+		candidateEntity.roll = player["rotation"][2].get<real_t>();
+		candidateEntity.vel_x = velocity[0].get<real_t>();
+		candidateEntity.vel_y = velocity[1].get<real_t>();
+		candidateEntity.vel_z = velocity[2].get<real_t>();
+		candidateEntity.playableFloor =
+			player["playable_floor"].get<PlayableFloorId>();
+		if (candidateEntity.structuralMapLayer()
+			!= player["authored_map_layer"].get<int>())
+		{
+			error = "retained candidate authored Playable-Z layer disagrees with checkpoint";
+			return false;
+		}
+		bool candidateActivated = false;
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+			if (automatiaTestRestoreFailurePoint
+				== "candidate_activation_after_registration")
+			{
+				setCandidateRuntimeActivationFailurePointForTesting(
+					CandidateRuntimeActivationFailurePointForTesting::AfterCandidateRegistration);
+			}
+			else if (automatiaTestRestoreFailurePoint
+				== "candidate_activation_after_path_runtime_staging")
+			{
+				setCandidateRuntimeActivationFailurePointForTesting(
+						CandidateRuntimeActivationFailurePointForTesting::AfterPathRuntimeStaging);
+				}
+				if (!automatiaTestRestoreFailurePoint.empty())
+				{
+					for (int slot = 0; slot < MAXPLAYERS; ++slot)
+					{
+						automatiaTestRestoreBaselinePlayers[slot] = players[slot];
+						automatiaTestRestoreBaselineStats[slot] = stats[slot];
+					}
+					automatiaTestRestoreBaselineBindingsCaptured = true;
+				}
+#endif
+			candidateActivated = activateCandidateRuntime(worldState,
+				pendingAutomatiaBugCapsule.nativeCandidate,
+				pendingAutomatiaBugCapsule.nativeCandidateIdentity, map, error);
+			if (!candidateActivated)
+			{
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+				const bool injectedActivationFailure =
+					(automatiaTestRestoreFailurePoint
+						== "candidate_activation_after_registration"
+						&& error.find("injected test failure after candidate registration")
+							!= std::string::npos)
+					|| (automatiaTestRestoreFailurePoint
+						== "candidate_activation_after_path_runtime_staging"
+						&& error.find("injected test failure after candidate path runtime staging")
+							!= std::string::npos);
+				if (injectedActivationFailure)
+				{
+					const CandidateRuntimeActivationFailureEvidenceForTesting evidence =
+						getCandidateRuntimeActivationFailureEvidenceForTesting();
+					testRestoreCandidateValidationErrorAtInjection =
+						evidence.candidateValidationError;
+					recordAutomatiaTestRestoreFailureInjection(
+					automatiaTestRestoreFailurePoint == "candidate_activation_after_registration"
+							? "candidate_activation_after_registration"
+							: "candidate_activation_after_path_runtime_staging",
+						evidence.injected && evidence.candidateValid,
+						false, false,
+						evidence.injected && evidence.candidateOwned,
+						evidence.injected && evidence.candidateRegistered,
+						evidence.injected && evidence.candidatePathRuntimeAvailable);
+				}
+#endif
+				if (error.empty())
+				{
+					error = "validated native candidate failed production activation";
+				}
+				return false;
+			}
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+			if (automatiaTestRestoreFailurePoint == "after_candidate_activation")
+			{
+				const MapInstance* const activatedInstance =
+					worldState.find(expectedPlayerMap);
+				Entity* const activatedEntity = worldState.playerEntityFor(
+					expectedPlayerMap, clientnum);
+				const bool candidatePublished = activatedInstance
+					&& activatedInstance->loadedMap
+					&& worldState.activeIdentity()
+					&& worldState.activeIdentity()->key() == expectedPlayerMap
+					&& activatedEntity
+					&& AutomatiaWorldStateStorage::ownsEntityPointer(
+						*activatedInstance, activatedEntity)
+					&& activatedEntity->getUID() == candidateEntity.getUID()
+					&& activatedEntity->getStats() == candidateStats;
+				const bool playerBindingPublished = candidatePublished
+					&& players[clientnum] && stats[clientnum]
+					&& players[clientnum]->entity == activatedEntity
+					&& stats[clientnum] == candidateStats;
+				recordAutomatiaTestRestoreFailureInjection(
+					"after_candidate_activation", candidatePublished,
+					candidatePublished, playerBindingPublished,
+					candidatePublished, candidatePublished, candidatePublished);
+				error = "injected test failure after candidate activation before replay gate";
+				return false;
+			}
+#endif
+		}
+	ticks = static_cast<Uint32>(timing.ticks);
+	completionTime = static_cast<Uint32>(timing.completionTime);
+	currentlevel = static_cast<int>(timing.currentLevel);
+	secretlevel = timing.secretLevel;
+	mapseed = static_cast<Uint32>(timing.mapSeed);
+	local_rng.restore(restoredRngStreams[0]);
+	net_rng.restore(restoredRngStreams[1]);
+	map_rng.restore(restoredRngStreams[2]);
+	map_server_rng.restore(restoredRngStreams[3]);
+	map_sequence_rng.restore(restoredRngStreams[4]);
+	if (clientnum < 0 || clientnum >= MAXPLAYERS || !players[clientnum])
+	{
+		error = "restored Player object is missing";
+		return false;
+	}
+	Player& restoredPlayer = *players[clientnum];
+	if (!restoredPlayer.worldInstance.isValid()
+		|| restoredPlayer.worldInstance.key() != expectedPlayerMap)
+	{
+		error = "restored Player map association does not match the capsule instance";
+		return false;
+	}
+	MapInstance* playerInstance = worldState.find(expectedPlayerMap);
+	if (!playerInstance || !playerInstance->loadedMap)
+		{
+		error = "saved capsule player map instance is not loaded";
+		return false;
+		}
+	Entity* registeredPlayerEntity =
+		worldState.playerEntityFor(expectedPlayerMap, clientnum);
+	if (!registeredPlayerEntity)
+		{
+		error = "saved capsule map has no registered entity for the local player";
+		return false;
+		}
+	if (!AutomatiaWorldStateStorage::ownsEntityPointer(
+			*playerInstance, registeredPlayerEntity))
+	{
+		error = "registered capsule player entity is not present in its owning map lists";
+		return false;
+	}
+	if (!restoredPlayer.entity)
+	{
+		printlog(
+			"[BUG CAPSULE] Player entity pointer is null after foreground-map restoration; validating registered entity in saved instance '%s'.",
+			expectedPlayerMap.c_str());
+	}
+	else if (restoredPlayer.entity != registeredPlayerEntity)
+	{
+		printlog(
+			"[BUG CAPSULE] Active Player entity pointer differs from the saved instance '%s' registry; validating registered entity ownership before rebinding.",
+			expectedPlayerMap.c_str());
+	}
+	const WorldInstanceIdentity* activePlayerMap = worldState.activeIdentity();
+	if (!activePlayerMap || activePlayerMap->key() != expectedPlayerMap)
+		{
+		if (entitiesdeleted.first)
+		{
+			error = "cannot reactivate capsule player map while deferred entity deletion is pending";
+			return false;
+		}
+		if (!worldState.activate(expectedPlayerMap))
+		{
+			error = "failed to reactivate the saved capsule player map instance";
+			return false;
+		}
+		}
+	activePlayerMap = worldState.activeIdentity();
+	if (!activePlayerMap || activePlayerMap->key() != expectedPlayerMap)
+		{
+		error = "capsule player map activation completed with the wrong active instance";
+		return false;
+		}
+	// Activation normally rebinds this pointer from the MapInstance registry.
+	// If the instance was already active, validate the same registered,
+	// list-owned pointer before repairing only this capsule restore binding.
+	if (restoredPlayer.entity != registeredPlayerEntity)
+		{
+		restoredPlayer.entity = registeredPlayerEntity;
+		}
+	if (!AutomatiaWorldStateStorage::ownsEntityPointer(
+			*playerInstance, restoredPlayer.entity))
+		{
+		error = "active capsule player entity is not owned by the saved map instance";
+		return false;
+		}
+	Entity& playerEntity = *players[clientnum]->entity;
+	playerEntity.x = player["position"][0].get<real_t>();
+	playerEntity.y = player["position"][1].get<real_t>();
+	playerEntity.z = player["position"][2].get<real_t>();
+	playerEntity.yaw = player["rotation"][0].get<real_t>();
+	playerEntity.pitch = player["rotation"][1].get<real_t>();
+	playerEntity.roll = player["rotation"][2].get<real_t>();
+	playerEntity.vel_x = player["velocity"][0].get<real_t>();
+	playerEntity.vel_y = player["velocity"][1].get<real_t>();
+	playerEntity.vel_z = player["velocity"][2].get<real_t>();
+	if (restoredItemUidCursor != 0)
+	{
+		itemuids = restoredItemUidCursor;
+	}
+	if (!automatiaValidateRestoredBugCapsule(error))
+	{
+		return false;
+	}
+	const bool fullStateCheckpoint = checkpoint.value("checkpoint_version", 0U)
+		== AutomatiaBugCapsule::FULL_STATE_CHECKPOINT_VERSION;
+	const bool nativeFullStateRestoreSupported = !fullStateCheckpoint
+		|| (checkpoint.contains("runtime_state")
+			&& checkpoint["runtime_state"].is_object()
+			&& checkpoint["runtime_state"].value(
+				"runtime_restore_supported", false));
+	const bool replayDataPresent =
+		!pendingAutomatiaBugCapsule.capsule.replay.frames.empty()
+		|| pendingAutomatiaBugCapsule.capsule.hasMcpActionStream;
+	const bool activateReplay = AutomatiaUI::capsuleReplayPlaybackAllowed(
+		AutomatiaUI::diagnosticRestoreMode(), true, replayDataPresent,
+		nativeFullStateRestoreSupported);
+	automatiaReplayPlayback = AutomatiaReplayPlayback{};
+	if (activateReplay)
+	{
+		automatiaReplayPlayback.log = pendingAutomatiaBugCapsule.capsule.replay;
+		automatiaReplayPlayback.active = !automatiaReplayPlayback.log.frames.empty();
+	}
+	if (hasPreparedCheckpointInputSnapshot)
+	{
+		automatiaReplayPlayback.checkpointInputSnapshot =
+			std::move(preparedCheckpointInputSnapshot);
+		automatiaReplayPlayback.checkpointInputSnapshotPending = true;
+	}
+	if (pendingAutomatiaBugCapsule.capsule.hasMcpActionStream && activateReplay)
+	{
+		std::string actionPlaybackError;
+		if (!AutomatiaUI::queueActionStreamPlayback(
+			pendingAutomatiaBugCapsule.capsule.mcpActionStream, VERSION, actionPlaybackError))
+		{
+			AutomatiaEvidence::controller().recordEvent("mcp_action_stream_replay_blocked",
+				AutomatiaEvidence::Json{{"reason", actionPlaybackError}, {"tick", ticks}});
+		}
+	}
+	else if (pendingAutomatiaBugCapsule.capsule.hasMcpActionStream)
+	{
+		const std::string reason = !nativeFullStateRestoreSupported
+			? "native full-state restore capability is disabled for this checkpoint schema"
+			: (AutomatiaUI::diagnosticRestoreMode()
+				? "diagnostic restore mode forbids replay input"
+				: "capsule replay data is unavailable after restore validation");
+		AutomatiaEvidence::controller().recordEvent(
+			"mcp_action_stream_replay_blocked",
+			AutomatiaEvidence::Json{{"reason", reason}, {"tick", ticks}});
+	}
+	if (AutomatiaUI::diagnosticRestoreMode())
+	{
+		AutomatiaUI::setDiagnosticNativeRestoreStatus(true,
+			"native checkpoint, world, and player restoration validated; action stream inactive");
+		AutomatiaEvidence::controller().recordEvent("diagnostic_restore_completed",
+			AutomatiaEvidence::Json{
+				{"diagnostic_restore_mode", true},
+				{"capsule_identity", pendingAutomatiaBugCapsule.capsule.manifest.createdAt
+					+ "|" + pendingAutomatiaBugCapsule.capsule.manifest.mapInstance},
+				{"action_stream_present", pendingAutomatiaBugCapsule.capsule.hasMcpActionStream},
+				{"action_stream_status", "INTENTIONALLY_INACTIVE"},
+				{"playback_queue_activated", false},
+				{"native_restore_status", "RESTORED"},
+				{"replay_origin_events_dispatched", AutomatiaUI::replayOriginEventsDispatched()},
+				{"replay_origin_events_consumed", AutomatiaUI::replayOriginEventsConsumed()}
+			});
+	}
+	// The flag is only needed while doNewGame consumes the staged character;
+	// normal save behavior is safe again once restore validation completes.
+	automatiaBugCapsuleRestoreActive = false;
+	printlog(
+		"[BUG CAPSULE] Restore validated: map '%s', floor %d, %zu replay frame(s).",
+		pendingAutomatiaBugCapsule.capsule.manifest.mapInstance.c_str(),
+		static_cast<int>(playerEntity.playableFloor),
+		automatiaReplayPlayback.log.frames.size());
+	automatiaEvidenceRecordSnapshot(true,
+		AutomatiaEvidence::SnapshotPhase::CHECKPOINT_RESTORE);
+	AutomatiaEvidence::controller().recordEvent(
+		"checkpoint_restored",
+		AutomatiaEvidence::Json{
+			{"tick", ticks},
+			{"map", map.filename[0] ? map.filename : map.name},
+			{"playable_floor", playerEntity.playableFloor},
+			{"authored_map_layer", playerEntity.structuralMapLayer()},
+			{"replay_frames", automatiaReplayPlayback.log.frames.size()}
+		});
+		AutomatiaEvidence::controller().requestScreenshot(
+			"checkpoint_restored", ticks);
+		error.clear();
+		failureCleanup.succeeded = true;
+		return true;
+	}
+	catch (const std::exception& exception)
+	{
+		error = "capsule restore failed: " + std::string(exception.what());
+		return false;
+	}
+}
+
+bool automatiaArmBugCapsuleCheckpoint(
+	const std::string& name,
+	std::string& error
+)
+{
+	if (!automatiaBugCapsuleDebugMode)
+	{
+		error = "bug capsule commands require --automatia-debug";
+		return false;
+	}
+	if (multiplayer != SINGLE || splitscreen || !players[clientnum]
+		|| !players[clientnum]->entity)
+	{
+		error = "bug capsule checkpoints require a single-player game";
+		return false;
+	}
+	AutomatiaBugCapsuleCheckpoint checkpoint;
+	if (!automatiaCaptureBugCapsuleCheckpoint(
+		checkpoint.document, checkpoint.character, error))
+	{
+		return false;
+	}
+	// Snapshot the exact world/player state used to build the capsule. The replay
+	// restoration path uses the same phase label so first-state comparisons are
+	// made at a shared checkpoint boundary rather than against an arbitrary frame.
+	automatiaEvidenceRecordSnapshot(true,
+		AutomatiaEvidence::SnapshotPhase::CHECKPOINT_BOUNDARY);
+	checkpoint.valid = true;
+	checkpoint.name = automatiaSafeCapsuleName(name);
+	checkpoint.checkpointTick = ticks;
+	std::string actionStreamError;
+	if (!AutomatiaUI::beginActionStreamRecording(VERSION, ticks, actionStreamError))
+	{
+		pendingAutomatiaBugCapsuleCheckpoint = AutomatiaBugCapsuleCheckpoint{};
+		error = "MCP action stream recording could not be started: " + actionStreamError;
+		return false;
+	}
+	pendingAutomatiaBugCapsuleCheckpoint = std::move(checkpoint);
+	automatiaLogicalReplayRing.clear();
+	automatiaLogicalReplayRecording = true;
+	error.clear();
+	return true;
+}
+
+bool automatiaCaptureBugCapsule(
+	const std::string& name,
+	std::string& error
+)
+{
+	if (!automatiaBugCapsuleDebugMode)
+	{
+		error = "bug capsule commands require --automatia-debug";
+		return false;
+	}
+	if (multiplayer != SINGLE || splitscreen || !players[clientnum]
+		|| !players[clientnum]->entity)
+	{
+		error = "bug capsule capture requires a single-player game";
+		return false;
+	}
+	AutomatiaBugCapsuleCheckpoint checkpoint =
+		pendingAutomatiaBugCapsuleCheckpoint;
+	if (!checkpoint.valid)
+	{
+		if (!automatiaCaptureBugCapsuleCheckpoint(
+			checkpoint.document, checkpoint.character, error))
+		{
+			return false;
+		}
+		checkpoint.valid = true;
+		checkpoint.checkpointTick = ticks;
+	}
+	const std::string safeName = automatiaSafeCapsuleName(
+		name.empty() ? checkpoint.name : name);
+	const std::filesystem::path directory =
+		std::filesystem::path(outputdir) / "bug-capsules" / safeName;
+	const std::uint64_t failureTick = ticks;
+	AutomatiaReplay::Log replay;
+	replay.checkpointTick = checkpoint.checkpointTick;
+	replay.failureTick = failureTick;
+	if (failureTick >= replay.checkpointTick)
+	{
+		replay.frames = automatiaLogicalReplayRing.snapshotSince(
+			replay.checkpointTick);
+	}
+	AutomatiaJson vrReplayDocument;
+	const AutomatiaJson* vrReplayPointer = nullptr;
+	std::string vrReplayError;
+	if (AutomatiaVR::exportCurrentPoseReplay(vrReplayDocument, vrReplayError))
+	{
+		vrReplayPointer = &vrReplayDocument;
+	}
+	AutomatiaReplay::ActionStream actionStream;
+	const AutomatiaReplay::ActionStream* actionStreamPointer = nullptr;
+	if (AutomatiaUI::actionStreamRecordingFailed())
+	{
+		error = "MCP action stream recorder failed; refusing incomplete capsule trace";
+		return false;
+	}
+	if (AutomatiaUI::actionStreamRecordingActive())
+	{
+		if (!AutomatiaUI::snapshotActionStream(failureTick, actionStream, error)) return false;
+		actionStreamPointer = &actionStream;
+	}
+	AutomatiaBugCapsule::Manifest manifest;
+	manifest.createdByBuild = VERSION;
+	manifest.createdAt = automatiaCapsuleTimestamp();
+	manifest.map = checkpoint.document.value("map", std::string{});
+	manifest.mapInstance = checkpoint.document.value("map_instance", std::string{});
+	manifest.level = currentlevel;
+	manifest.checkpointTick = replay.checkpointTick;
+	manifest.failureTick = replay.failureTick;
+	manifest.platform = "windows";
+	manifest.featureFlags = {
+		{"single_player", true},
+		{"playable_z", true},
+		{"raw_memory_snapshot", false},
+		{"vr_pose_replay", vrReplayPointer != nullptr}
+	};
+	manifest.automationConfig = {
+		{"logical_replay_ring_frames", automatiaLogicalReplayRing.capacity()},
+		{"replay_tail_seconds", 30},
+		{"vr_pose_replay_version", AutomatiaVR::POSE_REPLAY_VERSION},
+		{"vr_pose_provider", AutomatiaVR::providerKindName(AutomatiaVR::activeProviderKind())}
+	};
+	AutomatiaJson diagnostics = {
+		{"format", "barony-automatia-diagnostics"},
+		{"capture_message", "application-level checkpoint and logical replay tail"},
+		{"checkpoint_tick", replay.checkpointTick},
+		{"failure_tick", replay.failureTick},
+		{"replay_frame_count", replay.frames.size()},
+		{"map_entity_count", static_cast<std::size_t>(list_Size(map.entities))},
+		{"playable_floor", checkpoint.document["player"]["playable_floor"]},
+		{"vr_pose_replay", vrReplayPointer != nullptr},
+		{"raw_process_memory", false}
+	};
+	if (!AutomatiaBugCapsule::save(
+		directory.string(), manifest, checkpoint.document, replay, diagnostics, error,
+		vrReplayPointer, nullptr, actionStreamPointer))
+	{
+		return false;
+	}
+	const std::filesystem::path characterPath = directory / "character.json";
+	if (!FileHelper::writeObject(
+		characterPath.string().c_str(), EFileFormat::Json, checkpoint.character))
+	{
+		error = "capsule character.json could not be written";
+		return false;
+	}
+	automatiaLastBugCapsulePathValue = directory.string();
+	AutomatiaUI::stopActionStreamRecording();
+	pendingAutomatiaBugCapsuleCheckpoint = AutomatiaBugCapsuleCheckpoint{};
+	automatiaLogicalReplayRecording = false;
+	error.clear();
+	return true;
+}
+
+const std::string& automatiaLastBugCapsulePath()
+{
+	return automatiaLastBugCapsulePathValue;
+}
+
+void automatiaStartLogicalReplayRecording()
+{
+	automatiaLogicalReplayRing.clear();
+	automatiaLogicalReplayRecording = true;
+}
+
+void automatiaStopLogicalReplayRecording()
+{
+	automatiaLogicalReplayRecording = false;
+}
+
 bool serializeAutomatiaPersistentWorldSnapshot(
     const std::string& sessionId,
     const int playerIndex,
@@ -6043,10 +9169,7 @@ bool serializeAutomatiaPersistentWorldSnapshot(
         {"parties", AutomatiaSave::Json::array()}
     };
     document["snapshot_scope"] = "map_instance";
-#ifdef SAM_FRAMEWORK_ENABLED
-    document["sam_fingerprint"] = SAMSync::generateFingerprint();
-#endif
-    try
+	try
     {
         snapshot = document.dump();
     }
@@ -6143,14 +9266,11 @@ bool stageAutomatiaPersistentWorldSnapshot(
         return false;
     }
 #ifdef SAM_FRAMEWORK_ENABLED
-    if (!document.contains("sam_fingerprint")
-        || !document["sam_fingerprint"].is_string()
-        || document["sam_fingerprint"].get<std::string>()
-            != SAMSync::generateFingerprint())
-    {
-        error = "persistent-world snapshot S.A.M. fingerprint does not match";
-        return false;
-    }
+	if (!AutomatiaBugCapsule::validateSamFingerprint(
+		document, SAMSync::generateFingerprint(), error))
+	{
+		return false;
+	}
 #endif
     return stageAutomatiaPersistentWorldDocument(
         std::move(document), sessionId, error);
@@ -6471,7 +9591,7 @@ void syncAutomatiaPlayerSpatialAttachments(
     }
 }
 
-void translateAutomatiaWorldAttachments(
+void translateAutomatiaWorldAttachmentsImpl(
 	Entity& owner,
 	const real_t deltaX,
 	const real_t deltaY)
@@ -6695,6 +9815,14 @@ void broadcastAutomatiaPlayerFloorPlacement(const int playerIndex)
     }
 }
 
+}
+
+void translateAutomatiaWorldAttachments(
+	Entity& owner,
+	const real_t deltaX,
+	const real_t deltaY)
+{
+	translateAutomatiaWorldAttachmentsImpl(owner, deltaX, deltaY);
 }
 
 void syncAutomatiaNonPlayerEntitySpatialAttachments(Entity& entity)
@@ -7133,8 +10261,7 @@ bool transitionAutomatiaPlayerThroughPlayableFloorEndpoint(
         && sourceEndpoint->verticalLayerTransitionDelta != 0)
     {
         if (playerIndex < 0 || playerIndex >= MAXPLAYERS
-            || (sourceEndpoint->verticalLayerTransitionDelta != -1
-                && sourceEndpoint->verticalLayerTransitionDelta != 1)
+            || sourceEndpoint->verticalLayerTransitionDelta == 0
             || !players[playerIndex]
             || !players[playerIndex]->entity)
         {
@@ -19200,6 +22327,8 @@ static bool processAutomatiaTransition(
 	std::string& error
 )
 {
+	AutomatiaDeletionDiagnostics::PhaseGuard deletionPhase(
+		AutomatiaDeletionDiagnostics::Phase::MapTransition);
 	error.clear();
 	const int player = transition.playerIndex;
 	if ( multiplayer != SERVER
@@ -19226,7 +22355,9 @@ static bool processAutomatiaTransition(
 			}
 		}
 	};
-	const std::string sourceKey = players[player]->worldInstance.key();
+		const std::string sourceKey = players[player]->worldInstance.key();
+		AutomatiaDeletionDiagnostics::setMapIdentity(
+			sourceKey.empty() ? nullptr : sourceKey.c_str());
 	MapInstance* source = worldState.find(sourceKey);
 	Entity* sourceEntity = worldState.playerEntityFor(sourceKey, player);
 	if ( !source || !sourceEntity )
@@ -19855,8 +22986,15 @@ static bool processAutomatiaTransition(
 	source->dirty = true;
 	if ( entitiesdeleted.first )
 	{
-		const int deletedEntityCount = list_Size(&entitiesdeleted);
-		list_FreeAll(&entitiesdeleted);
+			const std::size_t queueBeforeDrain = static_cast<std::size_t>(
+				list_Size(&entitiesdeleted));
+			const int deletedEntityCount = static_cast<int>(queueBeforeDrain);
+			list_FreeAll(&entitiesdeleted);
+			AutomatiaDeletionDiagnostics::recordDrained(
+				queueBeforeDrain,
+				AutomatiaDeletionDiagnostics::Operation::MapTransition,
+				queueBeforeDrain,
+				static_cast<std::size_t>(list_Size(&entitiesdeleted)));
 		printlog(
 			"[World State] Completed %d deferred source entity deletion(s) before leaving '%s'.",
 			deletedEntityCount,
@@ -20827,6 +23965,80 @@ static ConsoleCommand ccmd_demo_play("/demo_play", "play a recorded demo(default
     }
     });
 
+static ConsoleCommand ccmd_automatia_replay_start(
+	"/automatia_replay_start",
+	"start the bounded logical-input replay ring",
+	[](int argc, const char* argv[]){
+		if (!automatiaBugCapsuleDebugEnabled())
+		{
+			messagePlayer(clientnum, MESSAGE_MISC,
+				"Automatia replay requires --automatia-debug");
+			return;
+		}
+		automatiaStartLogicalReplayRecording();
+		messagePlayer(clientnum, MESSAGE_MISC,
+			"Automatia logical replay recording started (30 second ring)");
+	});
+
+static ConsoleCommand ccmd_automatia_replay_stop(
+	"/automatia_replay_stop",
+	"stop the bounded logical-input replay ring",
+	[](int argc, const char* argv[]){
+		automatiaStopLogicalReplayRecording();
+		messagePlayer(clientnum, MESSAGE_MISC,
+			"Automatia logical replay recording stopped");
+	});
+
+static ConsoleCommand ccmd_automatia_capsule_checkpoint(
+	"/automatia_capsule_checkpoint",
+	"arm an application-level checkpoint before reproducing a bug",
+	[](int argc, const char* argv[]){
+		const std::string name = argc > 1 ? argv[1] : "";
+		std::string error;
+		if (!automatiaArmBugCapsuleCheckpoint(name, error))
+		{
+			messagePlayer(clientnum, MESSAGE_MISC,
+				"BUG CAPSULE CHECKPOINT FAILED: %s", error.c_str());
+			return;
+		}
+		messagePlayer(clientnum, MESSAGE_MISC,
+			"BUG CAPSULE CHECKPOINT ARMED at tick %u", ticks);
+	});
+
+static ConsoleCommand ccmd_automatia_capsule_capture(
+	"/automatia_capsule_capture",
+	"write a bug capsule directory with checkpoint and replay tail",
+	[](int argc, const char* argv[]){
+		const std::string name = argc > 1 ? argv[1] : "";
+		std::string error;
+		if (!automatiaCaptureBugCapsule(name, error))
+		{
+			messagePlayer(clientnum, MESSAGE_MISC,
+				"BUG CAPSULE SAVE FAILED: %s", error.c_str());
+			return;
+		}
+		const std::string safeName = automatiaSafeCapsuleName(name);
+		const std::filesystem::path path =
+			std::filesystem::path(outputdir) / "bug-capsules" / safeName;
+		messagePlayer(clientnum, MESSAGE_MISC,
+			"BUG CAPSULE SAVED: %s", path.string().c_str());
+	});
+
+static void automatiaRunEntityBehavior(Entity* entity, void (*behavior)(Entity*))
+{
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+	AutomatiaTestBehaviorTraceScope testTraceScope(entity, behavior);
+#endif
+	if (!AutomatiaNetworkSession::tracingSimulationTick()) { behavior(entity); return; }
+    nlohmann::json trace = {{"uid", entity->getUID()}, {"persistent_id", entity->persistentID},
+        {"sprite", entity->sprite}, {"parent", entity->parent}, {"life", entity->skill[0]},
+        {"local_bytes_before", local_rng.bytesRead()}, {"net_bytes_before", net_rng.bytesRead()}};
+    behavior(entity);
+    trace["local_bytes_after"] = local_rng.bytesRead();
+    trace["net_bytes_after"] = net_rng.bytesRead();
+    AutomatiaNetworkSession::recordBehaviorTrace(trace);
+}
+
 static bool automatiaEntityWasDeleted(Entity* entity)
 {
 	// Entity::~Entity() appends the entity after all destructor-triggered
@@ -20835,95 +24047,137 @@ static bool automatiaEntityWasDeleted(Entity* entity)
 	return entity && entitiesdeleted.last && entitiesdeleted.last->element == entity;
 }
 
+static void simulateAutomatiaEntityList(
+	list_t* entities, TileEntityListHandler* tileIndex)
+{
+	if ( !entities )
+	{
+		return;
+	}
+	for ( node_t* node = entities->first, *nextnode = nullptr;
+		node != nullptr;
+		node = nextnode )
+	{
+		nextnode = node->next;
+		Entity* entity = static_cast<Entity*>(node->element);
+		if ( !entity || entity->ranbehavior )
+		{
+			continue;
+		}
+		if ( !gamePaused )
+		{
+			++entity->ticks;
+		}
+		const auto entityBehavior = entity->behavior;
+		if ( !entityBehavior || gamePaused )
+		{
+			continue;
+		}
+		if ( gameloopFreezeEntities
+			&& entityBehavior != &actPlayer
+			&& entityBehavior != &actPlayerLimb
+			&& entityBehavior != &actDeathGhost
+			&& entityBehavior != &actFlame )
+		{
+			continue;
+		}
+
+		const bool updateTileIndex = tileIndex != nullptr;
+		const int oldTileX = updateTileIndex
+			? static_cast<int>(entity->x) >> 4
+			: 0;
+		const int oldTileY = updateTileIndex
+			? static_cast<int>(entity->y) >> 4
+			: 0;
+		if ( updateTileIndex && !entity->myTileListNode )
+		{
+			tileIndex->addEntity(*entity);
+		}
+		{
+			ScopedPlayableFloorRuntimeContext playableFloorRuntimeScope(
+				entity->spatialSpawnContext());
+			automatiaRunEntityBehavior(entity, entityBehavior);
+		}
+		const bool deleted = automatiaEntityWasDeleted(entity);
+		if ( !deleted )
+		{
+			if ( updateTileIndex )
+			{
+				const int newTileX = static_cast<int>(entity->x) >> 4;
+				const int newTileY = static_cast<int>(entity->y) >> 4;
+				if ( oldTileX != newTileX || oldTileY != newTileY )
+				{
+					tileIndex->updateEntity(*entity);
+				}
+			}
+			TimerExperiments::updateEntityInterpolationPosition(entity);
+			entity->ranbehavior = true;
+		}
+		if ( entitiesdeleted.first )
+		{
+			nextnode = entities->first;
+			const std::size_t queueBeforeDrain = static_cast<std::size_t>(
+				list_Size(&entitiesdeleted));
+			list_FreeAll(&entitiesdeleted);
+			AutomatiaDeletionDiagnostics::recordDrained(
+				queueBeforeDrain,
+				AutomatiaDeletionDiagnostics::Operation::EntitySimulation,
+				queueBeforeDrain,
+				static_cast<std::size_t>(list_Size(&entitiesdeleted)));
+		}
+	}
+	for ( node_t* node = entities->first; node; node = node->next )
+	{
+		Entity* entity = static_cast<Entity*>(node->element);
+		if ( entity )
+		{
+			entity->ranbehavior = false;
+		}
+	}
+}
+
 static void simulateActiveAutomatiaInstanceEntities()
 {
-	auto runList = [](list_t* entities, bool updateTileIndex)
-	{
-		if ( !entities )
-		{
-			return;
-		}
-		for ( node_t* node = entities->first, *nextnode = nullptr;
-			node != nullptr;
-			node = nextnode )
-		{
-			nextnode = node->next;
-			Entity* entity = static_cast<Entity*>(node->element);
-			if ( !entity || entity->ranbehavior )
-			{
-				continue;
-			}
-			if ( !gamePaused )
-			{
-				++entity->ticks;
-			}
-			const auto entityBehavior = entity->behavior;
-			if ( !entityBehavior || gamePaused )
-			{
-				continue;
-			}
-			if ( gameloopFreezeEntities
-				&& entityBehavior != &actPlayer
-				&& entityBehavior != &actPlayerLimb
-				&& entityBehavior != &actDeathGhost
-				&& entityBehavior != &actFlame )
-			{
-				continue;
-			}
+	AutomatiaDeletionDiagnostics::PhaseGuard deletionPhase(
+		AutomatiaDeletionDiagnostics::Phase::Simulation);
+	const WorldInstanceIdentity* activeIdentity = worldState.activeIdentity();
+	const std::string activeMapKey = activeIdentity ? activeIdentity->key() : std::string{};
+	AutomatiaDeletionDiagnostics::setMapIdentity(
+		activeMapKey.empty() ? nullptr : activeMapKey.c_str());
 
-			const int oldTileX = updateTileIndex
-				? static_cast<int>(entity->x) >> 4
-				: 0;
-			const int oldTileY = updateTileIndex
-				? static_cast<int>(entity->y) >> 4
-				: 0;
-			if ( updateTileIndex && !entity->myTileListNode )
-			{
-				TileEntityList.addEntity(*entity);
-			}
-			{
-				ScopedPlayableFloorRuntimeContext playableFloorRuntimeScope(
-					entity->spatialSpawnContext());
-			(*entityBehavior)(entity);
-			}
-			const bool deleted = automatiaEntityWasDeleted(entity);
-			if ( !deleted )
-			{
-				if ( updateTileIndex )
-				{
-					const int newTileX = static_cast<int>(entity->x) >> 4;
-					const int newTileY = static_cast<int>(entity->y) >> 4;
-					if ( oldTileX != newTileX || oldTileY != newTileY )
-					{
-						TileEntityList.updateEntity(*entity);
-					}
-				}
-				TimerExperiments::updateEntityInterpolationPosition(entity);
-				entity->ranbehavior = true;
-			}
-			if ( entitiesdeleted.first )
-			{
-				nextnode = entities->first;
-				list_FreeAll(&entitiesdeleted);
-			}
-		}
-		for ( node_t* node = entities->first; node; node = node->next )
-		{
-			Entity* entity = static_cast<Entity*>(node->element);
-			if ( entity )
-			{
-				entity->ranbehavior = false;
-			}
-		}
-	};
-
-	runList(map.worldUI, false);
-	runList(map.entities, true);
+	simulateAutomatiaEntityList(map.worldUI, nullptr);
+	simulateAutomatiaEntityList(map.entities, &TileEntityList);
 	if ( MapInstance* instance = worldState.activeInstance() )
 	{
 		++instance->simulationTick;
 	}
 }
+
+#ifdef AUTOMATIA_GAME_TEST_SEAMS
+bool automatiaRunCandidateEntitySimulationPassForTesting(
+    list_t* candidateWorldUI, list_t* candidateEntities,
+    TileEntityListHandler* candidateTileIndex, map_t* candidateOwnerMap)
+{
+    if (!candidateWorldUI || !candidateEntities || !candidateOwnerMap
+        || candidateOwnerMap->entities != candidateEntities
+        || entitiesdeleted.first || gamePaused)
+    {
+        return false;
+    }
+    AutomatiaDetachedWorld::EntityRegistrationContext registrationContext{};
+    registrationContext.ownerMap = candidateOwnerMap;
+    registrationContext.entityList = candidateEntities;
+    registrationContext.creatureList = candidateOwnerMap->creatures;
+    AutomatiaDetachedWorld::ScopedEntityRegistrationContext registrationScope(
+        registrationContext);
+    AutomatiaDeletionDiagnostics::PhaseGuard deletionPhase(
+        AutomatiaDeletionDiagnostics::Phase::Simulation);
+	AutomatiaDeletionDiagnostics::setMapIdentity("candidate-test");
+	simulateAutomatiaEntityList(candidateWorldUI, nullptr);
+	simulateAutomatiaEntityList(candidateEntities, candidateTileIndex);
+	return entitiesdeleted.first == nullptr;
+}
+#endif
 
 static void serverBroadcastActiveAutomatiaEntityUpdates()
 {
@@ -21024,8 +24278,49 @@ static ConsoleVariable<bool> cvar_lava_bubbles_enabled("/lava_bubbles_enabled", 
 
 static real_t drunkextend[MAXPLAYERS] = { (real_t)0.0 };
 
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+void automatiaTestRecordSentinelUid(Entity* spawned)
+{
+	if (!automatiaTestFirstTickTraceEnabled || !spawned)
+	{
+		return;
+	}
+	const Sint32 signedUid = static_cast<Sint32>(spawned->getUID());
+	const auto registered = map.entities_map.find(signedUid);
+	const bool registeredNodeMatches = registered != map.entities_map.end()
+		&& spawned->mynode && registered->second == spawned->mynode
+		&& registered->second->element == spawned;
+	Entity* const caller = automatiaTestCurrentBehaviorOwner;
+	automatiaTestFirstTickSentinelUidEvents.push_back({
+			{"uid", signedUid},
+			{"sprite", spawned->sprite},
+			{"persistent_id", spawned->persistentID},
+			{"player_slot_skill", spawned->skill[2]},
+			{"path_preview_index", spawned->skill[12]},
+			{"custom_surface_indicator", spawned->actSpriteUseCustomSurface},
+		{"spawn_behavior_tag", automatiaTestBehaviorTag(spawned->behavior)},
+		{"spawn_behavior_address", static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(spawned->behavior))},
+		{"owner_map_list_node", spawned->mynode != nullptr},
+		{"owner_map_list_node_matches", spawned->mynode && spawned->mynode->element == spawned
+			&& spawned->mynode->list == map.entities},
+		{"uid_registry_entry_exists", registered != map.entities_map.end()},
+		{"uid_registry_node_matches", registeredNodeMatches},
+		{"tile_index_node_present", spawned->myTileListNode != nullptr},
+		{"world_ui_node_present", spawned->myWorldUIListNode != nullptr},
+		{"creature_node_present", spawned->myCreatureListNode != nullptr},
+		{"creator_uid", caller ? static_cast<Sint32>(caller->getUID()) : 0},
+		{"creator_sprite", caller ? caller->sprite : -1},
+		{"creator_behavior_tag", automatiaTestBehaviorTag(automatiaTestCurrentBehavior)},
+		{"creator_behavior_address", static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(automatiaTestCurrentBehavior))},
+		{"entity_uid_allocator", entity_uids},
+		{"active_entity_count", map.entities ? static_cast<std::size_t>(list_Size(map.entities)) : 0U}});
+}
+#endif
+
 void gameLogic(void)
 {
+	AutomatiaDeletionDiagnostics::PhaseGuard deletionPhase(
+		AutomatiaDeletionDiagnostics::Phase::Simulation);
 	Uint32 x;
 	node_t* node, *nextnode;
 	Entity* entity;
@@ -21053,6 +24348,7 @@ void gameLogic(void)
 		SAMLua::tickTimers();
 		SAMJs::tickTimers();
 	}
+	SAMNet::tick();
 #endif
 
 #ifdef NINTENDO
@@ -21090,10 +24386,95 @@ void gameLogic(void)
         }
     }
 
-	for (auto& input : Input::inputs) {
-		input.update();
-		input.consumeBindingsSharedWithFaceHotbar();
+	automatiaApplyLogicalReplayForCurrentTick();
+	auto& replayPlayback = automatiaReplayPlayback;
+	for (int inputIndex = 0; inputIndex < MAXPLAYERS; ++inputIndex)
+	{
+		Input& input = Input::inputs[inputIndex];
+		bool inputUpdatedForSnapshot = false;
+		const bool checkpointInputSnapshotPending = inputIndex == clientnum
+			&& replayPlayback.checkpointInputSnapshotPending;
+		if (inputIndex == clientnum
+			&& (replayPlayback.exactSnapshotRequiredForTick
+				|| checkpointInputSnapshotPending))
+		{
+			// Stage exact replay state before physical Input mutation. On a restore
+			// without an exact frame, use the checkpoint's prepared initial state.
+			// Then run ordinary update/consumption and publish without allocation.
+			std::string snapshotError;
+			Input::PreparedReplaySnapshot preparedSnapshot;
+			bool snapshotPrepared = false;
+			bool checkpointSnapshotSelected = false;
+			if (replayPlayback.exactSnapshotRequiredForTick
+				&& replayPlayback.exactSnapshotAvailableForTick
+				&& replayPlayback.latestExactSnapshotFrame
+					< replayPlayback.log.frames.size())
+			{
+				const AutomatiaReplay::Frame& frame = replayPlayback.log.frames[
+					replayPlayback.latestExactSnapshotFrame];
+				std::vector<Input::replay_action_state_t> snapshot;
+				snapshot.reserve(frame.actions.size());
+				for (const AutomatiaReplay::ActionState& action : frame.actions)
+				{
+					snapshot.push_back({action.action, action.analog, action.binary,
+						action.consumed, action.heldTicks});
+				}
+				snapshotPrepared = input.prepareReplaySnapshot(snapshot,
+					frame.inputDisabled, preparedSnapshot, snapshotError);
+			}
+			else if (!replayPlayback.exactSnapshotRequiredForTick
+				&& checkpointInputSnapshotPending)
+			{
+				checkpointSnapshotSelected = true;
+				snapshotPrepared = replayPlayback.checkpointInputSnapshot
+					.readyForPublication();
+				if (!snapshotPrepared)
+				{
+					snapshotError = "checkpoint Input snapshot token became stale before publication";
+				}
+			}
+			else
+			{
+				snapshotError = replayPlayback.exactSnapshotRequiredForTick
+					? "no version-2 Input snapshot is available at the current replay tick"
+					: "no prepared checkpoint Input snapshot is available";
+			}
+
+			input.update();
+			input.consumeBindingsSharedWithFaceHotbar();
+			inputUpdatedForSnapshot = true;
+			const bool snapshotApplied = snapshotPrepared
+				&& (checkpointSnapshotSelected
+					? replayPlayback.checkpointInputSnapshot.publish()
+					: preparedSnapshot.publish());
+			replayPlayback.checkpointInputSnapshotPending = false;
+			if (snapshotApplied)
+			{
+				continue;
+			}
+			if (snapshotError.empty())
+			{
+				snapshotError = "configured Input action set changed before logical snapshot publication";
+			}
+
+			replayPlayback.exactSnapshotFailed = true;
+			replayPlayback.active = false;
+			AutomatiaEvidence::Controller& evidence = AutomatiaEvidence::controller();
+			evidence.fail(AutomatiaEvidence::ResultStatus::ERROR,
+				"logical_replay_input_snapshot", snapshotError);
+			evidence.recordEvent("logical_replay_input_snapshot_failed",
+				AutomatiaEvidence::Json{{"tick", ticks}, {"reason", snapshotError}});
+			printlog("[BUG CAPSULE] Logical replay input failed: %s.",
+				snapshotError.c_str());
+			automatiaEvidenceReplayFinished = true;
+		}
+		if (!inputUpdatedForSnapshot)
+		{
+			input.update();
+			input.consumeBindingsSharedWithFaceHotbar();
+		}
 	}
+	automatiaRecordLogicalInputFrame();
 
 	int auto_appraise_lowest_time[MAXPLAYERS];
 	Item* auto_appraise_target[MAXPLAYERS];
@@ -21387,7 +24768,7 @@ void gameLogic(void)
 			entity = (Entity*)node->element;
 			if ( entity && !entity->ranbehavior )
 			{
-				entity->ticks++;
+				entity->advanceSimulationAge();
 				const auto behavior = entity->behavior;
 				if ( behavior != nullptr )
 				{
@@ -21404,7 +24785,14 @@ void gameLogic(void)
 							entity->ranbehavior = true;
 						}
 						nextnode = map.entities->first;
+						const std::size_t queueBeforeDrain = static_cast<std::size_t>(
+							list_Size(&entitiesdeleted));
 						list_FreeAll(&entitiesdeleted);
+						AutomatiaDeletionDiagnostics::recordDrained(
+							queueBeforeDrain,
+							AutomatiaDeletionDiagnostics::Operation::EntitySimulation,
+							queueBeforeDrain,
+							static_cast<std::size_t>(list_Size(&entitiesdeleted)));
 					}
 					else
 					{
@@ -21823,7 +25211,7 @@ void gameLogic(void)
 							{
 								ScopedPlayableFloorRuntimeContext playableFloorRuntimeScope(
 									entity->spatialSpawnContext());
-							(*entityBehavior)(entity);
+							automatiaRunEntityBehavior(entity, entityBehavior);
 							}
 						}
 						if ( entitiesdeleted.first != nullptr )
@@ -21903,7 +25291,7 @@ void gameLogic(void)
 							{
 								ScopedPlayableFloorRuntimeContext playableFloorRuntimeScope(
 									entity->spatialSpawnContext());
-							(*entityBehavior)(entity);
+							automatiaRunEntityBehavior(entity, entityBehavior);
 							}
 						}
 						if ( entitiesdeleted.first != nullptr )
@@ -22759,6 +26147,7 @@ void gameLogic(void)
 
 									newNode = list_AddNodeLast(&stats[c]->FOLLOWERS);
 									newNode->deconstructor = &defaultDeconstructor;
+									newNode->size = sizeof(Uint32);
 									Uint32* myuid = (Uint32*) malloc(sizeof(Uint32));
 									newNode->element = myuid;
 									*myuid = monsterUid;
@@ -23681,14 +27070,18 @@ void gameLogic(void)
 					{
 						++entity->ticks;
 					}
-					if ( entity->behavior != nullptr )
-					{
-						if ( !gamePaused || (multiplayer && !client_disconnected[0]) )
+						if ( entity->behavior != nullptr )
 						{
+							if ( !gamePaused || (multiplayer && !client_disconnected[0]) )
 							{
-								ScopedPlayableFloorRuntimeContext playableFloorRuntimeScope(
-									entity->spatialSpawnContext());
-							(*entity->behavior)(entity);
+								{
+									ScopedPlayableFloorRuntimeContext playableFloorRuntimeScope(
+										entity->spatialSpawnContext());
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+									AutomatiaTestBehaviorTraceScope testTraceScope(
+										entity, entity->behavior);
+#endif
+								(*entity->behavior)(entity);
 							}
 						}
 						if ( entitiesdeleted.first != nullptr )
@@ -23720,7 +27113,7 @@ void gameLogic(void)
 					const auto entityBehavior = entity->behavior;
 					if ( !gamePaused || (multiplayer && !client_disconnected[0]) )
 					{
-						entity->ticks++;
+						entity->advanceSimulationAge();
 					}
 					if ( entityBehavior != nullptr )
 					{
@@ -23745,7 +27138,7 @@ void gameLogic(void)
 							{
 								ScopedPlayableFloorRuntimeContext playableFloorRuntimeScope(
 									entity->spatialSpawnContext());
-							(*entityBehavior)(entity);
+							automatiaRunEntityBehavior(entity, entityBehavior);
 							}
 							if ( entitiesdeleted.first != NULL )
 							{
@@ -24240,6 +27633,22 @@ void gameLogic(void)
 			players[c]->compendiumProgress.playerGameTimeTotal++;
 		}
 	}
+
+	automatiaEvidenceRecordSnapshot();
+	if (automatiaEvidenceReplayFinished)
+	{
+		automatiaEvidenceReplayFinished = false;
+		AutomatiaEvidence::Controller& evidence = AutomatiaEvidence::controller();
+		if (evidence.status() != AutomatiaEvidence::ResultStatus::PASS)
+		{
+			evidence.requestScreenshot("failure", ticks);
+		}
+		else
+		{
+			evidence.requestScreenshot("final", ticks);
+		}
+		evidence.complete(AutomatiaEvidence::ResultStatus::PASS);
+	}
 }
 
 /*-------------------------------------------------------------------------------
@@ -24477,20 +27886,47 @@ bool handleEvents(void)
 	time1 = std::chrono::high_resolution_clock::now();
 #endif
 
-	// do timer
-	int numframes = 0;
-	time_diff += timesync;
-	constexpr real_t frame = (real_t)1000 / (real_t)TICKS_PER_SECOND;
-	while (time_diff >= frame) {
-		time_diff -= frame;
-		++numframes;
-	}
+	const bool actionStreamPlaybackForTick =
+		AutomatiaUI::processActionStreamPlaybackBeforeInput();
+	static std::uint64_t actionStreamPlaybackDeferredSteps = 0;
 
-	// drop excessive frames
-	constexpr int max_frames = 5;
-	if (numframes > max_frames) {
-		//printlog("dropped %d frames", numframes - max_frames);
-		numframes = max_frames;
+	// Replay dispatch is once per input poll, so run at most one simulation
+	// step while playback is active. Preserve whole-step debt separately from
+	// the fractional accumulator so SAM speed scaling is applied only once.
+	int numframes = 0;
+	constexpr real_t frame = (real_t)1000 / (real_t)TICKS_PER_SECOND;
+	const int max_frames = actionStreamPlaybackForTick
+		? 1 : SAMSpeed::maxTicksPerFrame(5);
+	auto catchUpPlan = AutomatiaPerformance::advanceFixedStepAccumulator(
+		time_diff, timesync,
+		SAMSpeed::drivesClock() ? SAMSpeed::multiplier() : 1.0,
+		static_cast<double>(frame), static_cast<std::uint32_t>(max_frames));
+
+	const std::uint64_t newElapsedSteps = catchUpPlan.elapsedSteps;
+	const std::uint64_t stepLimit = std::numeric_limits<std::uint64_t>::max();
+	const std::uint64_t pendingSteps =
+		actionStreamPlaybackDeferredSteps > stepLimit - newElapsedSteps
+			? stepLimit
+			: actionStreamPlaybackDeferredSteps + newElapsedSteps;
+	catchUpPlan.elapsedSteps = pendingSteps;
+	if (actionStreamPlaybackForTick)
+	{
+		catchUpPlan.executedSteps = pendingSteps > 0 ? 1 : 0;
+		actionStreamPlaybackDeferredSteps = pendingSteps - catchUpPlan.executedSteps;
+		catchUpPlan.discardedSteps = 0;
+	}
+	else
+	{
+		catchUpPlan.executedSteps = static_cast<std::uint32_t>(
+			std::min(pendingSteps, static_cast<std::uint64_t>(max_frames)));
+		catchUpPlan.discardedSteps = pendingSteps - catchUpPlan.executedSteps;
+		actionStreamPlaybackDeferredSteps = 0;
+	}
+	numframes = static_cast<int>(catchUpPlan.executedSteps);
+	if (AutomatiaPerformance::collector().enabled())
+	{
+		AutomatiaPerformance::collector().recordCatchUp(
+			catchUpPlan, initialized && !loading);
 	}
 
 	// calculate fps
@@ -24844,9 +28280,8 @@ bool handleEvents(void)
                         case SDLK_PAUSE: lastkeypressed = SDLK_F15; break;
                     }
 #endif
-					keystatus[lastkeypressed] = true;
-					Input::keys[lastkeypressed] = true;
-					Input::lastInputOfAnyKind = SDL_GetKeyName(lastkeypressed);
+					if (!AutomatiaUI::dispatchKeyboardInputEvent(lastkeypressed, true,
+						event.key.windowID, event.key.padding2, event.key.padding3)) break;
 				}
 				break;
 			case SDL_KEYUP: // if a key is unpressed...
@@ -24876,8 +28311,8 @@ bool handleEvents(void)
                         case SDLK_PAUSE: key = SDLK_F15; break;
                     }
 #endif
-					keystatus[key] = false;
-					Input::keys[key] = false;
+						AutomatiaUI::dispatchKeyboardInputEvent(key, false,
+							event.key.windowID, event.key.padding2, event.key.padding3);
 				}
 				break;
 			case SDL_TEXTINPUT:
@@ -24939,8 +28374,12 @@ bool handleEvents(void)
 				break;
 			}
 #ifndef NINTENDO
-			case SDL_MOUSEBUTTONDOWN: // if a mouse button is pressed...
-				if (demo_mode == DemoMode::PLAYING) {
+				case SDL_MOUSEBUTTONDOWN: // if a mouse button is pressed...
+					if (!AutomatiaUI::allowInjectedMouseEvent(event.type, event.button.windowID,
+						event.button.which, event.button.button, event.button.x, event.button.y)) {
+						break;
+					}
+					if (demo_mode == DemoMode::PLAYING) {
 					break;
 				}
 #ifdef USE_IMGUI
@@ -24967,9 +28406,15 @@ bool handleEvents(void)
                 Input::lastInputOfAnyKind = std::string("Mouse") + std::to_string(event.button.button);
                 lastkeypressed = 282 + event.button.button;
 #endif
+				AutomatiaUI::observeInjectedMouseEvent(event.type, event.button.windowID, event.button.which,
+					event.button.button, event.button.x, event.button.y);
 				break;
-			case SDL_MOUSEBUTTONUP: // if a mouse button is released...
-			    if (demo_mode == DemoMode::PLAYING) {
+				case SDL_MOUSEBUTTONUP: // if a mouse button is released...
+					if (!AutomatiaUI::allowInjectedMouseEvent(event.type, event.button.windowID,
+						event.button.which, event.button.button, event.button.x, event.button.y)) {
+						break;
+					}
+				    if (demo_mode == DemoMode::PLAYING) {
 			        break;
 			    }
 				mousestatus[event.button.button] = 0; // set this mouse button to 0
@@ -24978,6 +28423,8 @@ bool handleEvents(void)
                 mousestatus[SDL_BUTTON_RIGHT] = 0;
                 Input::mouseButtons[SDL_BUTTON_RIGHT] = 0;
 #endif
+				AutomatiaUI::observeInjectedMouseEvent(event.type, event.button.windowID, event.button.which,
+					event.button.button, event.button.x, event.button.y);
 				break;
 			case SDL_MOUSEWHEEL:
 			    if (demo_mode == DemoMode::PLAYING) {
@@ -25004,9 +28451,13 @@ bool handleEvents(void)
 					lastkeypressed = 287;
 				}
 				break;
-			case SDL_MOUSEMOTION: // if the mouse is moved...
-			{
-				if ( demo_mode == DemoMode::PLAYING ) {
+				case SDL_MOUSEMOTION: // if the mouse is moved...
+				{
+					if (!AutomatiaUI::allowInjectedMouseEvent(event.type, event.motion.windowID,
+						event.motion.which, 0, event.motion.x, event.motion.y)) {
+						break;
+					}
+					if ( demo_mode == DemoMode::PLAYING ) {
 					break;
 				}
 				if ( firstmouseevent == true )
@@ -25034,11 +28485,13 @@ bool handleEvents(void)
 					SDL_GetWindowSize(screen, &w2, &h2);
 					factorX = (float)w1 / w2;
 					factorY = (float)h1 / h2;
-					mousex = event.motion.x * factorX;
-					mousey = event.motion.y * factorY;
-					mousexrel += event.motion.xrel;
-					mouseyrel += event.motion.yrel;
-				}
+						mousex = event.motion.x * factorX;
+						mousey = event.motion.y * factorY;
+						mousexrel += event.motion.xrel;
+						mouseyrel += event.motion.yrel;
+						AutomatiaUI::observeInjectedMouseEvent(event.type, event.motion.windowID, event.motion.which,
+							0, event.motion.x, event.motion.y);
+					}
 
 				//{
 				// // debug code for checking checking mouse motions during lag
@@ -25562,6 +29015,12 @@ bool handleEvents(void)
 			}
 #endif
 			case SDL_WINDOWEVENT:
+				if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST
+					|| event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED)
+				{
+					AutomatiaUI::observeWindowFocusEvent(event.window.windowID,
+						event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED);
+				}
 				if ( event.window.event == SDL_WINDOWEVENT_FOCUS_LOST && mute_audio_on_focus_lost )
 				{
 				    setGlobalVolume(0.f, 0.f, 0.f, 0.f, 0.f, 0.f);
@@ -25616,7 +29075,7 @@ bool handleEvents(void)
 		}
 		time1 = std::chrono::high_resolution_clock::now();
 #endif
-	}
+		}
 
 #ifdef DEBUG_EVENT_TIMERS
 	time2 = std::chrono::high_resolution_clock::now();
@@ -25661,17 +29120,38 @@ bool handleEvents(void)
 	time1 = std::chrono::high_resolution_clock::now();
 #endif
 
+	std::uint32_t actualSimulationTicks = 0;
 	for (int runtimes = 0; runtimes < numframes; ++runtimes)
 	{
+		if ( runtimes > 0 ) { SAMSpeed::holdLookDelta(); }
 		if (!loading && initialized)
 		{
+			if (!AutomatiaNetworkSession::beforeSimulationTick())
+			{
+				continue;
+			}
+			AutomatiaUI::processInputSafetyBoundary();
 			gameLogic();
+			AutomatiaUI::processInputSafetyBoundary();
+			if (AutomatiaNetworkSession::simulationLocked() && !intro && !loading)
+			{
+				AutomatiaNetworkSession::recordState(automatiaNetworkStateSnapshot());
+			}
+			AutomatiaNetworkSession::afterSimulationTick();
 			++ticks;
+			SAMSpeed::tick();
+			++actualSimulationTicks;
 		}
 		else
 		{
 			++loadingticks;
 		}
+	}
+	AutomatiaUI::processPlaybackAcknowledgementBoundary(actualSimulationTicks > 0);
+	SAMSpeed::releaseLookDelta();
+	if (AutomatiaPerformance::collector().enabled())
+	{
+		AutomatiaPerformance::collector().recordSimulationTicks(actualSimulationTicks);
 	}
 
 #ifdef DEBUG_EVENT_TIMERS
@@ -27770,6 +31250,14 @@ static void doConsoleCommands() {
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::strcmp(argv[1], "--automatia-steam-capability") == 0)
+    {
+        return AutomatiaSteamCapability::runCapabilityProbe();
+    }
+    if (argc == 2 && std::strcmp(argv[1], "--automatia-steam-session-lifecycle") == 0)
+    {
+        return AutomatiaSteamCapability::runSessionLifecycleProbe();
+    }
 #ifdef AUTOMATIA_STAGE4B_TEST_HOOK
 	if (argc == 2
 		&& (strcmp(
@@ -27785,6 +31273,12 @@ int main(int argc, char** argv)
 		return runPlayableZRuntimeCharacterization();
 	}
 #endif
+	std::string networkSessionError;
+	if (!AutomatiaNetworkSession::configure(argc, argv, networkSessionError))
+	{
+		std::cerr << "[AUTOMATIA NETWORK] " << networkSessionError << "\n";
+		return 2;
+	}
 #ifdef WINDOWS
 	SetUnhandledExceptionFilter(unhandled_handler);
 #ifdef _DEBUG
@@ -27872,8 +31366,28 @@ int main(int argc, char** argv)
 #endif
 		SDL_Rect pos, src;
 		int c;
-		bool commandLineInfiniteDungeonRequested = false;
-		bool commandLineAutomatianModeRequested = false;
+			bool commandLineInfiniteDungeonRequested = false;
+			bool commandLineAutomatianModeRequested = false;
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+			std::string automatiaTestDataDirectory;
+			std::string automatiaTestOutputDirectory;
+				std::string automatiaTestCaptureDirectory;
+				std::string automatiaTestRestoreReport;
+				std::string automatiaTestSourceReport;
+				unsigned int automatiaTestProgressBeforeCapture = 0;
+				unsigned int automatiaTestSimulationUpdates = 1;
+
+				bool automatiaTestFirstTick = false;
+				bool automatiaTestSourceFirstTick = false;
+				bool automatiaTestPairedFirstTick = false;
+				bool automatiaTestLightballFixture = false;
+				bool automatiaTestMultiSlotPlayerFixture = false;
+				bool automatiaTestLogicalInputFixture = false;
+				bool automatiaTestLogicalInputSourceActive = false;
+				SDL_Keycode automatiaTestLogicalInputSourceKey = SDLK_UNKNOWN;
+				bool automatiaTestRestoreSucceeded = false;
+			std::string automatiaTestRestoreError;
+#endif
 		//int tilesreceived=0;
 		//Mix_Music **music, *intromusic, *splashmusic, *creditsmusic;
 		node_t* node;
@@ -27915,6 +31429,11 @@ int main(int argc, char** argv)
 		strcpy(outputdir, "save:");
  #endif // NINTENDO
 #endif
+		if (AutomatiaNetworkSession::enabled())
+		{
+			const std::string isolatedOutput = std::filesystem::current_path().string();
+			snprintf(outputdir, sizeof(outputdir), "%s", isolatedOutput.c_str());
+		}
 		// read command line arguments
 		if ( argc > 1 )
 		{
@@ -27927,12 +31446,149 @@ int main(int argc, char** argv)
 				    cmd_line += " ";
 			    }
 #endif
-				if ( argv[c] != NULL )
-				{
+							if ( argv[c] != NULL )
+							{
+		#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+					auto parseBoundedUpdateCount = [](const char* text,
+						unsigned int maximum, unsigned int& output) {
+						if (!text || !*text) return false;
+						unsigned int parsed = 0;
+						for (const char* digit = text; *digit; ++digit)
+						{
+							if (*digit < '0' || *digit > '9') return false;
+							const unsigned int value = static_cast<unsigned int>(*digit - '0');
+							if (parsed > maximum / 10U) return false;
+							parsed = parsed * 10U + value;
+							if (parsed > maximum) return false;
+						}
+						output = parsed;
+						return true;
+					};
+					constexpr char progressArgument[] =
+						"--automatia-test-progress-before-capture=";
+					if (!strncmp(argv[c], progressArgument, sizeof(progressArgument) - 1))
+					{
+						if (!parseBoundedUpdateCount(argv[c] + sizeof(progressArgument) - 1,
+							10U, automatiaTestProgressBeforeCapture)) return 2;
+						continue;
+					}
+					constexpr char simulationArgument[] =
+						"--automatia-test-simulation-updates=";
+					if (!strncmp(argv[c], simulationArgument, sizeof(simulationArgument) - 1))
+					{
+						if (!parseBoundedUpdateCount(argv[c] + sizeof(simulationArgument) - 1,
+							5U, automatiaTestSimulationUpdates)
+							|| automatiaTestSimulationUpdates == 0U) return 2;
+						continue;
+					}
+					if (!strncmp(argv[c], "--automatia-test-restore-failure=",
+									std::strlen("--automatia-test-restore-failure=")))
+								{
+									automatiaTestRestoreFailurePoint = argv[c]
+										+ std::strlen("--automatia-test-restore-failure=");
+									continue;
+								}
+								if (!strcmp(argv[c], "--automatia-test-lightball"))
+								{
+								automatiaTestLightballFixture = true;
+								flickerLights = true;
+								continue;
+							}
+							if (!strcmp(argv[c], "--automatia-test-logical-input-fixture"))
+							{
+								automatiaTestLogicalInputFixture = true;
+								continue;
+							}
+				if (!strcmp(argv[c], "--automatia-test-multislot-player-fixture"))
+							{
+								automatiaTestMultiSlotPlayerFixture = true;
+								continue;
+							}
+							if (!strncmp(argv[c], "--automatia-test-datadir=", 25))
+						{
+							automatiaTestDataDirectory = argv[c] + 25;
+							continue;
+						}
+						if (!strncmp(argv[c], "--automatia-test-outputdir=", 27))
+						{
+							automatiaTestOutputDirectory = argv[c] + 27;
+							continue;
+						}
+						if (!strncmp(argv[c], "--automatia-test-capture=", 25))
+						{
+							automatiaTestCaptureDirectory = argv[c] + 25;
+							continue;
+						}
+							if (!strcmp(argv[c], "--automatia-test-paired-first-tick"))
+							{
+								automatiaTestPairedFirstTick = true;
+								continue;
+							}
+							if (!strcmp(argv[c], "--automatia-test-first-tick")
+								|| !strcmp(argv[c], "--automatia-test-source-first-tick"))
+						{
+							automatiaTestFirstTick = true;
+								automatiaTestSourceFirstTick = !strcmp(argv[c], "--automatia-test-source-first-tick");
+							continue;
+						}
+						if (!strncmp(argv[c], "--automatia-test-restore-report=", 32)
+							|| !strncmp(argv[c], "--automatia-test-source-report=", 31)
+							|| !strncmp(argv[c], "--automatia-test-start-map=", 27))
+						{
+							if (!strncmp(argv[c], "--automatia-test-source-report=", 31))
+							{
+								automatiaTestSourceReport = argv[c] + 31;
+							}
+							else if (!strncmp(argv[c], "--automatia-test-restore-report=", 32))
+							{
+								automatiaTestRestoreReport = argv[c] + 32;
+							}
+								if (!strncmp(argv[c], "--automatia-test-start-map=", 27))
+								{
+									automatiaSetStartingMapForTesting(argv[c] + 27);
+									continue;
+								}
+							continue;
+						}
+#endif
+#ifdef SAM_FRAMEWORK_ENABLED
+					if ( SAMTest::parseArg(argv[c]) )
+					{
+						continue;
+					}
+#endif
 					if ( !strcmp(argv[c], "--vr") || !strcmp(argv[c], "-vr") )
 					{
 						automatiaVRModeRequested = true;
 						printlog("[AUTOMATIA VR] VR mode requested");
+					}
+					else if ( !strncmp(argv[c], "--automatia-vr-record=", std::strlen("--automatia-vr-record=")) )
+					{
+						vrPoseRecordPath = argv[c] + std::strlen("--automatia-vr-record=");
+						automatiaVRModeRequested = true;
+					}
+					else if ( !strcmp(argv[c], "--automatia-vr-record") )
+					{
+						if ( c + 1 < argc && argv[c + 1] )
+						{
+							vrPoseRecordPath = argv[++c];
+							automatiaVRModeRequested = true;
+						}
+						else vrPoseConfigError = "--automatia-vr-record requires a file path";
+					}
+					else if ( !strncmp(argv[c], "--automatia-vr-replay=", std::strlen("--automatia-vr-replay=")) )
+					{
+						vrPoseReplayPath = argv[c] + std::strlen("--automatia-vr-replay=");
+						automatiaVRModeRequested = true;
+					}
+					else if ( !strcmp(argv[c], "--automatia-vr-replay") )
+					{
+						if ( c + 1 < argc && argv[c + 1] )
+						{
+							vrPoseReplayPath = argv[++c];
+							automatiaVRModeRequested = true;
+						}
+						else vrPoseConfigError = "--automatia-vr-replay requires a file path";
 					}
 					else if ( !strcmp(argv[c], "--nosteam") )
                     {
@@ -27981,6 +31637,144 @@ int main(int argc, char** argv)
 						commandLineAutomatianModeRequested = true;
 						svFlags |= SV_FLAG_AUTOMATIAN_MODE;
 						printlog("Automatian Mode requested from the command line.");
+					}
+					else if ( !strcmp(argv[c], "--automatia-debug") )
+					{
+						automatiaEnableBugCapsuleDebug(true);
+						printlog("Automatia bug capsule debug mode enabled.");
+					}
+						else if ( !strcmp(argv[c], "--automatia-debug-ui") )
+						{
+						automatiaEnableBugCapsuleDebug(true);
+						AutomatiaUI::enable(true);
+							printlog("Automatia semantic UI debug control enabled (local stdin only).");
+						}
+						else if ( !strcmp(argv[c], "--automatia-diagnostic-restore") )
+						{
+							automatiaDiagnosticRestoreMode = true;
+							automatiaEnableBugCapsuleDebug(true);
+							AutomatiaUI::enable(true);
+							if (!AutomatiaUI::setDiagnosticRestoreMode(true))
+							{
+								automatiaDiagnosticRestoreMode = false;
+								automatiaDiagnosticRestoreOptionValid = false;
+								printlog("Automatia option error: diagnostic restore mode could not be established before startup.");
+							}
+							else
+							{
+								printlog("Automatia diagnostic restore mode enabled; replay playback is forbidden.");
+							}
+						}
+					else if ( !strcmp(argv[c], "--automatia-debug-keyboard") )
+						{
+							automatiaEnableBugCapsuleDebug(true);
+							AutomatiaUI::enable(true);
+							AutomatiaUI::enableKeyboard(true);
+							printlog("Automatia debug keyboard control enabled (local stdin only).");
+						}
+					else if ( !strcmp(argv[c], "--automatia-debug-mouse") )
+						{
+							automatiaEnableBugCapsuleDebug(true);
+							AutomatiaUI::enable(true);
+							AutomatiaUI::enableMouse(true);
+							printlog("Automatia debug mouse control enabled (owned SDL window only).");
+						}
+					else if ( !strcmp(argv[c], "--automatia-session-id") )
+						{
+							if ( c + 1 < argc && argv[c + 1]
+								&& AutomatiaUI::setSessionId(argv[++c]) )
+							{
+								printlog("Automatia session evidence correlation enabled.");
+							}
+							else
+							{
+								printlog("Automatia option error: --automatia-session-id requires a UUID.");
+							}
+						}
+					else if ( !strncmp(argv[c], "--automatia-capsule=", 20) )
+					{
+						automatiaSetBugCapsuleRestorePath(argv[c] + 20);
+						printlog("Automatia bug capsule restore requested: %s", argv[c] + 20);
+					}
+					else if ( !strcmp(argv[c], "--automatia-capsule") )
+					{
+						if ( c + 1 < argc && argv[c + 1] )
+						{
+							automatiaSetBugCapsuleRestorePath(argv[++c]);
+							printlog("Automatia bug capsule restore requested: %s", argv[c]);
+						}
+						else
+						{
+							printlog("Automatia option error: --automatia-capsule requires a directory path.");
+						}
+					}
+					else if ( !strncmp(argv[c], "--automatia-results=", 20) )
+					{
+						automatiaEvidenceOutputPath = argv[c] + 20;
+					}
+					else if ( !strcmp(argv[c], "--automatia-results") )
+					{
+						if ( c + 1 < argc && argv[c + 1] )
+						{
+							automatiaEvidenceOutputPath = argv[++c];
+						}
+						else
+						{
+							printlog("Automatia option error: --automatia-results requires an output directory.");
+						}
+					}
+					else if ( !strncmp(argv[c], "--automatia-reference=", 22) )
+					{
+						automatiaEvidenceReferencePath = argv[c] + 22;
+					}
+					else if ( !strcmp(argv[c], "--automatia-reference") )
+					{
+						if ( c + 1 < argc && argv[c + 1] )
+						{
+							automatiaEvidenceReferencePath = argv[++c];
+						}
+						else
+						{
+							printlog("Automatia option error: --automatia-reference requires a timeline path.");
+						}
+					}
+					else if ( !strncmp(argv[c], "--automatia-hash-interval=", 26) )
+					{
+						char* end = nullptr;
+						const unsigned long long interval =
+							strtoull(argv[c] + 26, &end, 10);
+						if ( end != argv[c] + 26 && *end == '\0' && interval > 0 )
+						{
+							automatiaEvidenceSampleInterval = interval;
+						}
+						else
+						{
+							printlog("Automatia option error: --automatia-hash-interval requires a positive integer.");
+						}
+					}
+					else if ( !strcmp(argv[c], "--automatia-screenshots") )
+					{
+						automatiaEvidenceScreenshotsRequested = true;
+					}
+					else if ( !strcmp(argv[c], "--automatia-performance-metrics") )
+					{
+						AutomatiaPerformance::collector().setEnabled(true);
+						printlog("Automatia performance metrics enabled (10-second bounded summaries).");
+					}
+					else if ( !strncmp(argv[c], "--automatia-assert=", 19) )
+					{
+						automatiaEvidenceAssertionExpressions.emplace_back(argv[c] + 19);
+					}
+					else if ( !strcmp(argv[c], "--automatia-assert") )
+					{
+						if ( c + 1 < argc && argv[c + 1] )
+						{
+							automatiaEvidenceAssertionExpressions.emplace_back(argv[++c]);
+						}
+						else
+						{
+							printlog("Automatia option error: --automatia-assert requires an expression.");
+						}
 					}
                     else if ( !strcmp(argv[c], "--autostart") )
                     {
@@ -28163,6 +31957,9 @@ int main(int argc, char** argv)
 				}
 			}
 		}
+#ifdef SAM_FRAMEWORK_ENABLED
+		SAMTest::applyToStartup();
+#endif
         printlog("Data path is %s", datadir);
         printlog("Output path is %s", outputdir);
         if ( headless )
@@ -28223,7 +32020,20 @@ int main(int argc, char** argv)
             }
         }
         
-        // init sdl
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+		if (!automatiaTestDataDirectory.empty())
+		{
+			std::snprintf(datadir, sizeof(datadir), "%s",
+				automatiaTestDataDirectory.c_str());
+		}
+		if (!automatiaTestOutputDirectory.empty())
+		{
+			std::filesystem::create_directories(automatiaTestOutputDirectory);
+			std::snprintf(outputdir, sizeof(outputdir), "%s",
+				automatiaTestOutputDirectory.c_str());
+		}
+#endif
+		// init sdl
         Uint32 init_flags = SDL_INIT_VIDEO | SDL_INIT_EVENTS;
         if ( !headless )
         {
@@ -28321,11 +32131,38 @@ int main(int argc, char** argv)
 			                         "Please check the log.txt file in the game directory for additional info,\n"
 			                         "or contact us through our website at https://www.baronygame.com/ for support.",
 			                         screen);
-			deinitGame();
+				deinitGame();
 			deinitApp();
 			exit(c);
 		}
 		initialized = true;
+
+		if (vrPoseConfigError.empty()
+			&& !vrPoseRecordPath.empty() && !vrPoseReplayPath.empty())
+		{
+			vrPoseConfigError = "VR pose recording and playback cannot be enabled together";
+		}
+		if (vrPoseConfigError.empty() && !vrPoseRecordPath.empty())
+		{
+			if (!AutomatiaVR::configurePoseReplayRecording(vrPoseRecordPath, vrPoseConfigError))
+			{
+				// configurePoseReplayRecording provides the actionable reason.
+			}
+		}
+		if (vrPoseConfigError.empty() && !vrPoseReplayPath.empty())
+		{
+			if (!AutomatiaVR::configurePoseReplayPlayback(vrPoseReplayPath, vrPoseConfigError))
+			{
+				// configurePoseReplayPlayback provides the actionable reason.
+			}
+		}
+		if (!vrPoseConfigError.empty())
+		{
+			printlog("[AUTOMATIA VR] Pose replay configuration failed: %s", vrPoseConfigError.c_str());
+			deinitGame();
+			deinitApp();
+			return 1;
+		}
 
 		if ( automatiaVRModeRequested )
 		{
@@ -28357,8 +32194,1306 @@ int main(int argc, char** argv)
 
 		// initialize player conducts
 		setDefaultPlayerConducts();
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+		// Keep the production-linked paired source/capsule fixture reproducible
+		// across its separately launched capture, source, and restore processes.
+		// Seed only process-wide gameplay streams here. Map-generation streams
+		// retain their normal map-seed initialization and are compared separately.
+		auto seedProductionFirstTickFixtureRng = []() {
+			constexpr Uint32 localSeed = 0xA17E2026u;
+			constexpr Uint32 networkSeed = 0xB29F2026u;
+			local_rng.seedBytes(&localSeed, sizeof(localSeed));
+			net_rng.seedBytes(&networkSeed, sizeof(networkSeed));
+		};
+		auto captureLightballCallbackState = []() {
+			AutomatiaJson balls = AutomatiaJson::array();
+			std::size_t registeredLightCount = 0;
+			for (node_t* lightNode = light_l.first; lightNode;
+				lightNode = lightNode->next)
+			{
+				++registeredLightCount;
+			}
+			for (node_t* node = map.entities ? map.entities->first : nullptr;
+				node; node = node->next)
+			{
+				Entity* const ball = static_cast<Entity*>(node->element);
+				if (!ball || ball->behavior != &actMagiclightBall)
+				{
+					continue;
+				}
+				const auto registered = map.entities_map.find(
+					static_cast<Sint32>(ball->getUID()));
+				AutomatiaJson skills = AutomatiaJson::array();
+				for (int index = 0; index <= 12; ++index)
+				{
+					skills.push_back(ball->skill[index]);
+				}
+				AutomatiaJson floatingSkills = AutomatiaJson::array();
+				for (int index = 0; index < 4; ++index)
+				{
+					floatingSkills.push_back(ball->fskill[index]);
+				}
+				const auto childNode = ball->children.first;
+				const auto* const spell = childNode
+					? static_cast<const spell_t*>(childNode->element) : nullptr;
+				bool sustainAliasLinked = false;
+				if (spell && spell->sustain_node && spell->sustain_node->list)
+				{
+					for (node_t* alias = spell->sustain_node->list->first;
+						alias; alias = alias->next)
+					{
+						if (alias == spell->sustain_node)
+						{
+							sustainAliasLinked = alias->element == spell
+								&& alias->deconstructor == &emptyDeconstructor
+								&& alias->size == sizeof(spell_t);
+							break;
+						}
+					}
+				}
+				AutomatiaJson spellState = nullptr;
+			if (spell)
+			{
+				spellState = {
+					{"id", spell->ID}, {"caster_uid", spell->caster},
+					{"sustain", spell->sustain}, {"magicstaff", spell->magicstaff},
+					{"channel_duration", spell->channel_duration},
+					{"skill_id", spell->skillID},
+					{"child_node_matches", childNode->list == &ball->children
+						&& childNode->deconstructor == &spellDeconstructor
+						&& childNode->size == sizeof(spell_t)
+						&& ball->children.size == 1
+						&& childNode == ball->children.last},
+					{"sustain_alias_linked", sustainAliasLinked},
+					{"magic_effects_node_absent", spell->magic_effects_node == nullptr}};
+			}
+				Entity* const caster = spell && spell->caster != 0
+					? uidToEntity(spell->caster) : nullptr;
+				const int casterSlot = caster && caster->behavior == &actPlayer
+					? caster->skill[2] : -1;
+				Stat* const casterStats = caster ? caster->getStats() : nullptr;
+				AutomatiaJson lightState = nullptr;
+				if (const light_t* const ownedLight = ball->light)
+				{
+					bool lightNodeLinked = false;
+					if (ownedLight->node)
+					{
+						for (node_t* candidate = light_l.first; candidate;
+							candidate = candidate->next)
+						{
+							if (candidate == ownedLight->node)
+							{
+								lightNodeLinked = candidate->list == &light_l
+									&& candidate->element == ownedLight
+									&& candidate->deconstructor == &lightDeconstructor
+									&& candidate->size == sizeof(light_t);
+								break;
+							}
+						}
+					}
+					AutomatiaJson layers = AutomatiaJson::array();
+					for (int index = 0; index < ownedLight->contributionLayerCount;
+						++index)
+					{
+						layers.push_back(ownedLight->contributionLayers[index]);
+					}
+					lightState = {
+						{"source_tag", static_cast<int>(ownedLight->sourceTag)},
+						{"x", ownedLight->x}, {"y", ownedLight->y},
+						{"radius", ownedLight->radius},
+						{"layer", ownedLight->layer},
+						{"playable_floor", ownedLight->playableFloor},
+						{"index", ownedLight->index},
+						{"contribution_layers", std::move(layers)},
+						{"node_linked_to_light_list", lightNodeLinked},
+						{"matches_entity_map_tile",
+							ownedLight->x == static_cast<Sint32>(ball->x / 16.0)
+							&& ownedLight->y == static_cast<Sint32>(ball->y / 16.0)},
+						{"matches_entity_floor",
+							ownedLight->playableFloor == ball->playableFloor
+							&& ownedLight->layer == ball->structuralLightmapLayer()},
+						{"field_fingerprint", AutomatiaEvidence::hashToHex(
+							runtimeLightFieldFingerprint(*ownedLight))},
+						{"registered_light_count", registeredLightCount}};
+				}
+				const Sint32 mapX = static_cast<Sint32>(ball->x / 16.0);
+				const Sint32 mapY = static_cast<Sint32>(ball->y / 16.0);
+				balls.push_back({
+					{"uid", ball->getUID()}, {"sprite", ball->sprite},
+					{"age_ticks", ball->ticks},
+					{"position", {ball->x, ball->y, ball->z, ball->yaw}},
+					{"velocity", {ball->vel_x, ball->vel_y, ball->vel_z}},
+					{"network_position", {ball->new_x, ball->new_y, ball->new_z}},
+					{"playable_floor", ball->playableFloor},
+					{"authored_map_layer", ball->structuralMapLayer()},
+					{"structural_lightmap_layer", ball->structuralLightmapLayer()},
+					{"skills", std::move(skills)},
+					{"floating_skills", std::move(floatingSkills)},
+					{"passable", ball->flags[PASSABLE]},
+					{"update_needed", ball->flags[UPDATENEEDED]},
+					{"map_node_matches", node->list == map.entities
+						&& ball->mynode == node && node->element == ball},
+					{"uid_registry_matches", registered != map.entities_map.end()
+						&& registered->second == node
+						&& registered->second->element == ball},
+					{"tile_index_node_present", ball->myTileListNode != nullptr},
+					{"tile_index_node_linked", ball->myTileListNode
+						&& ball->myTileListNode->list != nullptr
+						&& ball->myTileListNode->element == ball},
+					{"tile_obstacle_at_entity", map.tileAt(mapX, mapY,
+						OBSTACLELAYER, ball->playableFloor) != 0},
+					{"caster_uid", ball->parent}, {"caster_slot", casterSlot},
+					{"caster_position", caster
+						? AutomatiaJson{caster->x, caster->y, caster->yaw}
+						: AutomatiaJson(nullptr)},
+					{"caster_entity_registered", caster
+						&& caster->mynode && caster->mynode->list == map.entities
+						&& map.entities_map.count(static_cast<Sint32>(caster->getUID())) == 1
+						&& map.entities_map.at(static_cast<Sint32>(caster->getUID()))
+							== caster->mynode},
+					{"caster_hp", casterStats ? casterStats->HP : -1},
+					{"caster_mp", casterStats ? casterStats->MP : -1},
+					{"spell", std::move(spellState)},
+					{"light", std::move(lightState)}});
+			}
+			return balls;
+		};
+		auto captureLightballCallbackProbe = []() {
+			return AutomatiaJson{
+				{"tile_queries", automatiaMagicLightballCallbackProbe.tileQueries},
+				{"obstacle_tiles", automatiaMagicLightballCallbackProbe.obstacleTiles},
+				{"check_obstacle_queries",
+					automatiaMagicLightballCallbackProbe.checkObstacleQueries},
+				{"tile_samples", []() {
+					AutomatiaJson samples = AutomatiaJson::array();
+					for (const auto& sample : automatiaMagicLightballCallbackProbe.tileSamples)
+					{
+						samples.push_back({sample[0], sample[1], sample[2]});
+					}
+					return samples;
+				}()},
+				{"collision_samples", []() {
+					AutomatiaJson samples = AutomatiaJson::array();
+					for (const auto& sample : automatiaMagicLightballCallbackProbe.collisionSamples)
+					{
+						samples.push_back({sample[0], sample[1], sample[2]});
+					}
+					return samples;
+				}()},
+				{"check_obstacle_hits",
+					automatiaMagicLightballCallbackProbe.checkObstacleHits}};
+		};
+			auto captureLightballMapLightingState = []() {
+				AutomatiaJson views = AutomatiaJson::array();
+				for (int view = 0; view < MAXPLAYERS + 1; ++view)
+				{
+					std::uint64_t hash = 14695981039346656037ull;
+					const std::vector<vec4_t>& values = lightmaps[view];
+					for (const vec4_t& value : values)
+					{
+						for (const double component : {
+							static_cast<double>(value.x), static_cast<double>(value.y),
+							static_cast<double>(value.z), static_cast<double>(value.w)})
+						{
+							std::uint64_t bits = 0;
+							static_assert(sizeof(bits) == sizeof(component));
+							std::memcpy(&bits, &component, sizeof(bits));
+							for (unsigned int shift = 0; shift < 64; shift += 8)
+							{
+								hash ^= static_cast<std::uint8_t>(bits >> shift);
+								hash *= 1099511628211ull;
+							}
+						}
+					}
+					views.push_back({
+						{"view", view}, {"value_count", values.size()},
+						{"fnv1a64_double_values", AutomatiaEvidence::hashToHex(hash)}});
+				}
+					return views;
+				};
+				auto invokeLightballCallbackWithProductionContext = [](Entity* const entity) {
+					if (!entity || !entity->behavior)
+					{
+						return false;
+					}
+					// game.cpp's production entity scheduler scopes the entity's own
+					// floor/revision/layer immediately around behavior dispatch. The
+					// paired test seam invokes this same callback directly, so preserve
+					// that context for addLight() and all map-affine callback services.
+					ScopedPlayableFloorRuntimeContext playableFloorRuntimeScope(
+						entity->spatialSpawnContext());
+					entity->behavior(entity);
+					return true;
+				};
+			auto runLightballCallbackUpdates = [&](const std::size_t updateCount,
+			AutomatiaJson& trace, std::string& error,
+			const bool moveCasterThroughGeneratedGeometry = false) {
+			trace = AutomatiaJson::array();
+			if (!automatiaTestLightballFixture)
+			{
+				error = "Lightball callback trace requested without its explicit test fixture";
+				return false;
+			}
+			for (std::size_t update = 0; update < updateCount; ++update)
+			{
+				Entity* const caster = players[0] ? players[0]->entity : nullptr;
+				if (!caster)
+				{
+					error = "production Lightball callback update lost its slot-0 Player caster";
+					return false;
+				}
+				const std::array<real_t, 2> casterPositionBefore{{caster->x, caster->y}};
+				if (moveCasterThroughGeneratedGeometry)
+				{
+					const std::array<std::pair<real_t, real_t>, 4> directions{{
+						{64.0, 0.0}, {0.0, 64.0}, {-64.0, 0.0}, {0.0, -64.0}}};
+					real_t selectedX = caster->x;
+					real_t selectedY = caster->y;
+					real_t selectedDistanceSquared = 0.0;
+					for (std::size_t direction = 0; direction < directions.size(); ++direction)
+					{
+						const auto& delta = directions[(update + direction) % directions.size()];
+						real_t candidateX = caster->x;
+						real_t candidateY = caster->y;
+						clipMove(&candidateX, &candidateY, delta.first, delta.second, caster);
+						if (candidateX < 0.0 || candidateY < 0.0
+							|| candidateX >= static_cast<real_t>(map.width) * 16.0
+							|| candidateY >= static_cast<real_t>(map.height) * 16.0)
+						{
+							continue;
+						}
+						const real_t dx = candidateX - casterPositionBefore[0];
+						const real_t dy = candidateY - casterPositionBefore[1];
+						const real_t distanceSquared = dx * dx + dy * dy;
+						if (distanceSquared > selectedDistanceSquared)
+						{
+							selectedX = candidateX;
+							selectedY = candidateY;
+							selectedDistanceSquared = distanceSquared;
+						}
+					}
+					if (selectedDistanceSquared < 1.0)
+					{
+						error = "production clipMove could not advance the Player during paired Lightball updates";
+						return false;
+					}
+					caster->x = selectedX;
+					caster->y = selectedY;
+					caster->new_x = selectedX;
+					caster->new_y = selectedY;
+					node_t* const casterTileNode = TileEntityList.updateEntity(*caster);
+					if (!casterTileNode || casterTileNode->element != caster
+						|| !casterTileNode->list)
+					{
+						error = "production TileEntityList failed to reindex the moving Lightball caster";
+						return false;
+					}
+				}
+				Entity* ball = nullptr;
+				for (node_t* node = map.entities ? map.entities->first : nullptr;
+					node; node = node->next)
+				{
+					Entity* const candidate = static_cast<Entity*>(node->element);
+					if (candidate && candidate->behavior == &actMagiclightBall
+						&& candidate->sprite == 174)
+					{
+						if (ball)
+						{
+							error = "Lightball callback fixture has multiple active sprite-174 owners";
+							return false;
+						}
+						ball = candidate;
+					}
+				}
+				if (!ball || !ball->behavior)
+				{
+					error = "Lightball callback owner disappeared during production update sequence";
+					return false;
+				}
+				const AutomatiaJson rngBefore = automatiaSerializeRng(local_rng);
+				automatiaResetMagicLightballCallbackProbe();
+					if (!invokeLightballCallbackWithProductionContext(ball))
+					{
+						error = "production Lightball callback owner became invalid before update";
+						return false;
+					}
+				const AutomatiaJson state = captureLightballCallbackState();
+				if (!state.is_array() || state.size() != 1)
+				{
+					error = "Lightball callback removed or duplicated its owner during the bounded live-state trace";
+					return false;
+				}
+					trace.push_back({
+						{"update", update}, {"state", state[0]},
+						{"caster_position_before", casterPositionBefore},
+						{"caster_position_after", {caster->x, caster->y}},
+						{"probe", captureLightballCallbackProbe()},
+						{"map_lightmap_hashes", captureLightballMapLightingState()},
+						{"rng_before", rngBefore},
+						{"rng_after", automatiaSerializeRng(local_rng)}});
+				}
+				error.clear();
+				return true;
+			};
+			auto runLightballRemoteClientUpdates = [&](const std::size_t updateCount,
+				AutomatiaJson& trace, std::string& error) {
+				trace = AutomatiaJson::array();
+				if (!automatiaTestLightballFixture)
+				{
+					error = "remote-client Lightball trace requested without its explicit test fixture";
+					return false;
+				}
+				Entity* ball = nullptr;
+				for (node_t* node = map.entities ? map.entities->first : nullptr;
+					node; node = node->next)
+				{
+					Entity* const candidate = static_cast<Entity*>(node->element);
+					if (candidate && candidate->behavior == &actMagiclightBall
+						&& candidate->sprite == 174)
+					{
+						if (ball)
+						{
+							error = "remote-client fixture found multiple active Lightball owners";
+							return false;
+						}
+						ball = candidate;
+					}
+				}
+				if (!ball || !ball->light || !ball->children.first)
+				{
+					error = "remote-client callback fixture lacks its production Entity, Spell, or Light";
+					return false;
+				}
+				struct RestoreRole
+				{
+					int multiplayerValue;
+					int clientnumValue;
+					~RestoreRole()
+					{
+						multiplayer = multiplayerValue;
+						clientnum = clientnumValue;
+					}
+				} restoreRole{multiplayer, clientnum};
+				multiplayer = CLIENT;
+				clientnum = MAXPLAYERS - 1;
+				const std::size_t initialLightCount =
+					static_cast<std::size_t>(list_Size(&light_l));
+				for (std::size_t update = 0; update < updateCount; ++update)
+				{
+					const AutomatiaJson rngBefore = automatiaSerializeRng(local_rng);
+						automatiaResetMagicLightballCallbackProbe();
+					if (!invokeLightballCallbackWithProductionContext(ball))
+					{
+						error = "remote-client production callback could not run";
+						return false;
+					}
+					const AutomatiaJson state = captureLightballCallbackState();
+						if (!state.is_array() || state.size() != 1
+							|| !state[0].contains("skills") || !state[0]["skills"].is_array()
+							|| state[0]["skills"].size() <= 2
+							|| !state[0].contains("light") || !state[0]["light"].is_object()
+						|| !state[0]["light"].value("node_linked_to_light_list", false)
+						|| state[0]["light"].value("registered_light_count", 0U)
+							!= initialLightCount
+							|| state[0]["skills"][2] != -10)
+					{
+						error = "remote-client callback did not retain one correctly owned local Light";
+						return false;
+					}
+					const AutomatiaJson rngAfter = automatiaSerializeRng(local_rng);
+					trace.push_back({
+						{"update", update}, {"role", "remote_client"},
+						{"client_slot", clientnum}, {"state", state[0]},
+						{"map_lightmap_hashes", captureLightballMapLightingState()},
+						{"rng_before", rngBefore}, {"rng_after", rngAfter},
+						{"production_callback_invoked", true}});
+				}
+				error.clear();
+				return true;
+			};
+			auto prepareLightballCallbackFixture = [&](AutomatiaJson& setup,
+			std::string& error) {
+			setup = AutomatiaJson::object();
+			if (!automatiaTestLightballFixture)
+			{
+				error.clear();
+				return true;
+			}
+			if (multiplayer != SINGLE || clientnum != 0
+				|| !players[0] || !players[0]->entity
+				|| !stats[0] || players[0]->entity->getStats() != stats[0])
+			{
+				error = "Lightball production fixture requires the bound single-player slot-0 Player/Stat";
+				return false;
+			}
+			flickerLights = true;
+			Entity* const caster = players[0]->entity;
+			spell_t* const castRequest = copySpell(&spell_light);
+			if (!castRequest)
+			{
+				error = "production SPELL_LIGHT cast request could not be copied";
+				return false;
+			}
+			castRequest->sustain = true;
+			Entity* const ball = castSpell(caster->getUID(), castRequest,
+				false, false, false);
+			spellDeconstructor(castRequest);
+				if (!ball || ball->behavior != &actMagiclightBall || ball->sprite != 174
+					|| !ball->children.first || !ball->children.first->element)
+				{
+					error = "production castSpell did not create the supported SPELL_LIGHT callback owner";
+					return false;
+				}
+				// The normal world scheduler inserts every entity into TileEntityList
+				// immediately before its first behavior callback. This fixture invokes
+				// the production callback directly to capture each stage, so reproduce
+				// that exact production spatial-service transition here before the
+				// first callback. Otherwise the source capsule starts with an unindexed
+				// Lightball while reconstructed candidates are correctly preindexed.
+				if (ball->myTileListNode || !TileEntityList.addEntity(*ball)
+					|| !ball->myTileListNode
+					|| ball->myTileListNode->element != ball
+					|| !ball->myTileListNode->list)
+				{
+					error = "production Lightball could not acquire its scheduler-owned tile-index node";
+					return false;
+				}
+				const AutomatiaJson callbackRngBefore = automatiaSerializeRng(local_rng);
+				const std::size_t lightCountBeforeInitialization = list_Size(&light_l);
+					if (!invokeLightballCallbackWithProductionContext(ball))
+					{
+						error = "production Lightball callback owner became invalid during initialization";
+						return false;
+					}
+				if (!ball->skill[0])
+				{
+					error = "production Lightball callback did not enter its initialized phase";
+					return false;
+				}
+				if (!invokeLightballCallbackWithProductionContext(ball))
+				{
+					error = "production Lightball callback owner became invalid before Light creation";
+					return false;
+				}
+				if (!ball->light || list_Size(&light_l) != lightCountBeforeInitialization + 1)
+				{
+					error = "production Lightball update did not create exactly one owned runtime Light";
+					return false;
+				}
+				const AutomatiaJson callbackRngAfterInitialization = automatiaSerializeRng(local_rng);
+				const real_t mapMaxX = static_cast<real_t>(map.width) * 16.0;
+				const real_t mapMaxY = static_cast<real_t>(map.height) * 16.0;
+				const real_t originX = caster->x;
+				const real_t originY = caster->y;
+				const std::array<std::pair<real_t, real_t>, 4> directions{{
+					{16.0, 0.0}, {-16.0, 0.0}, {0.0, 16.0}, {0.0, -16.0}}};
+			real_t bestX = originX;
+			real_t bestY = originY;
+			real_t bestDistanceSquared = 0.0;
+			real_t bestClipDistance = 0.0;
+				std::string clipMoveCandidates;
+				for (const auto& direction : directions)
+				{
+					real_t candidateX = originX;
+					real_t candidateY = originY;
+					real_t totalClipDistance = 0.0;
+					for (std::size_t walkStep = 0;
+						walkStep < static_cast<std::size_t>(std::max(map.width, map.height));
+						++walkStep)
+					{
+						const real_t previousX = candidateX;
+						const real_t previousY = candidateY;
+						const real_t clipDistance = clipMove(&candidateX, &candidateY,
+							direction.first, direction.second, caster);
+						if (candidateX < 0.0 || candidateY < 0.0
+							|| candidateX >= mapMaxX || candidateY >= mapMaxY
+							|| (candidateX == previousX && candidateY == previousY))
+						{
+							candidateX = previousX;
+							candidateY = previousY;
+							break;
+						}
+						totalClipDistance += clipDistance;
+						const real_t dx = candidateX - originX;
+						const real_t dy = candidateY - originY;
+						const real_t distanceSquared = dx * dx + dy * dy;
+						if (distanceSquared > bestDistanceSquared)
+						{
+							bestX = candidateX;
+							bestY = candidateY;
+							bestDistanceSquared = distanceSquared;
+							bestClipDistance = totalClipDistance;
+						}
+					}
+					clipMoveCandidates += " direction="
+						+ std::to_string(direction.first) + "/"
+						+ std::to_string(direction.second) + " endpoint="
+						+ std::to_string(candidateX) + "/"
+						+ std::to_string(candidateY) + ";";
+				}
+			if (bestDistanceSquared < 24.0 * 24.0)
+			{
+				error = "production clipMove found no safe generated-map displacement to exercise Lightball following (origin "
+					+ std::to_string(originX) + "/" + std::to_string(originY)
+					+ ", map bounds " + std::to_string(mapMaxX) + "/"
+					+ std::to_string(mapMaxY) + ", candidates " + clipMoveCandidates + ")";
+				return false;
+			}
+			caster->x = bestX;
+			caster->y = bestY;
+			caster->new_x = bestX;
+			caster->new_y = bestY;
+				TileEntityList.updateEntity(*caster);
+				AutomatiaJson progression;
+				AutomatiaJson callbackProbeTotals = {
+					{"tile_queries", 0}, {"obstacle_tiles", 0},
+					{"check_obstacle_queries", 0}, {"check_obstacle_hits", 0}};
+				auto accumulateCallbackProbe = [&](const AutomatiaJson& callbackTrace) {
+					if (!callbackTrace.is_array() || callbackTrace.size() != 1
+						|| !callbackTrace[0].contains("probe"))
+					{
+						return false;
+					}
+					for (const char* field : {"tile_queries", "obstacle_tiles",
+						"check_obstacle_queries", "check_obstacle_hits"})
+					{
+						callbackProbeTotals[field] = callbackProbeTotals[field].get<std::uint64_t>()
+							+ callbackTrace[0]["probe"].value(field, 0ULL);
+					}
+					return true;
+				};
+				if (!runLightballCallbackUpdates(1, progression, error))
+				{
+					return false;
+				}
+				if (!accumulateCallbackProbe(progression))
+				{
+					error = "production Lightball initialization callback omitted map/collision probes";
+					return false;
+				}
+			AutomatiaJson movement = AutomatiaJson::array();
+			movement.push_back({{"x", caster->x}, {"y", caster->y}});
+			for (std::size_t step = 0; step < 48; ++step)
+			{
+				const real_t stepOriginX = caster->x;
+				const real_t stepOriginY = caster->y;
+				real_t selectedX = stepOriginX;
+				real_t selectedY = stepOriginY;
+				real_t selectedDistanceSquared = 0.0;
+				const std::array<std::pair<real_t, real_t>, 4> steps{{
+					{16.0, 0.0}, {0.0, 16.0}, {-16.0, 0.0}, {0.0, -16.0}}};
+				for (std::size_t direction = 0; direction < steps.size(); ++direction)
+				{
+					const auto& delta = steps[(step + direction) % steps.size()];
+					real_t candidateX = stepOriginX;
+					real_t candidateY = stepOriginY;
+					clipMove(&candidateX, &candidateY, delta.first, delta.second, caster);
+					if (candidateX < 0.0 || candidateY < 0.0
+							|| candidateX >= mapMaxX || candidateY >= mapMaxY)
+						{
+							continue;
+						}
+						const real_t dx = candidateX - stepOriginX;
+					const real_t dy = candidateY - stepOriginY;
+					const real_t distanceSquared = dx * dx + dy * dy;
+					if (distanceSquared > selectedDistanceSquared)
+					{
+						selectedX = candidateX;
+						selectedY = candidateY;
+						selectedDistanceSquared = distanceSquared;
+					}
+				}
+				if (selectedDistanceSquared < 1.0)
+				{
+					error = "real generated-map collision service could not advance the deterministic Lightball walk";
+					return false;
+				}
+				caster->x = selectedX;
+				caster->y = selectedY;
+				caster->new_x = selectedX;
+				caster->new_y = selectedY;
+				TileEntityList.updateEntity(*caster);
+					if (!runLightballCallbackUpdates(1, progression, error))
+					{
+						return false;
+					}
+					if (!accumulateCallbackProbe(progression))
+					{
+						error = "production Lightball movement callback omitted map/collision probes";
+						return false;
+					}
+				movement.push_back({{"step", step}, {"x", selectedX}, {"y", selectedY},
+					{"distance", std::sqrt(selectedDistanceSquared)}});
+			}
+			setup = {
+				{"cast_request", "production_castSpell_copySpell_light_sustained"},
+				{"initial_callback_initialized", true},
+				{"collision_api", "production_clipMove_and_TileEntityList_updateEntity"},
+				{"initial_player_position", {originX, originY}},
+					{"bounded_collision_walk_endpoint", {bestX, bestY}},
+					{"bounded_collision_walk_actual_distance", std::sqrt(bestDistanceSquared)},
+					{"sum_of_clipMove_returns", bestClipDistance},
+					{"collision_steps", std::move(movement)},
+					{"callback_updates", 51},
+					{"callback_rng_before", callbackRngBefore},
+					{"callback_rng_after_initialization", callbackRngAfterInitialization},
+					{"callback_probe_totals", callbackProbeTotals},
+					{"callback_final_state", captureLightballCallbackState()},
+				{"local_rng_after_setup", automatiaSerializeRng(local_rng)}};
+			if (!setup["callback_final_state"].is_array()
+				|| setup["callback_final_state"].size() != 1)
+			{
+				error = "production Lightball setup did not retain exactly one callback owner";
+				return false;
+			}
+			error.clear();
+				return true;
+				};
+			auto prepareMultiSlotPlayerFixture = [&](AutomatiaJson& setup,
+				std::string& error) {
+				setup = AutomatiaJson::object();
+				if (!automatiaTestMultiSlotPlayerFixture)
+				{
+					error.clear();
+					return true;
+				}
+				if (automatiaTestLightballFixture || multiplayer != SINGLE
+					|| clientnum != 0 || !players[0] || !players[0]->entity
+					|| !stats[0] || players[0]->entity->getStats() != stats[0]
+					|| !worldState.activeIdentity())
+				{
+					error = "15-slot fixture requires generated single-player world and bound slot-0 Player/Stat";
+					return false;
+				}
+				setup = {
+					{"role", "single_player_primary_with_disconnected_map_owned_slots"},
+					{"primary_slot", 0}, {"player_slot_count", MAXPLAYERS},
+					{"network_client_count", 0}, {"slots", AutomatiaJson::array()}};
+				Entity* const primaryEntity = players[0]->entity;
+				std::set<std::uint32_t> fixtureEntityUids;
+				std::set<std::uint32_t> fixtureItemUids;
+				auto inventoryOwnsItem = [](const Stat& playerStats, const Item* item) {
+					if (!item || !item->node || item->node->list != &playerStats.inventory
+						|| item->node->element != item)
+					{
+						return false;
+					}
+					std::size_t matches = 0;
+					for (node_t* node = playerStats.inventory.first; node; node = node->next)
+					{
+						if (node->element == item && node == item->node) ++matches;
+					}
+					return matches == 1;
+				};
+				auto appendFixtureItem = [](Stat& playerStats, const ItemType type,
+					const Sint16 beatitude, const Uint32 appearance) -> Item* {
+					Item* const item = newItem(type, EXCELLENT, beatitude, 1,
+						appearance, true, nullptr);
+					if (!item) return nullptr;
+					node_t* const node = list_AddNodeLast(&playerStats.inventory);
+					if (!node)
+					{
+						defaultDeconstructor(item);
+						return nullptr;
+					}
+					node->element = item;
+					node->deconstructor = &defaultDeconstructor;
+					node->size = sizeof(Item);
+					item->node = node;
+					return item;
+				};
+				for (int slot = 0; slot < MAXPLAYERS; ++slot)
+				{
+					if (!players[slot] || !stats[slot])
+					{
+						error = "generated startup slot " + std::to_string(slot)
+							+ " lacks its Player or Stat binding (player="
+							+ std::to_string(players[slot] != nullptr)
+							+ ", stat=" + std::to_string(stats[slot] != nullptr) + ")";
+						return false;
+					}
+					Entity* playerEntity = players[slot]->entity;
+					const bool reusedStartupEntity = playerEntity != nullptr;
+					if (slot == 0)
+					{
+						if (!playerEntity || client_disconnected[slot]
+							|| playerEntity->behavior != &actPlayer
+							|| playerEntity->skill[2] != slot
+							|| playerEntity->getStats() != stats[slot])
+						{
+							error = "primary single-player slot 0 is not a live production Player/Stat binding";
+							return false;
+						}
+					}
+					else if (playerEntity)
+					{
+						bool entityBelongsToActiveMap = false;
+						for (node_t* entityNode = map.entities->first;
+							entityNode; entityNode = entityNode->next)
+						{
+							if (entityNode->element == playerEntity)
+							{
+								entityBelongsToActiveMap = true;
+								break;
+							}
+						}
+						if (!entityBelongsToActiveMap
+							|| playerEntity->behavior != &actPlayer
+							|| playerEntity->skill[2] != slot
+							|| playerEntity->getStats() != stats[slot])
+						{
+							error = "startup slot " + std::to_string(slot)
+								+ " has an Entity pointer that is not its registered production Player";
+							return false;
+						}
+					}
+					else
+					{
+						playerEntity = newEntityWithSpatialContext(
+							113, 1, map.entities, nullptr, primaryEntity);
+						if (!playerEntity || !playerEntity->mynode)
+						{
+							error = "production Player Entity allocation failed for slot "
+								+ std::to_string(slot);
+							return false;
+						}
+						playerEntity->x = primaryEntity->x;
+						playerEntity->y = primaryEntity->y;
+						playerEntity->z = primaryEntity->z;
+						playerEntity->yaw = primaryEntity->yaw;
+						playerEntity->behavior = &actPlayer;
+						playerEntity->skill[2] = slot;
+						playerEntity->focalx = limbs[HUMAN][0][0];
+						playerEntity->focaly = limbs[HUMAN][0][1];
+						playerEntity->focalz = limbs[HUMAN][0][2];
+						playerEntity->sizex = 4;
+						playerEntity->sizey = 4;
+						playerEntity->addToCreatureList(map.creatures);
+						players[slot]->entity = playerEntity;
+					}
+					if (slot > 0) playerEntity->flags[INVISIBLE] = false;
+					if (slot > 0) playerEntity->flags[GENIUS] = true;
+					if (slot > 0) playerEntity->flags[NOUPDATE] = true;
+					if (slot > 0) playerEntity->flags[UPDATENEEDED] = true;
+					if (slot > 0) playerEntity->flags[BLOCKSIGHT] = true;
+					if (slot > 0) players[slot]->was_connected_to_game = false;
+					if (slot > 0) players[slot]->bControlEnabled = false;
+					if (slot > 0) client_disconnected[slot] = true;
+					if (playerEntity->getStats() != stats[slot]
+						|| (slot > 0 && !worldState.placePlayer(slot, map)))
+					{
+						error = "production Player/Stat or WorldState binding failed for slot "
+							+ std::to_string(slot);
+						return false;
+					}
 
-#ifdef NINTENDO
+					Item* item = stats[slot]->weapon;
+					bool existingWeaponOwned = false;
+					if (item)
+					{
+						for (node_t* inventory = stats[slot]->inventory.first;
+							inventory; inventory = inventory->next)
+						{
+							if (inventory->element == item
+								&& inventory->list == &stats[slot]->inventory)
+							{
+								existingWeaponOwned = true;
+								break;
+							}
+						}
+						if (!existingWeaponOwned)
+						{
+							error = "startup weapon for slot " + std::to_string(slot)
+								+ " was not owned by that Stat inventory";
+							return false;
+						}
+					}
+					else
+					{
+						item = newItem(IRON_SWORD, EXCELLENT, slot, 1,
+							static_cast<Uint32>(0x9000 + slot), true, nullptr);
+						if (!item)
+						{
+							error = "production inventory Item allocation failed for slot "
+								+ std::to_string(slot);
+							return false;
+						}
+						node_t* const inventoryNode = list_AddNodeLast(&stats[slot]->inventory);
+						if (!inventoryNode)
+						{
+							defaultDeconstructor(item);
+							error = "production inventory node allocation failed for slot "
+								+ std::to_string(slot);
+							return false;
+						}
+						inventoryNode->element = item;
+						inventoryNode->deconstructor = &defaultDeconstructor;
+						inventoryNode->size = sizeof(Item);
+						item->node = inventoryNode;
+						stats[slot]->weapon = item;
+					}
+					item->ownerUid = playerEntity->getUID();
+						if (!inventoryOwnsItem(*stats[slot], item))
+						{
+							error = "production weapon inventory ownership link is invalid for slot "
+								+ std::to_string(slot);
+							return false;
+						}
+						Item* shield = stats[slot]->shield;
+						if (shield && !inventoryOwnsItem(*stats[slot], shield))
+						{
+							error = "startup shield for slot " + std::to_string(slot)
+								+ " was not owned by that Stat inventory";
+							return false;
+						}
+						if (!shield)
+						{
+							shield = appendFixtureItem(*stats[slot], IRON_SHIELD,
+								static_cast<Sint16>(-slot),
+								static_cast<Uint32>(0xA000 + slot));
+							if (!shield)
+							{
+								error = "production shield Item allocation or inventory-node insertion failed for slot "
+									+ std::to_string(slot);
+								return false;
+							}
+						}
+						if (item == shield || item->uid == shield->uid
+							|| shield->uid == 0
+							|| !inventoryOwnsItem(*stats[slot], shield)
+							|| !fixtureItemUids.insert(item->uid).second
+							|| !fixtureItemUids.insert(shield->uid).second)
+						{
+							error = "production weapon/shield Items are aliased, unowned, or duplicated for slot "
+								+ std::to_string(slot);
+							return false;
+						}
+						shield->ownerUid = playerEntity->getUID();
+						stats[slot]->shield = shield;
+					const std::size_t normalIndex = static_cast<std::size_t>(slot)
+						% NUM_HOTBAR_SLOTS;
+					const std::size_t magicIndex = (static_cast<std::size_t>(slot) + 1)
+						% NUM_HOTBAR_SLOTS;
+					const std::size_t alternateIndex = (static_cast<std::size_t>(slot) + 2)
+						% NUM_HOTBAR_SLOTS;
+					const int alternate = slot % NUM_HOTBAR_ALTERNATES;
+					players[slot]->hotbar.normalSlots()[normalIndex].item = item->uid;
+					players[slot]->hotbar.magicSlots()[magicIndex].item = shield->uid;
+					players[slot]->hotbar.slotsAlternate(alternate)[alternateIndex].item = item->uid;
+						players[slot]->hotbar.slotsAlternate(alternate)[(alternateIndex + 1) % NUM_HOTBAR_SLOTS].item = shield->uid;
+					setup["slots"].push_back({
+						{"slot", slot}, {"entity_uid", playerEntity->getUID()},
+						{"item_uid", item->uid}, {"shield_uid", shield->uid},
+							{"single_player_primary", slot == 0}, {"network_client", false},
+							{"map_owned_disconnected_player", slot != 0},
+						{"reused_startup_entity", reusedStartupEntity},
+						{"inventory_owns_weapon_and_shield", true},
+						{"normal_hotbar_index", normalIndex},
+						{"magic_hotbar_index", magicIndex},
+						{"alternate_hotbar", alternate},
+						{"alternate_hotbar_index", alternateIndex},
+							{"alternate_shield_index", (alternateIndex + 1) % NUM_HOTBAR_SLOTS}});
+				}
+				if (setup["slots"].size() != MAXPLAYERS)
+				{
+					error = "production multi-slot fixture did not populate every Player slot";
+					return false;
+				}
+				error.clear();
+				return true;
+			};
+				auto captureMultiSlotPlayerOwnership = [&](AutomatiaJson& ownership,
+					AutomatiaJson& candidateBindings, const bool requireCandidateBindings,
+					std::string& error) {
+					ownership = AutomatiaJson::array();
+					candidateBindings = AutomatiaJson::array();
+					const MapInstance* const instance = worldState.activeInstance();
+					if (!automatiaTestMultiSlotPlayerFixture || multiplayer != SINGLE
+						|| clientnum != 0 || !instance || instance->loadedMap != &map
+						|| !map.entities)
+					{
+						error = "multi-slot ownership capture has no active generated single-player map";
+						return false;
+					}
+					std::set<std::uint32_t> entityUids;
+					std::set<std::uint32_t> itemUids;
+					for (int slot = 0; slot < MAXPLAYERS; ++slot)
+					{
+						const Player* const player = players[slot];
+						const Stat* const playerStats = stats[slot];
+						const Entity* const entity = player ? player->entity : nullptr;
+						if (!player || !playerStats || !entity
+							|| player->getPlayerNum() != slot
+							|| entity->skill[2] != slot || entity->getStats() != playerStats
+							|| entity->getUID() == 0
+							|| !entityUids.insert(entity->getUID()).second)
+						{
+							error = "production Player/Stat/Entity ownership is missing or duplicated at slot "
+								+ std::to_string(slot);
+							return false;
+						}
+						const auto worldPlayerEntity = instance->playerEntities.find(slot);
+						const auto registeredEntity = map.entities_map.find(
+							static_cast<Sint32>(entity->getUID()));
+						const bool mapNodeMatches = entity->mynode
+							&& entity->mynode->list == map.entities
+							&& entity->mynode->element == entity;
+						const bool mapRegistryMatches = registeredEntity != map.entities_map.end()
+							&& registeredEntity->second == entity->mynode
+							&& registeredEntity->second->element == entity;
+						const bool worldStateEntityMatches =
+							worldPlayerEntity != instance->playerEntities.end()
+							&& worldPlayerEntity->second == entity;
+						const bool worldStateOccupantPresent =
+							instance->playersPresent.count(slot) != 0;
+						const bool worldStateBindingMatches = worldStateOccupantPresent
+							&& worldStateEntityMatches;
+							const bool roleMatches = slot == 0
+								? (!client_disconnected[slot] && player->isLocalPlayer())
+								: (client_disconnected[slot] && !player->was_connected_to_game
+									&& !player->isLocalPlayer());
+							if (!mapNodeMatches || !mapRegistryMatches
+								|| !worldStateBindingMatches || !roleMatches)
+							{
+								error = "production map/WorldState ownership or single-player role is invalid at slot "
+									+ std::to_string(slot)
+									+ " (map_node=" + std::to_string(mapNodeMatches)
+									+ ", map_registry=" + std::to_string(mapRegistryMatches)
+									+ ", world_state_binding=" + std::to_string(worldStateBindingMatches)
+									+ ", role=" + std::to_string(roleMatches)
+									+ ", disconnected=" + std::to_string(client_disconnected[slot])
+									+ ", local=" + std::to_string(player->isLocalPlayer())
+									+ ", was_connected=" + std::to_string(player->was_connected_to_game)
+									+ ", clientnum=" + std::to_string(clientnum)
+									+ ", players_present=" + std::to_string(
+										instance->playersPresent.count(slot) != 0)
+									+ ", registry_entry=" + std::to_string(
+										worldPlayerEntity != instance->playerEntities.end()) + ")";
+								return false;
+							}
+						AutomatiaJson inventory = AutomatiaJson::array();
+					std::set<std::uint32_t> slotItemUids;
+					for (const node_t* node = playerStats->inventory.first;
+						node; node = node->next)
+						{
+							const Item* const item = static_cast<const Item*>(node->element);
+						if (!item || item->uid == 0 || node->list != &playerStats->inventory
+							|| item->node != node || !slotItemUids.insert(item->uid).second
+							|| !itemUids.insert(item->uid).second)
+							{
+								error = "production Stat inventory Item identity or list ownership is invalid at slot "
+									+ std::to_string(slot);
+								return false;
+							}
+							inventory.push_back({{"uid", item->uid},
+								{"type", static_cast<int>(item->type)},
+								{"status", static_cast<int>(item->status)},
+								{"beatitude", item->beatitude}, {"count", item->count},
+								{"appearance", item->appearance},
+								{"identified", item->identified},
+								{"owner_uid", item->ownerUid},
+								{"list_node_matches", true}});
+						}
+						auto equipmentUid = [playerStats](const Item* item) {
+							if (!item) return std::uint32_t{0};
+							return item->uid;
+						};
+						auto equipmentOwned = [&slotItemUids](const Item* item) {
+							return !item || (item->uid != 0 && slotItemUids.count(item->uid) != 0);
+						};
+						AutomatiaJson equipment = {
+							{"helmet_uid", equipmentUid(playerStats->helmet)},
+							{"helmet_owned", equipmentOwned(playerStats->helmet)},
+							{"breastplate_uid", equipmentUid(playerStats->breastplate)},
+							{"breastplate_owned", equipmentOwned(playerStats->breastplate)},
+							{"gloves_uid", equipmentUid(playerStats->gloves)},
+							{"gloves_owned", equipmentOwned(playerStats->gloves)},
+							{"shoes_uid", equipmentUid(playerStats->shoes)},
+							{"shoes_owned", equipmentOwned(playerStats->shoes)},
+							{"shield_uid", equipmentUid(playerStats->shield)},
+							{"shield_owned", equipmentOwned(playerStats->shield)},
+							{"weapon_uid", equipmentUid(playerStats->weapon)},
+							{"weapon_owned", equipmentOwned(playerStats->weapon)},
+							{"cloak_uid", equipmentUid(playerStats->cloak)},
+							{"cloak_owned", equipmentOwned(playerStats->cloak)},
+							{"amulet_uid", equipmentUid(playerStats->amulet)},
+							{"amulet_owned", equipmentOwned(playerStats->amulet)},
+							{"ring_uid", equipmentUid(playerStats->ring)},
+							{"ring_owned", equipmentOwned(playerStats->ring)},
+							{"mask_uid", equipmentUid(playerStats->mask)},
+							{"mask_owned", equipmentOwned(playerStats->mask)}};
+						if (!playerStats->weapon || !playerStats->shield
+							|| playerStats->weapon == playerStats->shield
+							|| playerStats->weapon->uid == playerStats->shield->uid
+							|| playerStats->weapon->ownerUid != entity->getUID()
+							|| playerStats->shield->ownerUid != entity->getUID()
+							|| !equipmentOwned(playerStats->weapon)
+							|| !equipmentOwned(playerStats->shield))
+						{
+							error = "production weapon/shield equipment aliases do not resolve to their owned Items at slot "
+								+ std::to_string(slot);
+							return false;
+						}
+						AutomatiaJson normal = AutomatiaJson::array();
+						AutomatiaJson magic = AutomatiaJson::array();
+						AutomatiaJson alternates = AutomatiaJson::array();
+						bool hotbarReferencesOwnedItems = true;
+						for (const hotbar_slot_t& hotbarSlot : player->hotbar.normalSlots())
+						{
+							normal.push_back(hotbarSlot.item);
+							hotbarReferencesOwnedItems = hotbarReferencesOwnedItems
+								&& (hotbarSlot.item == 0 || slotItemUids.count(hotbarSlot.item) != 0);
+						}
+						for (const hotbar_slot_t& hotbarSlot : player->hotbar.magicSlots())
+						{
+							magic.push_back(hotbarSlot.item);
+							hotbarReferencesOwnedItems = hotbarReferencesOwnedItems
+								&& (hotbarSlot.item == 0 || slotItemUids.count(hotbarSlot.item) != 0);
+						}
+						for (int alternate = 0; alternate < NUM_HOTBAR_ALTERNATES; ++alternate)
+						{
+							AutomatiaJson slots = AutomatiaJson::array();
+							for (const hotbar_slot_t& hotbarSlot : player->hotbar.slotsAlternate(alternate))
+							{
+								slots.push_back(hotbarSlot.item);
+								hotbarReferencesOwnedItems = hotbarReferencesOwnedItems
+									&& (hotbarSlot.item == 0 || slotItemUids.count(hotbarSlot.item) != 0);
+							}
+							alternates.push_back(std::move(slots));
+						}
+						const std::size_t normalIndex = static_cast<std::size_t>(slot)
+							% NUM_HOTBAR_SLOTS;
+						const std::size_t magicIndex = (static_cast<std::size_t>(slot) + 1)
+							% NUM_HOTBAR_SLOTS;
+						const std::size_t alternateWeaponIndex = (static_cast<std::size_t>(slot) + 2)
+							% NUM_HOTBAR_SLOTS;
+						const std::size_t alternateShieldIndex = (alternateWeaponIndex + 1)
+							% NUM_HOTBAR_SLOTS;
+						const std::size_t alternate = static_cast<std::size_t>(slot)
+							% NUM_HOTBAR_ALTERNATES;
+						if (!hotbarReferencesOwnedItems || normal[normalIndex] != playerStats->weapon->uid
+							|| magic[magicIndex] != playerStats->shield->uid
+							|| alternates[alternate][alternateWeaponIndex] != playerStats->weapon->uid
+							|| alternates[alternate][alternateShieldIndex] != playerStats->shield->uid)
+						{
+							error = "production normal/magic/alternate hotbar ownership is invalid at slot "
+								+ std::to_string(slot);
+							return false;
+						}
+						const bool candidateBindingMatches = entity->hasDetachedCandidateStatsBinding()
+							&& entity->getDetachedCandidateStats() == playerStats;
+						if (requireCandidateBindings && !candidateBindingMatches)
+						{
+							error = "restored candidate Entity does not bind its published Stat at slot "
+								+ std::to_string(slot);
+							return false;
+						}
+						candidateBindings.push_back({{"slot", slot},
+							{"candidate_binding_matches_global_stat", candidateBindingMatches}});
+						ownership.push_back({
+							{"slot", slot}, {"player_num", player->getPlayerNum()},
+							{"entity_uid", entity->getUID()}, {"entity_slot", entity->skill[2]},
+							{"entity_stats_match_global_stat", entity->getStats() == playerStats},
+								{"map_entity_node_matches", mapNodeMatches},
+								{"map_uid_registry_matches", mapRegistryMatches},
+								{"world_state_entity_matches", worldStateEntityMatches},
+								{"world_state_occupant_present", worldStateOccupantPresent},
+							{"single_player_primary", slot == 0}, {"network_client", false},
+							{"map_owned_disconnected_player", slot != 0},
+							{"item_uid_allocator_next", itemuids},
+							{"inventory_items", std::move(inventory)},
+							{"equipment", std::move(equipment)},
+							{"normal_hotbar_item_uids", std::move(normal)},
+							{"magic_hotbar_item_uids", std::move(magic)},
+							{"alternate_hotbar_item_uids", std::move(alternates)},
+							{"fixture_normal_index", normalIndex},
+							{"fixture_magic_index", magicIndex},
+							{"fixture_alternate_index", alternate},
+							{"fixture_alternate_weapon_index", alternateWeaponIndex},
+							{"fixture_alternate_shield_index", alternateShieldIndex}});
+					}
+					error.clear();
+					return ownership.size() == MAXPLAYERS
+						&& candidateBindings.size() == MAXPLAYERS;
+				};
+				AutomatiaJson automatiaLightballSetup = AutomatiaJson::object();
+				AutomatiaJson automatiaMultiSlotPlayerSetup = AutomatiaJson::object();
+				std::string automatiaTestLightballSetupError;
+			if (automatiaTestSourceFirstTick
+				&& automatiaTestCaptureDirectory.empty()
+				&& !automatiaBugCapsuleRestoreRequested())
+		{
+				loadingsavegame = 0;
+				if (automatiaTestPairedFirstTick) seedProductionFirstTickFixtureRng();
+				doNewGame(false);
+				if (automatiaTestLightballFixture
+					&& !prepareLightballCallbackFixture(
+						automatiaLightballSetup, automatiaTestLightballSetupError))
+				{
+					printlog("[AUTOMATIA TEST] Lightball source fixture failed: %s",
+						automatiaTestLightballSetupError.c_str());
+				}
+			}
+#endif
+
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+		if (!automatiaTestCaptureDirectory.empty())
+		{
+			AutomatiaJson report = AutomatiaJson::object();
+			std::string captureError;
+			try
+			{
+				loadingsavegame = 0;
+					if (automatiaTestPairedFirstTick) seedProductionFirstTickFixtureRng();
+					doNewGame(false);
+					if (automatiaTestLightballFixture
+						&& !prepareLightballCallbackFixture(
+							automatiaLightballSetup, captureError))
+						{
+							throw std::runtime_error(captureError);
+						}
+						if (automatiaTestMultiSlotPlayerFixture
+							&& !prepareMultiSlotPlayerFixture(
+								automatiaMultiSlotPlayerSetup, captureError))
+							{
+								throw std::runtime_error(captureError);
+							}
+							automatiaTestFirstTickSentinelUidEvents = AutomatiaJson::array();
+							{
+								struct ScopedProgressTrace
+								{
+									bool previous = automatiaTestFirstTickTraceEnabled;
+									ScopedProgressTrace()
+									{
+										automatiaTestActHudWeaponCallbackCount = 0;
+									automatiaTestActHudArmCallbackCount = 0;
+									automatiaTestFirstTickTraceEnabled = true;
+									}
+									~ScopedProgressTrace()
+									{
+										automatiaTestFirstTickTraceEnabled = previous;
+									}
+								} progressTrace;
+					for (unsigned int update = 0;
+						update < automatiaTestProgressBeforeCapture; ++update)
+					{
+						gameLogic();
+						++ticks;
+					}
+				}
+					if (automatiaTestLogicalInputFixture)
+					{
+						if (clientnum < 0 || clientnum >= MAXPLAYERS)
+					{
+						throw std::runtime_error(
+								"logical Input fixture has no valid local Player slot");
+						}
+						Input& fixtureInput = Input::inputs[clientnum];
+						// Isolated headless profiles can omit user gameplay bindings, and
+						// initialization may refresh Input after config load. Install the
+						// same test-only keyboard binding at the capture boundary.
+						fixtureInput.bind("Attack", "F");
+						const auto attack = fixtureInput.getBindings().find("Attack");
+					if (attack == fixtureInput.getBindings().end()
+						|| attack->second.type != Input::binding_t::KEYBOARD
+						|| attack->second.keycode == SDLK_UNKNOWN)
+					{
+						throw std::runtime_error(
+							"logical Input fixture requires the configured keyboard Attack binding");
+					}
+					Input::keys[attack->second.keycode] = true;
+					automatiaTestLogicalInputSourceKey = attack->second.keycode;
+					fixtureInput.update();
+					if (!fixtureInput.binary("Attack")
+						|| fixtureInput.input("Attack").heldTicks != ticks)
+					{
+						throw std::runtime_error(
+							"logical Input fixture failed to establish its bounded held-key state");
+					}
+					automatiaTestLogicalInputSourceActive = true;
+				}
+				AutomatiaJson checkpoint;
+				SaveGameInfo character;
+				if (!automatiaCaptureBugCapsuleCheckpoint(
+					checkpoint, character, captureError))
+				{
+					throw std::runtime_error(captureError);
+				}
+				AutomatiaBugCapsule::Manifest manifest;
+				manifest.createdByBuild = VERSION;
+				manifest.createdAt = "2026-11-21T00:00:00Z";
+				manifest.map = checkpoint.value("map", std::string{});
+				manifest.mapInstance = checkpoint.value("map_instance", std::string{});
+				manifest.level = currentlevel;
+				manifest.checkpointTick = ticks;
+				manifest.failureTick = static_cast<std::uint64_t>(ticks) + 1;
+				manifest.platform = "windows-headless-test";
+				manifest.featureFlags = {
+					{"single_player", true}, {"playable_z", true},
+					{"raw_memory_snapshot", false}};
+				AutomatiaReplay::Log replay;
+				replay.checkpointTick = manifest.checkpointTick;
+				replay.failureTick = manifest.failureTick;
+				AutomatiaJson diagnostics = {
+					{"format", "barony-automatia-test-fixture"},
+					{"capture_path", "production_init_doNewGame_checkpoint"}};
+				std::filesystem::create_directories(automatiaTestCaptureDirectory);
+				if (!AutomatiaBugCapsule::save(automatiaTestCaptureDirectory,
+					manifest, checkpoint, replay, diagnostics, captureError))
+				{
+					throw std::runtime_error(captureError);
+				}
+				const std::filesystem::path characterPath =
+					std::filesystem::path(automatiaTestCaptureDirectory) / "character.json";
+				if (!FileHelper::writeObject(characterPath.string().c_str(),
+					EFileFormat::Json, character))
+				{
+					throw std::runtime_error("production Player state could not be serialized");
+				}
+				report = {
+					{"phase", "production_capture"}, {"success", true},
+					{"map_seed", mapseed},
+					{"map", manifest.map}, {"map_instance", manifest.mapInstance},
+						{"tick", manifest.checkpointTick},
+						{"entity_count", static_cast<std::size_t>(list_Size(map.entities))},
+						{"player_bound", players[clientnum] && players[clientnum]->entity},
+							{"stat_bound", stats[clientnum] != nullptr},
+							{"lightball_setup", automatiaLightballSetup},
+							{"multi_slot_player_setup", automatiaMultiSlotPlayerSetup},
+							{"progress_updates_before_capture", automatiaTestProgressBeforeCapture},
+							{"act_hud_weapon_callbacks_before_capture",
+								automatiaTestActHudWeaponCallbackCount},
+							{"act_hud_arm_callbacks_before_capture",
+								automatiaTestActHudArmCallbackCount},
+							{"sentinel_uid_events_before_capture",
+								automatiaTestFirstTickSentinelUidEvents}};
+			}
+			catch (const std::exception& exception)
+			{
+				report = {{"phase", "production_capture"}, {"success", false},
+					{"map_seed", mapseed}, {"error", exception.what()},
+					{"progress_updates_before_capture", automatiaTestProgressBeforeCapture},
+							{"act_hud_weapon_callbacks_before_capture",
+								automatiaTestActHudWeaponCallbackCount},
+							{"act_hud_arm_callbacks_before_capture",
+								automatiaTestActHudArmCallbackCount},
+					{"sentinel_uid_events_before_capture",
+						automatiaTestFirstTickSentinelUidEvents}};
+			}
+			if (!automatiaTestRestoreReport.empty())
+			{
+				std::ofstream reportFile(automatiaTestRestoreReport,
+					std::ios::binary | std::ios::trunc);
+				if (reportFile) reportFile << report.dump(2) << '\n';
+			}
+			if (!(automatiaTestSourceFirstTick && automatiaTestFirstTick))
+			{
+				mainloop = 0;
+			}
+		}
+#endif
+
+	#ifdef NINTENDO
 		if (!nxIsHandheldMode()) {
 			nxAssignControllers(1, 1, true, false, true, false, nullptr);
 		}
@@ -28369,6 +33504,2453 @@ int main(int argc, char** argv)
 		//inputs.setPlayerIDAllowedKeyboard(-1);
 #endif
 
+		bool automatiaEvidenceReady = true;
+		const bool automatiaEvidenceRequested =
+			!automatiaEvidenceOutputPath.empty()
+			|| !automatiaEvidenceReferencePath.empty()
+			|| !automatiaEvidenceAssertionExpressions.empty()
+			|| automatiaEvidenceScreenshotsRequested
+			|| !vrPoseRecordPath.empty()
+			|| !vrPoseReplayPath.empty()
+			|| automatiaBugCapsuleRestoreRequested();
+		if (automatiaEvidenceRequested)
+		{
+			if (automatiaEvidenceOutputPath.empty())
+			{
+				automatiaEvidenceOutputPath = (
+					std::filesystem::path(outputdir)
+					/ "automatia-tests" / "results").string();
+			}
+			AutomatiaEvidence::RunConfig evidenceConfig;
+			evidenceConfig.outputRoot = automatiaEvidenceOutputPath;
+			evidenceConfig.testName = automatiaBugCapsuleRestoreRequested()
+			? "bug_capsule_restore" : "automatia_run";
+			evidenceConfig.build = VERSION;
+			evidenceConfig.map = map.filename[0] ? map.filename : map.name;
+			evidenceConfig.replayVersion = AutomatiaReplay::CURRENT_VERSION;
+			evidenceConfig.capsuleVersion = AutomatiaBugCapsule::CURRENT_VERSION;
+			evidenceConfig.vrProvider = AutomatiaVR::providerKindName(
+				AutomatiaVR::activeProviderKind());
+			evidenceConfig.vrReplayVersion = AutomatiaVR::POSE_REPLAY_VERSION;
+			evidenceConfig.vrTrackingSpace = "recentered_local";
+		evidenceConfig.resolutionWidth = static_cast<std::uint32_t>(
+			std::max(0, xres));
+		evidenceConfig.resolutionHeight = static_cast<std::uint32_t>(
+			std::max(0, yres));
+		evidenceConfig.gameMode = multiplayer == SINGLE
+			? "single_player" : std::to_string(multiplayer);
+			evidenceConfig.sampleInterval = std::max<std::uint64_t>(
+				1, automatiaEvidenceSampleInterval);
+			evidenceConfig.screenshots = automatiaEvidenceScreenshotsRequested;
+		std::string evidenceError;
+		AutomatiaEvidence::Controller& evidence = AutomatiaEvidence::controller();
+		if (!evidence.begin(evidenceConfig, evidenceError))
+		{
+			printlog("[AUTOMATIA EVIDENCE] Could not start: %s", evidenceError.c_str());
+			automatiaEvidenceReady = false;
+		}
+		else
+		{
+			for (const std::string& expression : automatiaEvidenceAssertionExpressions)
+			{
+				AutomatiaEvidence::Assertion assertion;
+				if (!AutomatiaEvidence::parseAssertion(
+					expression, assertion, evidenceError))
+				{
+					evidence.fail(
+					AutomatiaEvidence::ResultStatus::ERROR,
+					"ASSERTION", evidenceError);
+					evidence.complete(
+					AutomatiaEvidence::ResultStatus::ERROR, evidenceError);
+					automatiaEvidenceReady = false;
+					break;
+				}
+				evidence.addAssertion(assertion);
+			}
+			if (automatiaEvidenceReady && !automatiaEvidenceReferencePath.empty()
+				&& !evidence.loadReferenceTimeline(
+					automatiaEvidenceReferencePath, evidenceError))
+			{
+				evidence.fail(
+					AutomatiaEvidence::ResultStatus::ERROR,
+					"REFERENCE", evidenceError);
+				evidence.complete(
+					AutomatiaEvidence::ResultStatus::ERROR, evidenceError);
+				automatiaEvidenceReady = false;
+			}
+			if (automatiaEvidenceReady)
+			{
+				evidence.recordEvent(
+					"automation_started",
+					AutomatiaEvidence::Json{{"tick", ticks}});
+				evidence.requestScreenshot("start", ticks);
+			}
+		}
+		}
+
+		if (!automatiaDiagnosticRestoreOptionValid
+			|| (automatiaDiagnosticRestoreMode
+				&& (!AutomatiaUI::diagnosticRestoreMode()
+					|| !automatiaBugCapsuleRestoreRequested())))
+		{
+			printlog("[BUG CAPSULE] Diagnostic restore startup refused: mode and capsule are both required.");
+			mainloop = 0;
+			AutomatiaUI::reportStartupRestoreFailure(
+				"diagnostic mode or capsule authorization is missing");
+		}
+		else if ( automatiaBugCapsuleRestoreRequested() )
+		{
+			std::string capsuleError;
+				if (!automatiaEvidenceReady)
+			{
+					mainloop = 0;
+					AutomatiaUI::reportStartupRestoreFailure(
+						"evidence startup prerequisites failed before capsule restoration");
+				}
+				else if ( !automatiaPrepareBugCapsuleRestore(
+					automatiaBugCapsuleRestorePath(), capsuleError) )
+				{
+					#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+					automatiaTestRestoreError = capsuleError;
+#endif
+					AutomatiaUI::reportStartupRestoreFailure( capsuleError);
+				printlog("[BUG CAPSULE] Restore stopped before game start: %s", capsuleError.c_str());
+				AutomatiaEvidence::controller().fail(
+					AutomatiaEvidence::ResultStatus::INCOMPATIBLE,
+					"CAPSULE", capsuleError);
+					AutomatiaEvidence::controller().complete(
+						AutomatiaEvidence::ResultStatus::INCOMPATIBLE, capsuleError);
+					mainloop = 0;
+					AutomatiaUI::reportStartupRestoreFailure(capsuleError);
+			}
+				else
+				{
+					doNewGame(false);
+					#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+					if (automatiaTestLogicalInputFixture)
+					{
+						Input::inputs[0].bind("Attack", "F");
+					}
+					#endif
+					#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+						automatiaTestRestoreSucceeded = true;
+#endif
+					if ( !automatiaFinishBugCapsuleRestore(capsuleError) )
+				{
+					#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+						automatiaTestRestoreSucceeded = false;
+						automatiaTestRestoreError = capsuleError;
+#endif
+						printlog("[BUG CAPSULE] Restore validation failed: %s", capsuleError.c_str());
+					AutomatiaEvidence::controller().fail(
+						AutomatiaEvidence::ResultStatus::ERROR,
+						"RESTORE", capsuleError);
+					AutomatiaEvidence::controller().complete(
+						AutomatiaEvidence::ResultStatus::ERROR, capsuleError);
+					mainloop = 0;
+					AutomatiaUI::reportStartupRestoreFailure(capsuleError);
+				}
+			}
+		}
+
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+		if (automatiaBugCapsuleRestoreRequested() || automatiaTestFirstTick
+			|| !automatiaTestRestoreReport.empty())
+		{
+			printlog("[AUTOMATIA TEST] first-tick seam: report=%d capture=%d requested=%d source=%d paired=%d restore_ok=%d mainloop=%d\n",
+				!automatiaTestRestoreReport.empty(),
+				!automatiaTestCaptureDirectory.empty(), automatiaTestFirstTick,
+				automatiaTestSourceFirstTick, automatiaTestPairedFirstTick,
+				automatiaTestRestoreSucceeded, mainloop);
+		}
+			const bool shouldWriteFirstTickReport = !automatiaTestRestoreReport.empty()
+				&& (automatiaTestCaptureDirectory.empty()
+					|| (automatiaTestSourceFirstTick && automatiaTestFirstTick));
+			printlog("[AUTOMATIA TEST] report eligibility: allowed=%d report_empty=%d capture_empty=%d source=%d first_tick=%d\n",
+				shouldWriteFirstTickReport,
+				!automatiaTestRestoreReport.empty(),
+				automatiaTestCaptureDirectory.empty(),
+				automatiaTestSourceFirstTick, automatiaTestFirstTick);
+			if (shouldWriteFirstTickReport)
+			{
+				printlog("[AUTOMATIA TEST] report body entered\n");
+				const WorldInstanceIdentity* const activeIdentity = worldState.activeIdentity();
+			const bool playerBound = players[clientnum] && players[clientnum]->entity;
+				bool firstTickReady = automatiaTestFirstTick
+					&& (automatiaTestSourceFirstTick || automatiaTestRestoreSucceeded) && initialized && !loading
+					&& !intro && playerBound && stats[clientnum]
+					&& activeIdentity
+					&& !automatiaBugCapsuleRestoreActive
+					&& (!automatiaTestSourceFirstTick || !automatiaBugCapsuleRestoreRequested());
+				const Uint32 tickBefore = ticks;
+				AutomatiaJson lightballCallbackStateBefore = nullptr;
+				AutomatiaJson lightballCallbackTrace = AutomatiaJson::array();
+				AutomatiaJson lightballClientPresentationTrace = AutomatiaJson::array();
+				AutomatiaJson lightballCallbackStateAfter = nullptr;
+				AutomatiaJson lightballCallbackStateAfterGameTick = nullptr;
+				AutomatiaJson lightballTeardown = AutomatiaJson::object();
+				std::string preTickValidationError;
+				if (automatiaTestLightballFixture && firstTickReady)
+				{
+					if (!automatiaTestLightballSetupError.empty())
+					{
+						preTickValidationError = automatiaTestLightballSetupError;
+						firstTickReady = false;
+					}
+					else
+					{
+						const AutomatiaJson initialState = captureLightballCallbackState();
+						if (!initialState.is_array() || initialState.size() != 1)
+						{
+							preTickValidationError =
+								"paired Lightball callback state is absent or duplicated before updates";
+							firstTickReady = false;
+						}
+						else
+						{
+							lightballCallbackStateBefore = initialState[0];
+							std::string callbackError;
+								if (!runLightballCallbackUpdates(
+									80, lightballCallbackTrace, callbackError, true))
+								{
+									preTickValidationError = callbackError;
+									firstTickReady = false;
+								}
+								else
+							{
+								const AutomatiaJson finalState = captureLightballCallbackState();
+								if (!finalState.is_array() || finalState.size() != 1)
+								{
+									preTickValidationError =
+										"paired Lightball callback owner disappeared after production updates";
+									firstTickReady = false;
+								}
+								else
+								{
+									lightballCallbackStateAfter = finalState[0];
+								}
+							}
+						}
+					}
+				}
+				AutomatiaJson firstTickReadiness = {
+				{"requested", automatiaTestFirstTick},
+				{"restore_succeeded", automatiaTestRestoreSucceeded},
+				{"initialized", initialized}, {"loading", loading}, {"intro", intro},
+				{"player_bound", playerBound}, {"stat_bound", stats[clientnum] != nullptr},
+				{"active_world", activeIdentity != nullptr},
+				{"replay_active", automatiaReplayPlayback.active},
+				{"restore_active", automatiaBugCapsuleRestoreActive},
+					{"runtime_ready_before_projection", firstTickReady},
+					{"lightball_updates_completed", lightballCallbackTrace.size()},
+					{"pre_tick_graph_validated", false},
+					{"pre_tick_source_geometry_observed", false}};
+					const bool replayActiveBefore = automatiaReplayPlayback.active;
+				AutomatiaJson preTickCanonicalHashes = AutomatiaJson::object();
+				AutomatiaJson preTickCanonicalSnapshot = AutomatiaJson::object();
+					AutomatiaJson preTickRng = AutomatiaJson::object();
+					AutomatiaJson preTickMapGeometry = AutomatiaJson::object();
+					AutomatiaJson preTickPlayerOwnership = AutomatiaJson::array();
+					AutomatiaJson preTickCandidateBindings = AutomatiaJson::array();
+					AutomatiaJson preTickLightmapHashes = AutomatiaJson::array();
+					std::vector<std::uint64_t> preTickLightmapComponentBits;
+					std::vector<std::uint64_t> postTickLightmapComponentBits;
+					std::vector<std::vector<std::uint64_t>> simulationUpdateLightmapComponentBits;
+					AutomatiaJson simulationUpdateLightmapHashes = AutomatiaJson::array();
+					bool preTickLightmapDiagnosticCaptured = false;
+					bool postTickLightmapDiagnosticCaptured = false;
+					auto captureLightmapHashes = []() {
+						AutomatiaJson hashes = AutomatiaJson::array();
+						for (int view = 0; view < MAXPLAYERS + 1; ++view)
+						{
+							std::uint64_t hash = 14695981039346656037ull;
+							const std::vector<vec4_t>& values = lightmaps[view];
+							for (const vec4_t& value : values)
+							{
+								for (const double component : {
+									static_cast<double>(value.x), static_cast<double>(value.y),
+									static_cast<double>(value.z), static_cast<double>(value.w)})
+								{
+									std::uint64_t bits = 0;
+									std::memcpy(&bits, &component, sizeof(bits));
+									for (unsigned int shift = 0; shift < 64; shift += 8)
+									{
+										hash ^= static_cast<std::uint8_t>(bits >> shift);
+										hash *= 1099511628211ull;
+									}
+								}
+							}
+							hashes.push_back({
+								{"view", view}, {"value_count", values.size()},
+								{"fnv1a64_double_values", AutomatiaEvidence::hashToHex(hash)}});
+						}
+						return hashes;
+					};
+					auto captureLightmapDiagnosticBits = [](
+						std::vector<std::uint64_t>& componentBits) {
+						componentBits.clear();
+						const std::size_t valuesPerView = lightmaps[0].size();
+						if (map.width <= 0 || map.width > 512
+							|| map.height <= 0 || map.height > 512
+							|| valuesPerView == 0 || valuesPerView > 32768
+							|| valuesPerView != static_cast<std::size_t>(map.width)
+								* static_cast<std::size_t>(map.height) * MAPLAYERS)
+						{
+							return false;
+						}
+						try
+						{
+							componentBits.reserve((MAXPLAYERS + 1)
+								* valuesPerView * 4);
+							for (int view = 0; view < MAXPLAYERS + 1; ++view)
+							{
+								const std::vector<vec4_t>& values = lightmaps[view];
+								if (values.size() != valuesPerView)
+								{
+									componentBits.clear();
+									return false;
+								}
+								for (const vec4_t& value : values)
+								{
+									for (const double component : {
+										static_cast<double>(value.x), static_cast<double>(value.y),
+										static_cast<double>(value.z), static_cast<double>(value.w)})
+									{
+										std::uint64_t bits = 0;
+										std::memcpy(&bits, &component, sizeof(bits));
+										componentBits.push_back(bits);
+									}
+								}
+							}
+						}
+						catch (...)
+						{
+							componentBits.clear();
+							return false;
+						}
+						return true;
+					};
+					AutomatiaJson simulationProgressionTrace = AutomatiaJson::array();
+					AutomatiaJson simulationUpdateLogicalInputSnapshots =
+						AutomatiaJson::array();
+				auto appendSimulationProgressionSample = [&](unsigned int update) {
+					const AutomatiaEvidence::Snapshot progressionSnapshot =
+						automatiaBuildEvidenceSnapshot(clientnum);
+					const AutomatiaEvidence::Hashes progressionHashes =
+						AutomatiaEvidence::hashSnapshot(progressionSnapshot);
+					AutomatiaJson categories = AutomatiaJson::object();
+					for (const auto& category : progressionHashes.categories)
+					{
+						categories[category.first] =
+							AutomatiaEvidence::hashToHex(category.second);
+					}
+					const AutomatiaJson progressionRng = {
+						{"local", automatiaSerializeRng(local_rng)},
+						{"net", automatiaSerializeRng(net_rng)},
+						{"map", automatiaSerializeRng(map_rng)},
+						{"map_server", automatiaSerializeRng(map_server_rng)},
+						{"map_sequence", automatiaSerializeRng(map_sequence_rng)}};
+					simulationProgressionTrace.push_back({
+						{"update_index", update + 1U},
+						{"tick", progressionSnapshot.tick},
+						{"canonical_hashes", {
+							{"root", AutomatiaEvidence::hashToHex(progressionHashes.root)},
+							{"categories", std::move(categories)}}},
+						{"canonical_snapshot", AutomatiaEvidence::snapshotToJson(
+							progressionSnapshot, &progressionHashes, true)},
+						{"rng", progressionRng},
+						{"entity_uid_allocator", entity_uids},
+						{"item_uid_allocator", itemuids},
+						{"entity_count", map.entities
+							? static_cast<std::size_t>(list_Size(map.entities)) : 0U}});
+				};
+				auto captureSoundSourceState = []() {
+					AutomatiaJson soundSources = AutomatiaJson::array();
+					for (node_t* node = map.entities ? map.entities->first : nullptr;
+						node; node = node->next)
+					{
+						Entity* const entity = static_cast<Entity*>(node->element);
+						if (!entity || entity->behavior != &actSoundSource)
+						{
+							continue;
+						}
+						const auto registered = map.entities_map.find(
+							static_cast<Sint32>(entity->getUID()));
+						soundSources.push_back({
+							{"uid", static_cast<Sint32>(entity->getUID())},
+							{"persistent_id", entity->persistentID},
+							{"sprite", entity->sprite},
+							{"ticks", entity->ticks},
+							{"x", entity->x}, {"y", entity->y},
+							{"circuit_status", entity->skill[28]},
+							{"fired", entity->soundSourceFired},
+							{"sound_id", entity->soundSourceToPlay},
+							{"volume", entity->soundSourceVolume},
+							{"latch", entity->soundSourceLatchOn},
+							{"delay", entity->soundSourceDelay},
+							{"delay_counter", entity->soundSourceDelayCounter},
+							{"origin", entity->soundSourceOrigin},
+							{"no_update", entity->flags[NOUPDATE]},
+							{"light_present", entity->light != nullptr},
+								{"entity_sound_present", entity->entity_sound != nullptr},
+							{"map_list_node_matches", node->list == map.entities
+								&& entity->mynode == node && node->element == entity},
+								{"uid_registry_node_matches",
+									registered != map.entities_map.end()
+									&& registered->second == node
+									&& registered->second->element == entity}});
+						}
+						return soundSources;
+					};
+					auto captureChairFurnitureState = []() {
+						AutomatiaJson chairs = AutomatiaJson::array();
+						for (node_t* node = map.entities ? map.entities->first : nullptr;
+							node; node = node->next)
+						{
+							Entity* const entity = static_cast<Entity*>(node->element);
+							if (!entity || (entity->behavior != &actFurniture
+								&& entity->sprite != 272))
+							{
+								continue;
+							}
+							const auto registered = map.entities_map.find(
+								static_cast<Sint32>(entity->getUID()));
+							AutomatiaJson children = AutomatiaJson::array();
+							for (node_t* child = entity->children.first;
+								child; child = child->next)
+							{
+								const Entity* const childEntity =
+									static_cast<const Entity*>(child->element);
+								children.push_back(childEntity
+									? static_cast<Sint32>(childEntity->getUID()) : 0);
+							}
+							chairs.push_back({
+								{"uid", static_cast<Sint32>(entity->getUID())},
+								{"persistent_id", entity->persistentID},
+								{"sprite", entity->sprite},
+								{"behavior", automatiaTestBehaviorTag(entity->behavior)},
+								{"furniture_type", entity->furnitureType},
+								{"ticks", entity->ticks},
+								{"position", {entity->x, entity->y, entity->z, entity->yaw}},
+								{"initialized", entity->furnitureInit},
+								{"health", entity->furnitureHealth},
+								{"max_health", entity->furnitureMaxHealth},
+								{"old_health", entity->furnitureOldHealth},
+								{"burnable", entity->flags[BURNABLE]},
+								{"burning", entity->flags[BURNING]},
+								{"parent_uid", entity->parent},
+								{"children", std::move(children)},
+								{"map_list_node_matches", node->list == map.entities
+									&& entity->mynode == node && node->element == entity},
+								{"uid_registry_node_matches",
+									registered != map.entities_map.end()
+									&& registered->second == node
+									&& registered->second->element == entity},
+								{"world_ui_node_present", entity->myWorldUIListNode != nullptr},
+								{"creature_node_present", entity->myCreatureListNode != nullptr},
+								{"light_present", entity->light != nullptr},
+								{"entity_sound_present", entity->entity_sound != nullptr},
+								{"entity_rng_present", entity->entity_rng != nullptr},
+								{"entity_rng_state", entity->entity_rng
+									? automatiaSerializeRng(*entity->entity_rng)
+									: AutomatiaJson(nullptr)}});
+						}
+						return chairs;
+					};
+					const AutomatiaJson preTickSoundSourceState = firstTickReady
+						? captureSoundSourceState() : AutomatiaJson::array();
+					const AutomatiaJson preTickChairFurnitureState = firstTickReady
+						? captureChairFurnitureState() : AutomatiaJson::array();
+					if (automatiaTestMultiSlotPlayerFixture && firstTickReady)
+					{
+						std::string ownershipError;
+						if (!captureMultiSlotPlayerOwnership(preTickPlayerOwnership,
+							preTickCandidateBindings, automatiaTestRestoreSucceeded,
+							ownershipError))
+						{
+							preTickValidationError = ownershipError;
+							firstTickReady = false;
+							firstTickReadiness["runtime_ready_before_projection"] = false;
+						}
+					}
+					if (firstTickReady)
+					{
+						preTickLightmapHashes = captureLightmapHashes();
+						preTickLightmapDiagnosticCaptured =
+							captureLightmapDiagnosticBits(preTickLightmapComponentBits);
+					}
+					if (firstTickReady)
+					{
+						const AutomatiaEvidence::Snapshot canonicalSnapshot =
+						automatiaBuildEvidenceSnapshot(clientnum);
+					const AutomatiaEvidence::Hashes canonicalHashes =
+						AutomatiaEvidence::hashSnapshot(canonicalSnapshot);
+					preTickCanonicalHashes = {
+						{"tick", canonicalSnapshot.tick},
+						{"root", AutomatiaEvidence::hashToHex(canonicalHashes.root)},
+						{"categories", AutomatiaJson::object()}};
+					for (const auto& category : canonicalHashes.categories)
+					{
+						preTickCanonicalHashes["categories"][category.first] =
+							AutomatiaEvidence::hashToHex(category.second);
+					}
+					preTickCanonicalSnapshot = AutomatiaEvidence::snapshotToJson(
+						canonicalSnapshot, &canonicalHashes, true);
+					preTickRng = {
+						{"local", automatiaSerializeRng(local_rng)},
+						{"net", automatiaSerializeRng(net_rng)},
+						{"map", automatiaSerializeRng(map_rng)},
+						{"map_server", automatiaSerializeRng(map_server_rng)},
+						{"map_sequence", automatiaSerializeRng(map_sequence_rng)}};
+						const bool sourceObservationOnly = automatiaTestSourceFirstTick;
+						if (sourceObservationOnly)
+						{
+							// Native source maps, including the source half of a paired
+							// equivalence run, have not been reconstructed into detached
+							// candidate bindings. Observe bounded geometry here, but do not
+							// claim graph reconstructibility (for example, actTorch).
+							if (!activeIdentity)
+							{
+								preTickValidationError =
+									"source pre-tick geometry has no active map identity";
+								firstTickReady = false;
+							}
+							else if (!AutomatiaRuntimeGraph::captureLiveMapGeometryObservation(
+								map, activeIdentity->key(), preTickMapGeometry,
+								preTickValidationError))
+							{
+								firstTickReady = false;
+							}
+							else
+							{
+								firstTickReadiness["pre_tick_source_geometry_observed"] = true;
+							}
+						}
+			else
+			{
+				std::vector<const Player*> restoredPlayerBindings;
+				const MapInstance* const restoredInstance =
+					worldState.find(activeIdentity->key());
+				if (!restoredInstance || restoredInstance->loadedMap != &map)
+				{
+					preTickValidationError =
+						"restored first-tick Player roster has no active owning map instance";
+					firstTickReady = false;
+				}
+				else
+				{
+					for (int playerIndex = 0; playerIndex < MAXPLAYERS; ++playerIndex)
+					{
+						const Player* const restoredPlayer = players[playerIndex];
+						if (!restoredPlayer || !restoredPlayer->entity
+							|| !AutomatiaWorldStateStorage::ownsEntityPointer(
+								*restoredInstance, restoredPlayer->entity))
+						{
+							continue;
+						}
+						const Stat* const restoredStats = stats[playerIndex];
+						const Stat* const entityStats = restoredPlayer->entity->getStats();
+						const Stat* const candidateStats =
+							restoredPlayer->entity->getDetachedCandidateStats();
+						const bool candidateBindingPresent =
+							restoredPlayer->entity->hasDetachedCandidateStatsBinding();
+						const auto expectedEntity = restoredInstance->playerEntities.find(playerIndex);
+						const bool instanceEntityMatchesPlayer =
+							expectedEntity != restoredInstance->playerEntities.end()
+							&& expectedEntity->second == restoredPlayer->entity;
+						if (restoredPlayer->getPlayerNum() != playerIndex
+							|| !restoredPlayer->worldInstance.isValid()
+							|| restoredPlayer->worldInstance.key() != activeIdentity->key()
+							|| restoredPlayer->entity->skill[2] != playerIndex
+							|| !restoredStats
+							|| !candidateBindingPresent
+							|| candidateStats != restoredStats
+							|| entityStats != restoredStats
+							|| !instanceEntityMatchesPlayer)
+						{
+							preTickValidationError =
+								"restored Player/Stat slot binding is incomplete or mismatched (slot="
+								+ std::to_string(playerIndex)
+								+ ", player_slot="
+								+ std::to_string(restoredPlayer->getPlayerNum())
+								+ ", map_identity="
+								+ (restoredPlayer->worldInstance.isValid()
+									&& restoredPlayer->worldInstance.key() == activeIdentity->key()
+									? "true" : "false")
+								+ ", entity_slot="
+								+ std::to_string(restoredPlayer->entity->skill[2])
+								+ ", global_stat=" + (restoredStats ? "true" : "false")
+							+ ", candidate_binding="
+							+ (candidateBindingPresent ? "true" : "false")
+							+ ", candidate_stat_matches_global="
+							+ (candidateStats && candidateStats == restoredStats ? "true" : "false")
+							+ ", entity_stat_matches_global="
+							+ (entityStats && entityStats == restoredStats ? "true" : "false")
+							+ ", entity_stat_matches_candidate="
+							+ (entityStats && entityStats == candidateStats ? "true" : "false")
+							+ ", instance_entity_matches_player="
+							+ (instanceEntityMatchesPlayer ? "true" : "false") + ")";
+							firstTickReady = false;
+							break;
+						}
+						restoredPlayerBindings.push_back(restoredPlayer);
+					}
+					if (firstTickReady
+						&& std::find(restoredPlayerBindings.begin(),
+							restoredPlayerBindings.end(), players[clientnum])
+							== restoredPlayerBindings.end())
+					{
+						preTickValidationError =
+							"restored first-tick Player roster omits the local Player slot";
+						firstTickReady = false;
+					}
+				}
+				AutomatiaRuntimeGraph::Json preTickGraph;
+				if (firstTickReady)
+				{
+					if (!AutomatiaRuntimeGraph::captureRegisteredObjectGraph(
+						map, activeIdentity->key(), stats[clientnum]->inventory,
+						players[clientnum]->entity->getUID(), entity_uids, itemuids,
+						preTickGraph, preTickValidationError, nullptr,
+						&restoredPlayerBindings)
+						|| !preTickGraph.contains("map_geometry"))
+					{
+						if (preTickValidationError.empty())
+						{
+							preTickValidationError =
+								"pre-update runtime graph omitted map geometry";
+						}
+						firstTickReady = false;
+					}
+						else
+						{
+								#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+								if (automatiaTestLogicalInputFixture)
+								{
+									const AutomatiaJson& checkpoint =
+										pendingAutomatiaBugCapsule.capsule.checkpoint;
+									const bool hasExpectedGraph =
+										pendingAutomatiaBugCapsule.valid
+										&& checkpoint.is_object()
+										&& checkpoint.contains("runtime_state")
+										&& checkpoint["runtime_state"].is_object()
+										&& checkpoint["runtime_state"].contains("engine_object_graph")
+										&& checkpoint["runtime_state"]["engine_object_graph"].is_object();
+									AutomatiaJson graphComparison = {
+										{"matches_checkpoint", false},
+										{"mismatched_sections", AutomatiaJson::array()}};
+									if (hasExpectedGraph)
+									{
+										const AutomatiaJson& expectedGraph =
+											checkpoint["runtime_state"]["engine_object_graph"];
+										for (const char* key : {"allocators", "entities", "format",
+											"inventory", "map_geometry", "map_instance",
+											"player_bindings", "schema_version", "scope",
+											"world_ui_tooltips"})
+										{
+											const AutomatiaJson expected = expectedGraph.value(
+												key, AutomatiaJson{});
+											const AutomatiaJson actual = preTickGraph.value(
+												key, AutomatiaJson{});
+
+											if (expected != actual)
+											{
+												graphComparison["mismatched_sections"].push_back(key);
+												}
+										}
+										graphComparison["matches_checkpoint"] =
+											expectedGraph == preTickGraph;
+									}
+									if (!graphComparison.value("matches_checkpoint", false)
+										&& graphComparison["mismatched_sections"].empty())
+									{
+									graphComparison["mismatched_sections"].push_back(
+										"complete_graph");
+								}
+								firstTickReadiness["pre_tick_registered_graph_comparison"] =
+									std::move(graphComparison);
+									if (!hasExpectedGraph
+									|| !firstTickReadiness["pre_tick_registered_graph_comparison"]
+										.value("matches_checkpoint", false))
+									{
+										preTickValidationError = hasExpectedGraph
+											? "restored registered runtime graph differs from the captured checkpoint"
+											: "restored registered runtime graph has no valid captured checkpoint graph";
+										firstTickReady = false;
+									}
+								}
+								#endif
+								preTickMapGeometry = std::move(preTickGraph["map_geometry"]);
+							firstTickReadiness["pre_tick_graph_validated"] = firstTickReady;
+							AutomatiaJson restoredPlayerSlots = AutomatiaJson::array();
+							for (const Player* const restoredPlayer : restoredPlayerBindings)
+							{
+								restoredPlayerSlots.push_back(
+									restoredPlayer->getPlayerNum());
+							}
+								firstTickReadiness["pre_tick_restored_player_slot_count"] =
+									restoredPlayerSlots.size();
+								firstTickReadiness["pre_tick_restored_player_slots"] =
+									std::move(restoredPlayerSlots);
+								firstTickReadiness["pre_tick_restored_player_bindings"] =
+									preTickGraph.value("player_bindings", AutomatiaJson::array());
+								AutomatiaJson connectedPlayerSlots = AutomatiaJson::array();
+								for (const auto& binding : preTickGraph["player_bindings"])
+								{
+									if (binding.value("connected", false))
+									{
+										connectedPlayerSlots.push_back(
+											binding.value("player_index", -1));
+									}
+								}
+								firstTickReadiness["pre_tick_connected_player_slots"] =
+									std::move(connectedPlayerSlots);
+							}
+					}
+				}
+					}
+				if (firstTickReady)
+				{
+					// Test-only, bounded child process: invoke the actual production
+					// simulation entry point, not a synthetic Entity scheduler.
+					// The parent owns the timeout and fails if this call crashes or hangs.
+					automatiaTestFirstTickSentinelUidEvents = AutomatiaJson::array();
+					automatiaTestActHudWeaponCallbackCount = 0;
+									automatiaTestActHudArmCallbackCount = 0;
+									automatiaTestFirstTickTraceEnabled = true;
+						for (unsigned int update = 0;
+							update < automatiaTestSimulationUpdates; ++update)
+						{
+							gameLogic();
+							if (automatiaTestLogicalInputSourceActive && update == 0U)
+							{
+								Input::keys[automatiaTestLogicalInputSourceKey] = false;
+								automatiaTestLogicalInputSourceActive = false;
+							}
+							++ticks;
+							appendSimulationProgressionSample(update);
+							AutomatiaJson logicalInputSnapshot;
+							std::string logicalInputError;
+							const bool logicalInputCaptured =
+								automatiaCaptureLogicalInputSnapshot(
+									clientnum, logicalInputSnapshot, logicalInputError);
+							simulationUpdateLogicalInputSnapshots.push_back({
+								{"update_index", update + 1U},
+								{"valid", logicalInputCaptured},
+								{"snapshot", logicalInputCaptured
+									? std::move(logicalInputSnapshot) : AutomatiaJson::object()},
+								{"error", logicalInputError}});
+							std::vector<std::uint64_t> updateLightmapComponentBits;
+							if (!captureLightmapDiagnosticBits(updateLightmapComponentBits))
+							{
+								updateLightmapComponentBits.clear();
+							}
+							simulationUpdateLightmapComponentBits.push_back(
+								std::move(updateLightmapComponentBits));
+							simulationUpdateLightmapHashes.push_back({
+								{"update_index", update + 1U}, {"tick", ticks},
+								{"hashes", captureLightmapHashes()}});
+						}
+					automatiaTestFirstTickTraceEnabled = false;
+					}
+					if (automatiaTestLightballFixture && firstTickReady)
+					{
+						const AutomatiaJson state = captureLightballCallbackState();
+						if (!state.is_array() || state.size() != 1)
+						{
+							preTickValidationError =
+								"production gameLogic update removed or duplicated the Lightball owner";
+						}
+						else
+						{
+							lightballCallbackStateAfterGameTick = state[0];
+						}
+					}
+			printlog("[AUTOMATIA TEST] post-gameLogic stage: ready=%d tick=%u validation=%s\n",
+				firstTickReady, static_cast<unsigned int>(ticks),
+				preTickValidationError.c_str());
+const AutomatiaJson postTickSoundSourceState = firstTickReady
+				? captureSoundSourceState() : AutomatiaJson::array();
+			const AutomatiaJson postTickChairFurnitureState = firstTickReady
+				? captureChairFurnitureState() : AutomatiaJson::array();
+			AutomatiaJson postTickEntityDiagnostics = AutomatiaJson::array();
+				if (automatiaTestFirstTick && firstTickReady)
+				{
+					for (node_t* diagnosticNode = map.entities
+						? map.entities->first : nullptr;
+						diagnosticNode; diagnosticNode = diagnosticNode->next)
+					{
+						Entity* diagnosticEntity = static_cast<Entity*>(diagnosticNode->element);
+						if (!diagnosticEntity)
+						{
+							postTickEntityDiagnostics.push_back({
+								{"node_has_entity", false},
+								{"node_list_matches", diagnosticNode->list == map.entities}});
+							continue;
+						}
+						const Sint32 signedUid = static_cast<Sint32>(diagnosticEntity->getUID());
+						const auto registered = map.entities_map.find(signedUid);
+						const bool registryMatches = registered != map.entities_map.end()
+							&& registered->second == diagnosticNode
+							&& registered->second->element == diagnosticEntity;
+						if (signedUid < 0 || diagnosticEntity->sprite < 0
+							|| !registryMatches
+							|| diagnosticNode->list != map.entities
+							|| diagnosticEntity->mynode != diagnosticNode)
+						{
+							postTickEntityDiagnostics.push_back({
+								{"uid", signedUid},
+								{"sprite", diagnosticEntity->sprite},
+								{"persistent_id", diagnosticEntity->persistentID},
+								{"player_slot_skill", diagnosticEntity->skill[2]},
+								{"path_preview_index", diagnosticEntity->skill[12]},
+								{"custom_surface_indicator", diagnosticEntity->actSpriteUseCustomSurface},
+								{"behavior_tag", automatiaTestBehaviorTag(diagnosticEntity->behavior)},
+								{"behavior_address", static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(diagnosticEntity->behavior))},
+								{"map_list_node_matches", diagnosticNode->list == map.entities
+									&& diagnosticEntity->mynode == diagnosticNode
+									&& diagnosticNode->element == diagnosticEntity},
+								{"uid_registry_entry_exists", registered != map.entities_map.end()},
+								{"uid_registry_node_matches", registryMatches},
+								{"tile_index_node_present", diagnosticEntity->myTileListNode != nullptr},
+								{"world_ui_node_present", diagnosticEntity->myWorldUIListNode != nullptr},
+								{"creature_node_present", diagnosticEntity->myCreatureListNode != nullptr},
+								{"parent_uid", diagnosticEntity->parent},
+								{"flags_no_update", diagnosticEntity->flags[NOUPDATE]},
+								{"flags_update_needed", diagnosticEntity->flags[UPDATENEEDED]},
+								{"flags_passable", diagnosticEntity->flags[PASSABLE]},
+								{"flags_sprite", diagnosticEntity->flags[SPRITE]},
+								{"flags_unclickable", diagnosticEntity->flags[UNCLICKABLE]}});
+						}
+					}
+				}
+					AutomatiaJson postTickEntityState = AutomatiaJson::array();
+					std::size_t postTickEntityCount = 0;
+					if (automatiaTestFirstTick && firstTickReady)
+					{
+						postTickEntityCount = map.entities
+							? static_cast<std::size_t>(list_Size(map.entities)) : 0U;
+						for (node_t* stateNode = map.entities
+						? map.entities->first : nullptr;
+						stateNode; stateNode = stateNode->next)
+					{
+						Entity* stateEntity = static_cast<Entity*>(stateNode->element);
+						if (!stateEntity)
+						{
+							postTickEntityState.push_back({
+								{"node_has_entity", false},
+								{"map_list_node_matches", stateNode->list == map.entities}});
+							continue;
+						}
+						const Sint32 signedUid = static_cast<Sint32>(stateEntity->getUID());
+						const auto registered = map.entities_map.find(signedUid);
+							const bool registryMatches = registered != map.entities_map.end()
+								&& registered->second == stateNode
+								&& registered->second->element == stateEntity;
+							const Entity* const boundPlayerEntity = players[clientnum]
+								? players[clientnum]->entity : nullptr;
+							bool referencedByPlayerChildren = false;
+							bool referencedByPlayerBodyparts = false;
+							if (boundPlayerEntity)
+							{
+								for (node_t* childNode = boundPlayerEntity->children.first;
+									childNode; childNode = childNode->next)
+								{
+									if (childNode->element == stateEntity)
+									{
+										referencedByPlayerChildren = true;
+										break;
+									}
+								}
+								referencedByPlayerBodyparts = std::find(
+									boundPlayerEntity->bodyparts.begin(),
+									boundPlayerEntity->bodyparts.end(), stateEntity)
+									!= boundPlayerEntity->bodyparts.end();
+							}
+							AutomatiaJson skills = AutomatiaJson::array();
+						for (const auto skill : stateEntity->skill)
+						{
+							skills.push_back(skill);
+						}
+							postTickEntityState.push_back({
+								{"uid", signedUid},
+							{"persistent_id", stateEntity->persistentID},
+							{"sprite", stateEntity->sprite},
+							{"behavior", automatiaTestBehaviorTag(stateEntity->behavior)},
+								{"parent_uid", stateEntity->parent},
+								{"custom_surface_indicator", stateEntity->actSpriteUseCustomSurface},
+								{"referenced_by_player_children", referencedByPlayerChildren},
+								{"referenced_by_player_bodyparts", referencedByPlayerBodyparts},
+							{"ticks", stateEntity->ticks},
+							{"position", {stateEntity->x, stateEntity->y,
+								stateEntity->z, stateEntity->yaw}},
+							{"playable_floor", stateEntity->playableFloor},
+							{"authored_map_layer", stateEntity->authoredMapLayer},
+							{"spatial_revision", stateEntity->spatialRevision},
+							{"skills", std::move(skills)},
+							{"map_list_node_matches", stateNode->list == map.entities
+								&& stateEntity->mynode == stateNode
+								&& stateNode->element == stateEntity},
+							{"uid_registry_entry_exists", registered != map.entities_map.end()},
+							{"uid_registry_node_matches", registryMatches},
+							{"tile_index_node_present", stateEntity->myTileListNode != nullptr},
+							{"world_ui_node_present", stateEntity->myWorldUIListNode != nullptr},
+							{"creature_node_present", stateEntity->myCreatureListNode != nullptr},
+							{"flags", {
+								{"passable", stateEntity->flags[PASSABLE]},
+								{"no_update", stateEntity->flags[NOUPDATE]},
+								{"update_needed", stateEntity->flags[UPDATENEEDED]},
+								{"invisible", stateEntity->flags[INVISIBLE]},
+									{"sprite", stateEntity->flags[SPRITE]},
+									{"overdraw", stateEntity->flags[OVERDRAW]},
+									{"genius", stateEntity->flags[GENIUS]},
+									{"unclickable", stateEntity->flags[UNCLICKABLE]}}}});
+						}
+					}
+					AutomatiaJson postTickTorchResources = AutomatiaJson::array();
+					if (automatiaTestFirstTick && firstTickReady)
+					{
+						for (node_t* torchNode = map.entities
+							? map.entities->first : nullptr;
+							torchNode; torchNode = torchNode->next)
+						{
+							Entity* torch = static_cast<Entity*>(torchNode->element);
+							if (!torch || automatiaTestBehaviorTag(torch->behavior) != "actTorch")
+							{
+								continue;
+							}
+							light_t* torchLight = torch->light;
+							node_t* ownedLightNode = nullptr;
+							std::size_t globalLightCount = 0;
+							for (node_t* lightNode = light_l.first;
+								lightNode; lightNode = lightNode->next)
+							{
+								++globalLightCount;
+								if (torchLight && lightNode->element == torchLight)
+								{
+									ownedLightNode = lightNode;
+								}
+							}
+							AutomatiaJson lightEvidence = {
+								{"pointer_present", torchLight != nullptr},
+								{"registered_in_light_list", ownedLightNode != nullptr},
+								{"global_light_count", globalLightCount}};
+								if (ownedLightNode)
+								{
+								const bool radiusBounded = torchLight->radius >= 0
+									&& torchLight->radius <= 64;
+								const std::size_t diameter = radiusBounded
+									? static_cast<std::size_t>(torchLight->radius) * 2 + 1 : 0;
+								const std::size_t contributionCount =
+									torchLight->contributionLayerCount >= 1
+									&& torchLight->contributionLayerCount <= MAPLAYERS
+									? static_cast<std::size_t>(torchLight->contributionLayerCount) : 0;
+								const std::size_t localTileCount = diameter * diameter
+									* contributionCount;
+								const bool boundedLightBuffer = radiusBounded
+									&& contributionCount != 0
+									&& localTileCount <= 200000
+									&& (localTileCount == 0 || torchLight->tiles != nullptr);
+								lightEvidence.update({
+									{"node_matches_light", torchLight->node == ownedLightNode},
+									{"node_list_matches", ownedLightNode->list == &light_l},
+									{"x", torchLight->x}, {"y", torchLight->y},
+									{"radius", torchLight->radius},
+									{"layer", torchLight->layer},
+									{"playable_floor", torchLight->playableFloor},
+									{"index", torchLight->index},
+									{"source_tag", torchLight->sourceTag},
+									{"contribution_layer_count", torchLight->contributionLayerCount},
+									{"contribution_layers", AutomatiaJson::array()},
+									{"local_tiles_bounded", boundedLightBuffer},
+									{"local_tiles", AutomatiaJson::array()}});
+								if (boundedLightBuffer)
+								{
+									for (std::size_t contribution = 0;
+										contribution < contributionCount; ++contribution)
+									{
+										lightEvidence["contribution_layers"].push_back(
+											torchLight->contributionLayers[contribution]);
+										for (std::size_t localIndex = 0;
+											localIndex < diameter * diameter; ++localIndex)
+										{
+											const vec4_t& value = torchLight->tiles[
+												contribution * diameter * diameter + localIndex];
+											lightEvidence["local_tiles"].push_back({
+												value.x, value.y, value.z, value.w});
+										}
+									}
+								}
+								}
+								std::size_t ownedWorldUITooltipCount = 0;
+								bool worldUITooltipNodesMatch = map.worldUI != nullptr;
+								for (node_t* tooltipNode = map.worldUI
+									? map.worldUI->first : nullptr;
+									tooltipNode; tooltipNode = tooltipNode->next)
+								{
+									Entity* const tooltip = static_cast<Entity*>(tooltipNode->element);
+									if (!tooltip)
+									{
+										worldUITooltipNodesMatch = false;
+										continue;
+									}
+									if (tooltip->parent == torch->getUID()
+										&& tooltip->behavior == &actSpriteWorldTooltip)
+									{
+										++ownedWorldUITooltipCount;
+										worldUITooltipNodesMatch = worldUITooltipNodesMatch
+											&& tooltipNode->list == map.worldUI
+											&& tooltip->mynode == tooltipNode
+											&& tooltipNode->element == tooltip;
+
+									}
+				}
+								postTickTorchResources.push_back({
+								{"uid", static_cast<Sint32>(torch->getUID())},
+								{"sprite", torch->sprite}, {"ticks", torch->ticks},
+								{"position", {torch->x, torch->y, torch->z, torch->yaw}},
+								{"playable_floor", torch->playableFloor},
+								{"structural_lightmap_layer", torch->structuralLightmapLayer()},
+								{"lighting_skill", torch->skill[0]},
+								{"flicker_skill", torch->skill[1]},
+									{"fire_skill", torch->skill[3]},
+									{"map_list_node_matches", torchNode->list == map.entities
+										&& torch->mynode == torchNode
+										&& torchNode->element == torch},
+									{"world_ui_tooltip_count", ownedWorldUITooltipCount},
+									{"world_ui_tooltip_nodes_match", worldUITooltipNodesMatch},
+									{"entity_world_ui_auxiliary_node_present",
+										torch->myWorldUIListNode != nullptr},
+									{"sound_handle_present", torch->entity_sound != nullptr},
+									{"light", std::move(lightEvidence)}});
+						}
+					}
+						AutomatiaJson postTickRuntimeLightFields = AutomatiaJson::array();
+						if (automatiaTestFirstTick && firstTickReady)
+						{
+							std::size_t lightListOrder = 0;
+							for (node_t* lightNode = light_l.first; lightNode;
+								lightNode = lightNode->next, ++lightListOrder)
+							{
+								const light_t* const currentLight =
+									static_cast<const light_t*>(lightNode->element);
+								AutomatiaJson owners = AutomatiaJson::array();
+								if (currentLight)
+								{
+									for (node_t* entityNode = map.entities
+										? map.entities->first : nullptr;
+										entityNode; entityNode = entityNode->next)
+									{
+										Entity* const owner =
+											static_cast<Entity*>(entityNode->element);
+										if (!owner || owner->light != currentLight)
+										{
+											continue;
+										}
+										const auto registered = map.entities_map.find(
+											static_cast<Sint32>(owner->getUID()));
+										owners.push_back({
+											{"uid", owner->getUID()},
+											{"sprite", owner->sprite},
+											{"persistent_id", owner->persistentID},
+											{"behavior", automatiaTestBehaviorTag(owner->behavior)},
+											{"ticks", owner->ticks},
+											{"map_list_node_matches", entityNode->list == map.entities
+												&& owner->mynode == entityNode
+												&& entityNode->element == owner},
+											{"uid_registry_node_matches",
+												registered != map.entities_map.end()
+												&& registered->second == entityNode
+												&& registered->second->element == owner}});
+									}
+								}
+								AutomatiaJson contributionLayers = AutomatiaJson::array();
+								if (currentLight && currentLight->contributionLayerCount > 0
+									&& currentLight->contributionLayerCount <= MAPLAYERS)
+								{
+									for (int contribution = 0;
+										contribution < currentLight->contributionLayerCount;
+										++contribution)
+									{
+										contributionLayers.push_back(
+											currentLight->contributionLayers[contribution]);
+									}
+								}
+								const std::uint64_t fieldFingerprint = currentLight
+									? runtimeLightFieldFingerprint(*currentLight) : 0;
+								postTickRuntimeLightFields.push_back({
+									{"light_list_order", lightListOrder},
+									{"light_present", currentLight != nullptr},
+									{"light_node_matches", currentLight
+										&& currentLight->node == lightNode
+										&& lightNode->list == &light_l
+										&& lightNode->element == currentLight},
+									{"field_fingerprint_valid", fieldFingerprint != 0},
+									{"field_fingerprint",
+										AutomatiaEvidence::hashToHex(fieldFingerprint)},
+									{"x", currentLight ? currentLight->x : 0},
+									{"y", currentLight ? currentLight->y : 0},
+									{"radius", currentLight ? currentLight->radius : 0},
+									{"layer", currentLight ? currentLight->layer : 0},
+									{"playable_floor", currentLight
+										? currentLight->playableFloor : PlayableFloorId{}},
+									{"index", currentLight ? currentLight->index : 0},
+									{"source_tag", currentLight ? currentLight->sourceTag : 0},
+									{"contribution_layers", std::move(contributionLayers)},
+									{"owners", std::move(owners)}});
+							}
+						}
+						AutomatiaJson postTickLightmapHashes = AutomatiaJson::array();
+						if (automatiaTestFirstTick && firstTickReady)
+						{
+							postTickLightmapDiagnosticCaptured =
+								captureLightmapDiagnosticBits(postTickLightmapComponentBits);
+							for (int view = 0; view < MAXPLAYERS + 1; ++view)
+							{
+								std::uint64_t hash = 14695981039346656037ull;
+								const std::vector<vec4_t>& values = lightmaps[view];
+								for (const vec4_t& value : values)
+								{
+									for (const double component : {
+										static_cast<double>(value.x), static_cast<double>(value.y),
+										static_cast<double>(value.z), static_cast<double>(value.w)})
+									{
+										std::uint64_t bits = 0;
+										std::memcpy(&bits, &component, sizeof(bits));
+										for (unsigned int shift = 0; shift < 64; shift += 8)
+										{
+											hash ^= static_cast<std::uint8_t>(bits >> shift);
+											hash *= 1099511628211ull;
+										}
+									}
+								}
+								postTickLightmapHashes.push_back({
+									{"view", view}, {"value_count", values.size()},
+									{"fnv1a64_double_values", AutomatiaEvidence::hashToHex(hash)}});
+							}
+						}
+						AutomatiaJson postTickRng = AutomatiaJson::object();
+				if (automatiaTestFirstTick && firstTickReady)
+				{
+					postTickRng = {
+						{"local", automatiaSerializeRng(local_rng)},
+						{"net", automatiaSerializeRng(net_rng)},
+						{"map", automatiaSerializeRng(map_rng)},
+						{"map_server", automatiaSerializeRng(map_server_rng)},
+						{"map_sequence", automatiaSerializeRng(map_sequence_rng)}};
+				}
+			AutomatiaJson postTickCanonicalHashes = AutomatiaJson::object();
+			AutomatiaJson postTickCanonicalSnapshot = AutomatiaJson::object();
+			if (automatiaTestFirstTick && firstTickReady)
+			{
+				const AutomatiaEvidence::Snapshot canonicalSnapshot =
+						automatiaBuildEvidenceSnapshot(clientnum);
+					const AutomatiaEvidence::Hashes canonicalHashes =
+						AutomatiaEvidence::hashSnapshot(canonicalSnapshot);
+					postTickCanonicalHashes = {
+						{"tick", canonicalSnapshot.tick},
+						{"root", AutomatiaEvidence::hashToHex(canonicalHashes.root)},
+						{"categories", AutomatiaJson::object()}};
+				for (const auto& category : canonicalHashes.categories)
+				{
+					postTickCanonicalHashes["categories"][category.first] =
+						AutomatiaEvidence::hashToHex(category.second);
+				}
+						postTickCanonicalSnapshot = AutomatiaEvidence::snapshotToJson(
+							canonicalSnapshot, &canonicalHashes, true);
+					}
+					if (automatiaTestLightballFixture && firstTickReady)
+					{
+						std::string clientRoleError;
+						if (!runLightballRemoteClientUpdates(
+							12, lightballClientPresentationTrace, clientRoleError))
+						{
+							preTickValidationError = clientRoleError;
+							firstTickReady = false;
+						}
+					}
+					bool lightballTeardownSucceeded = true;
+					bool clientLightTeardownSucceeded = false;
+					AutomatiaJson clientLightTeardown = AutomatiaJson::object();
+					std::vector<Uint8> capturedServerEntityDeleteApplication;
+					std::uint32_t capturedServerDeletedEntityUid = 0;
+				if (automatiaTestLightballFixture && firstTickReady)
+				{
+					Entity* ball = nullptr;
+					for (node_t* node = map.entities ? map.entities->first : nullptr;
+						node; node = node->next)
+					{
+						Entity* const candidate = static_cast<Entity*>(node->element);
+						if (candidate && candidate->behavior == &actMagiclightBall
+							&& candidate->sprite == 174)
+						{
+							if (ball)
+							{
+								ball = nullptr;
+								break;
+							}
+							ball = candidate;
+						}
+					}
+					spell_t* const spell = ball && ball->children.first
+						? static_cast<spell_t*>(ball->children.first->element) : nullptr;
+					list_t* const sustainAliases = spell && spell->sustain_node
+						? spell->sustain_node->list : nullptr;
+					light_t* const ownedLight = ball ? ball->light : nullptr;
+					const auto lightAddress = reinterpret_cast<std::uintptr_t>(ownedLight);
+					const auto spellAddress = reinterpret_cast<std::uintptr_t>(spell);
+					const std::uint32_t uid = ball ? ball->getUID() : 0;
+					const std::size_t entityCountBefore = map.entities
+						? static_cast<std::size_t>(list_Size(map.entities)) : 0;
+					const std::size_t lightCountBefore =
+						static_cast<std::size_t>(list_Size(&light_l));
+					const std::size_t aliasCountBefore = sustainAliases
+						? static_cast<std::size_t>(list_Size(sustainAliases)) : 0;
+						bool validBefore = ball && spell && spell->sustain && ownedLight
+							&& sustainAliases && aliasCountBefore > 0 && uid != 0
+							&& ball->mynode && ball->mynode->list == map.entities;
+							bool callbackInvoked = false;
+							AutomatiaJson serverUnch = AutomatiaJson::object();
+							bool serverUnchSucceeded = false;
+							std::array<IPaddress, MAXPLAYERS> isolatedClientAddresses{};
+							struct ReleaseServerPacketProbe
+							{
+								UDPpacket* packet;
+								~ReleaseServerPacketProbe()
+								{
+									if (packet)
+									{
+										SDLNet_FreePacket(packet);
+									}
+								}
+							} serverPacketProbe{validBefore
+								? SDLNet_AllocPacket(NET_PACKET_SIZE) : nullptr};
+							if (validBefore && players[MAXPLAYERS - 1]
+								&& players[0] && players[0]->entity
+								&& serverPacketProbe.packet && serverPacketProbe.packet->data)
+						{
+							struct RestoreServerPacketProbeState
+							{
+									int previousMultiplayer = multiplayer;
+									int previousClientnum = clientnum;
+									bool previousDirectConnect = directConnect;
+									UDPpacket* previousNetPacket = net_packet;
+									IPaddress* previousNetClients = net_clients;
+									Entity* previousRemoteEntity = players[MAXPLAYERS - 1]->entity;
+									bool previousDisconnected = client_disconnected[MAXPLAYERS - 1];
+									node_t* previousQueueHead = safePacketsSent.first;
+								std::function<int(const UDPpacket*, int)> previousCapture =
+									std::move(automatiaTestSafePacketCapture);
+
+								~RestoreServerPacketProbeState()
+								{
+									while (safePacketsSent.first
+										&& safePacketsSent.first != previousQueueHead)
+									{
+										list_RemoveNode(safePacketsSent.first);
+									}
+										players[MAXPLAYERS - 2] = previousMissingRemotePlayer;
+										players[MAXPLAYERS - 1]->entity = previousRemoteEntity;
+										client_disconnected[MAXPLAYERS - 1] = previousDisconnected;
+										net_packet = previousNetPacket;
+										net_clients = previousNetClients;
+									multiplayer = previousMultiplayer;
+									clientnum = previousClientnum;
+									directConnect = previousDirectConnect;
+									automatiaTestSafePacketCapture = std::move(previousCapture);
+								}
+								Player* previousMissingRemotePlayer = players[MAXPLAYERS - 2];
+							} restorePacketProbeState;
+								const std::uint32_t spellId = spell->ID;
+								const int remoteSlot = MAXPLAYERS - 1;
+								const int peerIndex = remoteSlot - 1;
+								isolatedClientAddresses[peerIndex].host = 0x7f000001U;
+								isolatedClientAddresses[peerIndex].port = 0x3412U;
+								net_packet = serverPacketProbe.packet;
+								net_clients = isolatedClientAddresses.data();
+							const std::size_t queueSizeBefore =
+								static_cast<std::size_t>(list_Size(&safePacketsSent));
+							players[remoteSlot - 1] = nullptr;
+							players[remoteSlot]->entity = players[0]->entity;
+							client_disconnected[remoteSlot] = false;
+							multiplayer = SERVER;
+								clientnum = 0;
+								directConnect = true;
+								AutomatiaJson serverPacketCaptureTrace = AutomatiaJson::array();
+								std::size_t capturedUnchPackets = 0;
+								automatiaTestSafePacketCapture = [&](const UDPpacket* packet,
+									int recipient) {
+									const bool safeHeaderValid = packet && packet->data
+										&& packet->len >= 9
+										&& std::memcmp(packet->data, "SAFE", 4) == 0
+										&& packet->data[4] == 0;
+									const std::string applicationType = safeHeaderValid
+										&& packet->len >= 13
+										? std::string(reinterpret_cast<const char*>(packet->data + 9), 4)
+										: std::string{};
+									if (applicationType == "ENTD" && safeHeaderValid
+										&& packet->len == 17)
+									{
+										capturedServerEntityDeleteApplication.assign(
+											packet->data + 9, packet->data + 17);
+										capturedServerDeletedEntityUid = SDLNet_Read32(
+											packet->data + 13);
+									}
+									const bool targetValid = packet && net_clients
+										&& packet->address.host == net_clients[peerIndex].host
+										&& packet->address.port == net_clients[peerIndex].port;
+									AutomatiaJson capturedPacketBytes = AutomatiaJson::array();
+									if (packet && packet->data)
+									{
+										const int capturedLength = std::max(0, std::min(packet->len, 24));
+										for (int i = 0; i < capturedLength; ++i)
+										{
+											capturedPacketBytes.push_back(packet->data[i]);
+										}
+									}
+									const std::size_t queueSizeAtCapture =
+										static_cast<std::size_t>(list_Size(&safePacketsSent));
+									const bool queueEntryAdded = queueSizeAtCapture
+										== queueSizeBefore + serverPacketCaptureTrace.size() + 1;
+									serverPacketCaptureTrace.push_back({
+										{"application_type", applicationType},
+										{"packet_length", packet ? packet->len : -1},
+										{"packet_bytes", std::move(capturedPacketBytes)},
+										{"recipient_slot", recipient + 1},
+										{"safe_frame_valid", safeHeaderValid},
+										{"target_address_valid", targetValid},
+										{"queue_size_at_capture", queueSizeAtCapture},
+										{"queue_entry_added", queueEntryAdded}});
+									if (applicationType == "UNCH")
+									{
+										++capturedUnchPackets;
+										const bool appPayloadValid = safeHeaderValid
+											&& packet->len == 18
+											&& static_cast<int>(packet->data[13]) == remoteSlot
+											&& SDLNet_Read32(packet->data + 14) == spellId;
+										serverUnch = {
+											{"production_callback_invoked", true},
+											{"captured_before_transport", true},
+											{"network_delivery_claimed", false},
+											{"safe_frame_valid", safeHeaderValid},
+											{"application_payload_valid", appPayloadValid},
+											{"application_type", applicationType},
+											{"safe_sender_slot", safeHeaderValid
+												? static_cast<int>(packet->data[4]) : -1},
+											{"recipient_slot", recipient + 1},
+											{"application_slot", appPayloadValid
+												? static_cast<int>(packet->data[13]) : -1},
+											{"spell_id_matches", appPayloadValid},
+											{"spell_id", appPayloadValid
+												? SDLNet_Read32(packet->data + 14) : 0U},
+											{"target_address_matches_configured_remote_slot", targetValid},
+											{"queue_entry_added", queueEntryAdded},
+											{"queue_size_at_capture", queueSizeAtCapture},
+											{"queue_size_before_send", queueSizeBefore}};
+									}
+									// This seam records the production-created SAFE packet and
+									// substitutes only a successful local transport result. It
+									// never claims delivery to a real network peer.
+									return safeHeaderValid && targetValid ? 1 : 0;
+								};
+							spell->sustain = false;
+							callbackInvoked =
+								invokeLightballCallbackWithProductionContext(ball);
+							const std::size_t queueSizeAfter =
+								static_cast<std::size_t>(list_Size(&safePacketsSent));
+							const auto removedUid = map.entities_map.find(
+								static_cast<Sint32>(uid));
+							serverUnchSucceeded = callbackInvoked
+								&& serverUnch.value("production_callback_invoked", false)
+								&& serverUnch.value("captured_before_transport", false)
+								&& !serverUnch.value("network_delivery_claimed", true)
+								&& serverUnch.value("safe_frame_valid", false)
+								&& serverUnch.value("application_payload_valid", false)
+								&& serverUnch.value("target_address_matches_configured_remote_slot", false)
+								&& serverUnch.value("queue_entry_added", false)
+								&& serverUnch.value("recipient_slot", -1) == remoteSlot
+								&& serverUnch.value("application_slot", -1) == remoteSlot
+								&& capturedUnchPackets == 1
+								&& serverPacketCaptureTrace.size() == 2
+								&& serverPacketCaptureTrace[0].value("application_type", std::string{}) == "UNCH"
+								&& serverPacketCaptureTrace[1].value("application_type", std::string{}) == "ENTD"
+								&& serverPacketCaptureTrace[1].value("safe_frame_valid", false)
+								&& serverPacketCaptureTrace[1].value("recipient_slot", -1) == remoteSlot
+								&& serverPacketCaptureTrace[1].value("target_address_valid", false)
+									&& queueSizeAfter == queueSizeBefore + serverPacketCaptureTrace.size()
+									&& removedUid == map.entities_map.end();
+								serverUnch["outgoing_packet_trace"] = serverPacketCaptureTrace;
+							}
+							else if (validBefore)
+							{
+								serverUnch = {
+									{"production_callback_invoked", false},
+									{"captured_before_transport", false},
+									{"network_delivery_claimed", false},
+									{"probe_setup_valid", false}};
+								preTickValidationError =
+									"server Lightball packet probe prerequisites are unavailable";
+							}
+						bool lightPointerStillRegistered = false;
+					for (node_t* node = light_l.first; node; node = node->next)
+					{
+						if (reinterpret_cast<std::uintptr_t>(node->element) == lightAddress)
+						{
+							lightPointerStillRegistered = true;
+							break;
+						}
+					}
+					bool spellAliasStillRegistered = false;
+					for (node_t* node = sustainAliases ? sustainAliases->first : nullptr;
+						node; node = node->next)
+					{
+						if (reinterpret_cast<std::uintptr_t>(node->element) == spellAddress)
+						{
+							spellAliasStillRegistered = true;
+							break;
+						}
+					}
+					const auto remainingUid = map.entities_map.find(
+						static_cast<Sint32>(uid));
+					const std::size_t entityCountAfter = map.entities
+						? static_cast<std::size_t>(list_Size(map.entities)) : 0;
+					const std::size_t lightCountAfter =
+						static_cast<std::size_t>(list_Size(&light_l));
+					const std::size_t aliasCountAfter = sustainAliases
+						? static_cast<std::size_t>(list_Size(sustainAliases)) : 0;
+					const AutomatiaJson remainingBalls = captureLightballCallbackState();
+					lightballTeardown = {
+						{"requested", true}, {"valid_before", validBefore},
+							{"callback_invoked", callbackInvoked},
+						{"entity_removed", validBefore && entityCountAfter + 1 == entityCountBefore},
+						{"uid_registration_removed", remainingUid == map.entities_map.end()},
+						{"light_removed", validBefore && !lightPointerStillRegistered
+							&& lightCountAfter + 1 == lightCountBefore},
+						{"sustain_alias_removed", validBefore && !spellAliasStillRegistered
+							&& aliasCountAfter + 1 == aliasCountBefore},
+							{"remaining_lightball_count", remainingBalls.is_array()
+								? remainingBalls.size() : 0},
+							{"server_unch", serverUnch},
+							{"server_unch_verified", serverUnchSucceeded},
+							{"lightmap_hashes_after", captureLightballMapLightingState()}};
+						lightballTeardownSucceeded = validBefore && callbackInvoked
+						&& lightballTeardown.value("entity_removed", false)
+						&& lightballTeardown.value("uid_registration_removed", false)
+						&& lightballTeardown.value("light_removed", false)
+							&& lightballTeardown.value("sustain_alias_removed", false)
+							&& lightballTeardown.value("server_unch_verified", false)
+						&& lightballTeardown.value("remaining_lightball_count", std::size_t{1}) == 0;
+						if (lightballTeardownSucceeded
+							&& capturedServerEntityDeleteApplication.size() == 8
+							&& capturedServerDeletedEntityUid != 0
+							&& SDLNet_Read32(capturedServerEntityDeleteApplication.data()) == 'ENTD'
+							&& SDLNet_Read32(capturedServerEntityDeleteApplication.data() + 4)
+								== capturedServerDeletedEntityUid)
+						{
+							Entity* const caster = players[0] ? players[0]->entity : nullptr;
+							Stat* const casterStats = caster ? caster->getStats() : nullptr;
+							spell_t* const castRequest = copySpell(&spell_light);
+							const std::array<int, 3> originalProficiencies = casterStats
+								? std::array<int, 3>{
+									casterStats->getProficiency(PRO_SORCERY),
+									casterStats->getProficiency(PRO_MYSTICISM),
+									casterStats->getProficiency(PRO_THAUMATURGY)}
+								: std::array<int, 3>{};
+							const Sint32 savedCasterMana = casterStats ? casterStats->MP : 0;
+							if (castRequest)
+							{
+								castRequest->sustain = true;
+							}
+							if (casterStats && castRequest)
+							{
+								casterStats->setProficiency(PRO_SORCERY,
+									std::max(originalProficiencies[0], SKILL_LEVEL_EXPERT));
+								casterStats->setProficiency(PRO_MYSTICISM,
+									std::max(originalProficiencies[1], SKILL_LEVEL_EXPERT));
+								casterStats->setProficiency(PRO_THAUMATURGY,
+									std::max(originalProficiencies[2], SKILL_LEVEL_EXPERT));
+							}
+							Entity* const clientReplica = caster && casterStats && castRequest
+								&& casterStats->MP > 0
+								? castSpell(caster->getUID(), castRequest, false, false, false)
+								: nullptr;
+							if (castRequest)
+							{
+								spellDeconstructor(castRequest);
+							}
+							if (casterStats && castRequest)
+							{
+								casterStats->setProficiency(PRO_SORCERY, originalProficiencies[0]);
+								casterStats->setProficiency(PRO_MYSTICISM, originalProficiencies[1]);
+								casterStats->setProficiency(PRO_THAUMATURGY, originalProficiencies[2]);
+								casterStats->MP = savedCasterMana;
+							}
+							if (clientReplica && clientReplica->behavior == &actMagiclightBall
+								&& clientReplica->children.first
+								&& map.entities_map.find(static_cast<Sint32>(
+									capturedServerDeletedEntityUid)) == map.entities_map.end())
+							{
+								clientReplica->setUID(capturedServerDeletedEntityUid);
+								spell_t* const replicaSpell = static_cast<spell_t*>(
+									clientReplica->children.first->element);
+								list_t* const replicaAliases = replicaSpell
+									&& replicaSpell->sustain_node
+									? replicaSpell->sustain_node->list : nullptr;
+									std::uintptr_t replicaLightAddress = 0;
+								const std::size_t entitiesBeforeClientDelete = map.entities
+									? static_cast<std::size_t>(list_Size(map.entities)) : 0;
+								const std::size_t lightsBeforeClientDelete =
+									static_cast<std::size_t>(list_Size(&light_l));
+								const std::size_t aliasesBeforeClientDelete = replicaAliases
+									? static_cast<std::size_t>(list_Size(replicaAliases)) : 0;
+								struct RestoreClientDeleteProbeState
+								{
+									int previousMultiplayer = multiplayer;
+									int previousClientnum = clientnum;
+									UDPpacket* previousPacket = net_packet;
+									Player* previousGapSlot = players[MAXPLAYERS - 2];
+									UDPpacket* packet;
+									int previousLength;
+									int previousChannel;
+									IPaddress previousAddress;
+									std::vector<Uint8> previousData;
+									~RestoreClientDeleteProbeState()
+									{
+										if (packet && packet->data
+											&& previousData.size() == NET_PACKET_SIZE)
+										{
+											std::memcpy(packet->data, previousData.data(),
+												previousData.size());
+											packet->len = previousLength;
+											packet->channel = previousChannel;
+											packet->address = previousAddress;
+										}
+										net_packet = previousPacket;
+										players[MAXPLAYERS - 2] = previousGapSlot;
+										multiplayer = previousMultiplayer;
+										clientnum = previousClientnum;
+									}
+								} clientDeleteProbeState{multiplayer, clientnum, net_packet,
+									players[MAXPLAYERS - 2], serverPacketProbe.packet,
+									serverPacketProbe.packet->len, serverPacketProbe.packet->channel,
+									serverPacketProbe.packet->address,
+									std::vector<Uint8>(serverPacketProbe.packet->data,
+										serverPacketProbe.packet->data + NET_PACKET_SIZE)};
+								net_packet = serverPacketProbe.packet;
+								players[MAXPLAYERS - 2] = nullptr;
+								multiplayer = CLIENT;
+								clientnum = MAXPLAYERS - 1;
+								const bool clientCallbackInvoked =
+									invokeLightballCallbackWithProductionContext(clientReplica);
+									const bool clientLightCreated = clientCallbackInvoked
+										&& clientReplica->light
+										&& static_cast<std::size_t>(list_Size(&light_l))
+											== lightsBeforeClientDelete + 1;
+									if (clientLightCreated)
+									{
+										replicaLightAddress = reinterpret_cast<std::uintptr_t>(
+											clientReplica->light);
+									}
+								std::memcpy(net_packet->data,
+									capturedServerEntityDeleteApplication.data(),
+									capturedServerEntityDeleteApplication.size());
+								net_packet->len = 7;
+								const bool malformedRejected =
+									!automatiaTestApplyClientEntityDeletePacket()
+									&& map.entities_map.find(static_cast<Sint32>(
+										capturedServerDeletedEntityUid)) != map.entities_map.end()
+									&& clientReplica->light != nullptr;
+								net_packet->len = static_cast<int>(
+									capturedServerEntityDeleteApplication.size());
+								const bool clientDeleteDispatched = clientLightCreated
+									&& automatiaTestApplyClientEntityDeletePacket();
+								const auto removedReplicaUid = map.entities_map.find(
+									static_cast<Sint32>(capturedServerDeletedEntityUid));
+								bool replicaLightStillRegistered = false;
+								for (node_t* node = light_l.first; node; node = node->next)
+								{
+									if (reinterpret_cast<std::uintptr_t>(node->element)
+										== replicaLightAddress)
+									{
+										replicaLightStillRegistered = true;
+										break;
+									}
+								}
+								const std::size_t entitiesAfterClientDelete = map.entities
+									? static_cast<std::size_t>(list_Size(map.entities)) : 0;
+								const std::size_t lightsAfterClientDelete =
+									static_cast<std::size_t>(list_Size(&light_l));
+								const std::size_t aliasesAfterClientDelete = replicaAliases
+									? static_cast<std::size_t>(list_Size(replicaAliases)) : 0;
+								Entity* deleteTombstone = nullptr;
+								node_t* deleteTombstoneNode = nullptr;
+								std::size_t deleteTombstoneCount = 0;
+								for (node_t* node = removedEntities.first; node; node = node->next)
+								{
+									Entity* const candidate = static_cast<Entity*>(node->element);
+									if (candidate && candidate->getUID()
+										== capturedServerDeletedEntityUid)
+									{
+										deleteTombstone = candidate;
+										deleteTombstoneNode = node;
+										++deleteTombstoneCount;
+									}
+								}
+								if (deleteTombstoneNode && deleteTombstoneCount == 1)
+								{
+									list_RemoveNode(deleteTombstoneNode);
+								}
+								clientLightTeardown = {
+									{"server_safe_entd_payload_reused", true},
+									{"server_entd_uid_matches_client_replica", true},
+									{"production_client_callback_invoked", clientCallbackInvoked},
+									{"client_local_light_created", clientLightCreated},
+									{"malformed_delete_rejected_without_mutation", malformedRejected},
+									{"production_entd_handler_invoked", clientDeleteDispatched},
+									{"entity_registration_removed", removedReplicaUid == map.entities_map.end()},
+									{"entity_list_node_removed", entitiesAfterClientDelete + 1
+										== entitiesBeforeClientDelete},
+									{"client_light_unlinked", !replicaLightStillRegistered
+											&& lightsAfterClientDelete == lightsBeforeClientDelete},
+									{"sustain_alias_removed", replicaAliases
+										&& aliasesAfterClientDelete + 1 == aliasesBeforeClientDelete},
+									{"single_removed_entity_tombstone_created_and_cleaned",
+										deleteTombstoneCount == 1 && deleteTombstone != nullptr},
+									{"client_local_light_handle_serialized", false}};
+								clientLightTeardownSucceeded = clientCallbackInvoked
+									&& clientLightCreated && malformedRejected && clientDeleteDispatched
+									&& removedReplicaUid == map.entities_map.end()
+									&& entitiesAfterClientDelete + 1 == entitiesBeforeClientDelete
+									&& !replicaLightStillRegistered
+									&& lightsAfterClientDelete == lightsBeforeClientDelete
+									&& replicaAliases
+									&& aliasesAfterClientDelete + 1 == aliasesBeforeClientDelete
+									&& deleteTombstoneCount == 1 && deleteTombstone != nullptr;
+							}
+						if (!clientLightTeardownSucceeded)
+						{
+							lightballTeardownSucceeded = false;
+							preTickValidationError =
+								"production client ENTD did not release the reconstructed Lightball Light and ownership";
+						}
+						AutomatiaJson connectedManaExpiration = AutomatiaJson::object();
+						bool connectedManaExpirationSucceeded = false;
+						if (lightballTeardownSucceeded && clientLightTeardownSucceeded)
+						{
+							auto runConnectedManaExpiration = [&]() -> AutomatiaJson {
+								Entity* const caster = players[0] ? players[0]->entity : nullptr;
+								Stat* const casterStats = caster ? caster->getStats() : nullptr;
+								spell_t* const castRequest = copySpell(&spell_light);
+								const std::array<int, 3> originalProficiencies = casterStats
+									? std::array<int, 3>{
+										casterStats->getProficiency(PRO_SORCERY),
+										casterStats->getProficiency(PRO_MYSTICISM),
+										casterStats->getProficiency(PRO_THAUMATURGY)}
+									: std::array<int, 3>{};
+								const Sint32 originalMana = casterStats ? casterStats->MP : 0;
+								struct RestoreConnectedCaster
+								{
+									Stat* stats;
+									std::array<int, 3> proficiencies;
+									Sint32 mana;
+									~RestoreConnectedCaster()
+									{
+										if (!stats) return;
+										stats->setProficiency(PRO_SORCERY, proficiencies[0]);
+										stats->setProficiency(PRO_MYSTICISM, proficiencies[1]);
+										stats->setProficiency(PRO_THAUMATURGY, proficiencies[2]);
+										stats->MP = mana;
+									}
+								} restoreCaster{casterStats, originalProficiencies, originalMana};
+								if (castRequest)
+								{
+									castRequest->sustain = true;
+								}
+								if (casterStats && castRequest)
+								{
+									casterStats->setProficiency(PRO_SORCERY,
+										std::max(originalProficiencies[0], SKILL_LEVEL_EXPERT));
+									casterStats->setProficiency(PRO_MYSTICISM,
+										std::max(originalProficiencies[1], SKILL_LEVEL_EXPERT));
+									casterStats->setProficiency(PRO_THAUMATURGY,
+										std::max(originalProficiencies[2], SKILL_LEVEL_EXPERT));
+								}
+								const int effectiveAbility = caster && casterStats && castRequest
+									? getEffectiveSpellcastingAbility(caster, casterStats, castRequest) : 0;
+								const AutomatiaJson rngBeforeCast = automatiaSerializeRng(local_rng);
+								Entity* const ball = caster && casterStats && castRequest
+									&& casterStats->MP > 0
+									&& effectiveAbility >= SPELLCASTING_BEGINNER
+									? castSpell(caster->getUID(), castRequest, false, false, false)
+									: nullptr;
+								const AutomatiaJson rngAfterCast = automatiaSerializeRng(local_rng);
+								if (castRequest) spellDeconstructor(castRequest);
+								AutomatiaJson result = {
+									{"cast_via_production_castSpell", ball != nullptr},
+									{"spellcasting_ability", effectiveAbility},
+									{"skilled_caster_setup", effectiveAbility >= SPELLCASTING_BEGINNER},
+									{"local_rng_before_cast", rngBeforeCast},
+									{"local_rng_after_cast", rngAfterCast},
+									{"valid_player_and_sustained_spell", false},
+									{"mana_depleted_via_safeConsumeMP", false},
+									{"channel_expired_without_mana", false},
+									{"connected_slot_with_roster_gap", false},
+									{"slot_13_is_null", false},
+									{"unch_packet_valid", false},
+									{"entd_packet_valid", false},
+									{"queue_entries_added", 0},
+									{"callback_rng_unchanged", false},
+									{"callback_uid_allocator_unchanged", false},
+									{"entity_uid_removed", false},
+									{"owned_light_removed", false},
+									{"sustain_alias_removed", false}};
+								if (!ball || ball->behavior != &actMagiclightBall
+									|| !ball->children.first || !ball->children.first->element)
+								{
+									return result;
+								}
+								spell_t* const spell = static_cast<spell_t*>(
+									ball->children.first->element);
+								list_t* const aliases = spell->sustain_node
+									? spell->sustain_node->list : nullptr;
+								const bool validSustainedSpell = spell->sustain
+									&& spell->ID == SPELL_LIGHT
+									&& spell->caster == caster->getUID()
+									&& players[0] && players[0]->entity == caster;
+								const std::uint32_t uid = ball->getUID();
+								const std::size_t entityCountBefore = map.entities
+									? static_cast<std::size_t>(list_Size(map.entities)) : 0;
+								const std::size_t lightsBeforeInitialization =
+									static_cast<std::size_t>(list_Size(&light_l));
+								const std::size_t aliasesBefore = aliases
+									? static_cast<std::size_t>(list_Size(aliases)) : 0;
+								const bool initialized =
+									invokeLightballCallbackWithProductionContext(ball)
+									&& invokeLightballCallbackWithProductionContext(ball);
+								const bool lightCreated = initialized && ball->light
+									&& static_cast<std::size_t>(list_Size(&light_l))
+										== lightsBeforeInitialization + 1;
+								const Sint32 manaBeforeDepletion = casterStats->MP;
+								const bool manaDepleted = manaBeforeDepletion > 0
+									&& caster->safeConsumeMP(manaBeforeDepletion)
+									&& casterStats->MP == 0;
+								const std::size_t duration = spell->channel_duration > 0
+									? static_cast<std::size_t>(spell->channel_duration) : 0;
+								const std::size_t lightsAtExpiry =
+									static_cast<std::size_t>(list_Size(&light_l));
+								const auto lightAddress = reinterpret_cast<std::uintptr_t>(ball->light);
+								const auto spellAddress = reinterpret_cast<std::uintptr_t>(spell);
+								AutomatiaJson outgoing = AutomatiaJson::array();
+								AutomatiaJson unch = AutomatiaJson::object();
+								std::size_t unchPackets = 0;
+								bool expired = false;
+								bool callbackRngUnchanged = true;
+								bool callbackUidUnchanged = true;
+								std::array<IPaddress, MAXPLAYERS> addresses{};
+								if (lightCreated && manaDepleted && duration > 0
+									&& duration <= 10000 && players[MAXPLAYERS - 1]
+									&& serverPacketProbe.packet
+									&& serverPacketProbe.packet->data)
+								{
+									struct RestoreConnectedPacketState
+									{
+										int oldMultiplayer = multiplayer;
+										int oldClientnum = clientnum;
+										bool oldDirectConnect = directConnect;
+										UDPpacket* oldNetPacket = net_packet;
+										IPaddress* oldNetClients = net_clients;
+										UDPpacket* packet;
+										int oldLength;
+										int oldChannel;
+										IPaddress oldAddress;
+										std::vector<Uint8> oldData;
+										Player* oldGapPlayer = players[MAXPLAYERS - 2];
+										Entity* oldRemoteEntity = players[MAXPLAYERS - 1]->entity;
+										std::array<bool, MAXPLAYERS> oldDisconnected{};
+										node_t* oldQueueHead = safePacketsSent.first;
+										std::function<int(const UDPpacket*, int)> oldCapture =
+											std::move(automatiaTestSafePacketCapture);
+										~RestoreConnectedPacketState()
+										{
+											while (safePacketsSent.first
+											&& safePacketsSent.first != oldQueueHead)
+											list_RemoveNode(safePacketsSent.first);
+											if (packet && packet->data
+												&& oldData.size() == NET_PACKET_SIZE)
+											{
+												std::memcpy(packet->data, oldData.data(), oldData.size());
+												packet->len = oldLength;
+												packet->channel = oldChannel;
+												packet->address = oldAddress;
+											}
+											players[MAXPLAYERS - 2] = oldGapPlayer;
+											players[MAXPLAYERS - 1]->entity = oldRemoteEntity;
+											for (int slot = 0; slot < MAXPLAYERS; ++slot)
+												client_disconnected[slot] = oldDisconnected[slot];
+											net_packet = oldNetPacket;
+											net_clients = oldNetClients;
+											multiplayer = oldMultiplayer;
+											clientnum = oldClientnum;
+											directConnect = oldDirectConnect;
+											automatiaTestSafePacketCapture = std::move(oldCapture);
+										}
+									} packetState;
+									packetState.packet = serverPacketProbe.packet;
+									packetState.oldLength = serverPacketProbe.packet->len;
+									packetState.oldChannel = serverPacketProbe.packet->channel;
+									packetState.oldAddress = serverPacketProbe.packet->address;
+									packetState.oldData.assign(serverPacketProbe.packet->data,
+										serverPacketProbe.packet->data + NET_PACKET_SIZE);
+									for (int slot = 0; slot < MAXPLAYERS; ++slot)
+									{
+										packetState.oldDisconnected[slot] = client_disconnected[slot];
+										if (slot > 0) client_disconnected[slot] = true;
+									}
+									const int remoteSlot = MAXPLAYERS - 1;
+									const int peerIndex = remoteSlot - 1;
+									addresses[peerIndex].host = 0x7f000001U;
+									addresses[peerIndex].port = 0x3514U;
+									players[remoteSlot - 1] = nullptr;
+									players[remoteSlot]->entity = caster;
+									client_disconnected[remoteSlot] = false;
+									net_packet = serverPacketProbe.packet;
+									net_clients = addresses.data();
+									multiplayer = SERVER;
+									clientnum = 0;
+									directConnect = true;
+									const std::size_t queueBefore =
+										static_cast<std::size_t>(list_Size(&safePacketsSent));
+									const std::uint32_t spellId = spell->ID;
+									std::uint32_t unchUid = 0;
+									bool unchFrameAndPayloadValid = false;
+									bool unchTargetValid = false;
+									bool unchQueueEntryValid = false;
+									bool entdValid = false;
+									bool entdTargetValid = false;
+									bool entdQueueEntryValid = false;
+									automatiaTestSafePacketCapture = [&](const UDPpacket* packet,
+										int recipient) {
+										const bool safeValid = packet && packet->data
+											&& packet->len >= 13
+											&& std::memcmp(packet->data, "SAFE", 4) == 0
+											&& packet->data[4] == 0;
+										const std::string type = safeValid
+											? std::string(reinterpret_cast<const char*>(packet->data + 9), 4)
+											: std::string{};
+										const bool targetValid = packet && net_clients
+											&& packet->address.host == net_clients[peerIndex].host
+											&& packet->address.port == net_clients[peerIndex].port;
+										const std::size_t queueSize =
+											static_cast<std::size_t>(list_Size(&safePacketsSent));
+										const bool queued = queueSize
+											== queueBefore + outgoing.size() + 1;
+										outgoing.push_back({
+											{"type", type}, {"safe_frame_valid", safeValid},
+											{"target_valid", targetValid}, {"recipient_slot", recipient + 1},
+											{"queue_entry_added", queued}, {"queue_size", queueSize},
+											{"packet_length", packet ? packet->len : -1}});
+										if (type == "UNCH")
+										{
+											++unchPackets;
+											unchUid = SDLNet_Read32(packet->data + 14);
+											unchFrameAndPayloadValid = safeValid && packet->len == 18
+												&& packet->data[13] == remoteSlot
+												&& unchUid == spellId;
+											unchTargetValid = targetValid && recipient + 1 == remoteSlot;
+											unchQueueEntryValid = queued;
+											unch = {
+												{"type", type}, {"safe_sender_slot", packet->data[4]},
+												{"application_slot", packet->data[13]},
+												{"spell_id_matches", unchUid == spellId},
+												{"spell_id", unchUid}, {"packet_length", packet->len},
+												{"safe_frame_valid", safeValid},
+												{"target_address_valid", targetValid},
+												{"recipient_slot", recipient + 1},
+												{"queue_entry_added", queued}};
+										}
+										else if (type == "ENTD")
+										{
+											const bool payloadValid = safeValid && packet->len == 17
+												&& SDLNet_Read32(packet->data + 13) == uid;
+											entdValid = payloadValid;
+											entdTargetValid = targetValid && recipient + 1 == remoteSlot;
+											entdQueueEntryValid = queued;
+										}
+										// Keep packet construction and queue insertion in production,
+										// substituting only a bounded successful transport result.
+										return safeValid && targetValid ? 1 : 0;
+									};
+								const std::uint32_t uidAllocatorBeforeCallbacks = entity_uids;
+								const AutomatiaJson callbackRngBefore = automatiaSerializeRng(local_rng);
+								for (std::size_t update = 0; update <= duration + 1; ++update)
+								{
+									const auto registered = map.entities_map.find(
+										static_cast<Sint32>(uid));
+									if (registered == map.entities_map.end())
+									{
+										expired = true;
+										break;
+									}
+									Entity* const liveBall = static_cast<Entity*>(registered->second->element);
+									const AutomatiaJson rngBefore = automatiaSerializeRng(local_rng);
+									const std::uint32_t uidBefore = entity_uids;
+									if (!liveBall || !invokeLightballCallbackWithProductionContext(liveBall))
+									{
+										break;
+									}
+									callbackRngUnchanged = callbackRngUnchanged
+										&& rngBefore == automatiaSerializeRng(local_rng);
+									callbackUidUnchanged = callbackUidUnchanged
+										&& uidBefore == entity_uids;
+								}
+								const AutomatiaJson callbackRngAfter = automatiaSerializeRng(local_rng);
+								const std::size_t queueAfter =
+									static_cast<std::size_t>(list_Size(&safePacketsSent));
+								bool finalLightRegistered = false;
+								for (node_t* node = light_l.first; node; node = node->next)
+								{
+									if (reinterpret_cast<std::uintptr_t>(node->element) == lightAddress)
+										finalLightRegistered = true;
+								}
+								bool finalAliasRegistered = false;
+								for (node_t* node = aliases ? aliases->first : nullptr; node; node = node->next)
+								{
+									if (reinterpret_cast<std::uintptr_t>(node->element) == spellAddress)
+										finalAliasRegistered = true;
+								}
+								const auto uidAfter = map.entities_map.find(static_cast<Sint32>(uid));
+								result.update({
+									{"valid_player_and_sustained_spell", validSustainedSpell},
+									{"mana_before_depletion", manaBeforeDepletion},
+									{"mana_depleted_via_safeConsumeMP", manaDepleted},
+									{"channel_duration", duration},
+									{"channel_expired_without_mana", expired},
+									{"connected_slot_with_roster_gap", !client_disconnected[MAXPLAYERS - 1]
+										&& players[MAXPLAYERS - 1]->entity == caster},
+									{"slot_13_is_null", players[MAXPLAYERS - 2] == nullptr},
+									{"unch_packet_valid", unchPackets == 1
+										&& unchFrameAndPayloadValid && unchTargetValid && unchQueueEntryValid},
+									{"unch_packet", unch},
+									{"entd_packet_valid", entdValid && entdTargetValid && entdQueueEntryValid},
+									{"outgoing_packet_trace", outgoing},
+									{"queue_entries_added", queueAfter - queueBefore},
+									{"callback_rng_unchanged", callbackRngUnchanged
+										&& callbackRngBefore == callbackRngAfter},
+									{"callback_uid_allocator_unchanged", callbackUidUnchanged
+										&& uidAllocatorBeforeCallbacks == entity_uids},
+									{"uid_registration_removed", uidAfter == map.entities_map.end()},
+									{"entity_removed", map.entities && list_Size(map.entities) + 1
+										== entityCountBefore},
+									{"owned_light_removed", !finalLightRegistered
+										&& list_Size(&light_l) + 1 == lightsAtExpiry},
+									{"sustain_alias_removed", aliases && !finalAliasRegistered
+										&& list_Size(aliases) + 1 == aliasesBefore}});
+								}
+								return result;
+							};
+							connectedManaExpiration = runConnectedManaExpiration();
+							connectedManaExpirationSucceeded =
+								connectedManaExpiration.value("cast_via_production_castSpell", false)
+								&& connectedManaExpiration.value("valid_player_and_sustained_spell", false)
+								&& connectedManaExpiration.value("mana_depleted_via_safeConsumeMP", false)
+								&& connectedManaExpiration.value("channel_expired_without_mana", false)
+								&& connectedManaExpiration.value("connected_slot_with_roster_gap", false)
+								&& connectedManaExpiration.value("slot_13_is_null", false)
+								&& connectedManaExpiration.value("unch_packet_valid", false)
+								&& connectedManaExpiration.value("entd_packet_valid", false)
+								&& connectedManaExpiration.value("queue_entries_added", 0U) == 2
+								&& connectedManaExpiration.value("callback_rng_unchanged", false)
+								&& connectedManaExpiration.value("callback_uid_allocator_unchanged", false)
+								&& connectedManaExpiration.value("uid_registration_removed", false)
+								&& connectedManaExpiration.value("entity_removed", false)
+								&& connectedManaExpiration.value("owned_light_removed", false)
+								&& connectedManaExpiration.value("sustain_alias_removed", false);
+						}
+						AutomatiaJson expiration = AutomatiaJson::object();
+						if (lightballTeardownSucceeded)
+						{
+							Entity* const caster = players[0] ? players[0]->entity : nullptr;
+							Stat* const casterStats = caster ? caster->getStats() : nullptr;
+							spell_t* const castRequest = copySpell(&spell_light);
+							if (castRequest)
+							{
+								castRequest->sustain = true;
+							}
+							const std::array<int, 3> originalProficiencies = casterStats
+								? std::array<int, 3>{
+									casterStats->getProficiency(PRO_SORCERY),
+									casterStats->getProficiency(PRO_MYSTICISM),
+									casterStats->getProficiency(PRO_THAUMATURGY)}
+								: std::array<int, 3>{};
+							const int abilityBeforeTestSetup = caster && casterStats && castRequest
+								? getEffectiveSpellcastingAbility(caster, casterStats, castRequest) : 0;
+							// This is an independent production expiration scenario, not a
+							// mutation to the paired callback state above. Give its real Player
+							// caster an explicit valid skilled-caster configuration so the
+							// production newbie/fumble RNG branch cannot turn the lifecycle
+							// regression into a probabilistic cast-failure test.
+							if (casterStats && castRequest)
+							{
+								casterStats->setProficiency(PRO_SORCERY,
+									std::max(originalProficiencies[0], SKILL_LEVEL_EXPERT));
+								casterStats->setProficiency(PRO_MYSTICISM,
+									std::max(originalProficiencies[1], SKILL_LEVEL_EXPERT));
+								casterStats->setProficiency(PRO_THAUMATURGY,
+									std::max(originalProficiencies[2], SKILL_LEVEL_EXPERT));
+							}
+							const int abilityForExpirationCast = caster && casterStats && castRequest
+								? getEffectiveSpellcastingAbility(caster, casterStats, castRequest) : 0;
+							const AutomatiaJson rngBeforeExpirationCast = automatiaSerializeRng(local_rng);
+							Entity* const expiringBall = caster && casterStats
+								&& casterStats->MP > 0 && castRequest
+								&& abilityForExpirationCast >= SPELLCASTING_BEGINNER
+								? castSpell(caster->getUID(), castRequest, false, false, false)
+								: nullptr;
+							const AutomatiaJson rngAfterExpirationCast = automatiaSerializeRng(local_rng);
+							if (castRequest)
+							{
+								spellDeconstructor(castRequest);
+							}
+							if (casterStats && castRequest)
+							{
+								casterStats->setProficiency(PRO_SORCERY, originalProficiencies[0]);
+								casterStats->setProficiency(PRO_MYSTICISM, originalProficiencies[1]);
+								casterStats->setProficiency(PRO_THAUMATURGY, originalProficiencies[2]);
+							}
+							expiration = {
+								{"cast_via_production_castSpell", expiringBall != nullptr},
+								{"initial_callbacks_created_owned_light", false},
+								{"channel_duration", 0},
+								{"player_mana_before_depletion", 0},
+								{"player_mana_depleted_via_safeConsumeMP", false},
+								{"removed_after_channel_expired_without_mana", false},
+								{"uid_registration_removed", false},
+								{"entity_removed", false},
+								{"light_removed", false},
+								{"sustain_alias_removed", false},
+								{"spellcasting_ability_before_test_setup", abilityBeforeTestSetup},
+								{"spellcasting_ability_for_expiration_cast", abilityForExpirationCast},
+								{"skilled_caster_test_setup_applied",
+									abilityForExpirationCast >= SPELLCASTING_BEGINNER},
+								{"local_rng_before_cast", rngBeforeExpirationCast},
+								{"local_rng_after_cast", rngAfterExpirationCast}};
+					if (expiringBall && expiringBall->behavior == &actMagiclightBall
+						&& expiringBall->children.first)
+					{
+							const std::uint32_t expiringUid = expiringBall->getUID();
+						spell_t* const expirationSpell = static_cast<spell_t*>(
+							expiringBall->children.first->element);
+						const auto expirationSpellAddress =
+							reinterpret_cast<std::uintptr_t>(expirationSpell);
+						list_t* const expirationAliases = expirationSpell
+							&& expirationSpell->sustain_node
+							? expirationSpell->sustain_node->list : nullptr;
+						const std::size_t entitiesBeforeExpiration = map.entities
+							? static_cast<std::size_t>(list_Size(map.entities)) : 0;
+							const std::size_t lightsBeforeCallbacks =
+								static_cast<std::size_t>(list_Size(&light_l));
+						const std::size_t aliasesBeforeExpiration = expirationAliases
+							? static_cast<std::size_t>(list_Size(expirationAliases)) : 0;
+							const bool expirationCallbacksInvoked =
+								invokeLightballCallbackWithProductionContext(expiringBall)
+								&& invokeLightballCallbackWithProductionContext(expiringBall);
+							const bool lightCreated = expirationCallbacksInvoked
+								&& expiringBall->light != nullptr
+								&& static_cast<std::size_t>(list_Size(&light_l))
+									== lightsBeforeCallbacks + 1;
+							const std::size_t lightsAtExpiryStart =
+								static_cast<std::size_t>(list_Size(&light_l));
+						const Sint32 mpBeforeDepletion = casterStats->MP;
+						const bool manaDepleted = mpBeforeDepletion > 0
+							&& caster->safeConsumeMP(mpBeforeDepletion)
+							&& casterStats->MP == 0;
+							const std::size_t duration = expirationSpell
+								&& expirationSpell->channel_duration > 0
+								? static_cast<std::size_t>(expirationSpell->channel_duration) : 0;
+							std::uintptr_t finalLightAddress = 0;
+							bool expired = false;
+							std::size_t disconnectedPacketAttempts = 0;
+							bool disconnectedRemoteRoleApplied = false;
+							if (lightCreated && manaDepleted && duration <= 10000
+								&& players[MAXPLAYERS - 1] && serverPacketProbe.packet
+								&& serverPacketProbe.packet->data)
+							{
+								struct RestoreDisconnectedSlotProbeState
+								{
+									int previousMultiplayer = multiplayer;
+									int previousClientnum = clientnum;
+									bool previousDirectConnect = directConnect;
+									UDPpacket* previousNetPacket = net_packet;
+									Entity* previousRemoteEntity = players[MAXPLAYERS - 1]->entity;
+									bool previousDisconnected = client_disconnected[MAXPLAYERS - 1];
+									UDPpacket* packet = nullptr;
+									int previousPacketLength = 0;
+									int previousPacketChannel = 0;
+									IPaddress previousPacketAddress{};
+									std::vector<Uint8> previousPacketData;
+									node_t* previousQueueHead = safePacketsSent.first;
+									std::function<int(const UDPpacket*, int)> previousCapture =
+										std::move(automatiaTestSafePacketCapture);
+
+									~RestoreDisconnectedSlotProbeState()
+									{
+										while (safePacketsSent.first
+											&& safePacketsSent.first != previousQueueHead)
+										{
+											list_RemoveNode(safePacketsSent.first);
+										}
+										if (packet && packet->data
+											&& previousPacketData.size() == NET_PACKET_SIZE)
+										{
+											std::memcpy(packet->data, previousPacketData.data(),
+												previousPacketData.size());
+											packet->len = previousPacketLength;
+											packet->channel = previousPacketChannel;
+											packet->address = previousPacketAddress;
+										}
+										players[MAXPLAYERS - 1]->entity = previousRemoteEntity;
+										client_disconnected[MAXPLAYERS - 1] = previousDisconnected;
+										net_packet = previousNetPacket;
+										multiplayer = previousMultiplayer;
+										clientnum = previousClientnum;
+										directConnect = previousDirectConnect;
+										automatiaTestSafePacketCapture = std::move(previousCapture);
+									}
+								} restoreDisconnectedProbeState;
+								restoreDisconnectedProbeState.packet = serverPacketProbe.packet;
+								restoreDisconnectedProbeState.previousPacketLength =
+									serverPacketProbe.packet->len;
+								restoreDisconnectedProbeState.previousPacketChannel =
+									serverPacketProbe.packet->channel;
+								restoreDisconnectedProbeState.previousPacketAddress =
+									serverPacketProbe.packet->address;
+								restoreDisconnectedProbeState.previousPacketData.assign(
+									serverPacketProbe.packet->data,
+									serverPacketProbe.packet->data + NET_PACKET_SIZE);
+								net_packet = serverPacketProbe.packet;
+								players[MAXPLAYERS - 1]->entity = caster;
+								client_disconnected[MAXPLAYERS - 1] = true;
+								multiplayer = SERVER;
+								clientnum = 0;
+								directConnect = true;
+								automatiaTestSafePacketCapture =
+									[&](const UDPpacket*, int) {
+										++disconnectedPacketAttempts;
+										return 1;
+									};
+								disconnectedRemoteRoleApplied = true;
+								for (std::size_t update = 0; update <= duration + 2; ++update)
+								{
+								const auto registered = map.entities_map.find(
+									static_cast<Sint32>(expiringUid));
+								if (registered == map.entities_map.end())
+								{
+									expired = true;
+									break;
+								}
+								Entity* const liveBall = static_cast<Entity*>(
+									registered->second->element);
+								if (!liveBall || !liveBall->light)
+								{
+									break;
+								}
+								finalLightAddress = reinterpret_cast<std::uintptr_t>(
+									liveBall->light);
+									if (!invokeLightballCallbackWithProductionContext(liveBall))
+									{
+										break;
+									}
+							}
+						}
+						bool finalLightStillRegistered = false;
+						for (node_t* node = light_l.first; node; node = node->next)
+						{
+							if (reinterpret_cast<std::uintptr_t>(node->element)
+								== finalLightAddress)
+							{
+								finalLightStillRegistered = true;
+								break;
+							}
+						}
+						bool spellAliasStillRegistered = false;
+						for (node_t* node = expirationAliases
+							? expirationAliases->first : nullptr; node; node = node->next)
+						{
+							if (reinterpret_cast<std::uintptr_t>(node->element)
+								== expirationSpellAddress)
+							{
+								spellAliasStillRegistered = true;
+								break;
+							}
+						}
+						const auto remainingUid = map.entities_map.find(
+							static_cast<Sint32>(expiringUid));
+						const std::size_t entitiesAfterExpiration = map.entities
+							? static_cast<std::size_t>(list_Size(map.entities)) : 0;
+						const std::size_t lightsAfterExpiration =
+							static_cast<std::size_t>(list_Size(&light_l));
+						const std::size_t aliasesAfterExpiration = expirationAliases
+							? static_cast<std::size_t>(list_Size(expirationAliases)) : 0;
+							expiration["initial_callbacks_created_owned_light"] = lightCreated;
+							expiration["channel_duration"] = duration;
+							expiration["player_mana_before_depletion"] = mpBeforeDepletion;
+								expiration["player_mana_depleted_via_safeConsumeMP"] = manaDepleted;
+								expiration["removed_after_channel_expired_without_mana"] = expired;
+								expiration["server_role_disconnected_slot_checked"] =
+									disconnectedRemoteRoleApplied;
+								expiration["disconnected_remote_slot"] = MAXPLAYERS - 1;
+								expiration["disconnected_remote_slot_packet_attempts"] =
+									disconnectedPacketAttempts;
+							expiration["uid_registration_removed"] = remainingUid == map.entities_map.end();
+							expiration["entity_removed"] = entitiesAfterExpiration + 1
+								== entitiesBeforeExpiration;
+							expiration["light_removed"] = !finalLightStillRegistered
+								&& lightsAfterExpiration + 1 == lightsAtExpiryStart;
+							expiration["sustain_alias_removed"] = !spellAliasStillRegistered
+								&& aliasesAfterExpiration + 1 == aliasesBeforeExpiration;
+								lightballTeardownSucceeded = lightCreated && manaDepleted
+									&& duration > 0 && duration <= 10000 && expired
+									&& disconnectedRemoteRoleApplied
+									&& disconnectedPacketAttempts == 0
+									&& clientLightTeardownSucceeded
+									&& connectedManaExpirationSucceeded
+						&& remainingUid == map.entities_map.end()
+								&& entitiesAfterExpiration + 1 == entitiesBeforeExpiration
+								&& !finalLightStillRegistered
+								&& lightsAfterExpiration + 1 == lightsAtExpiryStart
+								&& !spellAliasStillRegistered
+								&& aliasesAfterExpiration + 1 == aliasesBeforeExpiration;
+						}
+						else
+						{
+							lightballTeardownSucceeded = false;
+							preTickValidationError = caster && casterStats && castRequest
+								? "production castSpell did not create the bounded skilled-caster SPELL_LIGHT expiration entity"
+								: "production SPELL_LIGHT expiration fixture lacks its Player, Stat, or Spell reference";
+						}
+				if (!lightballTeardownSucceeded && preTickValidationError.empty())
+				{
+					preTickValidationError =
+						"production Lightball unsustain callback did not release all owned runtime registrations";
+				}
+				}
+				lightballTeardown["mana_expiration"] = std::move(expiration);
+				lightballTeardown["connected_mana_expiration"] =
+					std::move(connectedManaExpiration);
+				lightballTeardown["client_light_teardown"] =
+					std::move(clientLightTeardown);
+				}
+			}
+		AutomatiaJson report = {
+				{"phase", automatiaTestSourceFirstTick
+						? "production_source_tick" : "production_restore"},
+					{"success", automatiaTestSourceFirstTick
+						? (firstTickReady && lightballTeardownSucceeded)
+						: (automatiaTestRestoreSucceeded && lightballTeardownSucceeded)},
+				{"restore_error", automatiaTestRestoreError},
+				{"active_world", activeIdentity != nullptr},
+				{"active_identity", activeIdentity ? activeIdentity->key() : std::string{}},
+					{"map_initialized", map.tiles != nullptr && map.entities != nullptr},
+					{"entity_count", map.entities ? static_cast<std::size_t>(list_Size(map.entities)) : 0U},
+					{"post_tick_entity_count", postTickEntityCount},
+				{"player_bound", playerBound},
+				{"stat_bound", stats[clientnum] != nullptr},
+				{"player_slot", clientnum},
+				{"player_entity_uid", playerBound ? players[clientnum]->entity->getUID() : 0U},
+				{"replay_active", automatiaReplayPlayback.active},
+				{"replay_active_before", replayActiveBefore},
+				{"restore_active", automatiaBugCapsuleRestoreActive},
+					{"source_tick_requested", automatiaTestSourceFirstTick},
+					{"first_tick_requested", automatiaTestFirstTick},
+					{"first_tick_executed", firstTickReady},
+					{"first_tick_readiness", firstTickReadiness},
+					{"lightball_fixture_requested", automatiaTestLightballFixture},
+					{"lightball_setup", automatiaLightballSetup},
+					{"lightball_callback_state_before", lightballCallbackStateBefore},
+						{"lightball_callback_trace", lightballCallbackTrace},
+						{"lightball_client_presentation_trace", lightballClientPresentationTrace},
+					{"lightball_callback_state_after_direct_updates", lightballCallbackStateAfter},
+					{"lightball_callback_state_after_game_tick", lightballCallbackStateAfterGameTick},
+					{"lightball_teardown", lightballTeardown},
+					{"tick_before", tickBefore}, {"tick_after", ticks},
+					{"entity_uid_allocator_after_tick", entity_uids},
+						{"first_tick_sentinel_uid_events", automatiaTestFirstTickSentinelUidEvents},
+						{"first_tick_act_hud_weapon_callbacks",
+							automatiaTestActHudWeaponCallbackCount},
+						{"first_tick_act_hud_arm_callbacks",
+							automatiaTestActHudArmCallbackCount},
+					{"post_tick_entity_diagnostics", postTickEntityDiagnostics},
+						{"post_tick_entity_state", postTickEntityState},
+						{"pre_tick_sound_source_state", preTickSoundSourceState},
+						{"post_tick_sound_source_state", postTickSoundSourceState},
+						{"pre_tick_chair_furniture_state", preTickChairFurnitureState},
+						{"post_tick_chair_furniture_state", postTickChairFurnitureState},
+						{"post_tick_torch_resources", postTickTorchResources},
+						{"post_tick_runtime_light_fields", postTickRuntimeLightFields},
+						{"pre_tick_lightmap_hashes", preTickLightmapHashes},
+						{"post_tick_lightmap_hashes", postTickLightmapHashes},
+						{"post_tick_rng", postTickRng},
+					{"pre_tick_validation_error", preTickValidationError},
+					{"input_policy", automatiaTestLogicalInputFixture
+						? "synthetic_keyboard_checkpoint_input_fixture"
+						: "default_headless_input_no_injected_events"},
+					{"pre_tick_canonical_hashes", preTickCanonicalHashes},
+					{"pre_tick_canonical_snapshot", preTickCanonicalSnapshot},
+					{"multi_slot_player_fixture_requested", automatiaTestMultiSlotPlayerFixture},
+					{"pre_tick_player_ownership", preTickPlayerOwnership},
+					{"pre_tick_candidate_binding_slots", preTickCandidateBindings},
+					{"pre_tick_rng", preTickRng},
+					{"pre_tick_map_geometry", preTickMapGeometry},
+						{"post_tick_canonical_hashes", postTickCanonicalHashes},
+						{"post_tick_canonical_snapshot", postTickCanonicalSnapshot},
+						{"simulation_updates_requested", automatiaTestSimulationUpdates},
+					{"simulation_progression_trace", simulationProgressionTrace}};
+					report["simulation_update_lightmap_hashes"] =
+						simulationUpdateLightmapHashes;
+					report["simulation_update_logical_input_snapshots"] =
+						simulationUpdateLogicalInputSnapshots;
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+				report["restore_failure_requested_point"] =
+					automatiaTestRestoreFailurePoint;
+#endif
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+				report["restore_failure_injected"] = automatiaTestRestoreFailureInjected;
+				report["restore_failure_observed_point"] = automatiaTestRestoreFailureObservedPoint;
+				report["restore_failure_candidate_valid_at_injection"] = automatiaTestRestoreFailureCandidateValidAtInjection;
+					report["restore_failure_candidate_published_at_injection"] = automatiaTestRestoreFailureCandidatePublishedAtInjection;
+					report["restore_failure_player_binding_at_injection"] = automatiaTestRestoreFailurePlayerBindingAtInjection;
+					report["restore_failure_candidate_owned_at_injection"] = testRestoreCandidateOwnedAtInjection;
+					report["restore_failure_candidate_registered_at_injection"] = testRestoreCandidateRegisteredAtInjection;
+					report["restore_failure_candidate_path_runtime_available_at_injection"] = testRestoreCandidatePathRuntimeAvailableAtInjection;
+					report["restore_failure_candidate_validation_error_at_injection"] = testRestoreCandidateValidationErrorAtInjection;
+					report["restore_failure_replay_enabled_at_injection"] = automatiaTestRestoreFailureReplayEnabledAtInjection;
+#endif
+				printlog("[AUTOMATIA TEST] report object complete: ready=%d teardown=%d error=%s\n",
+				firstTickReady, lightballTeardownSucceeded,
+				preTickValidationError.c_str());
+				const std::string& reportPath = automatiaTestSourceFirstTick
+					&& !automatiaTestSourceReport.empty()
+					? automatiaTestSourceReport : automatiaTestRestoreReport;
+				const std::filesystem::path lightmapDiagnosticPath = reportPath
+					+ ".lightmap.bin";
+				const std::size_t diagnosticValuesPerView = lightmaps[0].size();
+					const std::size_t expectedDiagnosticComponents =
+						(MAXPLAYERS + 1) * diagnosticValuesPerView * 4;
+					const std::size_t diagnosticPhaseCount =
+						2 + simulationUpdateLightmapComponentBits.size();
+					bool lightmapDiagnosticWritten = false;
+					std::string lightmapDiagnosticError;
+				if (!preTickLightmapDiagnosticCaptured
+					|| !postTickLightmapDiagnosticCaptured
+					|| diagnosticValuesPerView == 0
+						|| diagnosticValuesPerView > 32768
+						|| simulationUpdateLightmapComponentBits.size()
+							!= automatiaTestSimulationUpdates
+						|| diagnosticPhaseCount > 7
+						|| preTickLightmapComponentBits.size() != expectedDiagnosticComponents
+						|| postTickLightmapComponentBits.size() != expectedDiagnosticComponents
+						|| std::any_of(simulationUpdateLightmapComponentBits.begin(),
+							simulationUpdateLightmapComponentBits.end(),
+							[expectedDiagnosticComponents](const auto& values) {
+								return values.size() != expectedDiagnosticComponents;
+							}))
+					{
+						lightmapDiagnosticError = "per-boundary lightmap snapshots were incomplete, "
+							"exceeded the 32,768-vec4/view bound, or exceeded five updates";
+				}
+				else
+				{
+					std::ofstream diagnosticFile(lightmapDiagnosticPath,
+						std::ios::binary | std::ios::trunc);
+					if (!diagnosticFile)
+					{
+						lightmapDiagnosticError =
+							"could not create the bounded lightmap diagnostic sidecar";
+					}
+					else
+					{
+						auto writeU32LittleEndian = [&diagnosticFile](std::uint32_t value) {
+							for (unsigned int shift = 0; shift < 32; shift += 8)
+							{
+								diagnosticFile.put(static_cast<char>(value >> shift));
+							}
+						};
+						auto writeU64LittleEndian = [&diagnosticFile](std::uint64_t value) {
+							for (unsigned int shift = 0; shift < 64; shift += 8)
+							{
+								diagnosticFile.put(static_cast<char>(value >> shift));
+							}
+						};
+							const char magic[8] = {'B', 'A', 'R', 'L', 'M', 'D', '0', '2'};
+							diagnosticFile.write(magic, sizeof(magic));
+							writeU32LittleEndian(2);
+							writeU32LittleEndian(static_cast<std::uint32_t>(diagnosticPhaseCount));
+						writeU32LittleEndian(MAXPLAYERS + 1);
+						writeU32LittleEndian(static_cast<std::uint32_t>(map.width));
+						writeU32LittleEndian(static_cast<std::uint32_t>(map.height));
+						writeU32LittleEndian(MAPLAYERS);
+						writeU32LittleEndian(4);
+						writeU64LittleEndian(diagnosticValuesPerView);
+							auto writePhase = [&diagnosticFile, &writeU64LittleEndian](
+								const std::vector<std::uint64_t>& phase) {
+								for (const std::uint64_t componentBits : phase)
+								{
+									writeU64LittleEndian(componentBits);
+								}
+							};
+							writePhase(preTickLightmapComponentBits);
+							for (const auto& phase : simulationUpdateLightmapComponentBits)
+							{
+								writePhase(phase);
+							}
+							writePhase(postTickLightmapComponentBits);
+						diagnosticFile.close();
+						lightmapDiagnosticWritten = diagnosticFile.good();
+						if (!lightmapDiagnosticWritten)
+						{
+							lightmapDiagnosticError =
+								"lightmap diagnostic sidecar write did not complete";
+						}
+					}
+				}
+				AutomatiaJson lightmapDiagnosticPhaseOrder =
+					AutomatiaJson::array({"pre-update"});
+				for (std::size_t update = 0;
+					update < simulationUpdateLightmapComponentBits.size(); ++update)
+				{
+					lightmapDiagnosticPhaseOrder.push_back(
+						"after-update-" + std::to_string(update + 1));
+				}
+				lightmapDiagnosticPhaseOrder.push_back("post-update");
+				report["lightmap_diagnostic"] = {
+					{"file", lightmapDiagnosticPath.filename().string()},
+					{"format", "barony-lightmap-diagnostic"}, {"version", 2},
+					{"written", lightmapDiagnosticWritten},
+					{"pre_update_hashes", preTickLightmapHashes},
+					{"post_update_hashes", postTickLightmapHashes},
+					{"update_hashes", simulationUpdateLightmapHashes},
+					{"phase_count", diagnosticPhaseCount},
+					{"views", MAXPLAYERS + 1}, {"width", map.width},
+					{"height", map.height}, {"layers", MAPLAYERS},
+					{"components_per_vec4", 4},
+					{"vec4_values_per_view", diagnosticValuesPerView},
+					{"component_encoding", "binary64 IEEE-754 bits, little-endian"},
+					{"phase_order", std::move(lightmapDiagnosticPhaseOrder)},
+					{"value_order", "view-major, layer-major, x-major, y-major, RGBA"},
+					{"error", lightmapDiagnosticError}};
+				printlog("[AUTOMATIA TEST] report hook entered: ready=%d tick=%u path=%s\n",
+				firstTickReady, static_cast<unsigned int>(ticks), reportPath.c_str());
+			std::ofstream reportFile(reportPath,
+				std::ios::binary | std::ios::trunc);
+			if (reportFile) reportFile << report.dump(2) << '\n';
+			const bool reportWriteSucceeded = reportFile.good();
+			reportFile.close();
+			mainloop = 0;
+			printlog("[AUTOMATIA TEST] report hook finished: write_ok=%d exists=%d mainloop=%d\n",
+				reportWriteSucceeded,
+				std::filesystem::exists(reportPath), mainloop);
+		}
+#endif
 		// play splash sound
 #ifdef MUSIC
         if ( !headless )
@@ -28381,9 +35963,18 @@ int main(int argc, char** argv)
 
 		// main loop
 
+	#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+		printlog("[AUTOMATIA TEST] before main loop: mainloop=%d report=%d capture=%d first_tick=%d\n",
+			mainloop, !automatiaTestRestoreReport.empty(),
+			!automatiaTestCaptureDirectory.empty(), automatiaTestFirstTick);
+	#endif
 		printlog("running main loop.\n");
 		while (mainloop)
 		{
+#ifdef SAM_FRAMEWORK_ENABLED
+			SAMTest::tick();
+			if ( !mainloop ) { break; }
+#endif
 			Frame::numFindFrameCalls = 0;
 			// record the time at the start of this cycle
 			lastGameTickCount = SDL_GetPerformanceCounter();
@@ -28433,8 +36024,29 @@ int main(int argc, char** argv)
 
 			doConsoleCommands();
 
+            if (AutomatiaNetworkSession::enabled())
+            {
+                static bool preparedNetworkMenu = false;
+                if (!preparedNetworkMenu)
+                {
+                    preparedNetworkMenu = true;
+                    loadMainMenuMap(true, false);
+                    assignActions(&map);
+                    generatePathMaps();
+                    introstage = 1;
+                    skipintro = true;
+                    fadeout = false;
+                    fadefinished = false;
+                }
+            }
+			AutomatiaNetworkSession::updateStartup();
+			if (AutomatiaNetworkSession::completed())
+			{
+				mainloop = 0;
+				break;
+			}
 			// game logic
-			if ( !intro )
+			if ( !intro && !AutomatiaNetworkSession::simulationLocked() )
 			{
 				// handle network messages
 				// only run up to % framerate interval (1 / (fps * networkTickrate))
@@ -28520,6 +36132,14 @@ int main(int argc, char** argv)
 
 			if ( intro )
 			{
+				// The live deterministic lobby does not need the animated menu
+				// world while it waits for its peer. Keeping the fade opaque avoids
+				// the unrelated menu shader path on headless OpenGL sessions; the
+				// normal game fade is restored when the authoritative start arrives.
+				if ( headless && AutomatiaNetworkSession::enabled() )
+				{
+					fadealpha = 255;
+				}
 				for ( int i = 0; i < MAXPLAYERS; ++i )
 				{
 					players[i]->shootmode = false; //Hack because somebody put a shootmode = true where it don't belong, which might and does break stuff.
@@ -28643,6 +36263,18 @@ int main(int argc, char** argv)
 						stats[0]->sex = static_cast<sex_t>(local_rng.rand() % 2);
 						stats[0]->stat_appearance = local_rng.rand() % NUMAPPEARANCES;
 						stats[0]->clearStats();
+						#ifdef SAM_FRAMEWORK_ENABLED
+						if ( SAMTest::active() && (SAMTest::className().find(':') != std::string::npos
+							|| SAMTest::hasCustomRace()) )
+						{
+							// A SAM class only exists after its mod is loaded. Load it before
+							// initClass so its stats, starting items, and spells are applied
+							// through the same class initialization path as vanilla classes.
+							if ( !SAMTest::loadMods() ) { break; }
+							const int customClass = SAMClasses::classIdForIdString(SAMTest::className());
+							client_classes[0] = customClass;
+						}
+						#endif
 						initClass(0);
 						if ( stats[0]->playerRace != RACE_HUMAN )
 						{
@@ -28654,6 +36286,20 @@ int main(int argc, char** argv)
 						local_rng.getSeed(&uniqueGameKey, sizeof(uniqueGameKey));
 						uniqueLobbyKey = local_rng.getU32();
 						net_rng.seedBytes(&uniqueGameKey, sizeof(uniqueGameKey));
+						#ifdef SAM_FRAMEWORK_ENABLED
+						if ( SAMTest::active() )
+						{
+							const unsigned int testSeed = SAMTest::seed();
+							if ( testSeed )
+							{
+								uniqueGameKey = testSeed;
+								local_rng.seedBytes(&uniqueGameKey, sizeof(uniqueGameKey));
+								net_rng.seedBytes(&uniqueGameKey, sizeof(uniqueGameKey));
+								forceMapSeed = testSeed;
+							}
+							if ( !SAMTest::loadMods() ) { break; }
+						}
+						#endif
 						doNewGame(false);
 					}
 					else
@@ -28756,7 +36402,7 @@ int main(int argc, char** argv)
 							glDrawWorld(&menucam, REALCOLORS);
 							drawEntities3D(&menucam, REALCOLORS);
 							glEndCamera(&menucam, true, map);
-							list_RemoveNode(light->node);
+							if (light && light->node) list_RemoveNode(light->node);
 						}
 
 						MainMenu::doMainMenu(!intro);
@@ -29028,6 +36674,16 @@ int main(int argc, char** argv)
 					auto& camera = cameras[c];
 					auto& cvars = cameravars[c];
 					TimerExperiments::renderCameras(camera, c);
+					if ( SAMCamera::any() )
+					{
+						double x = camera.x, y = camera.y, z = camera.z;
+						double yaw = camera.ang, pitch = camera.vang;
+						if ( SAMCamera::apply(c, &x, &y, &z, &yaw, &pitch) )
+						{
+							camera.x = x; camera.y = y; camera.z = z;
+							camera.ang = yaw; camera.vang = pitch;
+						}
+					}
 
 					real_t mult = 1.0;
 					if ( !intro && stats[c]->getEffectActiveUnchecked(EFF_DELAY_PAIN) )
@@ -29287,6 +36943,34 @@ int main(int argc, char** argv)
 			// update screen
 			GO_SwapBuffers(screen);
 
+			std::string automatiaEvidenceScreenshotPath;
+			std::string automatiaEvidenceScreenshotReason;
+			AutomatiaEvidence::Controller& automatiaEvidence =
+				AutomatiaEvidence::controller();
+			if (automatiaEvidence.consumeScreenshot(
+				automatiaEvidenceScreenshotPath,
+				automatiaEvidenceScreenshotReason))
+			{
+				bool captured = false;
+				if (!headless && screen)
+				{
+					if (!hdrEnabled)
+					{
+						main_framebuffer.unbindForWriting();
+					}
+					takeScreenshot(automatiaEvidenceScreenshotPath.c_str());
+					if (!hdrEnabled)
+					{
+						main_framebuffer.bindForWriting();
+					}
+					captured = true;
+				}
+				automatiaEvidence.recordScreenshot(
+					automatiaEvidenceScreenshotPath,
+					automatiaEvidenceScreenshotReason,
+					ticks, captured);
+			}
+
 			// screenshots
 			if (Input::inputs[clientnum].consumeBinaryToggle("Screenshot") ||
 			    (inputs.hasController(clientnum) && Input::inputs[clientnum].consumeBinaryToggle("GamepadScreenshot")))
@@ -29303,7 +36987,7 @@ int main(int argc, char** argv)
 			// frame rate limiter
 			while ( frameRateLimit(fpsLimit, true, true) )
 			{
-				if ( !intro )
+				if ( !intro && !AutomatiaNetworkSession::simulationLocked() )
 				{
 					// handle network messages
 					if ( multiplayer == CLIENT )
@@ -29378,22 +37062,163 @@ int main(int argc, char** argv)
 		(void)MainMenu::settingsSave();
 
 		// deinit
-		#ifdef AUTOMATIA_OPENXR
-		AutomatiaVR::shutdown();
+		AutomatiaNetworkSession::finish();
+		if (AutomatiaEvidence::controller().enabled()
+			&& !AutomatiaEvidence::controller().completed())
+		{
+			AutomatiaEvidence::controller().complete(
+				AutomatiaEvidence::ResultStatus::ABORTED,
+				"application exited before the evidence run completed");
+		}
+		if (AutomatiaVR::poseReplayRecordingActive())
+		{
+			std::string poseError;
+			if (!AutomatiaVR::writePoseReplayRecording(poseError))
+			{
+				printlog("[AUTOMATIA VR] Could not save pose recording: %s", poseError.c_str());
+			}
+			AutomatiaVR::finishPoseReplayRecording();
+		}
+			#ifdef AUTOMATIA_OPENXR
+			AutomatiaVR::shutdown();
+			#endif
+			AutomatiaUI::shutdownKeyboard();
+			// Detach WorldState-owned candidate storage while its active graph and
+			// Player/entity bindings are intact. deinitGame() tears those down.
+			const bool worldStateCleared = worldState.clear();
+			if (!worldStateCleared)
+			{
+				printlog("[World State] Could not detach retained map ownership before game teardown.\n");
+			}
+			bool restorePlayerBindingsRestoredAfterClear = false;
+			bool restoreStatBindingsRestoredAfterClear = false;
+		#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+			if (automatiaTestRestoreBaselineBindingsCaptured)
+			{
+				restorePlayerBindingsRestoredAfterClear = true;
+				restoreStatBindingsRestoredAfterClear = true;
+				for (int slot = 0; slot < MAXPLAYERS; ++slot)
+				{
+					restorePlayerBindingsRestoredAfterClear =
+						restorePlayerBindingsRestoredAfterClear
+							&& players[slot] == automatiaTestRestoreBaselinePlayers[slot];
+					restoreStatBindingsRestoredAfterClear =
+						restoreStatBindingsRestoredAfterClear
+							&& stats[slot] == automatiaTestRestoreBaselineStats[slot];
+				}
+			}
 		#endif
-		deinitGame();
-		return deinitApp();
-	}
+			deinitGame();
+			const int engineExitCode = deinitApp();
+		#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+			bool restoreShutdownReportWritten = false;
+			if (!automatiaTestRestoreReport.empty()
+				&& (automatiaTestCaptureDirectory.empty()
+					|| (automatiaTestSourceFirstTick && automatiaTestFirstTick)))
+			{
+				const std::string& shutdownReportPath = automatiaTestSourceFirstTick
+					&& !automatiaTestSourceReport.empty()
+					? automatiaTestSourceReport : automatiaTestRestoreReport;
+				AutomatiaJson shutdownReport;
+				try
+				{
+					std::ifstream reportInput(shutdownReportPath,
+						std::ios::binary);
+					if (reportInput) reportInput >> shutdownReport;
+				}
+				catch (...)
+				{
+					shutdownReport = AutomatiaJson::object();
+				}
+				if (shutdownReport.is_object())
+				{
+					shutdownReport["world_state_clear_succeeded"] = worldStateCleared;
+					shutdownReport["deinit_game_completed"] = true;
+					shutdownReport["deinit_app_completed"] = true;
+					shutdownReport["engine_exit_code"] = engineExitCode;
+					shutdownReport["normal_shutdown"] = worldStateCleared
+						&& engineExitCode == 0;
+						bool allPlayerSlotsNullAfterShutdown = true;
+						for (int slot = 0; slot < MAXPLAYERS; ++slot)
+						{
+							allPlayerSlotsNullAfterShutdown =
+								allPlayerSlotsNullAfterShutdown && players[slot] == nullptr;
+						}
+						shutdownReport["post_shutdown_active_world"] =
+							worldState.activeIdentity() != nullptr;
+						shutdownReport["post_shutdown_world_instance_count"] =
+							worldState.instanceCount();
+						shutdownReport["post_shutdown_player_slots_null"] =
+							allPlayerSlotsNullAfterShutdown;
+						shutdownReport["post_clear_player_slots_restored_to_baseline"] =
+							restorePlayerBindingsRestoredAfterClear;
+						shutdownReport["post_clear_stat_slots_restored_to_baseline"] =
+							restoreStatBindingsRestoredAfterClear;
+					try
+					{
+						std::ofstream reportOutput(shutdownReportPath,
+							std::ios::binary | std::ios::trunc);
+						if (reportOutput)
+						{
+							reportOutput << shutdownReport.dump(2) << '\n';
+							restoreShutdownReportWritten =
+								reportOutput.good();
+						}
+					}
+					catch (...)
+					{
+						restoreShutdownReportWritten = false;
+					}
+				}
+			}
+		#endif
+		#ifdef SAM_FRAMEWORK_ENABLED
+			const int samExitCode = SAMTest::overrideExitCode(engineExitCode);
+		#else
+			const int samExitCode = engineExitCode;
+		#endif
+		#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+			if (!automatiaTestRestoreReport.empty()
+				&& (automatiaTestCaptureDirectory.empty()
+					|| (automatiaTestSourceFirstTick && automatiaTestFirstTick))
+				&& (!worldStateCleared || samExitCode != 0
+					|| !restoreShutdownReportWritten))
+			{
+				return samExitCode == 0 ? 1 : samExitCode;
+			}
+		#endif
+			return samExitCode;
+		}
 #ifndef NINTENDO
 	catch (const std::exception &exc)
 	{
 		// catch anything thrown within try block that derives from std::exception
+		AutomatiaUI::shutdownKeyboard();
+		if (AutomatiaEvidence::controller().enabled()
+			&& !AutomatiaEvidence::controller().completed())
+		{
+			AutomatiaEvidence::controller().fail(
+				AutomatiaEvidence::ResultStatus::ERROR,
+				"EXCEPTION", exc.what());
+			AutomatiaEvidence::controller().complete(
+				AutomatiaEvidence::ResultStatus::ERROR, exc.what());
+		}
 		std::cerr << "UNHANDLED EXCEPTION CAUGHT: " << exc.what() << "\n";
 		return 1;
 	}
 	catch (...)
 	{
 		//TODO:
+		AutomatiaUI::shutdownKeyboard();
+		if (AutomatiaEvidence::controller().enabled()
+			&& !AutomatiaEvidence::controller().completed())
+		{
+			AutomatiaEvidence::controller().fail(
+				AutomatiaEvidence::ResultStatus::ERROR,
+				"EXCEPTION", "unknown exception");
+			AutomatiaEvidence::controller().complete(
+				AutomatiaEvidence::ResultStatus::ERROR, "unknown exception");
+		}
 		std::cerr << "UNKNOWN EXCEPTION CAUGHT!\n";
 		return 1;
 	}

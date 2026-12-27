@@ -29,8 +29,12 @@
 #include "player_slot_map.hpp"
 #include "skill_books.hpp"
 #ifdef SAM_FRAMEWORK_ENABLED
+#if defined(SAM_36_INPUT_ENABLED)
+#include "sam/framework/sam_mp_input.hpp"
+#endif
 #include "sam/sam_item_registry_foundation.hpp"
 #include "sam/framework/sam_items.hpp"
+#include "sam/framework/sam_loot.hpp"
 #endif
 
 #include <assert.h>
@@ -629,6 +633,13 @@ ItemLevelCurveType itemLevelCurveType = ITEM_LEVEL_CURVE_TYPE_DEFAULT;
 int itemLevelCurveShop = -1;
 ItemType itemLevelCurveEntity(Entity& my, Category cat, int minLevel, int maxLevel, BaronyRNG& rng)
 {
+#ifdef SAM_FRAMEWORK_ENABLED
+	const bool shopLoot = my.behavior == &actMonster
+		&& (my.getMonsterTypeFromSprite() == SHOPKEEPER || my.monsterCanTradeWith(-1));
+	SAMLoot::ContextScope lootContext(shopLoot ? SAMLoot::Shop :
+		(my.behavior == &actChest ? SAMLoot::Chest : SAMLoot::Monster),
+		my.getUID(), shopLoot ? my.monsterStoreType : -1);
+#endif
 	itemLevelCurveType = ITEM_LEVEL_CURVE_TYPE_DEFAULT;
 	itemLevelCurveShop = -1;
 	if ( my.behavior == &actMonster && (my.getMonsterTypeFromSprite() == SHOPKEEPER || my.monsterCanTradeWith(-1)) )
@@ -655,6 +666,7 @@ bool itemLevelCurvePostProcess(Entity* my, Item* item, BaronyRNG& rng, int itemL
 	}
 
 	bool modified = false;
+	bool spellbookRerolled = false;
 	itemLevelCurveType = ITEM_LEVEL_CURVE_TYPE_DEFAULT;
 	if ( my )
 	{
@@ -700,6 +712,13 @@ bool itemLevelCurvePostProcess(Entity* my, Item* item, BaronyRNG& rng, int itemL
 	{
 		if ( items[itemType].category == SPELLBOOK )
 		{
+			int forcedSpell = -1;
+			bool allowHidden = false;
+			bool keepSpellbook = false;
+			#ifdef SAM_FRAMEWORK_ENABLED
+			keepSpellbook = SAMLoot::beforeSpellbookReroll(item,
+				itemType, itemLevel, forcedSpell, allowHidden);
+			#endif
 			//if ( itemLevelCurveType == ITEM_LEVEL_CURVE_TYPE_DEFAULT )
 			{
 				std::vector<std::pair<int, int>> chances;
@@ -732,7 +751,7 @@ bool itemLevelCurvePostProcess(Entity* my, Item* item, BaronyRNG& rng, int itemL
 					{
 						if ( auto spell = find->second )
 						{
-							if ( spell->ID != SPELL_NONE && !spell->hide_from_ui
+							if ( spell->ID != SPELL_NONE && (allowHidden || !spell->hide_from_ui)
 								&& IllusionMagic::contentAvailable(spell->ID)
 								&& itemLevel >= spell->drop_table )
 							{
@@ -813,7 +832,27 @@ bool itemLevelCurvePostProcess(Entity* my, Item* item, BaronyRNG& rng, int itemL
 					}
 				}
 				assert(chances.size() == chanceWeights.size());
-				if ( chances.size() )
+				if ( keepSpellbook )
+				{
+					// The event explicitly keeps the vanilla book selection.
+				}
+				else if ( forcedSpell >= 0 )
+				{
+					const int spellSkill = getSpellFromID(forcedSpell)->skillID;
+					int replacement = getSpellbookFromSpellID(forcedSpell);
+					Uint32 appearance = (my && my->behavior == &actItem) ? my->skill[14] : item->appearance;
+					if ( items[replacement].category != SPELLBOOK )
+					{
+						replacement = spellSkill == PRO_MYSTICISM ? TOME_MYSTICISM
+							: (spellSkill == PRO_THAUMATURGY ? TOME_THAUMATURGY : TOME_SORCERY);
+						appearance = spellTomeIDToAppearance[forcedSpell];
+					}
+					itemType = replacement;
+					spellbookRerolled = true;
+					if ( my && my->behavior == &actItem ) { my->skill[10] = itemType; my->skill[14] = appearance; }
+					else { item->type = static_cast<ItemType>(itemType); item->appearance = appearance; }
+				}
+				else if ( chances.size() )
 				{
 					Uint32 appearance = (my && my->behavior == &actItem) ? my->skill[14] : item->appearance;
 					int pick = rng.discrete(chanceWeights.data(), chanceWeights.size());
@@ -845,24 +884,26 @@ bool itemLevelCurvePostProcess(Entity* my, Item* item, BaronyRNG& rng, int itemL
 						item->type = static_cast<ItemType>(itemType);
 						item->appearance = appearance;
 					}
+					spellbookRerolled = true;
 				}
-			}
-		}
-		if ( lastItemType )
-		{
-			*lastItemType = itemType;
-		}
-		if ( lastItemSpellType )
-		{
-			if ( items[itemType].category == SPELLBOOK )
-			{
-				*lastItemSpellType = itemType;
 			}
 		}
 	}
 
 	itemLevelCurveType = ITEM_LEVEL_CURVE_TYPE_DEFAULT;
 	itemLevelCurveShop = -1;
+	#ifdef SAM_FRAMEWORK_ENABLED
+	itemType = SAMLoot::afterRoll(my, item, itemType, spellbookRerolled);
+	#endif
+	if ( lastItemType )
+	{
+		*lastItemType = itemType;
+	}
+	if ( lastItemSpellType && itemType >= 0 && itemType < NUMITEMS
+		&& items[itemType].category == SPELLBOOK )
+	{
+		*lastItemSpellType = itemType;
+	}
 
 	return modified;
 }
@@ -926,8 +967,14 @@ bool isHatShopItem(ItemType hat)
 	return false;
 }
 
-ItemType itemLevelCurve(const Category cat, const int minLevel, const int maxLevel, BaronyRNG& rng)
+ItemType itemLevelCurve(Category cat, int minLevel, int maxLevel, BaronyRNG& rng)
 {
+#ifdef SAM_FRAMEWORK_ENABLED
+	int rollCategory = cat;
+	const int forced = SAMLoot::beforeRoll(rollCategory, minLevel, maxLevel);
+	if ( forced >= 0 ) { return static_cast<ItemType>(forced); }
+	cat = static_cast<Category>(rollCategory);
+#endif
 	const int numitems = NUMITEMS;
 	bool chances[NUMITEMS];
 	int c;
@@ -1035,12 +1082,29 @@ ItemType itemLevelCurve(const Category cat, const int minLevel, const int maxLev
 	}
 #ifdef SAM_FRAMEWORK_ENABLED
 	SAMItems::lootCandidates(static_cast<int>(cat), minLevel, maxLevel, samCandidates);
+	if ( SAMLoot::anyItemRules() )
+	{
+		for ( int id = 0; id < numitems; ++id )
+		{
+			if ( chances[id] && SAMLoot::candidateWeight(id) == 0 )
+			{
+				chances[id] = false;
+			}
+		}
+		samCandidates.erase(std::remove_if(samCandidates.begin(), samCandidates.end(),
+			[](int id) { return SAMLoot::candidateWeight(id) == 0; }), samCandidates.end());
+	}
 	numoftype += static_cast<Uint32>(samCandidates.size());
 #endif
 	if ( numoftype == 0 )
 	{
 		printlog("warning: category passed to itemLevelCurve has no items!\n");
+
+#ifdef SAM_FRAMEWORK_ENABLED
+		return static_cast<ItemType>(SAMLoot::fallback(cat));
+#else
 		return GEM_ROCK;
+#endif
 	}
 
 	// calculate number of items left
@@ -1055,7 +1119,11 @@ ItemType itemLevelCurve(const Category cat, const int minLevel, const int maxLev
 	numleft += static_cast<Uint32>(samCandidates.size());
 	if ( numleft == 0 )
 	{
+#ifdef SAM_FRAMEWORK_ENABLED
+		return static_cast<ItemType>(SAMLoot::fallback(cat));
+#else
 		return GEM_ROCK;
+#endif
 	}
 
 	// most gems are worthless pieces of glass
@@ -1067,29 +1135,54 @@ ItemType itemLevelCurve(const Category cat, const int minLevel, const int maxLev
 		}
 	}
 
-	// pick the item
-	Uint32 pick = rng.rand() % numleft;
+	// Keep the unmodified modulo draw; only a non-unit weight changes the pool size.
+	Uint32 pickRange = numleft;
+#ifdef SAM_FRAMEWORK_ENABLED
+	if ( SAMLoot::anyWeightAboveOne() )
+	{
+		pickRange = 0;
+		for ( c = 0; c < numitems; ++c )
+		{
+			if ( chances[c] ) { pickRange += SAMLoot::candidateWeight(c); }
+		}
+		for ( int id : samCandidates ) { pickRange += SAMLoot::candidateWeight(id); }
+	}
+#endif
+	Uint32 pick = rng.rand() % pickRange;
 	for ( c = 0; c < numitems; c++ )
 	{
 		if ( items[c].category == cat )
 		{
 			if ( chances[c] == true )
 			{
-				if ( pick == 0 )
+				const Uint32 weight =
+#ifdef SAM_FRAMEWORK_ENABLED
+					SAMLoot::anyWeightAboveOne() ? SAMLoot::candidateWeight(c) : 1;
+#else
+					1;
+#endif
+				if ( pick < weight )
 				{
 					//messagePlayer(0, "Chose item: %s of %d items.", items[c].getIdentifiedName() ,numleft);
 					return static_cast<ItemType>(c);
 				}
 				else
 				{
-					pick--;
+					pick -= weight;
 				}
 			}
 		}
 	}
-	if ( pick < samCandidates.size() )
+	for ( int id : samCandidates )
 	{
-		return static_cast<ItemType>(samCandidates[pick]);
+		const Uint32 weight =
+#ifdef SAM_FRAMEWORK_ENABLED
+			SAMLoot::anyWeightAboveOne() ? SAMLoot::candidateWeight(id) : 1;
+#else
+			1;
+#endif
+		if ( pick < weight ) { return static_cast<ItemType>(id); }
+		pick -= weight;
 	}
 
 	return GEM_ROCK;
@@ -3116,6 +3209,18 @@ void useItem(Item* item, const int player, Entity* usedBy, bool unequipForDroppi
 	{
 		return;
 	}
+
+#if defined(SAM_FRAMEWORK_ENABLED) && defined(SAM_36_INPUT_ENABLED)
+	// A local inventory Use waits for the SAM host verdict. A granted replay is
+	// recognized by SAMMpInput and proceeds through this same five-argument API.
+	if ( !usedBy && !unequipForDropping && !serverCheckUse
+		&& player >= 0 && player < MAXPLAYERS && stats[player]
+		&& item->node && item->node->list == &stats[player]->inventory
+		&& SAMMpInput::askHostBeforeUse(item, player) )
+	{
+		return;
+	}
+#endif
 
 	if ( !usedBy && player >= 0 && player < MAXPLAYERS && players[player] && players[player]->entity )
 	{
@@ -7497,19 +7602,35 @@ void copyItem(Item* const itemToSet, const Item* const itemToCopy) //This should
 
 ItemType itemTypeWithinGoldValue(const int cat, const int minValue, const int maxValue, BaronyRNG& rng)
 {
+	#ifdef SAM_FRAMEWORK_ENABLED
+	int rollCategory = cat;
+	int rollMinValue = minValue;
+	int rollMaxValue = maxValue;
+	const int forced = SAMLoot::beforeValueRoll(rollCategory, rollMinValue, rollMaxValue);
+	if ( forced >= 0 ) { return static_cast<ItemType>(forced); }
+	#endif
 	const int numitems = NUMITEMS;
 	int numoftype = 0;
 	bool chances[NUMITEMS] = { false };
 	bool pickAnyCategory = false;
 	int c;
+	#ifdef SAM_FRAMEWORK_ENABLED
+	const int categoryForRoll = rollCategory;
+	const int minimumValue = rollMinValue;
+	const int maximumValue = rollMaxValue;
+	#else
+	const int categoryForRoll = cat;
+	const int minimumValue = minValue;
+	const int maximumValue = maxValue;
+	#endif
 
-	if ( cat < -1 || cat >= Category::CATEGORY_MAX )
+	if ( categoryForRoll < -1 || categoryForRoll >= Category::CATEGORY_MAX )
 	{
 		printlog("warning: pickItemWithinGoldValue() called with bad category value!\n");
 		return GEM_ROCK;
 	}
 
-	if ( cat == -1 )
+	if ( categoryForRoll == -1 )
 	{
 		pickAnyCategory = true;
 	}
@@ -7517,9 +7638,9 @@ ItemType itemTypeWithinGoldValue(const int cat, const int minValue, const int ma
 	// find highest value of items in category
 	for ( c = 0; c < NUMITEMS; ++c )
 	{
-		if ( items[c].category == cat || (pickAnyCategory && items[c].category < Category::CATEGORY_MAX - 2) )
+		if ( items[c].category == categoryForRoll || (pickAnyCategory && items[c].category < Category::CATEGORY_MAX - 2) )
 		{
-			if ( items[c].gold_value >= minValue && items[c].gold_value <= maxValue && items[c].level != -1 )
+			if ( items[c].gold_value >= minimumValue && items[c].gold_value <= maximumValue && items[c].level != -1 )
 			{
 				// chance true for an item if it's not forbidden from the global item list.
 				chances[c] = true;

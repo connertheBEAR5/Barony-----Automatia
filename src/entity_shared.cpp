@@ -11,9 +11,25 @@ See LICENSE for details.
 
 
 #include "entity.hpp"
+#include "automatia_detached_world.hpp"
+#include <limits>
+#include <new>
+#include <stdexcept>
 #ifndef EDITOR
 #include "world_state.hpp"
 #endif
+
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+void automatiaTestRecordSentinelUid(Entity* entity);
+#endif
+
+namespace
+{
+void noOpEntityConstructionCleanup(void*)
+{
+}
+}
+
 Entity::Entity(Sint32 in_sprite, Uint32 pos, list_t* entlist, list_t* creaturelist) :
 	lightBonus(0.f),
 	chanceToPutOutFire(skill[37]),
@@ -411,6 +427,21 @@ Entity::Entity(Sint32 in_sprite, Uint32 pos, list_t* entlist, list_t* creatureli
 	statueId(skill[3])
 {
 	int c;
+	AutomatiaDetachedWorld::EntityRegistrationContext* detachedRegistration =
+		AutomatiaDetachedWorld::registrationContextFor(entlist);
+	if (detachedRegistration && detachedRegistration->ownerMap
+		&& detachedRegistration->ownerMap->entities == entlist
+		&& detachedRegistration->entityList == entlist)
+	{
+		detachedCandidateOwnerMap = detachedRegistration->ownerMap;
+	}
+	if (detachedRegistration && detachedRegistration->failAt
+		&& detachedRegistration->failAt(
+			detachedRegistration->failureContext,
+			AutomatiaDetachedConstructionFailurePoint::EntityListInsertion))
+	{
+		throw std::bad_alloc();
+	}
 	// add the entity to the entity list
 	if ( !pos )
 	{
@@ -419,6 +450,10 @@ Entity::Entity(Sint32 in_sprite, Uint32 pos, list_t* entlist, list_t* creatureli
 	else
 	{
 		mynode = list_AddNodeLast(entlist);
+	}
+	if (detachedRegistration && !mynode)
+	{
+		throw std::bad_alloc();
 	}
 
 	if ( mynode )
@@ -509,8 +544,10 @@ Entity::Entity(Sint32 in_sprite, Uint32 pos, list_t* entlist, list_t* creatureli
 	{
 		flags[c] = false;
 	}
-    map_t* owner = nullptr;
-    if (entlist && entlist == map.entities)
+    map_t* owner = detachedRegistration
+        ? detachedRegistration->ownerMap
+        : nullptr;
+    if (!owner && entlist && entlist == map.entities)
     {
         owner = &map;
     }
@@ -520,20 +557,89 @@ Entity::Entity(Sint32 in_sprite, Uint32 pos, list_t* entlist, list_t* creatureli
         owner = worldState.mapForEntities(entlist);
     }
 #endif
-    if (owner && (multiplayer != CLIENT || loading))
+    if (owner && (detachedRegistration || multiplayer != CLIENT || loading))
     {
 #ifndef EDITOR
-        MapInstance* instance = worldState.instanceFor(*owner);
-        if (owner != &map && instance)
+        MapInstance* instance = detachedRegistration
+            ? nullptr : worldState.instanceFor(*owner);
+        if (!detachedRegistration && owner != &map && instance)
         {
             uid = instance->nextEntityUid++;
         }
         else
 #endif
         {
-            uid = entity_uids++;
+            if (detachedRegistration)
+            {
+                if (!detachedRegistration->nextEntityUid
+                    || *detachedRegistration->nextEntityUid == 0
+                    || *detachedRegistration->nextEntityUid
+                        > static_cast<std::uint32_t>(std::numeric_limits<Sint32>::max())
+                    || (detachedRegistration->failAt
+                        && detachedRegistration->failAt(
+                            detachedRegistration->failureContext,
+                            AutomatiaDetachedConstructionFailurePoint::EntityUidAllocation)))
+                {
+                    if (myCreatureListNode)
+                    {
+                        myCreatureListNode->element = nullptr;
+                        myCreatureListNode->deconstructor = &noOpEntityConstructionCleanup;
+                        list_RemoveNode(myCreatureListNode);
+                        myCreatureListNode = nullptr;
+                    }
+                    if (mynode)
+                    {
+                        mynode->element = nullptr;
+                        mynode->deconstructor = &noOpEntityConstructionCleanup;
+                        list_RemoveNode(mynode);
+                        mynode = nullptr;
+                    }
+                    throw std::bad_alloc();
+                }
+                uid = (*detachedRegistration->nextEntityUid)++;
+            }
+            else
+            {
+                uid = entity_uids++;
+            }
         }
-        owner->entities_map.insert({uid, mynode});
+        try
+        {
+            if (detachedRegistration && detachedRegistration->failAt
+                && detachedRegistration->failAt(
+                    detachedRegistration->failureContext,
+                    AutomatiaDetachedConstructionFailurePoint::EntityRegistryInsertion))
+            {
+                throw std::bad_alloc();
+            }
+            const auto inserted = owner->entities_map.insert({uid, mynode});
+            if (!inserted.second)
+            {
+                throw std::runtime_error("duplicate runtime entity UID during registration");
+            }
+        }
+        catch (...)
+        {
+            // A throwing constructor does not run Entity::~Entity(). Unlink the
+            // two non-owning registrations before rethrowing so callers can
+            // safely roll back an isolated object graph.
+            if (myCreatureListNode)
+            {
+                myCreatureListNode->element = nullptr;
+                myCreatureListNode->deconstructor = &noOpEntityConstructionCleanup;
+                list_RemoveNode(myCreatureListNode);
+                myCreatureListNode = nullptr;
+            }
+            if (mynode)
+            {
+                mynode->element = nullptr;
+                mynode->deconstructor = &noOpEntityConstructionCleanup;
+                node_t* failedNode = mynode;
+                mynode = nullptr;
+                list_RemoveNode(failedNode);
+            }
+            throw;
+        }
     }
     else
     {
@@ -551,6 +657,212 @@ Entity::Entity(Sint32 in_sprite, Uint32 pos, list_t* entlist, list_t* creatureli
 
 	clientStats = nullptr;
 	clientsHaveItsStats = false;
+}
+
+bool Entity::bindDetachedCandidateStats(Stat* candidateStats,
+	const Sint32 playerSlot, const map_t* ownerMap)
+{
+	if (!candidateStats || !ownerMap || ownerMap != detachedCandidateOwnerMap
+		|| playerSlot < 0 || playerSlot >= MAXPLAYERS
+		|| skill[2] != playerSlot || uid == 0 || uid > static_cast<Uint32>(INT32_MAX)
+		|| !mynode || mynode->element != this || mynode->list != ownerMap->entities)
+	{
+		return false;
+	}
+	const auto registered = ownerMap->entities_map.find(static_cast<Sint32>(uid));
+	if (registered == ownerMap->entities_map.end()
+		|| registered->second != mynode || registered->second->element != this
+		|| registered->second->list != ownerMap->entities)
+	{
+		return false;
+	}
+	if (detachedCandidateStats)
+	{
+		return detachedCandidateStats == candidateStats
+			&& detachedCandidatePlayerSlot == playerSlot
+			&& detachedCandidateEntityUid == uid;
+	}
+	#ifndef EDITOR
+	if (behavior && behavior != &actPlayer)
+	{
+		return false;
+	}
+	behavior = &actPlayer;
+	#endif
+	detachedCandidateStats = candidateStats;
+	detachedCandidatePlayerSlot = playerSlot;
+	detachedCandidateEntityUid = uid;
+	return true;
+}
+
+bool Entity::rebindDetachedCandidateStatsOwnerMap(const map_t* ownerMap) noexcept
+{
+	if (!detachedCandidateStats || !ownerMap || !ownerMap->entities
+		|| detachedCandidateEntityUid != uid
+		|| detachedCandidatePlayerSlot < 0
+		|| detachedCandidatePlayerSlot >= MAXPLAYERS
+		|| skill[2] != detachedCandidatePlayerSlot
+		|| !mynode || mynode->element != this
+		|| mynode->list != ownerMap->entities)
+	{
+		return false;
+	}
+	const auto registered = ownerMap->entities_map.find(static_cast<Sint32>(uid));
+	if (registered == ownerMap->entities_map.end()
+		|| registered->second != mynode || registered->second->element != this
+		|| registered->second->list != ownerMap->entities)
+	{
+		return false;
+	}
+	detachedCandidateOwnerMap = ownerMap;
+	return true;
+}
+
+void Entity::clearDetachedCandidateStats() noexcept
+{
+	detachedCandidateStats = nullptr;
+	detachedCandidateEntityUid = 0;
+	detachedCandidatePlayerSlot = -1;
+	detachedCandidateOwnerMap = nullptr;
+}
+
+Stat* Entity::getDetachedCandidateStats() const noexcept
+{
+	if (!detachedCandidateStats || !detachedCandidateOwnerMap
+		|| detachedCandidateEntityUid != uid
+		|| detachedCandidatePlayerSlot < 0
+		|| detachedCandidatePlayerSlot >= MAXPLAYERS
+		|| skill[2] != detachedCandidatePlayerSlot
+		|| !mynode || mynode->element != this
+		|| mynode->list != detachedCandidateOwnerMap->entities)
+	{
+		return nullptr;
+	}
+	const auto registered = detachedCandidateOwnerMap->entities_map.find(
+		static_cast<Sint32>(uid));
+	if (registered == detachedCandidateOwnerMap->entities_map.end()
+		|| registered->second != mynode || registered->second->element != this)
+	{
+		return nullptr;
+	}
+	return detachedCandidateStats;
+}
+
+bool Entity::restoreRuntimeUID(const Uint32 new_uid)
+{
+	constexpr Uint32 sharedSentinelUid = static_cast<Uint32>(-3);
+	const bool sharedSentinel = new_uid == sharedSentinelUid;
+	if (new_uid == 0
+		|| (!sharedSentinel
+			&& new_uid > static_cast<Uint32>(std::numeric_limits<Sint32>::max()))
+		|| !mynode || mynode->element != this || !mynode->list)
+	{
+		return false;
+	}
+
+	map_t* owner = nullptr;
+	if (AutomatiaDetachedWorld::EntityRegistrationContext* detachedRegistration =
+		AutomatiaDetachedWorld::registrationContextFor(mynode->list))
+	{
+		if (detachedRegistration->entityList == mynode->list)
+		{
+			owner = detachedRegistration->ownerMap;
+		}
+	}
+#ifndef EDITOR
+	if (!owner)
+	{
+		owner = worldState.mapForEntities(mynode->list);
+	}
+#endif
+	if (!owner && mynode->list == map.entities)
+	{
+		owner = &map;
+	}
+	if (!owner || owner->entities != mynode->list)
+	{
+		return false;
+	}
+
+	const Uint32 oldUid = uid;
+	const auto current = owner->entities_map.find(static_cast<Sint32>(oldUid));
+	if (current == owner->entities_map.end() || current->second != mynode)
+	{
+		return false;
+	}
+	if (sharedSentinel)
+	{
+		const auto destination = owner->entities_map.find(-3);
+		if (oldUid == sharedSentinelUid)
+		{
+			return destination != owner->entities_map.end()
+				&& destination->second == mynode;
+		}
+		if (destination != owner->entities_map.end())
+		{
+			node_t* const sentinelNode = destination->second;
+			if (!sentinelNode || sentinelNode->list != mynode->list
+				|| !sentinelNode->element
+				|| static_cast<Entity*>(sentinelNode->element)->getUID()
+					!= sharedSentinelUid)
+			{
+				return false;
+			}
+			// Runtime maps intentionally expose one registry node for the shared
+			// -3 identity. Additional validated sentinels retain that UID without
+			// replacing the first sentinel's map entry.
+			owner->entities_map.erase(static_cast<Sint32>(oldUid));
+			uid = sharedSentinelUid;
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+			automatiaTestRecordSentinelUid(this);
+#endif
+			return true;
+		}
+		try
+		{
+			const auto inserted = owner->entities_map.emplace(-3, mynode);
+			if (!inserted.second)
+			{
+				return false;
+			}
+		}
+		catch (...)
+		{
+			return false;
+		}
+		owner->entities_map.erase(static_cast<Sint32>(oldUid));
+		uid = sharedSentinelUid;
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+		automatiaTestRecordSentinelUid(this);
+#endif
+		return true;
+	}
+
+	const auto destination = owner->entities_map.find(static_cast<Sint32>(new_uid));
+	if (destination != owner->entities_map.end())
+	{
+		return new_uid == oldUid && destination->second == mynode;
+	}
+	if (new_uid == oldUid)
+	{
+		return true;
+	}
+
+	try
+	{
+		const auto inserted = owner->entities_map.emplace(new_uid, mynode);
+		if (!inserted.second)
+		{
+			return false;
+		}
+	}
+	catch (...)
+	{
+		return false;
+	}
+	owner->entities_map.erase(static_cast<Sint32>(oldUid));
+	uid = new_uid;
+	return true;
 }
 
 Entity* newEntityWithSpatialContext(
@@ -2597,6 +2909,7 @@ void setSpriteAttributes(Entity* entityNew, Entity* entityToCopy, Entity* entity
         entityNew->verticalLayerTransitionDelta = entityToCopy->verticalLayerTransitionDelta;
         entityNew->verticalLayerTransitionModel = entityToCopy->verticalLayerTransitionModel;
         entityNew->verticalLayerTransitionRotation = entityToCopy->verticalLayerTransitionRotation;
+        entityNew->verticalLayerTransitionYawDegrees = entityToCopy->verticalLayerTransitionYawDegrees;
         if ( entityToCopy->verticalLayerTransitionDelta != 0 )
         {
             entityNew->floorDecorationHeightOffset = entityToCopy->floorDecorationHeightOffset;
@@ -2627,6 +2940,7 @@ void setSpriteAttributes(Entity* entityNew, Entity* entityToCopy, Entity* entity
         entityNew->verticalLayerTransitionDelta = 0;
         entityNew->verticalLayerTransitionModel = 0;
         entityNew->verticalLayerTransitionRotation = 0;
+        entityNew->verticalLayerTransitionYawDegrees = 0;
     }
 	if ( entityStatToCopy != nullptr )
 	{

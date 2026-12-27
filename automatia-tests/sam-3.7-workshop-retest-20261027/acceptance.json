@@ -1,0 +1,799 @@
+{
+  "tool": "sam_workshop_acceptance",
+  "workshop_root": "C:\\Program Files (x86)\\Steam\\steamapps\\workshop\\content\\371970",
+  "barony_executable": "C:\\Users\\conne\\Barony-----Automatia\\build-codex-master\\Release\\barony.exe",
+  "datadir": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Barony",
+  "watchdog_seconds": 60,
+  "mods_tested": 17,
+  "results": [
+    {
+      "workshop_id": "3765143757",
+      "name": "Vanilla Plus",
+      "namespace": "vanillaplus",
+      "version": "1.0.0",
+      "framework_min_version": "0.7.0",
+      "custom_class_tested": "vanillaplus:ranger",
+      "custom_race_tested": "",
+      "status": "INTERACTIVE_CONTROLLED_EXIT",
+      "return_code": 2,
+      "mounted": true,
+      "elapsed_seconds": 61.73,
+      "process_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3765143757.process.log",
+      "sam_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3765143757.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 2,
+        "duration_seconds": 3,
+        "gameplay_state_reported_w_held": true,
+        "player_position_before": [
+          88.0,
+          136.0,
+          -1.0
+        ],
+        "player_position_during_walk": [
+          93.32321803223488,
+          136.0,
+          -1.0
+        ],
+        "player_position_after_release": [
+          101.04569836870733,
+          136.0,
+          -1.0
+        ],
+        "player_position_changed": true,
+        "controlled_quit_acknowledged": true,
+        "screenshot_count": 3,
+        "screenshots": [
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793154697-1\\screenshots\\tick_000000000010_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793154697-1\\screenshots\\tick_000000000021_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793154697-1\\screenshots\\tick_000000000034_computer_use.png"
+        ]
+      },
+      "error": ""
+    },
+    {
+      "workshop_id": "3765921516",
+      "name": "Magic Chef mod",
+      "namespace": "punin_magicchef",
+      "version": "1.0.0",
+      "framework_min_version": "0.1.0",
+      "custom_class_tested": "punin_magicchef:magicalchef",
+      "custom_race_tested": "",
+      "status": "INTERACTIVE_CONTROLLED_EXIT",
+      "return_code": 2,
+      "mounted": true,
+      "elapsed_seconds": 74.5,
+      "process_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3765921516.process.log",
+      "sam_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3765921516.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 2,
+        "duration_seconds": 3,
+        "gameplay_state_reported_w_held": true,
+        "player_position_before": [
+          88.0,
+          136.0,
+          -1.0
+        ],
+        "player_position_during_walk": [
+          93.8388531616211,
+          136.0,
+          -1.0
+        ],
+        "player_position_after_release": [
+          100.97892029469604,
+          136.0,
+          -1.0
+        ],
+        "player_position_changed": true,
+        "controlled_quit_acknowledged": true,
+        "screenshot_count": 3,
+        "screenshots": [
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793154766-1\\screenshots\\tick_000000000010_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793154766-1\\screenshots\\tick_000000000022_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793154766-1\\screenshots\\tick_000000000035_computer_use.png"
+        ]
+      },
+      "error": ""
+    },
+    {
+      "workshop_id": "3765991745",
+      "name": "Necromancer mod",
+      "namespace": "punin_necromancer",
+      "version": "1.0.0",
+      "framework_min_version": "0.1.0",
+      "custom_class_tested": "punin_necromancer:necromancer",
+      "custom_race_tested": "",
+      "status": "INTERACTIVE_CONTROLLED_EXIT",
+      "return_code": 2,
+      "mounted": true,
+      "elapsed_seconds": 71.76,
+      "process_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3765991745.process.log",
+      "sam_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3765991745.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 2,
+        "duration_seconds": 3,
+        "gameplay_state_reported_w_held": true,
+        "player_position_before": [
+          88.0,
+          136.0,
+          -1.0
+        ],
+        "player_position_during_walk": [
+          95.75767706861446,
+          136.0,
+          -1.0
+        ],
+        "player_position_after_release": [
+          102.7241083163655,
+          136.0,
+          -1.0
+        ],
+        "player_position_changed": true,
+        "controlled_quit_acknowledged": true,
+        "screenshot_count": 3,
+        "screenshots": [
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793154841-1\\screenshots\\tick_000000000010_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793154841-1\\screenshots\\tick_000000000024_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793154841-1\\screenshots\\tick_000000000035_computer_use.png"
+        ]
+      },
+      "error": ""
+    },
+    {
+      "workshop_id": "3766055424",
+      "name": "Scroll Writer mod",
+      "namespace": "punin_scroll_writer",
+      "version": "1.0.0",
+      "framework_min_version": "0.1.0",
+      "custom_class_tested": "punin_necromancer:scroll_writer",
+      "custom_race_tested": "",
+      "status": "LOAD_OR_SCRIPT_FAILURE",
+      "return_code": 2,
+      "mounted": true,
+      "elapsed_seconds": 90.51,
+      "process_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3766055424.process.log",
+      "sam_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3766055424.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [
+        "!!! [20:35:32] ERROR [CLASSES ] Class id must use namespace 'punin_scroll_writer': punin_necromancer:scroll_writer in .//mods/3766055424/classes/scroll_writer.json"
+      ],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 2,
+        "duration_seconds": 3,
+        "gameplay_state_reported_w_held": true,
+        "player_position_before": [
+          88.0,
+          136.0,
+          -1.0
+        ],
+        "player_position_during_walk": [
+          96.39364492597714,
+          136.0,
+          -1.0
+        ],
+        "player_position_after_release": [
+          103.32055001924145,
+          136.0,
+          -1.0
+        ],
+        "player_position_changed": true,
+        "controlled_quit_acknowledged": true,
+        "screenshot_count": 3,
+        "screenshots": [
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793154927-1\\screenshots\\tick_000000000010_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793154927-1\\screenshots\\tick_000000000025_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793154927-1\\screenshots\\tick_000000000039_computer_use.png"
+        ]
+      },
+      "error": ""
+    },
+    {
+      "workshop_id": "3766300216",
+      "name": "Vanilla Vocations",
+      "namespace": "vocations",
+      "version": "1.0.0",
+      "framework_min_version": "1.2.1",
+      "custom_class_tested": "vocations:pikeman",
+      "custom_race_tested": "",
+      "status": "INTERACTIVE_CONTROLLED_EXIT",
+      "return_code": 2,
+      "mounted": true,
+      "elapsed_seconds": 75.86,
+      "process_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3766300216.process.log",
+      "sam_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3766300216.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 2,
+        "duration_seconds": 3,
+        "gameplay_state_reported_w_held": true,
+        "player_position_before": [
+          88.0,
+          136.0,
+          -1.0
+        ],
+        "player_position_during_walk": [
+          94.44720833326357,
+          136.0,
+          -1.0
+        ],
+        "player_position_after_release": [
+          101.29269278921093,
+          136.0,
+          -1.0
+        ],
+        "player_position_changed": true,
+        "controlled_quit_acknowledged": true,
+        "screenshot_count": 3,
+        "screenshots": [
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155005-1\\screenshots\\tick_000000000010_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155005-1\\screenshots\\tick_000000000023_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155005-1\\screenshots\\tick_000000000037_computer_use.png"
+        ]
+      },
+      "error": ""
+    },
+    {
+      "workshop_id": "3766437772",
+      "name": "Summoner mod",
+      "namespace": "summoner",
+      "version": "1.0.0",
+      "framework_min_version": "0.1.0",
+      "custom_class_tested": "summoner:summoner",
+      "custom_race_tested": "",
+      "status": "INTERACTIVE_CONTROLLED_EXIT",
+      "return_code": 2,
+      "mounted": true,
+      "elapsed_seconds": 71.28,
+      "process_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3766437772.process.log",
+      "sam_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3766437772.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 2,
+        "duration_seconds": 3,
+        "gameplay_state_reported_w_held": true,
+        "player_position_before": [
+          88.0,
+          136.0,
+          -1.0
+        ],
+        "player_position_during_walk": [
+          96.37306630375524,
+          136.0,
+          -1.0
+        ],
+        "player_position_after_release": [
+          103.22574346651024,
+          136.0,
+          -1.0
+        ],
+        "player_position_changed": true,
+        "controlled_quit_acknowledged": true,
+        "screenshot_count": 3,
+        "screenshots": [
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155079-1\\screenshots\\tick_000000000010_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155079-1\\screenshots\\tick_000000000025_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155079-1\\screenshots\\tick_000000000038_computer_use.png"
+        ]
+      },
+      "error": ""
+    },
+    {
+      "workshop_id": "3766810831",
+      "name": "Juggler mod",
+      "namespace": "juggler",
+      "version": "1.0.0",
+      "framework_min_version": "0.1.0",
+      "custom_class_tested": "juggler:juggler",
+      "custom_race_tested": "",
+      "status": "INTERACTIVE_CONTROLLED_EXIT",
+      "return_code": 2,
+      "mounted": true,
+      "elapsed_seconds": 86.44,
+      "process_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3766810831.process.log",
+      "sam_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3766810831.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 2,
+        "duration_seconds": 3,
+        "gameplay_state_reported_w_held": true,
+        "player_position_before": [
+          88.0,
+          136.0,
+          -1.0
+        ],
+        "player_position_during_walk": [
+          95.10108842398817,
+          136.0,
+          -1.0
+        ],
+        "player_position_after_release": [
+          103.5574008814206,
+          136.0,
+          -1.0
+        ],
+        "player_position_changed": true,
+        "controlled_quit_acknowledged": true,
+        "screenshot_count": 3,
+        "screenshots": [
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155162-1\\screenshots\\tick_000000000010_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155162-1\\screenshots\\tick_000000000022_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155162-1\\screenshots\\tick_000000000033_computer_use.png"
+        ]
+      },
+      "error": ""
+    },
+    {
+      "workshop_id": "3767407112",
+      "name": "A-Train",
+      "namespace": "a_train",
+      "version": "1.0.0",
+      "framework_min_version": "0.1.0",
+      "custom_class_tested": "a_train:a_train",
+      "custom_race_tested": "",
+      "status": "INTERACTIVE_CONTROLLED_EXIT",
+      "return_code": 2,
+      "mounted": true,
+      "elapsed_seconds": 64.43,
+      "process_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3767407112.process.log",
+      "sam_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3767407112.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 2,
+        "duration_seconds": 3,
+        "gameplay_state_reported_w_held": true,
+        "player_position_before": [
+          88.0,
+          136.0,
+          -1.0
+        ],
+        "player_position_during_walk": [
+          95.14733407300166,
+          136.0,
+          -1.0
+        ],
+        "player_position_after_release": [
+          102.14355592564125,
+          136.0,
+          -1.0
+        ],
+        "player_position_changed": true,
+        "controlled_quit_acknowledged": true,
+        "screenshot_count": 3,
+        "screenshots": [
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155237-1\\screenshots\\tick_000000000010_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155237-1\\screenshots\\tick_000000000022_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155237-1\\screenshots\\tick_000000000031_computer_use.png"
+        ]
+      },
+      "error": ""
+    },
+    {
+      "workshop_id": "3768214551",
+      "name": "Thief",
+      "namespace": "thief",
+      "version": "1.0.0",
+      "framework_min_version": "0.1.0",
+      "custom_class_tested": "thief:thief",
+      "custom_race_tested": "",
+      "status": "INTERACTIVE_CONTROLLED_EXIT",
+      "return_code": 2,
+      "mounted": true,
+      "elapsed_seconds": 68.38,
+      "process_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3768214551.process.log",
+      "sam_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3768214551.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 2,
+        "duration_seconds": 3,
+        "gameplay_state_reported_w_held": true,
+        "player_position_before": [
+          88.0,
+          136.0,
+          -1.0
+        ],
+        "player_position_during_walk": [
+          94.82107784873759,
+          136.0,
+          -1.0
+        ],
+        "player_position_after_release": [
+          103.06869604278084,
+          136.0,
+          -1.0
+        ],
+        "player_position_changed": true,
+        "controlled_quit_acknowledged": true,
+        "screenshot_count": 3,
+        "screenshots": [
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155294-1\\screenshots\\tick_000000000010_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155294-1\\screenshots\\tick_000000000022_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155294-1\\screenshots\\tick_000000000034_computer_use.png"
+        ]
+      },
+      "error": ""
+    },
+    {
+      "workshop_id": "3768823611",
+      "name": "Linked",
+      "namespace": "linked",
+      "version": "1.0.0",
+      "framework_min_version": "0.1.0",
+      "custom_class_tested": "",
+      "custom_race_tested": "linked:linked",
+      "status": "INTERACTIVE_CONTROLLED_EXIT",
+      "return_code": 2,
+      "mounted": true,
+      "elapsed_seconds": 61.39,
+      "process_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3768823611.process.log",
+      "sam_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3768823611.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 2,
+        "duration_seconds": 3,
+        "gameplay_state_reported_w_held": true,
+        "player_position_before": [
+          88.0,
+          136.0,
+          -1.0
+        ],
+        "player_position_during_walk": [
+          93.9205423666354,
+          136.0,
+          -1.0
+        ],
+        "player_position_after_release": [
+          100.97100465923378,
+          136.0,
+          -1.0
+        ],
+        "player_position_changed": true,
+        "controlled_quit_acknowledged": true,
+        "screenshot_count": 3,
+        "screenshots": [
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155365-1\\screenshots\\tick_000000000010_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155365-1\\screenshots\\tick_000000000022_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155365-1\\screenshots\\tick_000000000033_computer_use.png"
+        ]
+      },
+      "error": ""
+    },
+    {
+      "workshop_id": "3768864519",
+      "name": "Sage mod",
+      "namespace": "sage",
+      "version": "1.0.0",
+      "framework_min_version": "0.1.0",
+      "custom_class_tested": "sage:sage",
+      "custom_race_tested": "",
+      "status": "INTERACTIVE_CONTROLLED_EXIT",
+      "return_code": 2,
+      "mounted": true,
+      "elapsed_seconds": 57.35,
+      "process_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3768864519.process.log",
+      "sam_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3768864519.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 2,
+        "duration_seconds": 3,
+        "gameplay_state_reported_w_held": true,
+        "player_position_before": [
+          88.0,
+          136.0,
+          -1.0
+        ],
+        "player_position_during_walk": [
+          93.00182007336254,
+          136.0,
+          -1.0
+        ],
+        "player_position_after_release": [
+          97.8978893689641,
+          136.0,
+          -1.0
+        ],
+        "player_position_changed": true,
+        "controlled_quit_acknowledged": true,
+        "screenshot_count": 3,
+        "screenshots": [
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155424-1\\screenshots\\tick_000000000010_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155424-1\\screenshots\\tick_000000000022_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155424-1\\screenshots\\tick_000000000031_computer_use.png"
+        ]
+      },
+      "error": ""
+    },
+    {
+      "workshop_id": "3768970137",
+      "name": "Money Eater mod",
+      "namespace": "money_eater",
+      "version": "1.0.0",
+      "framework_min_version": "0.1.0",
+      "custom_class_tested": "money_eater:money_eater",
+      "custom_race_tested": "",
+      "status": "INTERACTIVE_CONTROLLED_EXIT",
+      "return_code": 2,
+      "mounted": true,
+      "elapsed_seconds": 55.7,
+      "process_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3768970137.process.log",
+      "sam_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3768970137.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 2,
+        "duration_seconds": 3,
+        "gameplay_state_reported_w_held": true,
+        "player_position_before": [
+          88.0,
+          136.0,
+          -1.0
+        ],
+        "player_position_during_walk": [
+          93.23816196599373,
+          136.0,
+          -1.0
+        ],
+        "player_position_after_release": [
+          99.5718178620441,
+          136.0,
+          -1.0
+        ],
+        "player_position_changed": true,
+        "controlled_quit_acknowledged": true,
+        "screenshot_count": 3,
+        "screenshots": [
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155480-1\\screenshots\\tick_000000000010_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155480-1\\screenshots\\tick_000000000022_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155480-1\\screenshots\\tick_000000000034_computer_use.png"
+        ]
+      },
+      "error": ""
+    },
+    {
+      "workshop_id": "3769010181",
+      "name": "Form Dominator mod",
+      "namespace": "form_dominator",
+      "version": "1.0.0",
+      "framework_min_version": "0.1.0",
+      "custom_class_tested": "form_dominator:form_dominator",
+      "custom_race_tested": "",
+      "status": "INTERACTIVE_CONTROLLED_EXIT",
+      "return_code": 2,
+      "mounted": true,
+      "elapsed_seconds": 54.57,
+      "process_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3769010181.process.log",
+      "sam_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3769010181.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 2,
+        "duration_seconds": 3,
+        "gameplay_state_reported_w_held": true,
+        "player_position_before": [
+          88.0,
+          136.0,
+          -1.0
+        ],
+        "player_position_during_walk": [
+          93.2566041336177,
+          136.0,
+          -1.0
+        ],
+        "player_position_after_release": [
+          100.52928171155023,
+          136.0,
+          -1.0
+        ],
+        "player_position_changed": true,
+        "controlled_quit_acknowledged": true,
+        "screenshot_count": 3,
+        "screenshots": [
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155535-1\\screenshots\\tick_000000000010_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155535-1\\screenshots\\tick_000000000021_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155535-1\\screenshots\\tick_000000000031_computer_use.png"
+        ]
+      },
+      "error": ""
+    },
+    {
+      "workshop_id": "3769404756",
+      "name": "Blessed Knight mod",
+      "namespace": "holy_knight",
+      "version": "1.0.0",
+      "framework_min_version": "0.1.0",
+      "custom_class_tested": "holy_knight:blessed_knight",
+      "custom_race_tested": "",
+      "status": "INTERACTIVE_CONTROLLED_EXIT",
+      "return_code": 2,
+      "mounted": true,
+      "elapsed_seconds": 53.7,
+      "process_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3769404756.process.log",
+      "sam_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3769404756.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 2,
+        "duration_seconds": 3,
+        "gameplay_state_reported_w_held": true,
+        "player_position_before": [
+          88.0,
+          136.0,
+          -1.0
+        ],
+        "player_position_during_walk": [
+          92.38537477893932,
+          136.0,
+          -1.0
+        ],
+        "player_position_after_release": [
+          96.67803194971917,
+          136.0,
+          -1.0
+        ],
+        "player_position_changed": true,
+        "controlled_quit_acknowledged": true,
+        "screenshot_count": 3,
+        "screenshots": [
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155589-1\\screenshots\\tick_000000000010_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155589-1\\screenshots\\tick_000000000022_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155589-1\\screenshots\\tick_000000000031_computer_use.png"
+        ]
+      },
+      "error": ""
+    },
+    {
+      "workshop_id": "3769936774",
+      "name": "Monster Hunter Class",
+      "namespace": "mhclass",
+      "version": "1.0.0",
+      "framework_min_version": "0.1.0",
+      "custom_class_tested": "mhclass:monster_hunter",
+      "custom_race_tested": "",
+      "status": "INTERACTIVE_CONTROLLED_EXIT",
+      "return_code": 2,
+      "mounted": true,
+      "elapsed_seconds": 55.29,
+      "process_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3769936774.process.log",
+      "sam_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3769936774.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 2,
+        "duration_seconds": 3,
+        "gameplay_state_reported_w_held": true,
+        "player_position_before": [
+          88.0,
+          136.0,
+          -1.0
+        ],
+        "player_position_during_walk": [
+          92.3767962071724,
+          136.0,
+          -1.0
+        ],
+        "player_position_after_release": [
+          97.66434111775835,
+          136.0,
+          -1.0
+        ],
+        "player_position_changed": true,
+        "controlled_quit_acknowledged": true,
+        "screenshot_count": 3,
+        "screenshots": [
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155644-1\\screenshots\\tick_000000000010_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155644-1\\screenshots\\tick_000000000021_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155644-1\\screenshots\\tick_000000000032_computer_use.png"
+        ]
+      },
+      "error": ""
+    },
+    {
+      "workshop_id": "3771967065",
+      "name": "Pro Shopper mod",
+      "namespace": "pro_shopper",
+      "version": "1.0.0",
+      "framework_min_version": "0.1.0",
+      "custom_class_tested": "pro_shopper:pro_shopper",
+      "custom_race_tested": "",
+      "status": "LOAD_OR_SCRIPT_FAILURE",
+      "return_code": 2,
+      "mounted": true,
+      "elapsed_seconds": 55.15,
+      "process_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3771967065.process.log",
+      "sam_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3771967065.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [
+        "!!! [20:48:26] ERROR [SPELLS  ] Spell file not found: .//mods/3771967065/spells/summon_merchant.json (declared by [pro_shopper])"
+      ],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 2,
+        "duration_seconds": 3,
+        "gameplay_state_reported_w_held": true,
+        "player_position_before": [
+          88.0,
+          136.0,
+          -1.0
+        ],
+        "player_position_during_walk": [
+          94.38407577831092,
+          136.0,
+          -1.0
+        ],
+        "player_position_after_release": [
+          100.9307505180058,
+          136.0,
+          -1.0
+        ],
+        "player_position_changed": true,
+        "controlled_quit_acknowledged": true,
+        "screenshot_count": 3,
+        "screenshots": [
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155699-1\\screenshots\\tick_000000000010_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155699-1\\screenshots\\tick_000000000023_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\profile\\automatia-evidence\\run-1793155699-1\\screenshots\\tick_000000000034_computer_use.png"
+        ]
+      },
+      "error": ""
+    },
+    {
+      "workshop_id": "3788255639",
+      "name": "Greater Imp",
+      "namespace": "greater_imp",
+      "version": "1.0.0",
+      "framework_min_version": "0.1.0",
+      "custom_class_tested": "",
+      "custom_race_tested": "greater_imp:lesser_imp",
+      "status": "LOAD_OR_SCRIPT_FAILURE",
+      "return_code": 2,
+      "mounted": false,
+      "elapsed_seconds": 29.49,
+      "process_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3788255639.process.log",
+      "sam_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-workshop-retest-20261027\\3788255639.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [
+        "!!! [20:48:26] ERROR [SPELLS  ] Spell file not found: .//mods/3771967065/spells/summon_merchant.json (declared by [pro_shopper])"
+      ],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 2,
+        "duration_seconds": 3,
+        "gameplay_state_reported_w_held": false,
+        "player_position_before": null,
+        "player_position_during_walk": null,
+        "player_position_after_release": null,
+        "player_position_changed": false,
+        "controlled_quit_acknowledged": false,
+        "screenshot_count": 0,
+        "screenshots": []
+      },
+      "error": ""
+    }
+  ]
+}

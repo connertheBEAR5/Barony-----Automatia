@@ -27,11 +27,20 @@
 #include <string>
 #include <vector>
 #include <map>
-#include <functional>
 #include <cstdint>   // uint32_t in the deferred-destroy queue; this header stays free of SDL
+#include <functional>  // std::function for the runtime id resolver
+
+// Shared item slot contract (SAM_ITEM_ID_BASE, SAM_BUILTIN_ITEM_ID_BASE,
+// SAM_ITEM_HUNTERS_WORKBENCH, NUM_ITEM_SLOTS). Defined once for engine and framework.
 #include "../sam_item_limits.hpp"
 
 struct SAMModManifest;  // from sam_workshop.hpp (full type only needed in the .cpp)
+class Item;             // items.hpp (only pointers cross this header)
+class Entity;           // entity.hpp (only pointers cross this header)
+
+// Custom item ids occupy [SAM_ITEM_ID_BASE, NUM_ITEM_SLOTS). Chosen well above NUMITEMS.
+// Framework-owned items live ABOVE every mod id, at fixed numbers that never move.
+// See the NUM_ITEM_SLOTS comment in items.hpp for why load-order ids would corrupt saves.
 
 // One parsed item JSON (mirrors item.schema.json).
 struct SAMItemDef
@@ -66,6 +75,18 @@ struct SAMItemDef
 	std::string modelFromItem;      // vanilla ItemType name (e.g. "SILVER_SHIELD") to clone the 3D model from
 	std::string icon;               // mod-relative PNG path — loaded into the inventory icon
 
+	// "worn_like": the vanilla item (ItemType NAME, e.g. "HAT_BOUNTYHUNTER") this item is worn
+	// like on the body. Barony decides where a hat or mask sits by comparing its MODEL with the
+	// vanilla models it knows (the per-body model_positions.json tables plus hardcoded HAT_*
+	// checks), and which arm or leg model to draw for gloves and boots by comparing the item
+	// TYPE with vanilla types. A mod's own .vox matches none of them, so a hat authored lying on
+	// its side the way the vanilla hats are is worn sideways, and gloves or boots draw nothing.
+	// Resolved when the item registers: wornLikeType is the vanilla type, or -1 for none.
+	// Gloves and boots always get one (see registerItemAt), because the engine has no row for
+	// a custom type there at all.
+	std::string wornLike;
+	int wornLikeType = -1;
+
 	// Which weapon skill this item trains and scales off: "sword", "axe", "mace",
 	// "polearm", "ranged", "thrown" or "unarmed". Empty = "sword" for an equippable
 	// weapon, which is what every custom weapon silently behaved as before this existed.
@@ -76,7 +97,8 @@ struct SAMItemDef
 	std::string weaponSkill;
 
 	// Engine traits this item opts into: "ranged", "quiver", "foci", "instrument",
-	// "thrown_ball", "shield_slot", "potion_bad", "automaton_food", "tinker_throwable".
+	// "thrown_ball", "shield_slot", "potion_bad", "automaton_food", "tinker_throwable",
+	// "usable", "beatitude_ac" and "unbreakable" (never loses condition).
 	// Barony decides each of those by checking the item against a hardcoded list of vanilla
 	// types, which a custom item can never be on. Naming one here puts the item on the list.
 	std::vector<std::string> traits;
@@ -94,8 +116,15 @@ struct SAMItemDef
 	// AFTER items, so they are stashed here and turned into numeric ids by
 	// SAMItems::resolveSpellAttributes() once every spell is registered.
 	std::map<std::string, std::string> spellAttrPending;
+	// A weapon's own on-hit status, for melee hits. onHitEffect is the exact id of a custom
+	// effect ("ns:effect") or a vanilla name ("EFF_SLOW", "poisoned"); it is turned into an effect slot
+	// once every mod has loaded (SAMItems::resolveOnHitEffects). onHitChance is a fraction, 0.0 to 1.0:
+	// -1 (left out) means every hit, an explicit 0 means never. onHitDuration is ticks, 50 to a second:
+	// 0 means the effect's own duration, else 250.
 	std::string onHitEffect;
-	double onHitChance = 0.0;
+	double onHitChance = -1.0;
+	int onHitDuration = 0;
+	mutable int onHitEffectSlot = -1;   // resolved engine slot, -1 = none or unknown
 	bool stackable = false;
 	int magicLevel = 0;
 };
@@ -119,13 +148,10 @@ struct SAMItemPatch
 class SAMItems
 {
 public:
-	// Automatia assigns session ids from its stable-identity catalog before the
-	// rich runtime installs definitions. Supplying this resolver makes the 2.8
-	// registry consume that mapping instead of allocating a competing sequence.
+	// Automatia's stable catalog owns runtime ids; standalone SAM can use its sequential fallback.
 	using RuntimeIdResolver = std::function<int(const std::string&)>;
 	static void setRuntimeIdResolver(RuntimeIdResolver resolver);
 	static void clearRuntimeIdResolver();
-
 	// Read + register every item JSON declared in a mod manifest, into items[]
 	// starting at SAM_ITEM_ID_BASE. Additive across manifests within one load
 	// cycle; call clear() first each cycle.
@@ -172,6 +198,7 @@ public:
 	// v0.7.0 Feature 5: override an existing item slot's base fields (vanilla or custom).
 	// Snapshots the slot's originals on the first patch; reverted by clear() on unload.
 	// Returns false if id is out of range [0, NUM_ITEM_SLOTS).
+	// In multiplayer, a client that joins takes the host's whole patched table (sam_items.cpp).
 	static bool patchItem(int id, const SAMItemPatch& patch);
 
 	// Absolute, Image::get-ready path to a custom item's inventory icon PNG, or ""
@@ -179,6 +206,19 @@ public:
 	// renderer calls this for type >= SAM_ITEM_ID_BASE so a custom slot serves its
 	// own icon directly, independent of the vanilla images[]/appearance indexing.
 	static std::string getIconPath(int itemId);
+
+	// How long a weapon's on_hit_effect lasts, in ticks: its own on_hit_duration, else the effect's
+	// declared duration, else 5 seconds. One answer for the combat code and the tooltip line, so
+	// what the tooltip says is what a hit does.
+	static int onHitDurationTicks(const SAMItemDef& def);
+
+	// The shared "mod-relative image path -> a path the image loader can open" resolver. Item
+	// icons use it, and so do spell icons. Returns "" when nothing was found, after logging one
+	// warning that names the file it looked for. module / example / fallback only change the
+	// wording of that warning ("SPELLS", "spells/shadow_bolt.png", "the generic spell icon").
+	static std::string resolveModImage(const std::string& modPath, const std::string& rel,
+		const char* field, const std::string& ownerId, const char* module = "ITEMS",
+		const char* example = "items/images/foo.png", const char* fallback = "the default icon");
 
 	// The model a custom item should draw given its state, or -1 to use its ordinary one.
 	// Called from itemModel / itemModelFirstperson, which both hold the Item, so this needs
@@ -193,6 +233,26 @@ public:
 	// The proficiency (PRO_SWORD / PRO_AXE / ...) this custom weapon uses, or -1 when the
 	// id is not a registered custom item. The engine asks this from getWeaponSkill.
 	static int weaponSkillFor(int itemId);
+
+	// "worn_like", for a hat or a mask. Given a worn limb's model index, the model the engine's
+	// placement code should compare: the vanilla twin's worn model when the index is a mod
+	// item's OWN model and the item names a twin, otherwise the index unchanged. Only a mod's
+	// own appended models are ever mapped, so a vanilla model always comes back as itself.
+	// Use it through SAMWornAsTwin below rather than directly.
+	static int wornSpriteFor(int sprite);
+
+	// "worn_like", for gloves and boots. The vanilla type the engine should pick the arm or leg
+	// model by: itemType itself for a vanilla item, otherwise what the custom item resolved at
+	// load (its worn_like, or the pair its placeholder model came from). A custom glove or boot
+	// type never comes back, because the engine has no arm or leg model for one.
+	static int wornTypeFor(int itemType);
+
+	// The mask ladder in each body's limb code: a run of statements rather than one function,
+	// so it cannot hold a SAMWornAsTwin without a new block. Begin right before it and end right
+	// after it. Not nestable, and nothing between the two may leave early. Both limbs may be
+	// null. No-op with no mod hat or mask that names a twin.
+	static void wornAsTwinBegin(Entity* mask, Entity* helm);
+	static void wornAsTwinEnd();
 
 	// Write a def at a FIXED id, outside the load-order allocator. Only the framework's
 	// own built-ins use this; a mod can never reach the reserved band.
@@ -219,6 +279,11 @@ public:
 	// SAMSpells::loadFromManifest has run for every mod. No-op when nothing is pending.
 	static void resolveSpellAttributes();
 
+	// Turn every item's on_hit_effect into an engine effect slot (custom "ns:effect" or a vanilla
+	// name). Call after every mod has loaded: an effect may come from a mod that loads later. Warns
+	// once per item whose effect names nothing.
+	static void resolveOnHitEffects();
+
 	// Name of a Category enum value ("WEAPON", "ARMOR", "GEM", ...), or "" if unknown.
 	// Reverse of the internal categoryFromName; lets scripts read an item's category.
 	static std::string categoryName(int category);
@@ -236,7 +301,45 @@ public:
 	// than a success that quietly does nothing.
 	static bool queueDestroy(uint32_t itemUid, int owner);
 
+	// Null every raw Item* the UI keeps outside the inventory list (an open book, ...) before an
+	// item changes owner without being freed: list_RemoveNode misses some of them.
+	static void forgetItemPointer(const Item* it);
+
 	// Called once per frame from game.cpp, after gameLogic() has returned and before any
-	// script runs, so nothing on the stack can be holding what we are about to free.
+	// script runs, so nothing on the stack can be holding what we are about to free. On a
+	// multiplayer CLIENT, game.cpp never calls it (that call is host-only), so the inventory
+	// mirror's tick hook drains it there: a destroy the host carried to the item's owner
+	// (sam_remove_item, sam_set_item_count 0) is queued on the owner's machine and has to be
+	// drained on the owner's machine. It also drains SAMSpells' removal queue, because
+	// removing a spell destroys its spell item and has the same "not while the engine holds
+	// it" rule, and SAMLoot's deferred container removals (an item removed from its chest or
+	// shop inside the loot event about it) for the same reason again.
 	static void drainDestroyQueue();
+
+	// Forget every queued destroy without doing it (the game ended). A uid never names a
+	// different item later in the same process, so this is tidiness rather than safety.
+	static void clearDestroyQueue();
+
+	// Destroy one item of `owner`'s backpack NOW, with every precaution the drain takes (UI
+	// pointers dropped, a worn twin's slot restored). Only for callers that are themselves at
+	// the drain's safe point, like SAMSpells::drainRemoveQueue. Refuses a worn item.
+	static void destroyNow(Item* item, int owner);
+};
+
+// For as long as it lives, a worn hat or mask limb READS as its "worn_like" twin's model, so
+// every placement rule the engine keys on the model places it like that twin: the per-body
+// model_positions.json tables, the hardcoded HAT_* and hood checks, and the helm-and-mask
+// expansion. The limb's own model is put back when it ends, before anything draws or is sent
+// to a client. Does nothing for a vanilla model, and nothing at all with no mod loaded.
+class SAMWornAsTwin
+{
+public:
+	explicit SAMWornAsTwin(Entity* limb);
+	~SAMWornAsTwin();
+	SAMWornAsTwin(const SAMWornAsTwin&) = delete;
+	SAMWornAsTwin& operator=(const SAMWornAsTwin&) = delete;
+private:
+	Entity* m_limb = nullptr; // null = nothing to undo
+	int m_own = 0;
+	int m_twin = 0;
 };

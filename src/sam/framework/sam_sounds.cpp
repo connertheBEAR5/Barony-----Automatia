@@ -14,6 +14,9 @@
 #include <vector>
 #include <map>
 #include <cctype>
+#include <algorithm>
+#include <cstdlib>
+#include "sam_items.hpp"
 
 // Engine build: pull in the selected backend's sound globals. In the standalone/editor build these
 // headers are absent, so appendSounds() compiles to a no-op stub.
@@ -21,6 +24,8 @@
 #	define SAM_SOUNDS_HAVE_BARONY 1
 #	include "main.hpp"                  // Config (USE_FMOD), umbrella decls
 #	include "engine/audio/sound.hpp"    // FMOD::Sound** sounds, Uint32 numsounds, fmod_system
+#	include "entity.hpp"
+#	include "stat.hpp"
 #endif
 
 using nlohmann::json;
@@ -55,11 +60,50 @@ namespace
 
 	// Registry — EMPTY in vanilla (the whole no-op guarantee).
 	std::vector<StagedSound> s_staged;        // pending, filled by loadFromManifest
+	struct StagedItemSoundMap
+	{
+		std::string itemId;
+		std::string ns;
+		std::vector<std::pair<std::string, std::string>> map;
+		std::string where;
+	};
+	std::vector<StagedItemSoundMap> s_stagedItemMaps;
+	// Monster sound maps staged by stageMonsterSounds(). STAGE ONLY: nothing reads this yet,
+	// so monster playback routing is NOT implemented. Mirrors StagedItemSoundMap, keyed by monsterName.
+	struct StagedMonsterSoundMap
+	{
+		std::string monsterName;
+		std::string ns;
+		std::vector<std::pair<std::string, std::string>> map;
+		std::string where;
+	};
+	std::vector<StagedMonsterSoundMap> s_stagedMonsterMaps;
 	std::map<std::string, int> s_index;        // "ns:sound" -> engine index (after append)
+	std::map<int, std::map<int, int>> s_itemRoutes;
+	// Monster routes: monster name (Stat::name) -> vanilla index -> engine index. Filled from
+	// s_stagedMonsterMaps after the custom sounds are appended, read by routeForEntity.
+	std::map<std::string, std::map<int, int>> s_monsterRoutes;
 #ifdef SAM_SOUNDS_HAVE_BARONY
 	Uint32 s_baseNumsounds = 0;                // the vanilla numsounds, captured once
 	bool s_haveBase = false;
 #endif
+	std::string lower(std::string value)
+	{
+		for (char& c : value) { c = (char)std::tolower((unsigned char)c); }
+		return value;
+	}
+	std::string groupName(std::string value)
+	{
+		if (value.size() >= 3 && lower(value.substr(value.size() - 3)) == "wav") { value.resize(value.size() - 3); }
+		size_t end = value.size();
+		while (end && std::isdigit((unsigned char)value[end - 1])) { --end; }
+		if (end < value.size() && end && (value[end - 1] == 'V' || value[end - 1] == 'v')) { value.resize(end - 1); }
+		end = value.size();
+		while (end && std::isdigit((unsigned char)value[end - 1])) { --end; }
+		if (end < value.size()) { value.resize(end); }
+		while (!value.empty() && (value.back() == '-' || value.back() == '_' || value.back() == ' ')) { value.pop_back(); }
+		return value;
+	}
 }
 
 void SAMSounds::loadFromManifest(const SAMModManifest& manifest)
@@ -134,12 +178,84 @@ void SAMSounds::loadFromManifest(const SAMModManifest& manifest)
 		s_staged.push_back(s);
 		SAM_INFO(MOD, "Staged sound [" + id + "] <- " + s.absPath + (s.loop ? " (loop)" : ""));
 	}
+
+	// Objects in mod.json and files in sounds/ (parsed by SAMWorkshop). Only id-based entries are
+	// staged here, because the local registry has no replacement path yet.
+	for ( const SAMAudioDecl& d : manifest.soundDecls )
+	{
+		if ( d.id.empty() )
+		{
+			SAM_WARN(MOD, "[" + manifest.ns + "] " + d.origin + " replaces a vanilla sound, which this build does not stage yet; skipped.");
+			continue;
+		}
+		if ( d.files.empty() ) { continue; }
+		bool dup = (s_index.find(d.id) != s_index.end());
+		for ( const StagedSound& s : s_staged ) { if ( s.id == d.id ) { dup = true; break; } }
+		if ( dup )
+		{
+			SAM_WARN(MOD, "Duplicate sound id '" + d.id + "' - keeping the first, skipping this one.");
+			continue;
+		}
+		StagedSound s;
+		s.id = d.id;
+		s.absPath = joinPath(manifest.modPath, d.files.front());
+		s.loop = d.loop;
+		s_staged.push_back(s);
+		SAM_INFO(MOD, "Staged sound [" + d.id + "] <- " + s.absPath + (s.loop ? " (loop)" : ""));
+	}
+}
+
+void SAMSounds::stageItemSounds(const std::string& itemId, const std::string& ns,
+	const std::vector<std::pair<std::string, std::string>>& map, const std::string& where)
+{
+	if ( map.empty() ) { return; }
+	s_stagedItemMaps.push_back({ itemId, ns, map, where });
+}
+
+void SAMSounds::stageMonsterSounds(const std::string& monsterName, const std::string& ns,
+	const std::vector<std::pair<std::string, std::string>>& map, const std::string& where)
+{
+	if ( map.empty() ) { return; }
+	s_stagedMonsterMaps.push_back({ monsterName, ns, map, where });
 }
 
 void SAMSounds::clear()
 {
 	s_staged.clear();
+	s_stagedItemMaps.clear();
+	s_stagedMonsterMaps.clear();
 	s_index.clear();
+	s_itemRoutes.clear();
+	s_monsterRoutes.clear();
+}
+
+unsigned short SAMSounds::routeForEntity(const Entity* entity, unsigned short soundIndex)
+{
+#ifdef SAM_SOUNDS_HAVE_BARONY
+	if (!entity || (s_itemRoutes.empty() && s_monsterRoutes.empty())) { return soundIndex; }
+	Stat* stats = const_cast<Entity*>(entity)->getStats();
+	if (!stats) { return soundIndex; }
+	if (entity->behavior == &actMonster && !s_monsterRoutes.empty())
+	{
+		auto monster = s_monsterRoutes.find(stats->name);
+		if (monster != s_monsterRoutes.end())
+		{
+			auto sound = monster->second.find((int)soundIndex);
+			if (sound != monster->second.end()) { return (unsigned short)sound->second; }
+		}
+	}
+	Item* worn[] = { stats->weapon, stats->shield, stats->helmet, stats->breastplate,
+		stats->gloves, stats->shoes, stats->cloak, stats->ring, stats->amulet, stats->mask };
+	for (Item* item : worn)
+	{
+		if (!item) { continue; }
+		auto type = s_itemRoutes.find((int)item->type);
+		if (type == s_itemRoutes.end()) { continue; }
+		auto sound = type->second.find((int)soundIndex);
+		if (sound != type->second.end()) { return (unsigned short)sound->second; }
+	}
+#endif
+	return soundIndex;
 }
 
 	// Case-INSENSITIVE, like the vanilla-name branch beside every caller of this. Mod ids are
@@ -179,12 +295,41 @@ int SAMSounds::engineIndexAtIndex(int index)
 	return it->second;
 }
 
+std::string SAMSounds::idForEngineIndex(int index)
+{
+#ifdef SAM_SOUNDS_HAVE_BARONY
+	if ( index < 0 ) { return std::string(); }
+	for ( const auto& kv : s_index )
+	{
+		if ( kv.second == index ) { return kv.first; }
+	}
+	return std::string();
+#else
+	(void)index;
+	return std::string();
+#endif
+}
+
+int SAMSounds::stopLocal(const std::string& id)
+{
+#if defined(SAM_SOUNDS_HAVE_BARONY) && (defined(USE_FMOD) || defined(USE_OPENAL))
+	const int index = soundIndexForId(id);
+	if ( index < 0 || !sounds || (Uint32)index >= numsounds || !sounds[index] ) { return 0; }
+	return SAM_StopSoundChannels((Uint32)index);
+#else
+	(void)id;
+	return 0;
+#endif
+}
+
 int SAMSounds::appendSounds()
 {
 #ifndef SAM_SOUNDS_HAVE_BARONY
 	return 0;
 #elif !defined(USE_FMOD) && !defined(USE_OPENAL)
 	s_index.clear();
+	s_itemRoutes.clear();
+	s_monsterRoutes.clear();
 	s_staged.clear();
 	return 0;
 #else
@@ -200,6 +345,7 @@ int SAMSounds::appendSounds()
 		{
 			if ( sounds[i] )
 			{
+				SAM_StopSoundChannels(i);
 #ifdef USE_FMOD
 				sounds[i]->release();
 #elif defined(USE_OPENAL)
@@ -273,7 +419,81 @@ int SAMSounds::appendSounds()
 	}
 
 	numsounds = oldCount + (Uint32)addCount; // publish LAST — appended indices now playable
+	// Resolve item maps after all custom indices exist. The vanilla sound list has
+	// exactly the same line order as the engine's initial sound table.
+	std::vector<std::string> vanillaNames;
+	if (const char* dir = PHYSFS_getRealDir("sound/sounds.txt"))
+	{
+		std::ifstream file((std::string(dir) + PHYSFS_getDirSeparator() + "sound/sounds.txt").c_str());
+		std::string line;
+		while (vanillaNames.size() < oldCount && std::getline(file, line))
+		{
+			const auto slash = line.find_last_of("/\\");
+			std::string name = slash == std::string::npos ? line : line.substr(slash + 1);
+			const auto dot = name.find_last_of('.');
+			if (dot != std::string::npos) { name.resize(dot); }
+			vanillaNames.push_back(lower(name));
+		}
+	}
+	for (const auto& staged : s_stagedItemMaps)
+	{
+		const int itemType = SAMItems::itemIdForIdString(staged.itemId);
+		if (itemType < 0) { SAM_WARN(MOD, staged.where + ": unknown item '" + staged.itemId + "'"); continue; }
+		for (const auto& mapping : staged.map)
+		{
+			const std::string soundId = mapping.second.find(':') == std::string::npos
+				? staged.ns + ":" + mapping.second : mapping.second;
+			const int replacement = soundIndexForId(soundId);
+			if (replacement < 0 || !sounds[replacement])
+			{
+				SAM_WARN(MOD, staged.where + ": sound '" + soundId + "' was not loaded");
+				continue;
+			}
+			std::string target = lower(mapping.first);
+			const bool numeric = !target.empty() && std::all_of(target.begin(), target.end(), [](char c) { return std::isdigit((unsigned char)c); });
+			if (numeric)
+			{
+				const long index = std::strtol(target.c_str(), nullptr, 10);
+				if (index >= 0 && index < oldCount) { s_itemRoutes[itemType][(int)index] = replacement; }
+				continue;
+			}
+			for (size_t i = 0; i < vanillaNames.size(); ++i)
+			{
+				if (target == vanillaNames[i] || target == lower(groupName(vanillaNames[i])))
+				{ s_itemRoutes[itemType][(int)i] = replacement; }
+			}
+		}
+	}
+	for (const auto& staged : s_stagedMonsterMaps)
+	{
+		for (const auto& mapping : staged.map)
+		{
+			const std::string soundId = mapping.second.find(':') == std::string::npos
+				? staged.ns + ":" + mapping.second : mapping.second;
+			const int replacement = soundIndexForId(soundId);
+			if (replacement < 0 || !sounds[replacement])
+			{
+				SAM_WARN(MOD, staged.where + ": sound '" + soundId + "' was not loaded");
+				continue;
+			}
+			std::string target = lower(mapping.first);
+			const bool numeric = !target.empty() && std::all_of(target.begin(), target.end(), [](char c) { return std::isdigit((unsigned char)c); });
+			if (numeric)
+			{
+				const long index = std::strtol(target.c_str(), nullptr, 10);
+				if (index >= 0 && index < oldCount) { s_monsterRoutes[staged.monsterName][(int)index] = replacement; }
+				continue;
+			}
+			for (size_t i = 0; i < vanillaNames.size(); ++i)
+			{
+				if (target == vanillaNames[i] || target == lower(groupName(vanillaNames[i])))
+				{ s_monsterRoutes[staged.monsterName][(int)i] = replacement; }
+			}
+		}
+	}
 	s_staged.clear();
+	s_stagedItemMaps.clear();
+	s_stagedMonsterMaps.clear();
 	SAM_INFO(MOD, "Custom sounds appended: " + std::to_string(addCount) + "; numsounds "
 		+ std::to_string(oldCount) + " -> " + std::to_string(numsounds) + ".");
 	return addCount;

@@ -29,6 +29,9 @@
 #include "mod_tools.hpp"
 #include "scrolls.hpp"
 #include "skill_books.hpp"
+#ifdef SAM_FRAMEWORK_ENABLED
+#include "sam/framework/sam_spells.hpp"
+#endif
 
 bool potionUseAbundanceEffect(Item* item, Entity* entity, Entity* usedBy)
 {
@@ -6262,6 +6265,15 @@ void item_Spellbook(Item*& item, int player)
 	}
 	else
 	{
+			// 3.7.0 extra requirements apply to reading a custom spellbook/tome only.
+			// Class/race/script grants use addSpell directly and intentionally bypass this.
+#ifdef SAM_FRAMEWORK_ENABLED
+			int customSpellId = SPELL_NONE;
+			if ( itemCategory(item) == SPELLBOOK ) { customSpellId = getSpellIDFromSpellbook(item->type); }
+			else if ( itemCategory(item) == TOME_SPELL ) { customSpellId = item->getTomeSpellID(); }
+			if ( customSpellId >= SAM_SPELL_ID_BASE
+				&& !SAMSpells::checkLearnRequirements(customSpellId, player) ) { return; }
+#endif
 		bool learned = false;
 		switch ( item->type )
 		{

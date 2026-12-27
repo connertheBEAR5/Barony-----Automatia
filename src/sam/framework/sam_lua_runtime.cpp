@@ -29,6 +29,7 @@
 
 #include "sam_lua_runtime.hpp"
 #include "sam_js_runtime.hpp"  // Part 2: sam_fire_hook cross-dispatches to JS scripts too
+#include "sam_mp_input.hpp" // script-held gameplay controls
 #include "sam_logger.hpp"
 #include "sam_errors.hpp"   // writeFileAtomic
 
@@ -58,6 +59,7 @@ extern "C" {
 // omitted and the pure sandbox still builds.
 #if defined(__has_include) && __has_include("items.hpp")
 #	define SAM_LUA_HAVE_BARONY 1
+#	include "sam_net.hpp" // one-time warnings for refused script controls
 #	include "main.hpp"      // multiplayer, CLIENT, MAXPLAYERS
 #	include "game.hpp"      // engine globals
 #	include "items.hpp"     // ItemType, Status, newItem, itemPickup
@@ -92,6 +94,13 @@ extern "C" {
 #	include "sam_bodies.hpp"   // runtime model control (sam_set_model)
 #	include "sam_spells.hpp"  // custom-spell registry (sam_grant_spell)
 #	include "sam_models.hpp"  // v1.4.0: SAMModels::modelIndexForId (companion custom .vox)
+#	include "sam_camera.hpp"
+#	include "sam_rules.hpp"
+#	include "sam_music.hpp"
+#	include "sam_settings.hpp"
+#	include "sam_speed.hpp"
+#	include "sam_test.hpp"
+#	include "sam_loot.hpp"
 #	include "magic/magic.hpp" // addSpell (grant a spell to a player)
 #	include <cctype>
 #endif
@@ -1709,6 +1718,93 @@ bool protectedCall(int nargs, int nresults, const std::string& what)
 		const char* b = SAMLua::actionBinding(player, action ? action : "");
 		if ( !b || !b[0] ) { lua_pushnil(Ls); return 1; }
 		lua_pushstring(Ls, b);
+		return 1;
+	}
+
+	// SAM 3.8 gameplay controls: these feed the same bound-action path as player input.
+	int lua_sam_hold_input(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int player = (int)luaL_checkinteger(Ls, 1);
+		const char* action = luaL_checkstring(Ls, 2);
+		const double strength = (double)luaL_optnumber(Ls, 3, 1.0);
+#ifdef SAM_LUA_HAVE_BARONY
+		std::string why;
+		if ( !SAMScriptInput::hold(player, action ? action : "", (float)strength, 0, &why) )
+		{
+			SAMNet::warnOnce("sam_hold_input:" + why, "sam_hold_input refused: " + why);
+			lua_pushboolean(Ls, 0);
+			return 1;
+		}
+		lua_pushboolean(Ls, 1);
+#else
+		(void)player; (void)action; (void)strength;
+		lua_pushboolean(Ls, 0);
+#endif
+		return 1;
+	}
+
+	int lua_sam_press_input(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int player = (int)luaL_checkinteger(Ls, 1);
+		const char* action = luaL_checkstring(Ls, 2);
+		lua_Integer ticksToHold = luaL_optinteger(Ls, 3, 3);
+		ticksToHold = std::max<lua_Integer>(1, std::min<lua_Integer>(3000, ticksToHold));
+#ifdef SAM_LUA_HAVE_BARONY
+		std::string why;
+		if ( !SAMScriptInput::hold(player, action ? action : "", 1.f, (int)ticksToHold, &why) )
+		{
+			SAMNet::warnOnce("sam_press_input:" + why, "sam_press_input refused: " + why);
+			lua_pushboolean(Ls, 0);
+			return 1;
+		}
+		lua_pushboolean(Ls, 1);
+#else
+		(void)player; (void)action;
+		lua_pushboolean(Ls, 0);
+#endif
+		return 1;
+	}
+
+	int lua_sam_release_input(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int player = (int)luaL_checkinteger(Ls, 1);
+		const char* action = lua_isnoneornil(Ls, 2) ? "" : luaL_checkstring(Ls, 2);
+#ifdef SAM_LUA_HAVE_BARONY
+		const int released = SAMScriptInput::release(player, action ? action : "");
+		if ( released < 0 )
+		{
+			SAMNet::warnOnce("sam_release_input:" + std::to_string(player),
+				"sam_release_input: player " + std::to_string(player) + " does not play on this machine.");
+		}
+		lua_pushboolean(Ls, released >= 0);
+#else
+		(void)player; (void)action;
+		lua_pushboolean(Ls, 0);
+#endif
+		return 1;
+	}
+
+	int lua_sam_set_facing(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int player = (int)luaL_checkinteger(Ls, 1);
+		const double yaw = (double)luaL_checknumber(Ls, 2);
+#ifdef SAM_LUA_HAVE_BARONY
+		std::string why;
+		if ( !SAMScriptInput::setFacing(player, yaw, &why) )
+		{
+			SAMNet::warnOnce("sam_set_facing:" + why, "sam_set_facing refused: " + why);
+			lua_pushboolean(Ls, 0);
+			return 1;
+		}
+		lua_pushboolean(Ls, 1);
+#else
+		(void)player; (void)yaw;
+		lua_pushboolean(Ls, 0);
+#endif
 		return 1;
 	}
 
@@ -3736,6 +3832,68 @@ bool protectedCall(int nargs, int nresults, const std::string& what)
 	}
 
 	// sam_get_entity_ticks(uid) -> frames this entity has existed | nil
+	// Read a humanoid body part as drawn by the engine this tick.
+	int lua_sam_get_limb(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const long long uid = (long long)luaL_checkinteger(Ls, 1);
+		std::string part = luaL_checkstring(Ls, 2);
+#ifdef SAM_LUA_HAVE_BARONY
+		for ( char& c : part ) { c = (char)std::tolower((unsigned char)c); }
+		static const struct { const char* name; int limb; } parts[] = {
+			{ "torso", LIMB_HUMANOID_TORSO }, { "right_leg", LIMB_HUMANOID_RIGHTLEG },
+			{ "left_leg", LIMB_HUMANOID_LEFTLEG }, { "right_arm", LIMB_HUMANOID_RIGHTARM },
+			{ "left_arm", LIMB_HUMANOID_LEFTARM }, { "weapon", LIMB_HUMANOID_WEAPON },
+			{ "shield", LIMB_HUMANOID_SHIELD }, { "cloak", LIMB_HUMANOID_CLOAK },
+			{ "helmet", LIMB_HUMANOID_HELMET }, { "helm", LIMB_HUMANOID_HELMET },
+			{ "mask", LIMB_HUMANOID_MASK },
+		};
+		int limb = -1;
+		for ( const auto& p : parts ) { if ( part == p.name ) { limb = p.limb; break; } }
+		if ( limb < 0 ) { lua_pushnil(Ls); return 1; }
+		Entity* owner = samResolveEntityQuiet(uid);
+		if ( !owner ) { lua_pushnil(Ls); return 1; }
+		int index = -1;
+		if ( owner->behavior == &actPlayer )
+		{
+			const Stat* st = owner->getStats();
+			if ( !st || st->type == RAT || st->type == SPIDER ) { lua_pushnil(Ls); return 1; }
+			index = limb - 1;
+		}
+		else if ( owner->behavior == &actMonster )
+		{
+			switch ( owner->getMonsterTypeFromSprite() )
+			{
+				case AUTOMATON: case DRYAD: case GREMLIN: case GNOME: case GOATMAN: case GOBLIN:
+				case HUMAN: case INCUBUS: case INSECTOID: case KOBOLD: case MYCONID: case SALAMANDER:
+				case SHADOW: case SHOPKEEPER: case SKELETON: case SUCCUBUS: case VAMPIRE:
+					index = limb; break;
+				default: lua_pushnil(Ls); return 1;
+			}
+		}
+		else { lua_pushnil(Ls); return 1; }
+		node_t* node = list_Node(&owner->children, index);
+		if ( !node || !node->element ) { lua_pushnil(Ls); return 1; }
+		const Entity* e = (const Entity*)node->element;
+		lua_newtable(Ls);
+		lua_pushinteger(Ls, (lua_Integer)e->sprite); lua_setfield(Ls, -2, "sprite");
+		const std::string model = SAMModels::idForModelIndex((int)e->sprite);
+		if ( model.empty() ) { lua_pushnil(Ls); } else { lua_pushstring(Ls, model.c_str()); }
+		lua_setfield(Ls, -2, "model");
+		lua_pushboolean(Ls, !e->flags[INVISIBLE]); lua_setfield(Ls, -2, "visible");
+		const struct { const char* name; double value; } values[] = {
+			{ "x", e->x }, { "y", e->y }, { "z", e->z }, { "yaw", e->yaw },
+			{ "pitch", e->pitch }, { "roll", e->roll }, { "focalx", e->focalx },
+			{ "focaly", e->focaly }, { "focalz", e->focalz }, { "scalex", e->scalex },
+			{ "scaley", e->scaley }, { "scalez", e->scalez },
+		};
+		for ( const auto& v : values ) { lua_pushnumber(Ls, v.value); lua_setfield(Ls, -2, v.name); }
+#else
+		(void)uid; (void)part; lua_pushnil(Ls);
+#endif
+		return 1;
+	}
+
 	int lua_sam_get_entity_ticks(lua_State* Ls)
 	{
 		SAMLogger::noteApiCall();
@@ -4594,7 +4752,7 @@ bool protectedCall(int nargs, int nresults, const std::string& what)
 		for ( const char* c = traitC; c && *c; ++c ) { u += (char)toupper((unsigned char)*c); }
 		if ( t < 0 || t >= NUM_ITEM_SLOTS ) { lua_pushboolean(Ls, 0); return 1; }
 		const ItemType ty = (ItemType)t;
-		// All ELEVEN traits a mod may declare, not the four this used to know. Two sources, asked
+		// All twelve recognized traits, including the backported unbreakable trait. Two sources, asked
 		// in this order: the bit a custom item declared (ItemGeneric::samTraits, set from
 		// kTraitNames in sam_items.cpp), then the engine's own predicate for a vanilla item.
 		// Four of these -- automaton_food, tinker_throwable, usable, beatitude_ac -- had no
@@ -4613,12 +4771,13 @@ bool protectedCall(int nargs, int nresults, const std::string& what)
 		else if ( u == "TINKER_THROWABLE" ) { v = ( declared & SAMItemTrait::TINKER_THROWABLE ) != 0; }
 		else if ( u == "USABLE" )           { v = ( declared & SAMItemTrait::USABLE ) != 0; }
 		else if ( u == "BEATITUDE_AC" )     { v = ( declared & SAMItemTrait::BEATITUDE_AC ) != 0; }
+		else if ( u == "UNBREAKABLE" )      { v = samItemIsUnbreakable(declared); }
 		else                                { known = false; }
 		if ( !known )
 		{
 			SAM_ERROR("LUA", "sam_item_has_trait: unknown trait '" + u + "'. Valid: RANGED, QUIVER,"
 				" FOCI, INSTRUMENT, THROWN_BALL, SHIELD_SLOT, POTION_BAD, AUTOMATON_FOOD,"
-				" TINKER_THROWABLE, USABLE, BEATITUDE_AC.");
+				" TINKER_THROWABLE, USABLE, BEATITUDE_AC, UNBREAKABLE.");
 			lua_pushboolean(Ls, 0); return 1;
 		}
 		lua_pushboolean(Ls, v ? 1 : 0);
@@ -6450,6 +6609,82 @@ bool protectedCall(int nargs, int nresults, const std::string& what)
 	// sam_spawn_companion(player, model_id [, scale]) -> uid | nil. Spawns a floating
 	// companion that renders a registered custom .vox model and trails the player, ready to
 	// thrust forward on sam_companion_punch. Remove it with sam_remove_entity. Host only.
+	int lua_sam_make_follower(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const long long leaderArg = (long long)luaL_checkinteger(Ls, 1);
+		const long long monsterUid = (long long)luaL_checkinteger(Ls, 2);
+#ifdef SAM_LUA_HAVE_BARONY
+		if ( multiplayer == CLIENT ) { lua_pushboolean(Ls, 0); return 1; }
+		Entity* leader = nullptr;
+		if ( leaderArg >= 0 && leaderArg < MAXPLAYERS )
+		{
+			leader = players[leaderArg] ? players[leaderArg]->entity : nullptr;
+		}
+		else { leader = samResolveEntityRead(leaderArg, "sam_make_follower"); }
+		if ( !leader || leader->behavior != &actPlayer ) { lua_pushboolean(Ls, 0); return 1; }
+		const int player = leader->skill[2];
+		if ( player < 0 || player >= MAXPLAYERS || !stats[player] ) { lua_pushboolean(Ls, 0); return 1; }
+		Entity* mon = samResolveWritable(monsterUid, "sam_make_follower");
+		Stat* ms = mon ? mon->getStats() : nullptr;
+		if ( !mon || mon->behavior != &actMonster || !ms || ms->HP <= 0 )
+		{
+			lua_pushboolean(Ls, 0); return 1;
+		}
+		if ( ms->leader_uid != 0 && uidToEntity((Sint32)ms->leader_uid) )
+		{
+			lua_pushboolean(Ls, 0); return 1;
+		}
+		const bool bot = ms->type == SENTRYBOT || ms->type == GYROBOT
+			|| ms->type == SPELLBOT || ms->type == DUMMYBOT;
+		const bool innerDemon = ms->type == INCUBUS
+			&& !strncmp(ms->name, "inner demon", strlen("inner demon"));
+		if ( mon->isBossMonster() || mon->isInertMimic() || innerDemon || bot
+			|| ms->type == MIMIC || ms->type == MINIMIMIC || ms->type == BAT_SMALL
+			|| ms->type == HOLOGRAM || mon->monsterIsTinkeringCreation()
+			|| mon->monsterAllySummonRank != 0 )
+		{
+			lua_pushboolean(Ls, 0); return 1;
+		}
+		Stat* ls = stats[player];
+		const int allowed = std::min(8, std::max(4, 2 * (ls->getModifiedProficiency(PRO_LEADERSHIP) / 20)));
+		int have = 0;
+		for ( node_t* n = ls->FOLLOWERS.first; n != nullptr; n = n->next )
+		{
+			if ( !n->element ) { continue; }
+			Entity* f = uidToEntity((Sint32)(*((Uint32*)n->element)));
+			Stat* fs = f ? f->getStats() : nullptr;
+			if ( !fs || fs->type == SENTRYBOT || fs->type == GYROBOT
+				|| fs->type == SPELLBOT || fs->type == DUMMYBOT ) { continue; }
+			++have;
+		}
+		if ( have >= allowed || !forceFollower(*leader, *mon) )
+		{
+			lua_pushboolean(Ls, 0); return 1;
+		}
+		mon->monsterAllyIndex = player;
+		if ( multiplayer == SERVER ) { serverUpdateEntitySkill(mon, 42); }
+		mon->flags[USERFLAG2] = true;
+		serverUpdateEntityFlag(mon, USERFLAG2);
+		if ( monsterChangesColorWhenAlly(ms) )
+		{
+			int bodypart = 0;
+			for ( node_t* node = mon->children.first; node != nullptr; node = node->next )
+			{
+				if ( bodypart >= LIMB_HUMANOID_TORSO )
+				{
+					if ( Entity* child = (Entity*)node->element ) { child->flags[USERFLAG2] = true; }
+				}
+				++bodypart;
+			}
+		}
+		lua_pushboolean(Ls, 1);
+#else
+		(void)leaderArg; (void)monsterUid; lua_pushboolean(Ls, 0);
+#endif
+		return 1;
+	}
+
 	int lua_sam_spawn_companion(lua_State* Ls)
 	{
 		SAMLogger::noteApiCall();
@@ -7490,6 +7725,34 @@ bool protectedCall(int nargs, int nresults, const std::string& what)
 		return 1;
 #else
 		(void)player; return 1;
+#endif
+	}
+
+	// Read the local player's visible hotbar; remote hotbars are intentionally unknown.
+	int lua_sam_get_hotbar(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int player = (int)luaL_checkinteger(Ls, 1);
+#ifdef SAM_LUA_HAVE_BARONY
+		std::vector<SAMSpells::HotbarEntry> bar;
+		if ( !SAMSpells::hotbarOf(player, &bar) ) { lua_pushnil(Ls); return 1; }
+		lua_newtable(Ls);
+		int n = 0;
+		for ( const SAMSpells::HotbarEntry& e : bar )
+		{
+			lua_newtable(Ls);
+			lua_pushinteger(Ls, e.slot);                      lua_setfield(Ls, -2, "slot");
+			lua_pushstring(Ls, e.isSpell ? "spell" : "item"); lua_setfield(Ls, -2, "kind");
+			lua_pushstring(Ls, e.name.c_str());              lua_setfield(Ls, -2, "name");
+			lua_pushinteger(Ls, e.type);                     lua_setfield(Ls, -2, "type");
+			lua_pushinteger(Ls, (lua_Integer)e.uid);          lua_setfield(Ls, -2, "uid");
+			lua_rawseti(Ls, -2, ++n);
+		}
+		return 1;
+#else
+		(void)player;
+		lua_newtable(Ls);
+		return 1;
 #endif
 	}
 
@@ -8573,6 +8836,56 @@ bool protectedCall(int nargs, int nresults, const std::string& what)
 
 	// ---- sandbox construction --------------------------------------------------
 
+	int lua_sam_register_action(lua_State* Ls);
+	int lua_sam_register_setting(lua_State* Ls);
+	int lua_sam_get_setting(lua_State* Ls);
+	int lua_sam_set_setting(lua_State* Ls);
+	int lua_sam_list_settings(lua_State* Ls);
+	int lua_sam_test_done(lua_State* Ls);
+	int lua_sam_play_music(lua_State* Ls);
+	int lua_sam_stop_music(lua_State* Ls);
+	int lua_sam_get_music(lua_State* Ls);
+	int lua_sam_list_music(lua_State* Ls);
+	int lua_sam_list_sounds(lua_State* Ls);
+	int lua_sam_stop_sound(lua_State* Ls);
+	int lua_sam_set_game_speed(lua_State* Ls);
+	int lua_sam_get_game_speed(lua_State* Ls);
+	int lua_sam_get_loot_pool(lua_State* Ls);
+	int lua_sam_set_loot_weight(lua_State* Ls);
+	int lua_sam_set_loot_category_weight(lua_State* Ls);
+	int lua_sam_set_loot_floor_range(lua_State* Ls);
+	int lua_sam_set_loot_context(lua_State* Ls);
+	int lua_sam_set_spell_droppable(lua_State* Ls);
+	int lua_sam_set_loot_fallback(lua_State* Ls);
+	int lua_sam_roll_loot(lua_State* Ls);
+	int lua_sam_add_item_to_container(lua_State* Ls);
+	int lua_sam_remove_item_from_container(lua_State* Ls);
+	int lua_sam_set_shop_stock(lua_State* Ls);
+	int lua_sam_set_shop_type(lua_State* Ls);
+	int lua_sam_add_stat_modifier(lua_State* Ls);
+	int lua_sam_add_monster_stat_modifier(lua_State* Ls);
+	int lua_sam_remove_stat_modifier(lua_State* Ls);
+	int lua_sam_remove_monster_stat_modifier(lua_State* Ls);
+	int lua_sam_clear_stat_modifiers(lua_State* Ls);
+	int lua_sam_get_stat_modifier(lua_State* Ls);
+	int lua_sam_set_immunity(lua_State* Ls);
+	int lua_sam_set_monster_immunity(lua_State* Ls);
+	int lua_sam_set_species_immunity(lua_State* Ls);
+	int lua_sam_is_immune(lua_State* Ls);
+	int lua_sam_clear_immunities(lua_State* Ls);
+	int lua_sam_set_xp_curve(lua_State* Ls);
+	int lua_sam_clear_xp_curve(lua_State* Ls);
+	int lua_sam_get_xp_threshold(lua_State* Ls);
+	int lua_sam_grant_xp(lua_State* Ls);
+	int lua_sam_set_camera_offset(lua_State* Ls);
+	int lua_sam_set_camera_position(lua_State* Ls);
+	int lua_sam_set_camera_angle(lua_State* Ls);
+	int lua_sam_set_camera_target(lua_State* Ls);
+	int lua_sam_set_camera_collision(lua_State* Ls);
+	int lua_sam_get_camera(lua_State* Ls);
+	int lua_sam_reset_camera(lua_State* Ls);
+	int lua_sam_show_own_body(lua_State* Ls);
+
 	void setupSandbox()
 	{
 		// Open ONLY pure-computation libraries. We never open io, os, package,
@@ -8708,6 +9021,7 @@ bool protectedCall(int nargs, int nresults, const std::string& what)
 		lua_pushcfunction(L, lua_sam_cast_spell_pos);      lua_setglobal(L, "sam_cast_spell_pos");
 		lua_pushcfunction(L, lua_sam_monster_cast_spell);  lua_setglobal(L, "sam_monster_cast_spell");
 		lua_pushcfunction(L, lua_sam_get_spells);          lua_setglobal(L, "sam_get_spells");
+		lua_pushcfunction(L, lua_sam_get_hotbar);          lua_setglobal(L, "sam_get_hotbar");
 		lua_pushcfunction(L, lua_sam_player_knows_spell);  lua_setglobal(L, "sam_player_knows_spell");
 		lua_pushcfunction(L, lua_sam_remove_spell);        lua_setglobal(L, "sam_remove_spell");
 
@@ -8767,6 +9081,14 @@ bool protectedCall(int nargs, int nresults, const std::string& what)
 		lua_setglobal(L, "sam_is_action_held");
 		lua_pushcfunction(L, lua_sam_get_action_binding);
 		lua_setglobal(L, "sam_get_action_binding");
+		lua_pushcfunction(L, lua_sam_hold_input);
+		lua_setglobal(L, "sam_hold_input");
+		lua_pushcfunction(L, lua_sam_press_input);
+		lua_setglobal(L, "sam_press_input");
+		lua_pushcfunction(L, lua_sam_release_input);
+		lua_setglobal(L, "sam_release_input");
+		lua_pushcfunction(L, lua_sam_set_facing);
+		lua_setglobal(L, "sam_set_facing");
 		lua_pushcfunction(L, lua_sam_get_inventory_count);
 		lua_setglobal(L, "sam_get_inventory_count");
 		lua_pushcfunction(L, lua_sam_has_effect);
@@ -8886,6 +9208,8 @@ bool protectedCall(int nargs, int nresults, const std::string& what)
 		// v1.4.0 — floating companion ("Stand") + facing reader.
 		lua_pushcfunction(L, lua_sam_spawn_companion);
 		lua_setglobal(L, "sam_spawn_companion");
+		lua_pushcfunction(L, lua_sam_make_follower);
+		lua_setglobal(L, "sam_make_follower");
 		lua_pushcfunction(L, lua_sam_companion_punch);
 		lua_setglobal(L, "sam_companion_punch");
 		lua_pushcfunction(L, lua_sam_get_facing);
@@ -8943,6 +9267,7 @@ bool protectedCall(int nargs, int nresults, const std::string& what)
 		lua_pushcfunction(L, lua_sam_get_entity_size);      lua_setglobal(L, "sam_get_entity_size");
 		lua_pushcfunction(L, lua_sam_get_entity_sprite);    lua_setglobal(L, "sam_get_entity_sprite");
 		lua_pushcfunction(L, lua_sam_get_entity_ticks);     lua_setglobal(L, "sam_get_entity_ticks");
+		lua_pushcfunction(L, lua_sam_get_limb);             lua_setglobal(L, "sam_get_limb");
 		lua_pushcfunction(L, lua_sam_get_map_seed);         lua_setglobal(L, "sam_get_map_seed");
 		lua_pushcfunction(L, lua_sam_is_dark_level);        lua_setglobal(L, "sam_is_dark_level");
 		lua_pushcfunction(L, lua_sam_get_playable_bounds);  lua_setglobal(L, "sam_get_playable_bounds");
@@ -8995,6 +9320,55 @@ bool protectedCall(int nargs, int nresults, const std::string& what)
 		lua_pushcfunction(L, lua_sam_get_max_stack);        lua_setglobal(L, "sam_get_max_stack");
 		lua_pushcfunction(L, lua_sam_can_items_stack);      lua_setglobal(L, "sam_can_items_stack");
 		lua_pushcfunction(L, lua_sam_monster_can_wield);    lua_setglobal(L, "sam_monster_can_wield");
+		lua_pushcfunction(L, lua_sam_register_action); lua_setglobal(L, "sam_register_action");
+		lua_pushcfunction(L, lua_sam_register_setting); lua_setglobal(L, "sam_register_setting");
+		lua_pushcfunction(L, lua_sam_get_setting); lua_setglobal(L, "sam_get_setting");
+		lua_pushcfunction(L, lua_sam_set_setting); lua_setglobal(L, "sam_set_setting");
+		lua_pushcfunction(L, lua_sam_list_settings); lua_setglobal(L, "sam_list_settings");
+		lua_pushcfunction(L, lua_sam_test_done); lua_setglobal(L, "sam_test_done");
+		lua_pushcfunction(L, lua_sam_play_music); lua_setglobal(L, "sam_play_music");
+		lua_pushcfunction(L, lua_sam_stop_music); lua_setglobal(L, "sam_stop_music");
+		lua_pushcfunction(L, lua_sam_get_music); lua_setglobal(L, "sam_get_music");
+		lua_pushcfunction(L, lua_sam_list_music); lua_setglobal(L, "sam_list_music");
+		lua_pushcfunction(L, lua_sam_list_sounds); lua_setglobal(L, "sam_list_sounds");
+		lua_pushcfunction(L, lua_sam_stop_sound); lua_setglobal(L, "sam_stop_sound");
+		lua_pushcfunction(L, lua_sam_set_game_speed); lua_setglobal(L, "sam_set_game_speed");
+		lua_pushcfunction(L, lua_sam_get_game_speed); lua_setglobal(L, "sam_get_game_speed");
+		lua_pushcfunction(L, lua_sam_get_loot_pool); lua_setglobal(L, "sam_get_loot_pool");
+		lua_pushcfunction(L, lua_sam_set_loot_weight); lua_setglobal(L, "sam_set_loot_weight");
+		lua_pushcfunction(L, lua_sam_set_loot_category_weight); lua_setglobal(L, "sam_set_loot_category_weight");
+		lua_pushcfunction(L, lua_sam_set_loot_floor_range); lua_setglobal(L, "sam_set_loot_floor_range");
+		lua_pushcfunction(L, lua_sam_set_loot_context); lua_setglobal(L, "sam_set_loot_context");
+		lua_pushcfunction(L, lua_sam_set_spell_droppable); lua_setglobal(L, "sam_set_spell_droppable");
+		lua_pushcfunction(L, lua_sam_set_loot_fallback); lua_setglobal(L, "sam_set_loot_fallback");
+		lua_pushcfunction(L, lua_sam_roll_loot); lua_setglobal(L, "sam_roll_loot");
+		lua_pushcfunction(L, lua_sam_add_item_to_container); lua_setglobal(L, "sam_add_item_to_container");
+		lua_pushcfunction(L, lua_sam_remove_item_from_container); lua_setglobal(L, "sam_remove_item_from_container");
+		lua_pushcfunction(L, lua_sam_set_shop_stock); lua_setglobal(L, "sam_set_shop_stock");
+		lua_pushcfunction(L, lua_sam_set_shop_type); lua_setglobal(L, "sam_set_shop_type");
+		lua_pushcfunction(L, lua_sam_add_stat_modifier); lua_setglobal(L, "sam_add_stat_modifier");
+		lua_pushcfunction(L, lua_sam_add_monster_stat_modifier); lua_setglobal(L, "sam_add_monster_stat_modifier");
+		lua_pushcfunction(L, lua_sam_remove_stat_modifier); lua_setglobal(L, "sam_remove_stat_modifier");
+		lua_pushcfunction(L, lua_sam_remove_monster_stat_modifier); lua_setglobal(L, "sam_remove_monster_stat_modifier");
+		lua_pushcfunction(L, lua_sam_clear_stat_modifiers); lua_setglobal(L, "sam_clear_stat_modifiers");
+		lua_pushcfunction(L, lua_sam_get_stat_modifier); lua_setglobal(L, "sam_get_stat_modifier");
+		lua_pushcfunction(L, lua_sam_set_immunity); lua_setglobal(L, "sam_set_immunity");
+		lua_pushcfunction(L, lua_sam_set_monster_immunity); lua_setglobal(L, "sam_set_monster_immunity");
+		lua_pushcfunction(L, lua_sam_set_species_immunity); lua_setglobal(L, "sam_set_species_immunity");
+		lua_pushcfunction(L, lua_sam_is_immune); lua_setglobal(L, "sam_is_immune");
+		lua_pushcfunction(L, lua_sam_clear_immunities); lua_setglobal(L, "sam_clear_immunities");
+		lua_pushcfunction(L, lua_sam_set_xp_curve); lua_setglobal(L, "sam_set_xp_curve");
+		lua_pushcfunction(L, lua_sam_clear_xp_curve); lua_setglobal(L, "sam_clear_xp_curve");
+		lua_pushcfunction(L, lua_sam_get_xp_threshold); lua_setglobal(L, "sam_get_xp_threshold");
+		lua_pushcfunction(L, lua_sam_grant_xp); lua_setglobal(L, "sam_grant_xp");
+		lua_pushcfunction(L, lua_sam_set_camera_offset); lua_setglobal(L, "sam_set_camera_offset");
+		lua_pushcfunction(L, lua_sam_set_camera_position); lua_setglobal(L, "sam_set_camera_position");
+		lua_pushcfunction(L, lua_sam_set_camera_angle); lua_setglobal(L, "sam_set_camera_angle");
+		lua_pushcfunction(L, lua_sam_set_camera_target); lua_setglobal(L, "sam_set_camera_target");
+		lua_pushcfunction(L, lua_sam_set_camera_collision); lua_setglobal(L, "sam_set_camera_collision");
+		lua_pushcfunction(L, lua_sam_get_camera); lua_setglobal(L, "sam_get_camera");
+		lua_pushcfunction(L, lua_sam_reset_camera); lua_setglobal(L, "sam_reset_camera");
+		lua_pushcfunction(L, lua_sam_show_own_body); lua_setglobal(L, "sam_show_own_body");
 #endif
 	}
 
@@ -9027,11 +9401,1440 @@ bool protectedCall(int nargs, int nresults, const std::string& what)
 		}
 	}
 
+// SAM 3.6 public Lua bindings, ported from the staged framework.
+#ifdef SAM_LUA_HAVE_BARONY
+	// A Lua value as a setting value: a number, a boolean or a string, and nothing else (a
+	// table, nil or a missing argument is Kind::None, which the declaration refuses with
+	// "takes a number/boolean/string"). A number is any Lua number, integer or float.
+	void samLuaToSettingValue(lua_State* Ls, int idx, SAMSettings::Value& out)
+	{
+		out = SAMSettings::Value();
+		switch ( lua_type(Ls, idx) )
+		{
+			case LUA_TNUMBER:  out.kind = SAMSettings::Kind::Number; out.number = (double)lua_tonumber(Ls, idx); break;
+			case LUA_TBOOLEAN: out.kind = SAMSettings::Kind::Bool;   out.flag = ( lua_toboolean(Ls, idx) != 0 ); break;
+			case LUA_TSTRING:  out.kind = SAMSettings::Kind::String; out.text = lua_tostring(Ls, idx); break;
+			default: break;
+		}
+	}
+
+	// The value back to Lua. A whole number is pushed as an INTEGER (2, not 2.0), which is what
+	// a script compares against and what JSON gives the JS twin; anything else is a float.
+	void samLuaPushSettingValue(lua_State* Ls, const SAMSettings::Value& v)
+	{
+		switch ( v.kind )
+		{
+			case SAMSettings::Kind::Number:
+				if ( v.number == std::floor(v.number) && std::fabs(v.number) < 9.0e15 ) { lua_pushinteger(Ls, (lua_Integer)v.number); }
+				else { lua_pushnumber(Ls, (lua_Number)v.number); }
+				break;
+			case SAMSettings::Kind::Bool:   lua_pushboolean(Ls, v.flag ? 1 : 0); break;
+			case SAMSettings::Kind::String: lua_pushstring(Ls, v.text.c_str()); break;
+			default: lua_pushnil(Ls); break;
+		}
+	}
+
+	// The table sam_register_setting takes, read the way sam_patch_item reads its table: keys
+	// case-insensitive, a number only from a number, a string only from a string, so a table
+	// means the same thing in both languages. `type` is required; `tip` and `tooltip` are one
+	// key. The stack is left as it was found, on every path.
+	bool samLuaReadSettingSpec(lua_State* Ls, int idx, SAMSettings::Spec& spec, std::string& why)
+	{
+		bool haveType = false;
+		lua_pushnil(Ls);
+		while ( lua_next(Ls, idx) != 0 )
+		{
+			if ( lua_type(Ls, -2) == LUA_TSTRING )
+			{
+				const std::string uk = samUpper(lua_tostring(Ls, -2));
+				const bool isNum = ( lua_type(Ls, -1) == LUA_TNUMBER );
+				const bool isStr = ( lua_type(Ls, -1) == LUA_TSTRING );
+				if ( uk == "TYPE" && isStr )
+				{
+					const std::string tname = lua_tostring(Ls, -1);
+					if ( !SAMSettings::typeFromName(tname, spec.type) )
+					{
+						why = "'" + spec.id + "': unknown type \"" + tname + "\" (slider, toggle, dropdown, number or text)";
+						lua_pop(Ls, 2);   // the value and the key: the loop is not continued
+						return false;
+					}
+					haveType = true;
+				}
+				else if ( uk == "LABEL" && isStr ) { spec.label = lua_tostring(Ls, -1); }
+				else if ( (uk == "TIP" || uk == "TOOLTIP") && isStr ) { spec.tooltip = lua_tostring(Ls, -1); }
+				else if ( uk == "MIN" && isNum ) { spec.hasMin = true; spec.min = (double)lua_tonumber(Ls, -1); }
+				else if ( uk == "MAX" && isNum ) { spec.hasMax = true; spec.max = (double)lua_tonumber(Ls, -1); }
+				else if ( uk == "STEP" && isNum ) { spec.step = (double)lua_tonumber(Ls, -1); }
+				else if ( uk == "DEFAULT" ) { samLuaToSettingValue(Ls, lua_gettop(Ls), spec.def); }
+				else if ( uk == "OPTIONS" && lua_istable(Ls, -1) )
+				{
+					const int oIdx = lua_gettop(Ls);
+					const lua_Integer n = luaL_len(Ls, oIdx);
+					for ( lua_Integer i = 1; i <= n && i <= 256; ++i )
+					{
+						lua_rawgeti(Ls, oIdx, i);
+						if ( lua_type(Ls, -1) == LUA_TSTRING ) { spec.options.push_back(lua_tostring(Ls, -1)); }
+						lua_pop(Ls, 1);
+					}
+				}
+			}
+			lua_pop(Ls, 1);
+		}
+		if ( !haveType )
+		{
+			why = "'" + spec.id + "': the table needs type = \"slider\" | \"toggle\" | \"dropdown\" | \"number\" | \"text\"";
+			return false;
+		}
+		return true;
+	}
+#endif   // SAM_LUA_HAVE_BARONY: the three helpers above are only called under the guard
+
+	// sam_register_action(id, label, default_key [, default_pad]) -> bool. One rebindable row in
+	// Settings > Controls > Bindings under the mod's name. The action's full name is "<ns>:<id>":
+	// what on_action_pressed carries in `action`, and what sam_is_action_held and
+	// sam_get_action_binding take. The defaults are only defaults: a key the player already
+	// bound (config.json) wins. Registering the same id again refreshes the label and defaults
+	// and adds nothing, so top-level code may call it on every load.
+	int lua_sam_register_action(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const char* id = luaL_checkstring(Ls, 1);
+		const char* label = lua_isnoneornil(Ls, 2) ? "" : luaL_checkstring(Ls, 2);
+		const char* key = lua_isnoneornil(Ls, 3) ? "" : luaL_checkstring(Ls, 3);
+		const char* pad = lua_isnoneornil(Ls, 4) ? "" : luaL_checkstring(Ls, 4);
+#ifdef SAM_LUA_HAVE_BARONY
+		if ( g_currentNs.empty() ) { SAM_WARN("LUA", "sam_register_action: no owning mod namespace; ignored."); lua_pushboolean(Ls, 0); return 1; }
+		std::string why;
+		if ( !SAMSettings::registerAction(g_currentNs, id ? id : "", label ? label : "", key ? key : "", pad ? pad : "", &why) )
+		{
+			SAM_WARN("LUA", "sam_register_action refused: " + why);
+			lua_pushboolean(Ls, 0);
+			return 1;
+		}
+		lua_pushboolean(Ls, 1);
+		return 1;
+#else
+		(void)id; (void)label; (void)key; (void)pad;
+		lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_register_setting(id, { type=, label=, tip=, default=, min=, max=, step=, options= })
+	// -> bool. One row in Settings > General under MOD SETTINGS. The value in force is read from
+	// the mod's settings file the first time an id is registered each load (the file wins over
+	// the default). Registering the same id again refreshes the declaration and keeps the value
+	// when the new declaration still accepts it.
+	int lua_sam_register_setting(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const char* id = luaL_checkstring(Ls, 1);
+#ifdef SAM_LUA_HAVE_BARONY
+		if ( g_currentNs.empty() ) { SAM_WARN("LUA", "sam_register_setting: no owning mod namespace; ignored."); lua_pushboolean(Ls, 0); return 1; }
+		if ( !lua_istable(Ls, 2) )
+		{
+			SAM_WARN("LUA", "sam_register_setting('" + std::string(id ? id : "") + "'): the second argument must be a table { type=, label=, default=, ... }.");
+			lua_pushboolean(Ls, 0);
+			return 1;
+		}
+		SAMSettings::Spec spec;
+		spec.id = id ? id : "";
+		std::string why;
+		if ( !samLuaReadSettingSpec(Ls, 2, spec, why) || !SAMSettings::registerSetting(g_currentNs, spec, &why) )
+		{
+			SAM_WARN("LUA", "sam_register_setting refused: " + why);
+			lua_pushboolean(Ls, 0);
+			return 1;
+		}
+		lua_pushboolean(Ls, 1);
+		return 1;
+#else
+		(void)id;
+		lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_get_setting(id) -> number | boolean | string | nil. The value in force: what the player
+	// confirmed in Settings, else what the mod's file holds, else the default. nil for an id this
+	// mod never registered (silently: a mod may poll this every tick).
+	int lua_sam_get_setting(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const char* id = luaL_checkstring(Ls, 1);
+#ifdef SAM_LUA_HAVE_BARONY
+		const SAMSettings::Setting* s = SAMSettings::find(g_currentNs, id ? id : "");
+		if ( !s ) { lua_pushnil(Ls); return 1; }
+		samLuaPushSettingValue(Ls, s->value);
+		return 1;
+#else
+		(void)id;
+		lua_pushnil(Ls); return 1;
+#endif
+	}
+
+	// sam_set_setting(id, value) -> bool. Validated against the declaration (a slider is snapped
+	// to its step and must be inside its range, a dropdown value must be one of its options, a
+	// toggle takes a boolean only, a text at most 31 characters), written to the mod's file, and
+	// announced with mod.on_setting_changed (source "script"). false with the reason in the log;
+	// the value already in force is true and silent.
+	int lua_sam_set_setting(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const char* id = luaL_checkstring(Ls, 1);
+#ifdef SAM_LUA_HAVE_BARONY
+		SAMSettings::Value v;
+		samLuaToSettingValue(Ls, 2, v);
+		std::string why;
+		if ( !SAMSettings::set(g_currentNs, id ? id : "", v, SAMSettings::Source::Script, &why) )
+		{
+			SAM_WARN("LUA", "sam_set_setting refused: " + why);
+			lua_pushboolean(Ls, 0);
+			return 1;
+		}
+		lua_pushboolean(Ls, 1);
+		return 1;
+#else
+		(void)id;
+		lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_list_settings() -> array of { id, type, label, value, default [, min, max] [, step]
+	// [, options] } for the calling mod, in registration order. min/max only when declared,
+	// step only for a slider, options only for a dropdown.
+	int lua_sam_list_settings(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		lua_newtable(Ls);
+#ifdef SAM_LUA_HAVE_BARONY
+		int n = 0;
+		for ( const SAMSettings::Setting& s : SAMSettings::settings() )
+		{
+			if ( s.ns != g_currentNs ) { continue; }
+			lua_newtable(Ls);
+			lua_pushstring(Ls, s.id.c_str());                     lua_setfield(Ls, -2, "id");
+			lua_pushstring(Ls, SAMSettings::typeName(s.type));    lua_setfield(Ls, -2, "type");
+			lua_pushstring(Ls, s.label.c_str());                  lua_setfield(Ls, -2, "label");
+			samLuaPushSettingValue(Ls, s.value);                  lua_setfield(Ls, -2, "value");
+			samLuaPushSettingValue(Ls, s.def);                    lua_setfield(Ls, -2, "default");
+			if ( s.hasMin ) { lua_pushnumber(Ls, (lua_Number)s.min); lua_setfield(Ls, -2, "min"); }
+			if ( s.hasMax ) { lua_pushnumber(Ls, (lua_Number)s.max); lua_setfield(Ls, -2, "max"); }
+			if ( s.type == SAMSettings::Type::Slider ) { lua_pushnumber(Ls, (lua_Number)s.step); lua_setfield(Ls, -2, "step"); }
+			if ( s.type == SAMSettings::Type::Dropdown )
+			{
+				lua_newtable(Ls);
+				int k = 0;
+				for ( const std::string& o : s.options ) { lua_pushstring(Ls, o.c_str()); lua_rawseti(Ls, -2, ++k); }
+				lua_setfield(Ls, -2, "options");
+			}
+			lua_rawseti(Ls, -2, ++n);
+		}
+#endif
+		return 1;
+	}
+// SAM 3.6 public Lua bindings, ported from the staged framework.
+	// process exit code from `failed`. Outside a test run it does nothing and answers false,
+	// which is what lets a mod keep the call in when it is published.
+	int lua_sam_test_done(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int passed = (int)luaL_checkinteger(Ls, 1);
+		const int failed = (int)luaL_checkinteger(Ls, 2);
+#ifdef SAM_LUA_HAVE_BARONY
+		lua_pushboolean(Ls, SAMTest::done(passed, failed) ? 1 : 0);
+#else
+		(void)passed; (void)failed;
+		lua_pushboolean(Ls, 0);
+#endif
+		return 1;
+	}
+
+	// sam_set_game_speed(multiplier [, ticks]) -> bool. Run the simulation at `multiplier` times
+	// real time, 0.1..8: everything counted in game ticks scales (monsters, hunger, effects, timers,
+	// on_tick), nothing on a wall clock does (rendering, UI, sam_hitstop, a screen flash). ticks > 0
+	// makes it a temporary window that ends by itself, which is how a mod does bullet time.
+	// SINGLEPLAYER ONLY: SAMSpeed::set refuses a netgame and says why, once.
+	int lua_sam_set_game_speed(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const double mult = (double)luaL_checknumber(Ls, 1);
+		const lua_Integer forTicks = luaL_optinteger(Ls, 2, 0);
+#ifdef SAM_LUA_HAVE_BARONY
+		// Past INT_MAX ticks means "for the rest of the run"; clamp rather than wrap. Negative is
+		// "not a window".
+		const int window = forTicks > 2147483647LL ? 2147483647 : ( forTicks < 0 ? 0 : (int)forTicks );
+		lua_pushboolean(Ls, SAMSpeed::set(mult, window) ? 1 : 0);
+#else
+		(void)mult; (void)forTicks;
+		lua_pushboolean(Ls, 0);
+#endif
+		return 1;
+	}
+
+	// sam_get_game_speed() -> number. 1.0 with nothing set, and always 1.0 in a netgame.
+	int lua_sam_get_game_speed(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_LUA_HAVE_BARONY
+		lua_pushnumber(Ls, (lua_Number)SAMSpeed::multiplier());
+#else
+		lua_pushnumber(Ls, (lua_Number)1.0);
+#endif
+		return 1;
+	}
+
+// SAM 3.6 public Lua bindings, ported from the staged framework.
+	// sam_play_music(id [, fade_seconds [, loop [, persist]]]) -> boolean
+	// Takes over the music for EVERY player until sam_stop_music(), or until the floor changes
+	// unless persist is true. A track that does not loop hands the music back when it ends.
+	static std::string samMusicId(const char* idC)
+	{
+		std::string id = idC ? idC : "";
+		if ( id.find(':') == std::string::npos && !g_currentNs.empty() ) { id = g_currentNs + ":" + id; }
+		return id;
+	}
+
+	int lua_sam_play_music(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const char* idC = luaL_checkstring(Ls, 1);
+		const double fade = (double)luaL_optnumber(Ls, 2, 1.5);
+		const bool loop = samBoolArg(Ls, 3, true);
+		const bool persist = samBoolArg(Ls, 4, false);
+#ifdef SAM_LUA_HAVE_BARONY
+		if ( multiplayer == CLIENT )
+		{
+			SAM_WARN("LUA", "sam_play_music refused: host only. The host picks forced music and sends it to everyone.");
+			lua_pushboolean(Ls, 0); return 1;
+		}
+		std::string err;
+		if ( !SAMMusic::play(samMusicId(idC), fade, loop, persist, &err) )
+		{
+			SAM_ERROR("LUA", "sam_play_music: " + err + ". A track is a file in the mod's music/ folder,"
+				" \"<namespace>:<file name>\"; sam_list_music() lists every one loaded.");
+			lua_pushboolean(Ls, 0); return 1;
+		}
+		lua_pushboolean(Ls, 1); return 1;
+#else
+		(void)idC; (void)fade; (void)loop; (void)persist; lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_stop_music() -> whether a script's track was playing. The game crossfades back to what
+	// it would have played.
+	int lua_sam_stop_music(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_LUA_HAVE_BARONY
+		if ( multiplayer == CLIENT ) { SAM_WARN("LUA", "sam_stop_music refused: host only."); lua_pushboolean(Ls, 0); return 1; }
+		lua_pushboolean(Ls, SAMMusic::stop() ? 1 : 0); return 1;
+#else
+		lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_get_music() -> the track playing on THIS machine: "ns:name", a vanilla name
+	// ("mines02"), or nil when nothing plays. A replaced vanilla track answers with the vanilla
+	// name, since that is what the game asked for.
+	int lua_sam_get_music(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_LUA_HAVE_BARONY
+		const std::string n = SAMMusic::nowPlaying();
+		if ( n.empty() ) { lua_pushnil(Ls); } else { lua_pushstring(Ls, n.c_str()); }
+		return 1;
+#else
+		lua_pushnil(Ls); return 1;
+#endif
+	}
+
+	// sam_list_music() -> { "ns:name", ... } every track a loaded mod declares.
+	int lua_sam_list_music(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		lua_newtable(Ls);
+#ifdef SAM_LUA_HAVE_BARONY
+		int i = 1;
+		for ( const std::string& id : SAMMusic::listIds() ) { lua_pushstring(Ls, id.c_str()); lua_rawseti(Ls, -2, i++); }
+#endif
+		return 1;
+	}
+
+	// sam_list_sounds() -> { "ns:name", ... } every sound a loaded mod adds.
+	int lua_sam_list_sounds(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		lua_newtable(Ls);
+#ifdef SAM_LUA_HAVE_BARONY
+		for ( int i = 0; i < SAMSounds::count(); ++i )
+		{
+			const std::string id = SAMSounds::idAtIndex(i);
+			lua_pushstring(Ls, id.c_str()); lua_rawseti(Ls, -2, i + 1);
+		}
+#endif
+		return 1;
+	}
+
+	// sam_stop_sound(id) -> how many were stopped here. Stops every playing copy of one of your
+	// sounds; on the host, on every client too. The way to end a looping sound.
+	int lua_sam_stop_sound(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const char* idC = luaL_checkstring(Ls, 1);
+#ifdef SAM_LUA_HAVE_BARONY
+		std::string id = idC ? idC : "";
+		if ( SAMSounds::soundIndexForId(id) < 0 && id.find(':') == std::string::npos && !g_currentNs.empty() )
+		{
+			id = g_currentNs + ":" + id;
+		}
+		lua_pushinteger(Ls, (lua_Integer)SAMSounds::stopLocal(id)); return 1;
+#else
+		(void)idC; lua_pushinteger(Ls, 0); return 1;
+#endif
+	}
+
+// SAM 3.6 public Lua bindings, ported from the staged framework.
+	int lua_sam_set_camera_offset(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int player = (int)luaL_checkinteger(Ls, 1);
+		const double back = (double)luaL_checknumber(Ls, 2);
+		const double up = (double)luaL_optnumber(Ls, 3, 0.0);
+		const double right = (double)luaL_optnumber(Ls, 4, 0.0);
+#ifdef SAM_LUA_HAVE_BARONY
+		lua_pushboolean(Ls, SAMCamera::setOffset(player, back, up, right) ? 1 : 0);
+		return 1;
+#else
+		(void)player; (void)back; (void)up; (void)right; lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_set_camera_position(player, x, y [, height]) -> boolean
+	//
+	// Pin the camera in the world instead of on the player: a security camera, a cutscene, a
+	// fixed view of a room. x and y are tiles, height is tiles above the floor -- a standing
+	// eye is about 0.64, and a tile-high room puts the ceiling at 1.
+	//
+	// It keeps looking wherever the player looks unless you also call sam_set_camera_angle or
+	// sam_set_camera_target, which is usually what you want for a fixed camera.
+	int lua_sam_set_camera_position(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int player = (int)luaL_checkinteger(Ls, 1);
+		const double x = (double)luaL_checknumber(Ls, 2);
+		const double y = (double)luaL_checknumber(Ls, 3);
+		const double h = (double)luaL_optnumber(Ls, 4, 0.64);
+#ifdef SAM_LUA_HAVE_BARONY
+		lua_pushboolean(Ls, SAMCamera::setPosition(player, x, y, h) ? 1 : 0);
+		return 1;
+#else
+		(void)player; (void)x; (void)y; (void)h; lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_set_camera_angle(player [, yaw, pitch]) -> boolean
+	//
+	// Point the camera somewhere fixed. Yaw is radians the same way sam_get_facing reports
+	// them; pitch is positive DOWNWARD, which is Barony's convention, and is held inside a
+	// right angle so the view cannot roll over.
+	//
+	// Called with no angle it goes back to following the player's own look, which is what the
+	// mouse drives.
+	int lua_sam_set_camera_angle(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int player = (int)luaL_checkinteger(Ls, 1);
+#ifdef SAM_LUA_HAVE_BARONY
+		if ( lua_isnoneornil(Ls, 2) )
+		{
+			lua_pushboolean(Ls, SAMCamera::clearAngle(player) ? 1 : 0);
+			return 1;
+		}
+		const double yaw = (double)luaL_checknumber(Ls, 2);
+		const double pitch = (double)luaL_optnumber(Ls, 3, 0.0);
+		lua_pushboolean(Ls, SAMCamera::setAngle(player, yaw, pitch) ? 1 : 0);
+		return 1;
+#else
+		(void)player; lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_set_camera_target(player, uid) -> boolean
+	//
+	// Keep the camera pointed at something, recomputed every frame so it tracks. Pass 0 to
+	// stop. If the thing dies the camera holds its last angle rather than snapping, which is
+	// what a camera operator would do, and stops tracking.
+	int lua_sam_set_camera_target(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int player = (int)luaL_checkinteger(Ls, 1);
+		const long long uid = (long long)luaL_checkinteger(Ls, 2);
+#ifdef SAM_LUA_HAVE_BARONY
+		lua_pushboolean(Ls, SAMCamera::setTarget(player, uid) ? 1 : 0);
+		return 1;
+#else
+		(void)player; (void)uid; lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_set_camera_collision(player, on) -> boolean
+	//
+	// Whether the boom shortens when a wall is between the player and the camera. On by
+	// default, and it uses the engine's own line trace so it agrees with what the level
+	// really blocks. Turn it off for a camera that is meant to pass through geometry.
+	int lua_sam_set_camera_collision(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int player = (int)luaL_checkinteger(Ls, 1);
+		bool on = true;
+		if ( !samBoolReq(Ls, 2, "sam_set_camera_collision", &on) ) { lua_pushboolean(Ls, 0); return 1; }
+#ifdef SAM_LUA_HAVE_BARONY
+		lua_pushboolean(Ls, SAMCamera::setCollision(player, on) ? 1 : 0);
+		return 1;
+#else
+		(void)player; (void)on; lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_get_camera(player) -> table { x, y, height, yaw, pitch, mode } or nil
+	//
+	// Where the camera actually IS, not what was asked for. Those differ the moment the boom
+	// hits a wall, and the difference is the whole reason this reader exists: a mod placing a
+	// camera has no other way to find out whether it got there.
+	//
+	// mode is "vanilla", "orbit" or "absolute".
+	int lua_sam_get_camera(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int player = (int)luaL_checkinteger(Ls, 1);
+#ifdef SAM_LUA_HAVE_BARONY
+		double x = 0, y = 0, h = 0, yaw = 0, pitch = 0;
+		int mode = 0;
+		if ( !SAMCamera::get(player, &x, &y, &h, &yaw, &pitch, &mode) ) { lua_pushnil(Ls); return 1; }
+		lua_newtable(Ls);
+		lua_pushnumber(Ls, x);     lua_setfield(Ls, -2, "x");
+		lua_pushnumber(Ls, y);     lua_setfield(Ls, -2, "y");
+		lua_pushnumber(Ls, h);     lua_setfield(Ls, -2, "height");
+		lua_pushnumber(Ls, yaw);   lua_setfield(Ls, -2, "yaw");
+		lua_pushnumber(Ls, pitch); lua_setfield(Ls, -2, "pitch");
+		lua_pushstring(Ls, mode == 1 ? "orbit" : ( mode == 2 ? "absolute" : "vanilla" ));
+		lua_setfield(Ls, -2, "mode");
+		return 1;
+#else
+		(void)player; lua_pushnil(Ls); return 1;
+#endif
+	}
+
+	// sam_reset_camera(player) -> true if anything was being overridden.
+	// Hands the camera back to the engine. Your mod should call this when it unloads.
+	int lua_sam_reset_camera(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int player = (int)luaL_checkinteger(Ls, 1);
+#ifdef SAM_LUA_HAVE_BARONY
+		lua_pushboolean(Ls, SAMCamera::reset(player) ? 1 : 0);
+		return 1;
+#else
+		(void)player; lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_show_own_body(player, on) -> boolean
+	//
+	// Whether you can see your own character. Normally you cannot: the camera is inside your
+	// head, so the engine hides your body and draws a first-person weapon instead. Turning
+	// this on shows the body and hides that weapon, which is what any camera outside the head
+	// needs.
+	//
+	// It is the engine's own switch -- the one /thirdperson flips -- so it costs nothing and
+	// behaves exactly as the game already does. What /thirdperson does NOT do is move the
+	// camera; pair this with sam_set_camera_offset for that.
+	//
+	// Value 2 of that switch belongs to the death camera and the project-spirit effect, and
+	// is refused here rather than overwritten: taking it would strand a dying player.
+	int lua_sam_show_own_body(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int player = (int)luaL_checkinteger(Ls, 1);
+		bool on = true;
+		if ( !samBoolReq(Ls, 2, "sam_show_own_body", &on) ) { lua_pushboolean(Ls, 0); return 1; }
+#ifdef SAM_LUA_HAVE_BARONY
+		lua_pushboolean(Ls, SAMCamera::showOwnBody(player, on) ? 1 : 0);
+		return 1;
+#else
+		(void)player; (void)on; lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+// SAM 3.6 public Lua bindings, ported from the staged framework.
+	static int samRuleInt(lua_State* Ls, int idx)
+	{
+		const lua_Integer v = luaL_checkinteger(Ls, idx);
+		if ( v < -2147483647LL - 1 || v > 2147483647LL )
+		{
+			luaL_argerror(Ls, idx, "does not fit in a 32-bit integer");
+		}
+		return (int)v;
+	}
+
+#ifdef SAM_LUA_HAVE_BARONY
+	// A stat name -> the kind SAMRules indexes by, with the refusal written once.
+	static bool samStatKindArg(const char* name, const char* who, int* out)
+	{
+		const int k = SAMRules::statKindFromName(name);
+		if ( k >= 0 ) { *out = k; return true; }
+		SAM_ERROR("LUA", std::string(who) + ": '" + (name ? name : "") + "' is not a stat this can"
+			" modify. The eleven are STR, DEX, CON, INT, PER, CHR, AC, ATTACK, SPEED, VISION and SNEAK_VISION. The rest"
+			" are stored numbers rather than computed ones, so a modifier on them would be"
+			" overwritten by the next write -- use sam_set_stat for those.");
+		return false;
+	}
+#endif
+
+	// sam_add_stat_modifier(player, stat, id, add [, multiply]) -> boolean
+	//
+	// Contribute to one of the player's computed stats. Adds are summed and multipliers are
+	// multiplied ACROSS EVERY MOD, then applied as (base + adds) * multipliers -- so two mods
+	// each giving +2 STR give +4, and two each halving give a quarter. Neither mod has to know
+	// the other exists, which is the whole point.
+	//
+	// The id is yours. Adding again with the same id REPLACES that contribution, which is what
+	// makes a per-tick "recalculate my buff" loop safe; sam_remove_stat_modifier takes back
+	// everything under that id and touches nothing else.
+	//
+	// Survives floors. A player's entity is rebuilt on the stairs and its uid changes, so these
+	// are keyed by player slot rather than by uid.
+	int lua_sam_add_stat_modifier(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int player = samRuleInt(Ls, 1);
+		const char* statC = luaL_checkstring(Ls, 2);
+		const char* idC = luaL_checkstring(Ls, 3);
+		const double add = (double)luaL_optnumber(Ls, 4, 0.0);
+		const double mult = (double)luaL_optnumber(Ls, 5, 1.0);
+#ifdef SAM_LUA_HAVE_BARONY
+		if ( multiplayer == CLIENT )
+		{
+			SAM_WARN("LUA", "sam_add_stat_modifier refused: host only. The host owns the table and"
+				" sends the totals on, so a client setting one would be overwritten by the next"
+				" update and disagree with everyone else in the meantime.");
+			lua_pushboolean(Ls, 0); return 1;
+		}
+		int kind = 0;
+		if ( !samStatKindArg(statC, "sam_add_stat_modifier", &kind) ) { lua_pushboolean(Ls, 0); return 1; }
+		lua_pushboolean(Ls, SAMRules::addPlayerModifier(player, kind, g_currentNs.c_str(), idC, add, mult) ? 1 : 0);
+		return 1;
+#else
+		(void)player; (void)statC; (void)idC; (void)add; (void)mult; lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_add_monster_stat_modifier(uid, stat, id, add [, multiply]) -> boolean
+	//
+	// The same for one creature. DIES WITH THE FLOOR: monster tables are dropped on every level
+	// change, because the engine reuses entity uids and a remembered one can come to name
+	// something else entirely.
+	//
+	// All nine stats work on a monster. SPEED scales how fast it moves, through the one factor
+	// every movement path in actMonster multiplies by.
+	int lua_sam_add_monster_stat_modifier(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const long long uid = (long long)luaL_checkinteger(Ls, 1);
+		const char* statC = luaL_checkstring(Ls, 2);
+		const char* idC = luaL_checkstring(Ls, 3);
+		const double add = (double)luaL_optnumber(Ls, 4, 0.0);
+		const double mult = (double)luaL_optnumber(Ls, 5, 1.0);
+#ifdef SAM_LUA_HAVE_BARONY
+		if ( multiplayer == CLIENT )
+		{
+			SAM_WARN("LUA", "sam_add_monster_stat_modifier refused: host only.");
+			lua_pushboolean(Ls, 0); return 1;
+		}
+		int kind = 0;
+		if ( !samStatKindArg(statC, "sam_add_monster_stat_modifier", &kind) ) { lua_pushboolean(Ls, 0); return 1; }
+		// A uid that names no living monster would be stored and never matched, so the call
+		// would say yes and change nothing. A player's uid is refused too: players are keyed by
+		// slot, and sam_add_stat_modifier is the function for them.
+		if ( !samResolveMonster(uid) )
+		{
+			SAM_ERROR("LUA", "sam_add_monster_stat_modifier: uid " + std::to_string(uid)
+				+ " is not a living monster. For a player, use sam_add_stat_modifier.");
+			lua_pushboolean(Ls, 0); return 1;
+		}
+		lua_pushboolean(Ls, SAMRules::addMonsterModifier(uid, kind, g_currentNs.c_str(), idC, add, mult) ? 1 : 0);
+		return 1;
+#else
+		(void)uid; (void)statC; (void)idC; (void)add; (void)mult; lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_remove_stat_modifier(player, id) -> how many stats carried that id.
+	int lua_sam_remove_stat_modifier(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int player = samRuleInt(Ls, 1);
+		const char* idC = luaL_checkstring(Ls, 2);
+#ifdef SAM_LUA_HAVE_BARONY
+		lua_pushinteger(Ls, (lua_Integer)SAMRules::removePlayerModifier(player, g_currentNs.c_str(), idC));
+		return 1;
+#else
+		(void)player; (void)idC; lua_pushinteger(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_remove_monster_stat_modifier(uid, id) -> how many stats carried that id.
+	int lua_sam_remove_monster_stat_modifier(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const long long uid = (long long)luaL_checkinteger(Ls, 1);
+		const char* idC = luaL_checkstring(Ls, 2);
+#ifdef SAM_LUA_HAVE_BARONY
+		lua_pushinteger(Ls, (lua_Integer)SAMRules::removeMonsterModifier(uid, g_currentNs.c_str(), idC));
+		return 1;
+#else
+		(void)uid; (void)idC; lua_pushinteger(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_clear_stat_modifiers([player]) -> how many were removed. Takes back THIS MOD's
+	// modifiers only: from one player, or with no argument from every player and every monster,
+	// which is what a mod's teardown wants. Another mod's contributions are not this mod's to take.
+	int lua_sam_clear_stat_modifiers(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int player = lua_isnoneornil(Ls, 1) ? -1 : samRuleInt(Ls, 1);
+#ifdef SAM_LUA_HAVE_BARONY
+		int n = SAMRules::clearPlayerModifiers(player, g_currentNs.c_str());
+		if ( player < 0 ) { n += SAMRules::clearMonsterModifiers(0, g_currentNs.c_str()); }
+		lua_pushinteger(Ls, (lua_Integer)n);
+		return 1;
+#else
+		(void)player; lua_pushinteger(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_get_stat_modifier(player, stat, id) -> table { add, multiply } or nil.
+	// Reads back what YOUR id contributes, so a mod does not have to remember.
+	int lua_sam_get_stat_modifier(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int player = samRuleInt(Ls, 1);
+		const char* statC = luaL_checkstring(Ls, 2);
+		const char* idC = luaL_checkstring(Ls, 3);
+#ifdef SAM_LUA_HAVE_BARONY
+		int kind = 0;
+		if ( !samStatKindArg(statC, "sam_get_stat_modifier", &kind) ) { lua_pushnil(Ls); return 1; }
+		double add = 0.0, mult = 1.0;
+		if ( !SAMRules::getPlayerModifier(player, kind, g_currentNs.c_str(), idC, &add, &mult) ) { lua_pushnil(Ls); return 1; }
+		lua_newtable(Ls);
+		lua_pushnumber(Ls, add);  lua_setfield(Ls, -2, "add");
+		lua_pushnumber(Ls, mult); lua_setfield(Ls, -2, "multiply");
+		return 1;
+#else
+		(void)player; (void)statC; (void)idC; lua_pushnil(Ls); return 1;
+#endif
+	}
+
+	// sam_set_immunity(player, effect [, on]) -> boolean
+	//
+	// Make a player immune to a named effect. Barony's own immunities are a hardcoded species
+	// switch inside setEffect with no table and no way to ask; this is one a mod owns, checked
+	// before that switch runs.
+	int lua_sam_set_immunity(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int player = samRuleInt(Ls, 1);
+		const char* effC = luaL_checkstring(Ls, 2);
+		const bool on = samBoolArg(Ls, 3, true);
+#ifdef SAM_LUA_HAVE_BARONY
+		if ( multiplayer == CLIENT ) { SAM_WARN("LUA", "sam_set_immunity refused: host only."); lua_pushboolean(Ls, 0); return 1; }
+		const int eff = samEffectNameToId(effC);
+		if ( eff < 0 )
+		{
+			SAM_ERROR("LUA", std::string("sam_set_immunity: unknown effect '") + (effC ? effC : "")
+				+ "'. Valid: " + samEffectNameHint());
+			lua_pushboolean(Ls, 0); return 1;
+		}
+		lua_pushboolean(Ls, SAMRules::setPlayerImmunity(player, eff, on, g_currentNs.c_str()) ? 1 : 0);
+		return 1;
+#else
+		(void)player; (void)effC; (void)on; lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_set_monster_immunity(uid, effect [, on]) -> boolean. Dies with the floor.
+	int lua_sam_set_monster_immunity(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const long long uid = (long long)luaL_checkinteger(Ls, 1);
+		const char* effC = luaL_checkstring(Ls, 2);
+		const bool on = samBoolArg(Ls, 3, true);
+#ifdef SAM_LUA_HAVE_BARONY
+		if ( multiplayer == CLIENT ) { SAM_WARN("LUA", "sam_set_monster_immunity refused: host only."); lua_pushboolean(Ls, 0); return 1; }
+		const int eff = samEffectNameToId(effC);
+		if ( eff < 0 )
+		{
+			SAM_ERROR("LUA", std::string("sam_set_monster_immunity: unknown effect '") + (effC ? effC : "")
+				+ "'. Valid: " + samEffectNameHint());
+			lua_pushboolean(Ls, 0); return 1;
+		}
+		// Only when turning it ON: a teardown switching off a creature that has since died is
+		// harmless and should not be shouted at.
+		if ( on && !samResolveMonster(uid) )
+		{
+			SAM_ERROR("LUA", "sam_set_monster_immunity: uid " + std::to_string(uid)
+				+ " is not a living monster. For a player, use sam_set_immunity.");
+			lua_pushboolean(Ls, 0); return 1;
+		}
+		lua_pushboolean(Ls, SAMRules::setMonsterImmunity(uid, eff, on, g_currentNs.c_str()) ? 1 : 0);
+		return 1;
+#else
+		(void)uid; (void)effC; (void)on; lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_set_species_immunity(species, effect [, on]) -> boolean
+	// Every creature of that kind, now and later. Unlike the per-creature form this survives
+	// floors, because a species is not a uid.
+	int lua_sam_set_species_immunity(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const char* speciesC = luaL_checkstring(Ls, 1);
+		const char* effC = luaL_checkstring(Ls, 2);
+		const bool on = samBoolArg(Ls, 3, true);
+#ifdef SAM_LUA_HAVE_BARONY
+		if ( multiplayer == CLIENT ) { SAM_WARN("LUA", "sam_set_species_immunity refused: host only."); lua_pushboolean(Ls, 0); return 1; }
+		const int species = samMonsterNameToId(speciesC);
+		if ( species < 0 )
+		{
+			SAM_ERROR("LUA", std::string("sam_set_species_immunity: '") + (speciesC ? speciesC : "")
+				+ "' is not a creature this game has.");
+			lua_pushboolean(Ls, 0); return 1;
+		}
+		const int eff = samEffectNameToId(effC);
+		if ( eff < 0 )
+		{
+			SAM_ERROR("LUA", std::string("sam_set_species_immunity: unknown effect '") + (effC ? effC : "")
+				+ "'. Valid: " + samEffectNameHint());
+			lua_pushboolean(Ls, 0); return 1;
+		}
+		lua_pushboolean(Ls, SAMRules::setSpeciesImmunity(species, eff, on, g_currentNs.c_str()) ? 1 : 0);
+		return 1;
+#else
+		(void)speciesC; (void)effC; (void)on; lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_is_immune(uid, effect) -> boolean
+	//
+	// Whether a mod has made this creature immune, so a script can ask before wasting a cast --
+	// which is impossible in vanilla. It answers about OUR table only: Barony's own immunities
+	// are a switch with no way to query it, so a false here does not promise the effect will
+	// land.
+	int lua_sam_is_immune(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const long long uid = (long long)luaL_checkinteger(Ls, 1);
+		const char* effC = luaL_checkstring(Ls, 2);
+#ifdef SAM_LUA_HAVE_BARONY
+		const int eff = samEffectNameToId(effC);
+		if ( eff < 0 ) { lua_pushboolean(Ls, 0); return 1; }
+		Entity* e = samResolveEntityQuiet(uid);
+		if ( !e ) { lua_pushboolean(Ls, 0); return 1; }
+		lua_pushboolean(Ls, SAMRules::isImmune(e->getStats(), e, eff) ? 1 : 0);
+		return 1;
+#else
+		(void)uid; (void)effC; lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_clear_immunities() -> how many were removed. This mod's immunities only: a creature
+	// another mod also made immune stays immune.
+	int lua_sam_clear_immunities(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_LUA_HAVE_BARONY
+		lua_pushinteger(Ls, (lua_Integer)SAMRules::clearImmunities(g_currentNs.c_str()));
+		return 1;
+#else
+		lua_pushinteger(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_set_xp_curve(level, threshold) -> boolean
+	//
+	// How much experience the next level costs. Barony's is a flat 100 at every level, with the
+	// vanilla scaling literally commented out beside it in the engine, so every progression mod
+	// has had to fake it by writing EXP directly.
+	//
+	// Level -1 sets the flat value for EVERY level, which is the one-line version of a slower or
+	// faster game. Naming a level overrides just that one, so a curve is a handful of calls.
+	int lua_sam_set_xp_curve(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int level = samRuleInt(Ls, 1);
+		const int threshold = samRuleInt(Ls, 2);
+#ifdef SAM_LUA_HAVE_BARONY
+		if ( multiplayer == CLIENT ) { SAM_WARN("LUA", "sam_set_xp_curve refused: host only. Only the host runs the level-up branch."); lua_pushboolean(Ls, 0); return 1; }
+		lua_pushboolean(Ls, SAMRules::setXpThreshold(level, threshold, g_currentNs.c_str()) ? 1 : 0);
+		return 1;
+#else
+		(void)level; (void)threshold; lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_clear_xp_curve() -> how many levels were overridden. Back to a flat 100.
+	int lua_sam_clear_xp_curve(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_LUA_HAVE_BARONY
+		lua_pushinteger(Ls, (lua_Integer)SAMRules::clearXpCurve(g_currentNs.c_str()));
+		return 1;
+#else
+		lua_pushinteger(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_get_xp_threshold(level) -> what that level costs right now. 100 unless a mod said
+	// otherwise, so this is also how to read vanilla's number.
+	int lua_sam_get_xp_threshold(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int level = samRuleInt(Ls, 1);
+#ifdef SAM_LUA_HAVE_BARONY
+		lua_pushinteger(Ls, (lua_Integer)SAMRules::xpThreshold(level));
+		return 1;
+#else
+		(void)level; lua_pushinteger(Ls, 100); return 1;
+#endif
+	}
+
+	// sam_grant_xp(player, amount) -> the player's EXP afterwards, or nil.
+	//
+	// Nothing granted an arbitrary amount before this: sam_level_up adds whole levels and
+	// sam_set_stat("EXP") is an absolute write. Crossing the threshold levels the player up
+	// naturally on the next tick, firing player.on_level_up, and respects a curve set above.
+	int lua_sam_grant_xp(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+		const int player = samRuleInt(Ls, 1);
+		const int amount = samRuleInt(Ls, 2);
+#ifdef SAM_LUA_HAVE_BARONY
+		if ( multiplayer == CLIENT ) { SAM_WARN("LUA", "sam_grant_xp refused: host only."); lua_pushnil(Ls); return 1; }
+		if ( player < 0 || player >= MAXPLAYERS || !stats[player] )
+		{
+			SAM_ERROR("LUA", "sam_grant_xp: invalid player index " + std::to_string(player) + ".");
+			lua_pushnil(Ls); return 1;
+		}
+		long long v = (long long)stats[player]->EXP + (long long)amount;
+		if ( v < 0 ) { v = 0; }
+		if ( v > 2147483647LL ) { v = 2147483647LL; }
+		stats[player]->EXP = (Sint32)v;
+		// EXP and LVL both ride the existing 'ATTR' payload, so the owning client sees it
+		// without a new packet.
+		SAMLua::flushStatToClient(player);
+		lua_pushinteger(Ls, (lua_Integer)stats[player]->EXP);
+		return 1;
+#else
+		(void)player; (void)amount; lua_pushnil(Ls); return 1;
+#endif
+	}
+
+// SAM 3.6 public Lua bindings, ported from the staged framework.
+
+#ifdef SAM_LUA_HAVE_BARONY
+	// A category argument: a name or the numeric Category; -1 when it is neither. With allowAny,
+	// "ANY" sets isAny and returns -1 (sam_set_loot_fallback takes it for the lockpick reward's
+	// any-category draw).
+	static int samLootCategoryArg(lua_State* Ls, int idx, bool allowAny, bool& isAny)
+	{
+		isAny = false;
+		if ( lua_type(Ls, idx) == LUA_TNUMBER ) { return (int)lua_tointeger(Ls, idx); }
+		const char* s = lua_isstring(Ls, idx) ? lua_tostring(Ls, idx) : nullptr;
+		if ( !s ) { return -1; }
+		if ( allowAny && SAMLoot::isAnyCategoryName(s) ) { isAny = true; return -1; }
+		return SAMLoot::categoryFromName(s);
+	}
+
+	// A context argument: -1 when absent or nil (each function says what that means for it),
+	// -2 for a word that is not a context (logged), else the kind.
+	static int samLootContextArg(lua_State* Ls, int idx, const char* who)
+	{
+		if ( lua_isnoneornil(Ls, idx) ) { return -1; }
+		const char* s = lua_isstring(Ls, idx) ? lua_tostring(Ls, idx) : nullptr;
+		const int kind = s ? SAMLoot::kindFromName(s) : -1;
+		if ( kind < 0 )
+		{
+			SAM_ERROR("LUA", std::string(who) + ": '" + (s ? s : "?")
+				+ "' is not a loot context. Valid: floor chest shop monster recipe console other.");
+			return -2;
+		}
+		return kind;
+	}
+#endif
+
+	// sam_get_loot_pool(category, min_level, max_level [, context]) -> array of { type, name,
+	// level, weight } | nil. The exact candidate set itemLevelCurve would draw from for that
+	// window: the sheet's level test, sam_patch_item levels, mod items, and the loot tables
+	// (weight 0, floor window, context) applied. Without a context the context rule is not
+	// tested. nil for a category that is not one.
+	int lua_sam_get_loot_pool(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_LUA_HAVE_BARONY
+		bool any = false;
+		const int cat = samLootCategoryArg(Ls, 1, false, any);
+		const int minLevel = (int)luaL_checkinteger(Ls, 2);
+		const int maxLevel = (int)luaL_checkinteger(Ls, 3);
+		const int kind = samLootContextArg(Ls, 4, "sam_get_loot_pool");
+		if ( kind == -2 ) { lua_pushnil(Ls); return 1; }
+		std::vector<SAMLoot::PoolEntry> out;
+		if ( !SAMLoot::pool(cat, minLevel, maxLevel, kind, out) ) { lua_pushnil(Ls); return 1; }
+		lua_newtable(Ls);
+		int n = 0;
+		for ( const SAMLoot::PoolEntry& e : out )
+		{
+			lua_newtable(Ls);
+			lua_pushinteger(Ls, e.type);         lua_setfield(Ls, -2, "type");
+			lua_pushstring(Ls, e.name.c_str());  lua_setfield(Ls, -2, "name");
+			lua_pushinteger(Ls, e.level);        lua_setfield(Ls, -2, "level");
+			lua_pushinteger(Ls, e.weight);       lua_setfield(Ls, -2, "weight");
+			lua_rawseti(Ls, -2, ++n);
+		}
+		return 1;
+#else
+		lua_pushnil(Ls); return 1;
+#endif
+	}
+
+	// sam_set_loot_weight(item, weight) -> boolean. 1 is vanilla, 0 is never, N is N times as
+	// likely as a weight-1 item in the same draw. A table of only 0s and 1s keeps the vanilla
+	// RNG stream (the pick stays rng.rand() % n); any weight above 1 makes it a weighted draw.
+	int lua_sam_set_loot_weight(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_LUA_HAVE_BARONY
+		const int id = samResolveItemArg(Ls, 1);
+		if ( id < 0 ) { SAM_ERROR("LUA", "sam_set_loot_weight: unknown item."); lua_pushboolean(Ls, 0); return 1; }
+		const int weight = (int)luaL_checkinteger(Ls, 2);
+		lua_pushboolean(Ls, SAMLoot::setWeight(id, weight) ? 1 : 0);
+		return 1;
+#else
+		lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_set_loot_category_weight(category, weight) -> boolean. The "any category" draw a
+	// floor item, a random chest, the general store and a troll's hoard make. With a weight set
+	// that draw becomes ONE weighted pick and the vanilla THROWN/BOOK re-roll quirks are gone
+	// for it; with none set it is the vanilla code, re-rolls included.
+	int lua_sam_set_loot_category_weight(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_LUA_HAVE_BARONY
+		bool any = false;
+		const int cat = samLootCategoryArg(Ls, 1, false, any);
+		const int weight = (int)luaL_checkinteger(Ls, 2);
+		lua_pushboolean(Ls, SAMLoot::setCategoryWeight(cat, weight) ? 1 : 0);
+		return 1;
+#else
+		lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_set_loot_floor_range(item, min_floor [, max_floor]) -> boolean. A window on the
+	// CURRENT FLOOR checked beside the sheet's level: max_floor is the ceiling vanilla never had.
+	// Leave max_floor out for none; (item, 0) removes the rule.
+	int lua_sam_set_loot_floor_range(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_LUA_HAVE_BARONY
+		const int id = samResolveItemArg(Ls, 1);
+		if ( id < 0 ) { SAM_ERROR("LUA", "sam_set_loot_floor_range: unknown item."); lua_pushboolean(Ls, 0); return 1; }
+		const int minFloor = (int)luaL_checkinteger(Ls, 2);
+		const int maxFloor = (int)luaL_optinteger(Ls, 3, -1);
+		lua_pushboolean(Ls, SAMLoot::setFloorRange(id, minFloor, maxFloor) ? 1 : 0);
+		return 1;
+#else
+		lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_set_loot_context(item, context, allowed) -> boolean. Keep an item out of (false) or
+	// back in (true, the default) one kind of roll: floor chest shop monster recipe console other.
+	int lua_sam_set_loot_context(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_LUA_HAVE_BARONY
+		const int id = samResolveItemArg(Ls, 1);
+		if ( id < 0 ) { SAM_ERROR("LUA", "sam_set_loot_context: unknown item."); lua_pushboolean(Ls, 0); return 1; }
+		const int kind = samLootContextArg(Ls, 2, "sam_set_loot_context");
+		if ( kind < 0 )
+		{
+			if ( kind == -1 ) { SAM_ERROR("LUA", "sam_set_loot_context: argument 2 (the context) is required."); }
+			lua_pushboolean(Ls, 0); return 1;
+		}
+		bool allowed = false;
+		if ( !samBoolReq(Ls, 3, "sam_set_loot_context", &allowed) ) { lua_pushboolean(Ls, 0); return 1; }
+		lua_pushboolean(Ls, SAMLoot::setContextAllowed(id, kind, allowed) ? 1 : 0);
+		return 1;
+#else
+		lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_set_spell_droppable(spell, allowed [, min_floor]) -> boolean. Overrides the sheet's
+	// drop_table / hidden rule for one spell in the spellbook re-roll: its book (or tome) may
+	// come out of a spellbook roll from min_floor (default 0), or never. A SPELL_ name,
+	// "namespace:spell" or a spell id.
+	int lua_sam_set_spell_droppable(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_LUA_HAVE_BARONY
+		int spell = -1;
+		if ( lua_type(Ls, 1) == LUA_TNUMBER ) { spell = (int)lua_tointeger(Ls, 1); }
+		else if ( lua_isstring(Ls, 1) ) { spell = SAMSpells::resolveSpellRef(lua_tostring(Ls, 1)); }
+		if ( spell < 0 )
+		{
+			SAM_ERROR("LUA", "sam_set_spell_droppable: unknown spell (expected a SPELL_ name, \"namespace:spell\" or a spell id).");
+			lua_pushboolean(Ls, 0); return 1;
+		}
+		bool allowed = false;
+		if ( !samBoolReq(Ls, 2, "sam_set_spell_droppable", &allowed) ) { lua_pushboolean(Ls, 0); return 1; }
+		const int minFloor = (int)luaL_optinteger(Ls, 3, 0);
+		lua_pushboolean(Ls, SAMLoot::setSpellDroppable(spell, allowed, minFloor) ? 1 : 0);
+		return 1;
+#else
+		lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_set_loot_fallback(category, item [, context]) -> boolean. What an EMPTY pool returns
+	// instead of GEM_ROCK, for that category ("ANY" is the any-category draw the lockpick reward
+	// uses) and that context (nil = every context). item nil puts vanilla back.
+	int lua_sam_set_loot_fallback(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_LUA_HAVE_BARONY
+		bool any = false;
+		const int cat = samLootCategoryArg(Ls, 1, true, any);
+		if ( cat < 0 && !any )
+		{
+			SAM_ERROR("LUA", "sam_set_loot_fallback: not a category. Valid: ANY WEAPON ARMOR AMULET POTION SCROLL MAGICSTAFF RING SPELLBOOK GEM THROWN TOOL FOOD BOOK");
+			lua_pushboolean(Ls, 0); return 1;
+		}
+		int item = -1;
+		if ( !lua_isnoneornil(Ls, 2) )
+		{
+			item = samResolveItemArg(Ls, 2);
+			if ( item < 0 ) { SAM_ERROR("LUA", "sam_set_loot_fallback: unknown item."); lua_pushboolean(Ls, 0); return 1; }
+		}
+		const int kind = samLootContextArg(Ls, 3, "sam_set_loot_fallback");
+		if ( kind == -2 ) { lua_pushboolean(Ls, 0); return 1; }
+		lua_pushboolean(Ls, SAMLoot::setFallback(cat, item, kind) ? 1 : 0);
+		return 1;
+#else
+		lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_roll_loot(category, min_level, max_level [, context]) -> item type | nothing. ONE roll
+	// of the engine's own curve, the tables, both loot events and the spellbook re-roll included,
+	// from the game's own local generator, the gameplay stream: a seeded run's floors come from
+	// the seed and are unchanged, an unseeded run's next floor seed moves on as after any attack
+	// roll. Nothing for a bad category, on a client, or from inside a loot event handler (a
+	// nested roll would wipe the outer handler's write-backs).
+	int lua_sam_roll_loot(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_LUA_HAVE_BARONY
+		bool any = false;
+		const int cat = samLootCategoryArg(Ls, 1, false, any);
+		const int minLevel = (int)luaL_checkinteger(Ls, 2);
+		const int maxLevel = (int)luaL_checkinteger(Ls, 3);
+		const int kind = samLootContextArg(Ls, 4, "sam_roll_loot");
+		if ( kind == -2 ) { return 0; }
+		const int type = SAMLoot::roll(cat, minLevel, maxLevel, kind);
+		if ( type < 0 ) { return 0; }
+		lua_pushinteger(Ls, type);
+		return 1;
+#else
+		return 0;
+#endif
+	}
+
+	// sam_add_item_to_container(uid, item [, count [, status [, beatitude [, identified [, appearance]]]]])
+	//   -> the new item's uid | nil. A chest (open or closed), a creature's pockets or a shop's
+	// stock (laid out again, consumables kept). Defaults: 1, EXCELLENT, 0, identified, random.
+	int lua_sam_add_item_to_container(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_LUA_HAVE_BARONY
+		const long long uid = (long long)luaL_checkinteger(Ls, 1);
+		const int type = samResolveItemArg(Ls, 2);
+		if ( type < 0 ) { SAM_ERROR("LUA", "sam_add_item_to_container: unknown item."); lua_pushnil(Ls); return 1; }
+		const int count = (int)luaL_optinteger(Ls, 3, 1);
+		const int status = (int)luaL_optinteger(Ls, 4, (int)EXCELLENT);
+		const int beatitude = (int)luaL_optinteger(Ls, 5, 0);
+		const bool identified = samBoolArg(Ls, 6, true);
+		const long long appearance = (long long)luaL_optinteger(Ls, 7, -1);
+		const long long itemUid = SAMLoot::addToContainer((std::uint32_t)uid, type, count, status, beatitude, identified, appearance);
+		if ( itemUid < 0 ) { lua_pushnil(Ls); return 1; }
+		lua_pushinteger(Ls, (lua_Integer)itemUid);
+		return 1;
+#else
+		lua_pushnil(Ls); return 1;
+#endif
+	}
+
+	// sam_remove_item_from_container(uid, item_or_uid [, count]) -> boolean. An item uid from
+	// the container's own list, or a type (name or id): the first stack of that type. count 0 or
+	// omitted removes the whole stack. An open chest is closed first (there is no "the host took
+	// this out" packet); an open shop window is closed the same way.
+	int lua_sam_remove_item_from_container(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_LUA_HAVE_BARONY
+		const long long uid = (long long)luaL_checkinteger(Ls, 1);
+		long long what = -1;
+		if ( lua_type(Ls, 2) == LUA_TNUMBER ) { what = (long long)lua_tointeger(Ls, 2); }
+		else
+		{
+			what = samResolveItemArg(Ls, 2);
+			if ( what < 0 ) { SAM_ERROR("LUA", "sam_remove_item_from_container: unknown item."); lua_pushboolean(Ls, 0); return 1; }
+		}
+		const int count = (int)luaL_optinteger(Ls, 3, 0);
+		lua_pushboolean(Ls, SAMLoot::removeFromContainer((std::uint32_t)uid, what, count) ? 1 : 0);
+		return 1;
+#else
+		lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// Push t[key] with the key matched case-insensitively, nil when absent: the exact spelling
+	// first (one lookup, the common case), then a walk of the table's string keys. This is the
+	// rule every other table this file takes already follows (sam_patch_item and
+	// sam_register_setting upper-case their keys) and the rule the JS twin applies through
+	// samJsGetPropCI, so that { Item = "IRON_SWORD", Count = 5 } means the same thing in both
+	// languages; it used to stock five swords in JS and resolve nothing in Lua. Leaves the stack
+	// as it was plus the one pushed value, and needs three free slots.
+	static void samLuaGetFieldCI(lua_State* Ls, int idx, const char* key)
+	{
+		idx = lua_absindex(Ls, idx);
+		lua_getfield(Ls, idx, key);
+		if ( !lua_isnil(Ls, -1) ) { return; }
+		lua_pop(Ls, 1);
+		const std::string want = samUpper(key);
+		lua_pushnil(Ls);
+		while ( lua_next(Ls, idx) != 0 )
+		{
+			if ( lua_type(Ls, -2) == LUA_TSTRING && samUpper(lua_tostring(Ls, -2)) == want )
+			{
+				lua_remove(Ls, -2);   // keep the value, drop the key
+				return;
+			}
+			lua_pop(Ls, 1);
+		}
+		lua_pushnil(Ls);
+	}
+
+	// sam_set_shop_stock(shopkeeper_uid, items) -> boolean. Replaces the stock (the data-driven
+	// consumables stay) with `items`: an array of { item, count, status, beatitude, identified }
+	// tables or bare item names / ids, then runs the price-sorted layout again. The whole list is
+	// checked first: a bad entry changes nothing and names itself.
+	int lua_sam_set_shop_stock(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_LUA_HAVE_BARONY
+		const long long uid = (long long)luaL_checkinteger(Ls, 1);
+		luaL_checktype(Ls, 2, LUA_TTABLE);
+		if ( !lua_checkstack(Ls, 6) ) { SAM_ERROR("LUA", "sam_set_shop_stock: Lua stack exhausted."); lua_pushboolean(Ls, 0); return 1; }
+		std::vector<SAMLoot::StockEntry> entries;
+		const lua_Integer n = (lua_Integer)lua_rawlen(Ls, 2);
+		for ( lua_Integer i = 1; i <= n; ++i )
+		{
+			lua_rawgeti(Ls, 2, i);
+			const int entryIdx = lua_gettop(Ls);
+			SAMLoot::StockEntry en;
+			if ( lua_istable(Ls, entryIdx) )
+			{
+				// Keys case-insensitive, as the JS twin reads them and as every other table here is read.
+				samLuaGetFieldCI(Ls, entryIdx, "item");
+				if ( lua_isnil(Ls, -1) ) { lua_pop(Ls, 1); samLuaGetFieldCI(Ls, entryIdx, "type"); }
+				en.type = samResolveItemArg(Ls, lua_gettop(Ls));
+				lua_pop(Ls, 1);
+				samLuaGetFieldCI(Ls, entryIdx, "count");     if ( lua_type(Ls, -1) == LUA_TNUMBER ) { en.count = (int)lua_tointeger(Ls, -1); }     lua_pop(Ls, 1);
+				samLuaGetFieldCI(Ls, entryIdx, "status");    if ( lua_type(Ls, -1) == LUA_TNUMBER ) { en.status = (int)lua_tointeger(Ls, -1); }    lua_pop(Ls, 1);
+				samLuaGetFieldCI(Ls, entryIdx, "beatitude"); if ( lua_type(Ls, -1) == LUA_TNUMBER ) { en.beatitude = (int)lua_tointeger(Ls, -1); } lua_pop(Ls, 1);
+				samLuaGetFieldCI(Ls, entryIdx, "identified"); en.identified = samBoolArg(Ls, lua_gettop(Ls), true); lua_pop(Ls, 1);
+			}
+			else
+			{
+				en.type = samResolveItemArg(Ls, entryIdx);
+			}
+			lua_pop(Ls, 1);
+			if ( en.type < 0 )
+			{
+				SAM_ERROR("LUA", "sam_set_shop_stock: entry " + std::to_string((long long)i) + " is not an item this game has. Nothing was changed.");
+				lua_pushboolean(Ls, 0); return 1;
+			}
+			entries.push_back(en);
+		}
+		lua_pushboolean(Ls, SAMLoot::setShopStock((std::uint32_t)uid, entries) ? 1 : 0);
+		return 1;
+#else
+		lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
+	// sam_set_shop_type(shopkeeper_uid, store_type) -> boolean. 0 arms, 1 hats, 2 jewelry, 3
+	// books, 4 apothecary, 5 staves, 6 food, 7 hardware, 8 hunting, 9 general, 10 mysterious.
+	// Only BEFORE the shopkeeper has stocked (the tick it was spawned); after that the type is
+	// read, so use world.on_before_shop_stock, or sam_set_shop_stock for the stock itself.
+	int lua_sam_set_shop_type(lua_State* Ls)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_LUA_HAVE_BARONY
+		const long long uid = (long long)luaL_checkinteger(Ls, 1);
+		const int storeType = (int)luaL_checkinteger(Ls, 2);
+		lua_pushboolean(Ls, SAMLoot::setShopType((std::uint32_t)uid, storeType) ? 1 : 0);
+		return 1;
+#else
+		lua_pushboolean(Ls, 0); return 1;
+#endif
+	}
+
 } // anonymous namespace
 
 // ---------------------------------------------------------------------------
 namespace SAMLua
 {
+	// Shared by the Lua and JavaScript 3.6 follower/limb bindings. Keep the
+	// sandbox boundary primitive-only; no engine pointers escape to scripts.
+	struct LimbInfo
+	{
+		int sprite = 0;
+		std::string model;
+		bool visible = false;
+		double x = 0, y = 0, z = 0, yaw = 0, pitch = 0, roll = 0;
+		double focalx = 0, focaly = 0, focalz = 0, scalex = 0, scaley = 0, scalez = 0;
+	};
+
+	bool limbInfo(long long ownerUid, const std::string& partArg, LimbInfo& out)
+	{
+#ifdef SAM_LUA_HAVE_BARONY
+		std::string part = partArg;
+		for ( char& c : part ) { c = (char)std::tolower((unsigned char)c); }
+		static const struct { const char* name; int limb; } parts[] = {
+			{ "torso", LIMB_HUMANOID_TORSO }, { "right_leg", LIMB_HUMANOID_RIGHTLEG },
+			{ "left_leg", LIMB_HUMANOID_LEFTLEG }, { "right_arm", LIMB_HUMANOID_RIGHTARM },
+			{ "left_arm", LIMB_HUMANOID_LEFTARM }, { "weapon", LIMB_HUMANOID_WEAPON },
+			{ "shield", LIMB_HUMANOID_SHIELD }, { "cloak", LIMB_HUMANOID_CLOAK },
+			{ "helmet", LIMB_HUMANOID_HELMET }, { "helm", LIMB_HUMANOID_HELMET },
+			{ "mask", LIMB_HUMANOID_MASK },
+		};
+		int limb = -1;
+		for ( const auto& p : parts ) { if ( part == p.name ) { limb = p.limb; break; } }
+		if ( limb < 0 ) { return false; }
+		Entity* owner = samResolveEntityQuiet(ownerUid);
+		if ( !owner ) { return false; }
+		int index = -1;
+		if ( owner->behavior == &actPlayer )
+		{
+			const Stat* st = owner->getStats();
+			if ( !st || st->type == RAT || st->type == SPIDER ) { return false; }
+			index = limb - 1;
+		}
+		else if ( owner->behavior == &actMonster )
+		{
+			switch ( owner->getMonsterTypeFromSprite() )
+			{
+				case AUTOMATON: case DRYAD: case GREMLIN: case GNOME: case GOATMAN: case GOBLIN:
+				case HUMAN: case INCUBUS: case INSECTOID: case KOBOLD: case MYCONID: case SALAMANDER:
+				case SHADOW: case SHOPKEEPER: case SKELETON: case SUCCUBUS: case VAMPIRE:
+					index = limb; break;
+				default: return false;
+			}
+		}
+		else { return false; }
+		node_t* node = list_Node(&owner->children, index);
+		if ( !node || !node->element ) { return false; }
+		const Entity* e = (const Entity*)node->element;
+		out.sprite = e->sprite;
+		out.model = SAMModels::idForModelIndex((int)e->sprite);
+		out.visible = !e->flags[INVISIBLE];
+		out.x = e->x; out.y = e->y; out.z = e->z;
+		out.yaw = e->yaw; out.pitch = e->pitch; out.roll = e->roll;
+		out.focalx = e->focalx; out.focaly = e->focaly; out.focalz = e->focalz;
+		out.scalex = e->scalex; out.scaley = e->scaley; out.scalez = e->scalez;
+		return true;
+#else
+		(void)ownerUid; (void)partArg; (void)out;
+		return false;
+#endif
+	}
+
+	bool recruitFollower(long long leaderArg, long long monsterUid, const char* who)
+	{
+#ifdef SAM_LUA_HAVE_BARONY
+		if ( multiplayer == CLIENT ) { return false; }
+		Entity* leader = nullptr;
+		if ( leaderArg >= 0 && leaderArg < MAXPLAYERS )
+		{
+			leader = players[leaderArg] ? players[leaderArg]->entity : nullptr;
+		}
+		else { leader = samResolveEntityRead(leaderArg, who); }
+		if ( !leader || leader->behavior != &actPlayer ) { return false; }
+		const int player = leader->skill[2];
+		if ( player < 0 || player >= MAXPLAYERS || !stats[player] ) { return false; }
+		Entity* mon = samResolveWritable(monsterUid, who);
+		Stat* ms = mon ? mon->getStats() : nullptr;
+		if ( !mon || mon->behavior != &actMonster || !ms || ms->HP <= 0 ) { return false; }
+		if ( ms->leader_uid != 0 && uidToEntity((Sint32)ms->leader_uid) ) { return false; }
+		const bool bot = ms->type == SENTRYBOT || ms->type == GYROBOT
+			|| ms->type == SPELLBOT || ms->type == DUMMYBOT;
+		const bool innerDemon = ms->type == INCUBUS
+			&& !strncmp(ms->name, "inner demon", strlen("inner demon"));
+		if ( mon->isBossMonster() || mon->isInertMimic() || innerDemon || bot
+			|| ms->type == MIMIC || ms->type == MINIMIMIC || ms->type == BAT_SMALL
+			|| ms->type == HOLOGRAM || mon->monsterIsTinkeringCreation()
+			|| mon->monsterAllySummonRank != 0 ) { return false; }
+		Stat* ls = stats[player];
+		const int allowed = std::min(8, std::max(4, 2 * (ls->getModifiedProficiency(PRO_LEADERSHIP) / 20)));
+		int have = 0;
+		for ( node_t* n = ls->FOLLOWERS.first; n != nullptr; n = n->next )
+		{
+			if ( !n->element ) { continue; }
+			Entity* f = uidToEntity((Sint32)(*((Uint32*)n->element)));
+			Stat* fs = f ? f->getStats() : nullptr;
+			if ( !fs || fs->type == SENTRYBOT || fs->type == GYROBOT
+				|| fs->type == SPELLBOT || fs->type == DUMMYBOT ) { continue; }
+			++have;
+		}
+		if ( have >= allowed || !forceFollower(*leader, *mon) ) { return false; }
+		mon->monsterAllyIndex = player;
+		if ( multiplayer == SERVER ) { serverUpdateEntitySkill(mon, 42); }
+		mon->flags[USERFLAG2] = true;
+		serverUpdateEntityFlag(mon, USERFLAG2);
+		if ( monsterChangesColorWhenAlly(ms) )
+		{
+			int bodypart = 0;
+			for ( node_t* node = mon->children.first; node != nullptr; node = node->next )
+			{
+				if ( bodypart >= LIMB_HUMANOID_TORSO )
+				{
+					if ( Entity* child = (Entity*)node->element ) { child->flags[USERFLAG2] = true; }
+				}
+				++bodypart;
+			}
+		}
+		return true;
+#else
+		(void)leaderArg; (void)monsterUid; (void)who;
+		return false;
+#endif
+	}
+
 	bool init(const SandboxConfig& cfg)
 	{
 		if ( L )
@@ -10653,6 +12456,21 @@ namespace SAMLua
 		e->x = tileX * 16.0 + 8.0;
 		e->y = tileY * 16.0 + 8.0;
 		e->z = 0.0;
+		// A shot belongs to the floor it was fired on. Without this a shot fired from an
+		// upper floor started on floor 0, where the scripting API could not see it.
+		// The owner's floor wins; otherwise use the active spatial context, as ordinary
+		// spawns do.
+		if ( owner >= 0 && owner < MAXPLAYERS && players[owner] && players[owner]->entity )
+		{
+			const Entity* shooter = players[owner]->entity;
+			e->authoredMapLayer = shooter->authoredMapLayer;
+			e->setPlayableFloor(shooter->playableFloor);
+		}
+		else
+		{
+			e->setPlayableFloor(activeRuntimePlayableFloor());
+			e->authoredMapLayer = activeRuntimeStructuralMapLayer();
+		}
 		e->yaw = angle;
 		e->sizex = 1;
 		e->sizey = 1;

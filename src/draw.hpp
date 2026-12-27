@@ -13,6 +13,12 @@
 
 #include "shader.hpp"
 
+#include <memory>
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
 struct Vector4 {
     float x;
     float y;
@@ -403,6 +409,29 @@ void occlusionCulling(map_t& map, view_t& camera);
  * buffers and invalidate the layered renderer cache whenever that happens.
  */
 bool resetMapVisibilityState(const map_t& loadedMap);
+class PreparedMapVisibilityState
+{
+public:
+    PreparedMapVisibilityState();
+    ~PreparedMapVisibilityState();
+    PreparedMapVisibilityState(PreparedMapVisibilityState&&) noexcept;
+    PreparedMapVisibilityState& operator=(PreparedMapVisibilityState&&) noexcept;
+    PreparedMapVisibilityState(const PreparedMapVisibilityState&) = delete;
+    PreparedMapVisibilityState& operator=(const PreparedMapVisibilityState&) = delete;
+
+    bool prepare(const map_t& candidate, std::string& error);
+    bool publish(const map_t& activeCandidate) noexcept;
+    void detach() noexcept;
+    // Finalize a successful publication by releasing the displaced CPU
+    // visibility buffers. The published buffers remain owned by the views.
+    // Staged worlds keep the reversible state instead and must not call this.
+    void retireDisplaced() noexcept;
+    bool ready() const noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
 void bindRendererVisibilityMap(
 	const view_t& camera,
 	const map_t& map
@@ -542,9 +571,10 @@ struct Chunk {
         destroyBuffers();
     }
     
-    void build(const map_t& map, bool ceiling, int startX, int startY, int w, int h,
-        PlayableFloorId playableFloor = DEFAULT_PLAYABLE_FLOOR);
-    void buildBuffers(
+    bool build(const map_t& map, bool ceiling, int startX, int startY, int w, int h,
+        PlayableFloorId playableFloor = DEFAULT_PLAYABLE_FLOOR,
+        const std::string& mapInstanceKey = {});
+    bool buildBuffers(
 	const std::vector<float>& positions,
 	const std::vector<float>& texcoords,
 	const std::vector<float>& colors,
@@ -567,7 +597,52 @@ struct Chunk {
         Uint32 lastUpdateTick = 0;
     };
     std::unordered_map<view_t*, Dither> dithering;
+
+private:
+    bool buildInPlace(const map_t& map, bool ceiling, int startX, int startY,
+        int w, int h, PlayableFloorId playableFloor,
+        const std::string& mapInstanceKey);
 };
+
+struct FloorChunkCache
+{
+    std::vector<Chunk> chunks;
+    std::uint64_t illusionVisualRevision = 0;
+};
+
+class PreparedChunkCache
+{
+public:
+    PreparedChunkCache() = default;
+    PreparedChunkCache(const PreparedChunkCache&) = delete;
+    PreparedChunkCache& operator=(const PreparedChunkCache&) = delete;
+    PreparedChunkCache(PreparedChunkCache&&) noexcept = default;
+    PreparedChunkCache& operator=(PreparedChunkCache&&) noexcept = default;
+
+    bool readyFor(const map_t& sourceMap, PlayableFloorId playableFloor,
+        const std::string& mapInstanceKey) const noexcept;
+
+private:
+    friend bool prepareChunkCache(const map_t&, PlayableFloorId,
+        const std::string&, PreparedChunkCache&, std::string&);
+    friend void commitPreparedChunkCache(PreparedChunkCache&) noexcept;
+    friend void createChunks(PlayableFloorId);
+    std::unordered_map<PlayableFloorId, FloorChunkCache> caches;
+    const Sint32* sourceTiles = nullptr;
+    int sourceWidth = 0;
+    int sourceHeight = 0;
+    PlayableFloorId sourcePlayableFloor = DEFAULT_PLAYABLE_FLOOR;
+    std::size_t expectedChunkCount = 0;
+    std::uint64_t illusionVisualRevision = 0;
+    std::string mapInstanceKey;
+    bool prepared = false;
+};
+
+bool prepareChunkCache(const map_t& sourceMap, PlayableFloorId playableFloor,
+    const std::string& mapInstanceKey, PreparedChunkCache& prepared,
+    std::string& error);
+void commitPreparedChunkCache(PreparedChunkCache& prepared) noexcept;
+
 void clearChunks();
 void createChunks(PlayableFloorId playableFloor = DEFAULT_PLAYABLE_FLOOR);
 

@@ -24,6 +24,9 @@
 #include "mod_tools.hpp"
 #include "prng.hpp"
 #include "skill_books.hpp"
+#ifdef SAM_FRAMEWORK_ENABLED
+#include "sam/framework/sam_loot.hpp"
+#endif
 
 std::vector<Item*> generateShopkeeperConsumables(Entity& my, Stat& myStats, int storetype)
 {
@@ -156,6 +159,9 @@ void initShopkeeper(Entity* my, Stat* myStats)
 	if ( multiplayer != CLIENT && !MONSTER_INIT )
 	{
 		auto& rng = my->entity_rng ? *my->entity_rng : local_rng;
+#ifdef SAM_FRAMEWORK_ENABLED
+		bool samShopStockAllowed = true;
+#endif
 
 		my->createPathBoundariesNPC();
 
@@ -326,6 +332,12 @@ void initShopkeeper(Entity* my, Stat* myStats)
 			{
 				my->monsterStoreType = -1;
 			}
+
+#ifdef SAM_FRAMEWORK_ENABLED
+			samShopStockAllowed = SAMLoot::beforeShopStock(my, myStats,
+				my->monsterStoreType, numitems, shoplevel, blessedShopkeeper);
+			SAMLoot::ContextScope lootContext(SAMLoot::Shop, my->getUID(), my->monsterStoreType);
+#endif
 
 			bool sellVampireBlood = false;
 			for ( c = 0; c < MAXPLAYERS; ++c )
@@ -973,7 +985,7 @@ void initShopkeeper(Entity* my, Stat* myStats)
 					// general store
 					for ( c = 0; c < numitems; c++ )
 					{
-						Category cat = static_cast<Category>(rng.rand() % (Category::CATEGORY_MAX - 2));
+						Category cat = static_cast<Category>(SAMLoot::pickCategory(rng, SAMLoot::PickPlain));
 						tmpItem = newItem(itemLevelCurveEntity(*my, cat, 0, shoplevel + 5, rng), static_cast<Status>(WORN + rng.rand() % 3), 0, 1 + rng.rand() % 3, rng.rand(), false, &myStats->inventory);
 						const Category itemCategoryValue = tmpItem ? itemCategory(tmpItem) : GEM;
 						if ( tmpItem && (itemCategoryValue == WEAPON || itemCategoryValue == ARMOR
@@ -1073,7 +1085,11 @@ void initShopkeeper(Entity* my, Stat* myStats)
 					break;
 			}
 
-			if ( myStats->MISC_FLAGS[STAT_FLAG_MYSTERIOUS_SHOPKEEP] > 0 )
+			if ( myStats->MISC_FLAGS[STAT_FLAG_MYSTERIOUS_SHOPKEEP] > 0
+#ifdef SAM_FRAMEWORK_ENABLED
+				&& samShopStockAllowed
+#endif
+				)
 			{
 				automatiaEnsureMagicGrimoireMerchantStock(my);
 			}
@@ -1120,7 +1136,15 @@ void initShopkeeper(Entity* my, Stat* myStats)
 
 			slotx = Player::ShopGUI_t::MAX_SHOP_X - 1;
 			sloty = Player::ShopGUI_t::MAX_SHOP_Y - 1;
-			auto generatedItems = generateShopkeeperConsumables(*my, *myStats, my->monsterStoreType);
+			auto generatedItems =
+#ifdef SAM_FRAMEWORK_ENABLED
+				samShopStockAllowed ?
+#endif
+				generateShopkeeperConsumables(*my, *myStats, my->monsterStoreType)
+#ifdef SAM_FRAMEWORK_ENABLED
+				: std::vector<Item*>{}
+#endif
+				;
 			for ( auto it = generatedItems.rbegin(); it != generatedItems.rend(); ++it )
 			{
 				if ( takenSlots.find(slotx + sloty * 100) != takenSlots.end() )
@@ -1160,6 +1184,10 @@ void initShopkeeper(Entity* my, Stat* myStats)
 				}
 			}
 		}
+
+#ifdef SAM_FRAMEWORK_ENABLED
+		SAMLoot::afterShopStock(my, myStats);
+#endif
 	}
 
 	// torso

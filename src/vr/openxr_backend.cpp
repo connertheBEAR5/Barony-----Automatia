@@ -10,6 +10,7 @@
 #include <unknwn.h>
 
 #include "vr/openxr_backend.hpp"
+#include "vr/vr_pose_replay.hpp"
 #include "vr/vr_input.hpp"
 #include "vr/vr_ui.hpp"
 #include "vr/vr_ui_math.hpp"
@@ -24,6 +25,7 @@
 #endif
 
 #include "main.hpp"
+#include "automatia_evidence.hpp"
 #include "draw.hpp"
 #include "engine/audio/sound.hpp"
 #include "ui/MainMenu.hpp"
@@ -91,6 +93,8 @@ struct BackendState
 	bool headYawValid = false;
 	bool poseDiagnosticsLogged = false;
 	std::uint64_t poseDiagnosticFrame = 0;
+	std::uint64_t poseRenderFrame = 0;
+	bool poseReplayErrorLogged = false;
 	bool sessionRunning = false;
 	bool initialized = false;
 	bool audioRecoveryPending = false;
@@ -174,6 +178,28 @@ XrPosef identityPose()
 	XrPosef pose{};
 	pose.orientation.w = 1.f;
 	return pose;
+}
+
+TrackedPose applicationPose(const XrPosef& pose, const bool valid)
+{
+	TrackedPose result;
+	result.valid = valid;
+	result.position = { pose.position.x, pose.position.y, pose.position.z };
+	result.orientation = {
+		pose.orientation.x, pose.orientation.y,
+		pose.orientation.z, pose.orientation.w };
+	return result;
+}
+
+XrPosef runtimePose(const TrackedPose& pose)
+{
+	XrPosef result = identityPose();
+	result.position = XrVector3f{
+		pose.position.x, pose.position.y, pose.position.z };
+	result.orientation = XrQuaternionf{
+		pose.orientation.x, pose.orientation.y,
+		pose.orientation.z, pose.orientation.w };
+	return result;
 }
 
 XrQuaternionf conjugate(const XrQuaternionf& quaternion)
@@ -1060,12 +1086,46 @@ bool renderFrameInternal(
 				state.headYawValid = false;
 				state.trackingOriginValid = true;
 			}
-			const XrPosef rawLeftEyePose = relativePose(state.trackingOrigin, state.views[0].pose);
-			const XrPosef rawRightEyePose = relativePose(state.trackingOrigin, state.views[1].pose);
+			XrPosef rawLeftEyePose = relativePose(state.trackingOrigin, state.views[0].pose);
+			XrPosef rawRightEyePose = relativePose(state.trackingOrigin, state.views[1].pose);
 			XrPosef rawCenterHeadPose = rawLeftEyePose;
 			rawCenterHeadPose.position.x = (rawLeftEyePose.position.x + rawRightEyePose.position.x) * 0.5f;
 			rawCenterHeadPose.position.y = (rawLeftEyePose.position.y + rawRightEyePose.position.y) * 0.5f;
 			rawCenterHeadPose.position.z = (rawLeftEyePose.position.z + rawRightEyePose.position.z) * 0.5f;
+			const std::uint64_t poseRenderFrame = ++state.poseRenderFrame;
+			PoseSample poseSample;
+			poseSample.automationTick = ticks;
+			poseSample.renderFrame = poseRenderFrame;
+			poseSample.hmd = applicationPose(rawCenterHeadPose, true);
+			const bool recordedPoseProvider =
+				activeProviderKind() == ProviderKind::Recorded;
+			if (recordedPoseProvider)
+			{
+				PoseSample recordedSample;
+				if (!trackingProvider().sample(ticks, poseRenderFrame, recordedSample))
+				{
+					if (!state.poseReplayErrorLogged)
+					{
+						printlog("[AUTOMATIA VR] Recorded pose replay has no sample at tick %llu/frame %llu; stopping pose-driven frame.",
+							static_cast<unsigned long long>(ticks),
+							static_cast<unsigned long long>(poseRenderFrame));
+						state.poseReplayErrorLogged = true;
+					}
+					poseSample.hmd.valid = false;
+					rawCenterHeadPose = identityPose();
+					rawLeftEyePose = rawCenterHeadPose;
+					rawRightEyePose = rawCenterHeadPose;
+				}
+				else
+				{
+					poseSample = recordedSample;
+					rawCenterHeadPose = runtimePose(poseSample.hmd);
+					// Recorded HMD orientation is authoritative. IPD offsets and FOV
+					// remain runtime configuration, while positions are rebuilt below.
+					rawLeftEyePose = rawCenterHeadPose;
+					rawRightEyePose = rawCenterHeadPose;
+				}
+			}
 			const XrVector3f headForward = rotate(
 				rawCenterHeadPose.orientation,
 				XrVector3f{ 0.f, 0.f, -1.f });
@@ -1109,8 +1169,38 @@ bool renderFrameInternal(
 				visualPositionCorrection,
 				state.trackingOriginValid,
 				state.sessionState == XR_SESSION_STATE_FOCUSED,
-				loading);
+				loading || !poseSample.hmd.valid,
+				&poseSample,
+				recordedPoseProvider,
+				poseReplayRecordingActive()
+					|| AutomatiaEvidence::controller().enabled());
 			inputUpdated = true;
+			if (!recordedPoseProvider && poseReplayRecordingActive())
+			{
+				std::string poseError;
+				if (!poseReplayRecorder().record(poseSample, poseError)
+					&& !state.poseReplayErrorLogged)
+				{
+					printlog("[AUTOMATIA VR] Pose recording stopped: %s", poseError.c_str());
+					state.poseReplayErrorLogged = true;
+				}
+			}
+			if (AutomatiaEvidence::controller().enabled()
+				&& (poseRenderFrame == 1 || (poseRenderFrame % 120) == 0))
+			{
+				AutomatiaEvidence::controller().recordVrState(
+					AutomatiaEvidence::Json{
+						{"provider", providerKindName(activeProviderKind())},
+						{"render_frame", poseRenderFrame},
+						{"tracking_space", "recentered_local"},
+						{"units", "meters"},
+						{"hmd", poseToJson(poseSample.hmd)},
+						{"left_grip", poseToJson(poseSample.left.grip)},
+						{"left_aim", poseToJson(poseSample.left.aim)},
+						{"right_grip", poseToJson(poseSample.right.grip)},
+						{"right_aim", poseToJson(poseSample.right.aim)}
+					}, ticks);
+			}
 			XrPosef leftEyePose = rawLeftEyePose;
 			const XrVector3f leftIpd = rotate(rawCenterHeadPose.orientation, state.neutralEyeOffsets[0]);
 			leftEyePose.position = XrVector3f{

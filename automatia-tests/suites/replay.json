@@ -1,0 +1,8 @@
+{
+  "automatia_suite_version": 1,
+  "name": "replay",
+  "description": "Logical replay checks.",
+  "tests": [
+    "logical_replay"
+  ]
+}

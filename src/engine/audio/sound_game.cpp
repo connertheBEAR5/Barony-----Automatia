@@ -23,6 +23,12 @@
 #include "../../mod_tools.hpp"
 #include "../../world_state.hpp"
 #include "../../ui/Button.hpp"
+#ifdef SAM_FRAMEWORK_ENABLED
+#include "../../sam/framework/sam_sounds.hpp"
+#endif
+#if defined(SAM_FRAMEWORK_ENABLED) && defined(SAM_36_MUSIC_ENABLED)
+#include "../../sam/framework/sam_music.hpp"
+#endif
 
 namespace
 {
@@ -71,6 +77,37 @@ FMOD::ChannelGroup* getChannelGroupForSoundIndex(Uint32 snd)
 	}
 	return sound_group;
 }
+
+#ifdef SAM_FRAMEWORK_ENABLED
+int SAM_StopSoundChannels(Uint32 index)
+{
+	if (!fmod_system || !sounds || index >= numsounds || !sounds[index]) { return 0; }
+	int stopped = 0;
+	FMOD::ChannelGroup* groups[] = { sound_group, soundAmbient_group,
+		soundEnvironment_group, soundNotification_group, music_notification_group };
+	for (FMOD::ChannelGroup* group : groups)
+	{
+		if (!group) { continue; }
+		int count = 0;
+		if (group->getNumChannels(&count) != FMOD_OK) { continue; }
+		// Walk backwards because stopping may compact the group's channel list.
+		for (int i = count - 1; i >= 0; --i)
+		{
+			FMOD::Channel* channel = nullptr;
+			FMOD::Sound* playing = nullptr;
+			bool active = false;
+			if (group->getChannel(i, &channel) == FMOD_OK && channel
+				&& channel->isPlaying(&active) == FMOD_OK && active
+				&& channel->getCurrentSound(&playing) == FMOD_OK
+				&& playing == sounds[index] && channel->stop() == FMOD_OK)
+			{
+				++stopped;
+			}
+		}
+	}
+	return stopped;
+}
+#endif
 
 FMOD::Channel* playSoundPlayer(int player, Uint16 snd, Uint8 vol)
 {
@@ -649,6 +686,11 @@ OPENAL_SOUND* playSoundEntity(Entity* entity, Uint16 snd, Uint8 vol)
 	{
 		return NULL;
 	}
+#ifdef SAM_FRAMEWORK_ENABLED
+	// The positional network packet carries a raw index. Custom indices are local
+	// to each mod load order, so never send a routed index from the server.
+	if (multiplayer != SERVER) { snd = SAMSounds::routeForEntity(entity, snd); }
+#endif
 	return playSoundPos(entity->x, entity->y, snd, vol);
 }
 
@@ -658,6 +700,9 @@ OPENAL_SOUND* playSoundEntityLocal(Entity* entity, Uint16 snd, Uint8 vol)
 	{
 		return NULL;
 	}
+#ifdef SAM_FRAMEWORK_ENABLED
+	snd = SAMSounds::routeForEntity(entity, snd);
+#endif
 	return playSoundPosLocal(entity->x, entity->y, snd, vol);
 }
 
@@ -712,6 +757,9 @@ void playMusic(OPENAL_BUFFER* sound, bool loop, bool crossfade, bool resume)
 #endif
 #ifndef MUSIC
 	return;
+#endif
+#if defined(SAM_FRAMEWORK_ENABLED) && defined(SAM_36_MUSIC_ENABLED)
+	if ( SAMMusic::active() ) { sound = SAMMusic::substitute(sound); }
 #endif
 	fadein_increment = default_fadein_increment;
 	fadeout_increment = default_fadeout_increment;
@@ -833,6 +881,43 @@ void handleLevelMusic()
 
 	ALboolean playing = true;
 	OPENAL_Channel_IsPlaying(music_channel, &playing);
+
+#if defined(SAM_FRAMEWORK_ENABLED) && defined(SAM_36_MUSIC_ENABLED)
+	if ( SAMMusic::active() )
+	{
+		bool released = false;
+		if ( SAMMusic::handleForced(playing != AL_FALSE, &released) ) { return; }
+		if ( released )
+		{
+			levelmusicplaying = false;
+			combatmusicplaying = false;
+			shopmusicplaying = false;
+			playing = AL_FALSE;
+		}
+		// Map rules yield to the game's shop and boss music.
+		if ( !inshop && !activeminotaur && !herxaround && !devilaround && !magisteraround )
+		{
+			OPENAL_BUFFER* selected = nullptr;
+			bool selectedLoop = true;
+			const bool selectedCombat = combat
+				&& SAMMusic::combatTrack(currentlevel, map.name, &selected);
+			const bool selectedLevel = !combat
+				&& SAMMusic::levelTrack(currentlevel, map.name, &selected, &selectedLoop);
+			if ( selectedCombat || selectedLevel )
+			{
+				OPENAL_BUFFER* current = nullptr;
+				if ( music_channel ) { OPENAL_GetBuffer(music_channel, &current); }
+				if ( playing == AL_FALSE || current != selected )
+				{
+					playMusic(selected, selectedCombat || selectedLoop, true, false);
+				}
+				levelmusicplaying = selectedLevel;
+				combatmusicplaying = selectedCombat;
+				return;
+			}
+		}
+	}
+#endif
 
 	if ( currenttrack == -1 )
 	{
@@ -1325,6 +1410,9 @@ float mapAmbienceFadeOutStartVolume = 0.f;
 std::string mapAmbienceSignature;
 std::string mapAmbienceInstanceKey;
 Uint16 mapAmbienceFadeOutMilliseconds = 0;
+#if defined(AUTOMATIA_GAME_TEST_SEAMS) && defined(USE_OPENAL)
+bool mapAmbienceFailNextCommitGainForTesting = false;
+#endif
 
 bool isSafeAmbienceVfsPath(const char* resource)
 {
@@ -1443,6 +1531,92 @@ void fadeAndStopMapAmbience(const Uint16 fadeMilliseconds)
 #endif
 }
 
+struct PreparedMapAmbience::Impl
+{
+	enum class Action
+	{
+		NoChange,
+		Stop,
+		Replace
+	};
+
+	Action action = Action::NoChange;
+	std::string signature;
+	std::string instanceKey;
+	Uint16 fadeInMilliseconds = 0;
+	Uint16 fadeOutMilliseconds = 0;
+	float targetVolume = 0.f;
+#ifdef USE_FMOD
+	FMOD::Channel* channel = nullptr;
+	FMOD::Sound* sound = nullptr;
+#elif defined USE_OPENAL
+	OPENAL_SOUND* channel = nullptr;
+	OPENAL_BUFFER* sound = nullptr;
+#endif
+
+	~Impl() noexcept
+	{
+#ifdef USE_FMOD
+		if (channel)
+		{
+			channel->stop();
+			channel = nullptr;
+		}
+		if (sound)
+		{
+			sound->release();
+			sound = nullptr;
+		}
+#elif defined USE_OPENAL
+		if (channel)
+		{
+			OPENAL_Channel_Stop(channel);
+			channel = nullptr;
+		}
+		if (sound)
+		{
+			OPENAL_Sound_Release(sound);
+			sound = nullptr;
+		}
+#endif
+	}
+};
+
+PreparedMapAmbience::PreparedMapAmbience() = default;
+PreparedMapAmbience::~PreparedMapAmbience() = default;
+PreparedMapAmbience::PreparedMapAmbience(PreparedMapAmbience&&) noexcept = default;
+PreparedMapAmbience& PreparedMapAmbience::operator=(PreparedMapAmbience&&) noexcept = default;
+
+bool PreparedMapAmbience::readyForCommit() const noexcept
+{
+	if (!impl_)
+	{
+		return false;
+	}
+	const auto& staged = *impl_;
+	switch (staged.action)
+	{
+	case Impl::Action::NoChange:
+	case Impl::Action::Stop:
+#ifdef USE_FMOD
+		return !staged.channel && !staged.sound;
+#elif defined USE_OPENAL
+		return !staged.channel && !staged.sound;
+#else
+		return true;
+#endif
+	case Impl::Action::Replace:
+#if defined(USE_FMOD) || defined(USE_OPENAL)
+		return staged.channel && staged.sound
+			&& !staged.signature.empty()
+			&& !staged.instanceKey.empty();
+#else
+		return false;
+#endif
+	}
+	return false;
+}
+
 void stopMapAmbience()
 {
 #if defined(USE_FMOD) || defined(USE_OPENAL)
@@ -1453,8 +1627,24 @@ void stopMapAmbience()
 #endif
 }
 
-void syncMapAmbience(const map_t& loadedMap, const std::string& mapInstanceKey)
+bool prepareMapAmbience(
+	const map_t& loadedMap,
+	const std::string& mapInstanceKey,
+	PreparedMapAmbience& prepared,
+	std::string& error)
 {
+	prepared.impl_.reset();
+	error.clear();
+	try
+	{
+		prepared.impl_.reset(new PreparedMapAmbience::Impl);
+	}
+	catch (...)
+	{
+		error = "unable to allocate prepared ambience state";
+		return false;
+	}
+	auto& staged = *prepared.impl_;
 #if defined(USE_FMOD) || defined(USE_OPENAL)
 	const bool backendReady =
 #ifdef USE_FMOD
@@ -1466,104 +1656,630 @@ void syncMapAmbience(const map_t& loadedMap, const std::string& mapInstanceKey)
 		|| !loadedMap.ambience.enabled
 		|| !isSafeAmbienceVfsPath(loadedMap.ambience.resource))
 	{
-		fadeAndStopMapAmbience(mapAmbienceFadeOutMilliseconds);
-		mapAmbienceSignature.clear();
-		mapAmbienceInstanceKey.clear();
-		mapAmbienceFadeOutMilliseconds = 0;
-		return;
+		staged.action = PreparedMapAmbience::Impl::Action::Stop;
+		return true;
 	}
-	const std::string signature = mapInstanceKey + "\n" + loadedMap.ambience.resource
-		+ "\n" + std::to_string(loadedMap.ambience.volume)
-		+ "\n" + std::to_string(loadedMap.ambience.loop)
-		+ "\n" + std::to_string(loadedMap.ambience.fadeInMilliseconds)
-		+ "\n" + std::to_string(loadedMap.ambience.fadeOutMilliseconds);
-	if (!mapAmbienceRequiresRestart(mapAmbienceInstanceKey, mapInstanceKey)
-		&& signature == mapAmbienceSignature)
+	try
 	{
-		return;
+		staged.signature = mapInstanceKey + "\n" + loadedMap.ambience.resource
+			+ "\n" + std::to_string(loadedMap.ambience.volume)
+			+ "\n" + std::to_string(loadedMap.ambience.loop)
+			+ "\n" + std::to_string(loadedMap.ambience.fadeInMilliseconds)
+			+ "\n" + std::to_string(loadedMap.ambience.fadeOutMilliseconds);
 	}
-	fadeAndStopMapAmbience(mapAmbienceFadeOutMilliseconds);
-	mapAmbienceSignature.clear();
-	mapAmbienceInstanceKey.clear();
-	mapAmbienceFadeOutMilliseconds = 0;
+	catch (...)
+	{
+		error = "unable to allocate destination ambience identity";
+		prepared.impl_.reset();
+		return false;
+	}
+	if (!mapAmbienceRequiresRestart(mapAmbienceInstanceKey, mapInstanceKey)
+		&& staged.signature == mapAmbienceSignature)
+	{
+		staged.action = PreparedMapAmbience::Impl::Action::NoChange;
+		return true;
+	}
 
 	const char* realDir = PHYSFS_getRealDir(loadedMap.ambience.resource);
 	if (!realDir)
 	{
 		printlog("[Map Ambience] Resource '%s' is not mounted in the VFS.",
 			loadedMap.ambience.resource);
-		return;
+		error = "destination ambience resource is not mounted in the VFS";
+		prepared.impl_.reset();
+		return false;
 	}
-#ifdef USE_FMOD
-	std::string fullPath(realDir);
-	fullPath.append(PHYSFS_getDirSeparator()).append(loadedMap.ambience.resource);
-	fmod_result = fmod_system->createSound(
-		fullPath.c_str(), FMOD_2D | FMOD_CREATESTREAM, nullptr, &mapAmbienceSound);
-	if (FMODErrorCheck() || !mapAmbienceSound)
+	try
 	{
-		mapAmbienceSound = nullptr;
-		return;
+		staged.instanceKey = mapInstanceKey;
+	}
+	catch (...)
+	{
+		error = "unable to allocate destination ambience map identity";
+		prepared.impl_.reset();
+		return false;
+	}
+	staged.fadeInMilliseconds = loadedMap.ambience.fadeInMilliseconds;
+	staged.fadeOutMilliseconds = loadedMap.ambience.fadeOutMilliseconds;
+	staged.targetVolume = loadedMap.ambience.volume / 100.f;
+#ifdef USE_FMOD
+	try
+	{
+		std::string fullPath(realDir);
+		fullPath.append(PHYSFS_getDirSeparator()).append(loadedMap.ambience.resource);
+		fmod_result = fmod_system->createSound(
+			fullPath.c_str(), FMOD_2D | FMOD_CREATESTREAM, nullptr, &staged.sound);
+	}
+	catch (...)
+	{
+		error = "unable to allocate destination ambience path";
+		prepared.impl_.reset();
+		return false;
+	}
+	if (fmod_result != FMOD_OK || !staged.sound)
+	{
+		FMODErrorCheck();
+		error = "FMOD could not open the destination ambience stream";
+		prepared.impl_.reset();
+		return false;
 	}
 	fmod_result = fmod_system->playSound(
-		mapAmbienceSound, soundEnvironment_group, true, &mapAmbienceChannel);
-	if (FMODErrorCheck() || !mapAmbienceChannel)
+		staged.sound, soundEnvironment_group, true, &staged.channel);
+	if (fmod_result != FMOD_OK || !staged.channel)
 	{
-		mapAmbienceSound->release();
-		mapAmbienceSound = nullptr;
-		mapAmbienceChannel = nullptr;
-		return;
+		FMODErrorCheck();
+		error = "FMOD could not create the destination ambience channel";
+		prepared.impl_.reset();
+		return false;
 	}
-	mapAmbienceChannel->setMode(
+	fmod_result = staged.channel->setMode(
 		loadedMap.ambience.loop ? FMOD_LOOP_NORMAL : FMOD_LOOP_OFF);
-	const float targetVolume = loadedMap.ambience.volume / 100.f;
-	mapAmbienceChannel->setVolume(
-		loadedMap.ambience.fadeInMilliseconds > 0 ? 0.f : targetVolume);
-	mapAmbienceChannel->setPaused(false);
-	if (loadedMap.ambience.fadeInMilliseconds > 0)
+	if (fmod_result != FMOD_OK)
+	{
+		FMODErrorCheck();
+		error = "FMOD could not configure destination ambience looping";
+		prepared.impl_.reset();
+		return false;
+	}
+	fmod_result = staged.channel->setVolume(0.f);
+	if (fmod_result != FMOD_OK)
+	{
+		FMODErrorCheck();
+		error = "FMOD could not silence the staged destination ambience";
+		prepared.impl_.reset();
+		return false;
+	}
+	fmod_result = staged.channel->setPaused(false);
+	if (fmod_result != FMOD_OK)
+	{
+		FMODErrorCheck();
+		error = "FMOD could not start the staged destination ambience";
+		prepared.impl_.reset();
+		return false;
+	}
+	bool stagedPlaying = false;
+	fmod_result = staged.channel->isPlaying(&stagedPlaying);
+	if (fmod_result != FMOD_OK || !stagedPlaying)
+	{
+		FMODErrorCheck();
+		error = "FMOD destination ambience channel did not enter playback";
+		prepared.impl_.reset();
+		return false;
+	}
+#else
+	if (!OPENAL_CreateStreamSound(
+		loadedMap.ambience.resource, &staged.sound) || !staged.sound)
+	{
+		error = "OpenAL could not open the destination ambience stream";
+		prepared.impl_.reset();
+		return false;
+	}
+	staged.channel = OPENAL_CreateChannel(staged.sound);
+	if (!staged.channel)
+	{
+		error = "OpenAL could not create the destination ambience channel";
+		prepared.impl_.reset();
+		return false;
+	}
+	if (!OPENAL_Channel_SetLoopVerified(staged.channel,
+			loadedMap.ambience.loop ? AL_TRUE : AL_FALSE))
+	{
+		error = "OpenAL could not configure destination ambience looping";
+		prepared.impl_.reset();
+		return false;
+	}
+	if (!OPENAL_Channel_SetChannelGroup(
+			staged.channel, soundEnvironment_group)
+		|| !OPENAL_Channel_SetVolumeVerified(staged.channel, 0.f))
+	{
+		error = "OpenAL could not apply silent destination ambience gain";
+		prepared.impl_.reset();
+		return false;
+	}
+	// Check that the backend accepts the destination gain before playback is
+	// started, then return the staged source to silence.
+	if (!OPENAL_Channel_SetVolumeVerified(
+			staged.channel, staged.targetVolume)
+		|| !OPENAL_Channel_SetVolumeVerified(staged.channel, 0.f))
+	{
+		error = "OpenAL could not verify destination ambience gain";
+		prepared.impl_.reset();
+		return false;
+	}
+	OPENAL_Channel_Play(staged.channel);
+	ALboolean stagedPlaying = AL_FALSE;
+	OPENAL_Channel_IsPlaying(staged.channel, &stagedPlaying);
+	if (stagedPlaying != AL_TRUE)
+	{
+		error = "OpenAL destination ambience channel did not enter playback";
+		prepared.impl_.reset();
+		return false;
+	}
+#endif
+	staged.action = PreparedMapAmbience::Impl::Action::Replace;
+	return true;
+#else
+	(void)loadedMap;
+	(void)mapInstanceKey;
+	staged.action = PreparedMapAmbience::Impl::Action::NoChange;
+	return true;
+#endif
+}
+
+MapAmbienceCommitResult commitPreparedMapAmbience(PreparedMapAmbience& prepared) noexcept
+{
+	if (!prepared.impl_)
+	{
+		return MapAmbienceCommitResult::NoChange;
+	}
+	auto& staged = *prepared.impl_;
+	if (!prepared.readyForCommit())
+	{
+		printlog("[Map Ambience] Destination token is no longer ready; retaining the prior channel.");
+		return MapAmbienceCommitResult::PreviousRetained;
+	}
+#if defined(USE_FMOD) || defined(USE_OPENAL)
+	if (staged.action == PreparedMapAmbience::Impl::Action::Stop)
+	{
+		fadeAndStopMapAmbience(mapAmbienceFadeOutMilliseconds);
+		mapAmbienceSignature.clear();
+		mapAmbienceInstanceKey.clear();
+		mapAmbienceFadeOutMilliseconds = 0;
+		staged.action = PreparedMapAmbience::Impl::Action::NoChange;
+		return MapAmbienceCommitResult::Applied;
+	}
+	if (staged.action != PreparedMapAmbience::Impl::Action::Replace)
+	{
+		return MapAmbienceCommitResult::NoChange;
+	}
+	// Preparation can precede the world ownership commit by a substantial
+	// amount of work. A non-looping stream or backend failure can stop the staged
+	// channel during that interval, so the preparation receipt alone is stale.
+	// Keep the existing ambience until the candidate is still live at the exact
+	// point where its resources would replace the old channel.
+	#ifdef USE_FMOD
+	bool stagedPlaying = false;
+	fmod_result = staged.channel->isPlaying(&stagedPlaying);
+	if (fmod_result != FMOD_OK || !stagedPlaying)
+	{
+		if (fmod_result != FMOD_OK)
+		{
+			FMODErrorCheck();
+		}
+		printlog(
+			"[Map Ambience] Destination channel is no longer live; retaining the prior channel.");
+		return MapAmbienceCommitResult::PreviousRetained;
+	}
+#elif defined USE_OPENAL
+	ALboolean stagedPlaying = AL_FALSE;
+	OPENAL_Channel_IsPlaying(staged.channel, &stagedPlaying);
+	if (stagedPlaying != AL_TRUE)
+	{
+		printlog(
+			"[Map Ambience] Destination channel is no longer live; retaining the prior channel.");
+		return MapAmbienceCommitResult::PreviousRetained;
+	}
+#endif
+#ifdef USE_OPENAL
+	// A zero-fade candidate must be audible before the old ambience is retired.
+	// If the backend cannot confirm that gain, retain the old channel and leave
+	// the staged candidate owned by its RAII token for cleanup.
+	if (staged.fadeInMilliseconds == 0)
+	{
+		bool targetGainConfirmed = false;
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+		if (mapAmbienceFailNextCommitGainForTesting)
+		{
+			mapAmbienceFailNextCommitGainForTesting = false;
+		}
+		else
+#endif
+		{
+			targetGainConfirmed = OPENAL_Channel_SetVolumeVerified(
+				staged.channel, staged.targetVolume);
+		}
+		if (!targetGainConfirmed)
+		{
+			printlog("[Map Ambience] Destination gain could not be confirmed; retaining the prior channel.");
+			return MapAmbienceCommitResult::PreviousRetained;
+		}
+	}
+	#endif
+
+	// The candidate has already opened its decoder and entered silent playback.
+	// Only now retire the old channel, after its owning map has been published.
+	fadeAndStopMapAmbience(mapAmbienceFadeOutMilliseconds);
+#ifdef USE_FMOD
+	mapAmbienceSound = staged.sound;
+	mapAmbienceChannel = staged.channel;
+	staged.sound = nullptr;
+	staged.channel = nullptr;
+	if (staged.fadeInMilliseconds > 0)
 	{
 		unsigned long long dspClock = 0;
 		unsigned long long parentClock = 0;
 		int sampleRate = 48000;
-		fmod_system->getSoftwareFormat(&sampleRate, nullptr, nullptr);
-		mapAmbienceChannel->getDSPClock(&dspClock, &parentClock);
-		mapAmbienceChannel->addFadePoint(dspClock, 0.f);
-		mapAmbienceChannel->addFadePoint(
-			dspClock + static_cast<unsigned long long>(sampleRate)
-				* loadedMap.ambience.fadeInMilliseconds / 1000U,
-			targetVolume);
+		fmod_result = fmod_system->getSoftwareFormat(&sampleRate, nullptr, nullptr);
+		if (fmod_result == FMOD_OK)
+		{
+			fmod_result = mapAmbienceChannel->getDSPClock(&dspClock, &parentClock);
+		}
+		if (fmod_result == FMOD_OK)
+		{
+			fmod_result = mapAmbienceChannel->addFadePoint(dspClock, 0.f);
+		}
+		if (fmod_result == FMOD_OK)
+		{
+			fmod_result = mapAmbienceChannel->addFadePoint(
+				dspClock + static_cast<unsigned long long>(sampleRate)
+					* staged.fadeInMilliseconds / 1000U,
+				staged.targetVolume);
+		}
+		if (fmod_result != FMOD_OK)
+		{
+			FMODErrorCheck();
+			fmod_result = mapAmbienceChannel->setVolume(staged.targetVolume);
+		}
 	}
-#else
-	if (!OPENAL_CreateStreamSound(
-		loadedMap.ambience.resource, &mapAmbienceSound) || !mapAmbienceSound)
+	else
 	{
-		mapAmbienceSound = nullptr;
-		return;
+		fmod_result = mapAmbienceChannel->setVolume(staged.targetVolume);
 	}
-	mapAmbienceChannel = OPENAL_CreateChannel(mapAmbienceSound);
-	if (!mapAmbienceChannel)
-	{
-		OPENAL_Sound_Release(mapAmbienceSound);
-		mapAmbienceSound = nullptr;
-		return;
-	}
-	OPENAL_SetLoop(mapAmbienceChannel,
-		loadedMap.ambience.loop ? AL_TRUE : AL_FALSE);
-	OPENAL_Channel_SetChannelGroup(
-		mapAmbienceChannel, soundEnvironment_group);
-	mapAmbienceTargetVolume = loadedMap.ambience.volume / 100.f;
-	mapAmbienceFadeInDuration = loadedMap.ambience.fadeInMilliseconds;
+#elif defined USE_OPENAL
+	mapAmbienceSound = staged.sound;
+	mapAmbienceChannel = staged.channel;
+	staged.sound = nullptr;
+	staged.channel = nullptr;
+	mapAmbienceTargetVolume = staged.targetVolume;
+	mapAmbienceFadeInDuration = staged.fadeInMilliseconds;
 	mapAmbienceFadeInStart = SDL_GetTicks();
-	OPENAL_Channel_SetVolume(mapAmbienceChannel,
-		mapAmbienceFadeInDuration > 0 ? 0.f : mapAmbienceTargetVolume);
-	OPENAL_Channel_Play(mapAmbienceChannel);
+	// For a zero-fade transition, commit already read back the candidate target
+	// gain before retiring the old channel. Avoid a redundant void setter here.
 #endif
-	mapAmbienceSignature = signature;
-	mapAmbienceInstanceKey = mapInstanceKey;
-	mapAmbienceFadeOutMilliseconds = loadedMap.ambience.fadeOutMilliseconds;
+	mapAmbienceSignature.swap(staged.signature);
+	mapAmbienceInstanceKey.swap(staged.instanceKey);
+	mapAmbienceFadeOutMilliseconds = staged.fadeOutMilliseconds;
+	staged.action = PreparedMapAmbience::Impl::Action::NoChange;
+	return MapAmbienceCommitResult::Applied;
 #else
-	(void)loadedMap;
-	(void)mapInstanceKey;
+	(void)staged;
+	return MapAmbienceCommitResult::NoChange;
 #endif
+}
+
+#if defined(AUTOMATIA_GAME_TEST_SEAMS) && defined(USE_OPENAL)
+int automatiaGetOpenAlActiveChannelsForTesting() noexcept;
+
+bool automatiaExercisePreparedMapAmbienceForTesting() noexcept
+{
+	if (!openal_context || alcGetCurrentContext() != openal_context
+		|| !soundEnvironment_group || mapAmbienceChannel || mapAmbienceSound
+		|| mapAmbienceFadingChannel || mapAmbienceFadingSound
+		|| automatiaGetOpenAlActiveChannelsForTesting() != 0)
+	{
+		return false;
+	}
+
+	bool verified = true;
+	const auto require = [&verified](const bool condition, const char* phase) {
+		if (!condition)
+		{
+			printlog("[Map Ambience Test] Failed lifecycle check: %s.", phase);
+			verified = false;
+		}
+	};
+	PreparedMapAmbience emptyToken;
+	require(!emptyToken.readyForCommit(), "default token has no commit outcome");
+	const auto configure = [](map_t& fixture, const char* resource) {
+		fixture.ambience.enabled = true;
+		fixture.ambience.loop = true;
+		fixture.ambience.volume = 0;
+		fixture.ambience.fadeInMilliseconds = 0;
+		fixture.ambience.fadeOutMilliseconds = 0;
+		std::snprintf(fixture.ambience.resource,
+			sizeof(fixture.ambience.resource), "%s", resource);
+	};
+	const auto isPlaying = [](OPENAL_SOUND* channel) {
+		ALboolean playing = AL_FALSE;
+		OPENAL_Channel_IsPlaying(channel, &playing);
+		return playing == AL_TRUE;
+	};
+	OPENAL_SOUND* previousChannel = nullptr;
+	OPENAL_SOUND* abandonedChannel = nullptr;
+	OPENAL_SOUND* stoppedBeforeCommitChannel = nullptr;
+	OPENAL_SOUND* committedChannel = nullptr;
+	try
+	{
+		map_t previousMap{};
+		configure(previousMap, "sound/Ambience-01.ogg");
+		PreparedMapAmbience initial;
+		std::string error;
+		const bool initialPrepared = prepareMapAmbience(
+			previousMap, "openal-device-previous", initial, error);
+		require(initialPrepared && error.empty() && initial.readyForCommit(),
+			"initial stream preparation receipt");
+		if (initialPrepared)
+		{
+			commitPreparedMapAmbience(initial);
+		}
+		previousChannel = mapAmbienceChannel;
+		require(previousChannel && isPlaying(previousChannel),
+			"initial silent stream publication");
+		require(automatiaGetOpenAlActiveChannelsForTesting() == 1,
+			"initial active channel ownership");
+
+		// This mounted text resource reaches decoder-open failure after the
+		// candidate buffer/source allocation path, while preserving the old map.
+		map_t malformedMap{};
+		configure(malformedMap, "items/items.json");
+		PreparedMapAmbience malformed;
+		error.clear();
+		const bool malformedPrepared = prepareMapAmbience(
+			malformedMap, "openal-device-malformed", malformed, error);
+		require(!malformedPrepared && !error.empty() && !malformed.impl_
+			&& !malformed.readyForCommit(),
+			"decoder failure releases candidate ownership and has no receipt");
+		require(mapAmbienceChannel == previousChannel
+			&& isPlaying(previousChannel)
+			&& automatiaGetOpenAlActiveChannelsForTesting() == 1,
+			"decoder failure preserves prior channel");
+
+		map_t missingMap{};
+		configure(missingMap, "sound/unmounted-candidate-fixture.ogg");
+		PreparedMapAmbience missing;
+		error.clear();
+		const bool missingPrepared = prepareMapAmbience(
+			missingMap, "openal-device-missing", missing, error);
+		require(!missingPrepared && !error.empty() && !missing.impl_,
+			"unmounted resource fails preparation without a token");
+		require(mapAmbienceChannel == previousChannel
+			&& isPlaying(previousChannel)
+			&& automatiaGetOpenAlActiveChannelsForTesting() == 1,
+			"unmounted-resource failure preserves prior channel");
+
+		map_t abandonedMap{};
+		configure(abandonedMap, "sound/Ambience-01.ogg");
+		{
+			PreparedMapAmbience staged;
+			error.clear();
+			const bool stagedPrepared = prepareMapAmbience(
+				abandonedMap, "openal-device-abandoned", staged, error);
+			require(stagedPrepared && error.empty() && staged.impl_
+				&& staged.impl_->channel && staged.impl_->sound
+				&& staged.readyForCommit(),
+				"candidate stream preparation receipt");
+			if (stagedPrepared && staged.impl_)
+			{
+				OPENAL_BUFFER* const stagedSound = staged.impl_->sound;
+				staged.impl_->sound = nullptr;
+				require(!staged.readyForCommit(),
+					"replacement receipt requires its owned stream");
+				staged.impl_->sound = stagedSound;
+				std::string stagedInstanceKey;
+				stagedInstanceKey.swap(staged.impl_->instanceKey);
+				require(!staged.readyForCommit(),
+					"replacement receipt requires its destination identity");
+				staged.impl_->instanceKey.swap(stagedInstanceKey);
+				abandonedChannel = staged.impl_->channel;
+				require(abandonedChannel != previousChannel
+					&& isPlaying(abandonedChannel)
+					&& OPENAL_Channel_GetVolume(abandonedChannel) == 0.f,
+					"candidate begins in silent playback");
+				require(mapAmbienceChannel == previousChannel
+					&& isPlaying(previousChannel)
+					&& automatiaGetOpenAlActiveChannelsForTesting() == 2,
+					"staging leaves the prior channel active");
+				PreparedMapAmbience moved(std::move(staged));
+				require(moved.impl_ && moved.impl_->channel == abandonedChannel
+					&& moved.readyForCommit() && !staged.impl_
+					&& !staged.readyForCommit(),
+					"move transfers the ready staged outcome");
+			}
+		}
+		require(mapAmbienceChannel == previousChannel
+			&& isPlaying(previousChannel)
+			&& abandonedChannel && !isPlaying(abandonedChannel)
+			&& automatiaGetOpenAlActiveChannelsForTesting() == 1,
+			"abandon releases only candidate stream resources");
+
+		map_t retainedMap{};
+		configure(retainedMap, "sound/Ambience-01.ogg");
+		OPENAL_SOUND* rejectedCommitChannel = nullptr;
+		{
+			PreparedMapAmbience retainedCandidate;
+			error.clear();
+			const bool retainedPrepared = prepareMapAmbience(
+				retainedMap, "openal-device-retained", retainedCandidate, error);
+			require(retainedPrepared && error.empty() && retainedCandidate.impl_
+				&& retainedCandidate.impl_->channel && retainedCandidate.impl_->sound
+				&& retainedCandidate.readyForCommit(),
+				"candidate preparation before recoverable commit failure");
+			if (retainedPrepared && retainedCandidate.impl_)
+			{
+				rejectedCommitChannel = retainedCandidate.impl_->channel;
+				mapAmbienceFailNextCommitGainForTesting = true;
+				const auto result = commitPreparedMapAmbience(retainedCandidate);
+				require(result == MapAmbienceCommitResult::PreviousRetained,
+					"gain readback failure is reported as a recoverable presentation fallback");
+				require(retainedCandidate.impl_->channel == rejectedCommitChannel
+					&& retainedCandidate.impl_->sound
+					&& retainedCandidate.readyForCommit(),
+					"failed publication retains its complete candidate outcome");
+				require(mapAmbienceChannel == previousChannel
+					&& isPlaying(previousChannel)
+					&& isPlaying(rejectedCommitChannel)
+					&& automatiaGetOpenAlActiveChannelsForTesting() == 2,
+					"gain failure preserves old channel and does not leak candidate");
+			}
+		}
+		mapAmbienceFailNextCommitGainForTesting = false;
+		require(mapAmbienceChannel == previousChannel
+			&& isPlaying(previousChannel)
+			&& rejectedCommitChannel && !isPlaying(rejectedCommitChannel)
+			&& automatiaGetOpenAlActiveChannelsForTesting() == 1,
+			"retained candidate is retired by token teardown only");
+		require(mapAmbienceInstanceKey == "openal-device-previous",
+			"failed commit preserves prior ambience identity so the destination can be retried");
+
+		map_t stoppedCandidateMap{};
+		configure(stoppedCandidateMap, "sound/Ambience-01.ogg");
+		{
+			PreparedMapAmbience stoppedCandidate;
+			error.clear();
+			const bool stoppedPrepared = prepareMapAmbience(
+				stoppedCandidateMap, "openal-device-stopped-before-commit",
+				stoppedCandidate, error);
+			require(stoppedPrepared && error.empty() && stoppedCandidate.impl_
+				&& stoppedCandidate.impl_->channel && stoppedCandidate.impl_->sound
+				&& stoppedCandidate.readyForCommit(),
+				"candidate has a valid preparation receipt before backend stop");
+			if (stoppedPrepared && stoppedCandidate.impl_)
+			{
+				stoppedBeforeCommitChannel = stoppedCandidate.impl_->channel;
+				OPENAL_Channel_Stop(stoppedBeforeCommitChannel);
+				require(!isPlaying(stoppedBeforeCommitChannel),
+					"candidate backend stops between preparation and commit");
+				const auto result = commitPreparedMapAmbience(stoppedCandidate);
+				require(result == MapAmbienceCommitResult::PreviousRetained,
+					"commit-time liveness failure preserves prior ambience");
+				require(stoppedCandidate.impl_->channel == stoppedBeforeCommitChannel
+					&& stoppedCandidate.impl_->sound && stoppedCandidate.readyForCommit(),
+					"failed liveness receipt leaves candidate cleanup with its token");
+				require(mapAmbienceChannel == previousChannel,
+					"stopped candidate leaves the prior channel selected");
+				require(isPlaying(previousChannel),
+					"stopped candidate does not stop the prior live channel");
+				require(automatiaGetOpenAlActiveChannelsForTesting() == 1,
+					"stopped candidate releases its backend channel slot immediately");
+			}
+		}
+		require(mapAmbienceChannel == previousChannel
+			&& isPlaying(previousChannel) && stoppedBeforeCommitChannel
+			&& !isPlaying(stoppedBeforeCommitChannel)
+			&& automatiaGetOpenAlActiveChannelsForTesting() == 1,
+			"failed liveness candidate is released by token teardown");
+
+		map_t destinationMap{};
+		configure(destinationMap, "sound/Ambience-01.ogg");
+		PreparedMapAmbience replacement;
+		error.clear();
+		const bool replacementPrepared = prepareMapAmbience(
+			destinationMap, "openal-device-retained", replacement, error);
+		require(replacementPrepared && error.empty() && replacement.impl_
+			&& replacement.impl_->channel && replacement.impl_->sound
+			&& replacement.readyForCommit(),
+			"replacement preparation receipt before publication");
+		if (replacementPrepared && replacement.impl_)
+		{
+			committedChannel = replacement.impl_->channel;
+			require(mapAmbienceChannel == previousChannel
+				&& isPlaying(previousChannel)
+				&& automatiaGetOpenAlActiveChannelsForTesting() == 2,
+				"old channel remains live until commit");
+			const auto commitResult = commitPreparedMapAmbience(replacement);
+			require(commitResult == MapAmbienceCommitResult::Applied,
+				"successful publication reports ownership transfer");
+			require(!replacement.impl_->channel && !replacement.impl_->sound
+				&& replacement.readyForCommit(),
+				"successful commit consumes resource handles and leaves a valid no-change outcome");
+			require(mapAmbienceChannel == committedChannel
+				&& committedChannel && isPlaying(committedChannel)
+				&& !isPlaying(previousChannel)
+				&& automatiaGetOpenAlActiveChannelsForTesting() == 1,
+				"commit publishes candidate before retiring old stream");
+			require(mapAmbienceInstanceKey == "openal-device-retained",
+				"committed stream identity follows destination map");
+
+			PreparedMapAmbience noChange;
+			error.clear();
+			const bool noChangePrepared = prepareMapAmbience(
+				destinationMap, "openal-device-retained", noChange, error);
+			require(noChangePrepared && error.empty() && noChange.readyForCommit(),
+				"unchanged destination has a ready no-change outcome");
+			require(commitPreparedMapAmbience(noChange)
+					== MapAmbienceCommitResult::NoChange
+				&& mapAmbienceChannel == committedChannel,
+				"no-change outcome preserves the active ambience");
+		}
+	}
+	catch (...)
+	{
+		printlog("[Map Ambience Test] Exception during device lifecycle probe.");
+		verified = false;
+	}
+
+	stopMapAmbience();
+	map_t disabledMap{};
+	PreparedMapAmbience stopOutcome;
+	std::string stopError;
+	const bool stopPrepared = prepareMapAmbience(
+		disabledMap, "openal-device-disabled", stopOutcome, stopError);
+	require(stopPrepared && stopError.empty() && stopOutcome.readyForCommit(),
+		"disabled ambience owns an explicit stop outcome");
+	require(commitPreparedMapAmbience(stopOutcome)
+			== MapAmbienceCommitResult::Applied,
+		"stop outcome is applied after prior ambience teardown");
+	require(!mapAmbienceChannel && !mapAmbienceSound
+		&& automatiaGetOpenAlActiveChannelsForTesting() == 0,
+		"stop outcome leaves no active candidate resources");
+	require(stopOutcome.readyForCommit(),
+		"committed stop transitions to a valid no-change token outcome");
+	require(!mapAmbienceChannel && !mapAmbienceSound
+		&& !mapAmbienceFadingChannel && !mapAmbienceFadingSound
+		&& automatiaGetOpenAlActiveChannelsForTesting() == 0,
+		"teardown releases active and fading stream resources");
+	if (previousChannel)
+	{
+		require(!isPlaying(previousChannel), "teardown stops previous stream slot");
+	}
+	if (committedChannel)
+	{
+		require(!isPlaying(committedChannel), "teardown stops committed stream slot");
+	}
+	return verified;
+}
+#endif
+
+void syncMapAmbience(const map_t& loadedMap, const std::string& mapInstanceKey)
+{
+	PreparedMapAmbience prepared;
+	std::string error;
+	if (!prepareMapAmbience(loadedMap, mapInstanceKey, prepared, error))
+	{
+		printlog("[Map Ambience] Destination ambience was not prepared: %s.",
+			error.c_str());
+		return;
+	}
+	if (!prepared.readyForCommit())
+	{
+		printlog("[Map Ambience] Prepared ambience has no complete commit outcome.");
+		return;
+	}
+	const auto commitResult = commitPreparedMapAmbience(prepared);
+	if (commitResult == MapAmbienceCommitResult::PreviousRetained)
+	{
+		printlog("[Map Ambience] Destination stream was not published; the candidate token will release it and the prior stream remains active.");
+	}
 }
 
 void updateMapAmbience()
@@ -1574,32 +2290,60 @@ void updateMapAmbience()
 		return;
 	}
 	const Uint32 now = SDL_GetTicks();
+	bool mayRetireFadingChannel = true;
+	static bool warnedFadeInGainFailure = false;
+	static bool warnedFadeOutGainFailure = false;
 	if (mapAmbienceChannel && mapAmbienceFadeInDuration > 0)
 	{
 		const Uint32 elapsed = now - mapAmbienceFadeInStart;
 		const float progress = std::min(1.f,
 			elapsed / static_cast<float>(mapAmbienceFadeInDuration));
-		OPENAL_Channel_SetVolume(
-			mapAmbienceChannel, mapAmbienceTargetVolume * progress);
-		if (progress >= 1.f)
+		if (OPENAL_Channel_SetVolumeVerified(
+			mapAmbienceChannel, mapAmbienceTargetVolume * progress))
 		{
-			mapAmbienceFadeInDuration = 0;
+			warnedFadeInGainFailure = false;
+			if (progress >= 1.f)
+			{
+				mapAmbienceFadeInDuration = 0;
+			}
+		}
+		else
+		{
+			mayRetireFadingChannel = false;
+			if (!warnedFadeInGainFailure)
+			{
+				printlog("[Map Ambience] Destination fade-in gain readback failed; retaining the previous channel.");
+				warnedFadeInGainFailure = true;
+			}
 		}
 	}
-	if (mapAmbienceFadingChannel && mapAmbienceActiveFadeOutDuration > 0)
+	else
+	{
+		warnedFadeInGainFailure = false;
+	}
+	if (mayRetireFadingChannel
+		&& mapAmbienceFadingChannel && mapAmbienceActiveFadeOutDuration > 0)
 	{
 		const Uint32 elapsed = now - mapAmbienceFadeOutStart;
 		const float progress = std::min(1.f,
 			elapsed / static_cast<float>(mapAmbienceActiveFadeOutDuration));
-		OPENAL_Channel_SetVolume(mapAmbienceFadingChannel,
-			mapAmbienceFadeOutStartVolume * (1.f - progress));
-		if (progress >= 1.f)
+		if (OPENAL_Channel_SetVolumeVerified(mapAmbienceFadingChannel,
+			mapAmbienceFadeOutStartVolume * (1.f - progress)))
 		{
-			OPENAL_Channel_Stop(mapAmbienceFadingChannel);
-			mapAmbienceFadingChannel = nullptr;
-			OPENAL_Sound_Release(mapAmbienceFadingSound);
-			mapAmbienceFadingSound = nullptr;
-			mapAmbienceActiveFadeOutDuration = 0;
+			warnedFadeOutGainFailure = false;
+			if (progress >= 1.f)
+			{
+				OPENAL_Channel_Stop(mapAmbienceFadingChannel);
+				mapAmbienceFadingChannel = nullptr;
+				OPENAL_Sound_Release(mapAmbienceFadingSound);
+				mapAmbienceFadingSound = nullptr;
+				mapAmbienceActiveFadeOutDuration = 0;
+			}
+		}
+		else if (!warnedFadeOutGainFailure)
+		{
+			printlog("[Map Ambience] Previous channel fade-out gain readback failed; retaining its resources.");
+			warnedFadeOutGainFailure = true;
 		}
 	}
 #endif

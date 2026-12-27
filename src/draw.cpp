@@ -34,9 +34,12 @@
 #endif
 #include <cmath>
 #include <cassert>
+#include <array>
 #include <algorithm>
 #include <cstdlib>
 #include <limits>
+#include <unordered_map>
+#include <vector>
 const std::unordered_map<Mesh::BufferType, int> Mesh::ElementsPerVBO = {
 	{Mesh::BufferType::Position, 3},
 	{Mesh::BufferType::TexCoord, 2},
@@ -296,6 +299,262 @@ bool resetMapVisibilityState(
 	return success;
 }
 
+struct PreparedMapVisibilityState::Impl
+{
+	using VisibilityMap = decltype(rendererVisibilityStates);
+	struct ViewEntry
+	{
+		view_t* view = nullptr;
+		bool* expectedVismap = nullptr;
+		bool* displacedVismap = nullptr;
+		std::unique_ptr<bool, decltype(&std::free)> candidateVismap{ nullptr, &std::free };
+		bool hadRendererState = false;
+		bool cachePublished = false;
+		bool bufferPublished = false;
+		RendererVisibilityState candidateRendererState;
+		VisibilityMap::node_type candidateRendererNode;
+	};
+
+	std::vector<ViewEntry> views;
+	const Sint32* candidateTiles = nullptr;
+	unsigned int candidateWidth = 0;
+	unsigned int candidateHeight = 0;
+	std::size_t tileCount = 0;
+	bool prepared = false;
+
+	~Impl()
+	{
+		detach();
+	}
+
+	void detach() noexcept
+	{
+		for (auto view = views.rbegin(); view != views.rend(); ++view)
+		{
+			if (view->cachePublished)
+			{
+				if (view->hadRendererState)
+				{
+				auto state = rendererVisibilityStates.find(view->view);
+					if (state != rendererVisibilityStates.end())
+					{
+						std::swap(state->second, view->candidateRendererState);
+					}
+				}
+				else
+				{
+					view->candidateRendererNode =
+						rendererVisibilityStates.extract(view->view);
+				}
+				view->cachePublished = false;
+			}
+			if (view->bufferPublished)
+			{
+				bool* const candidateBuffer = view->view->vismap;
+				view->view->vismap = view->displacedVismap;
+				view->displacedVismap = nullptr;
+				view->candidateVismap.reset(candidateBuffer);
+				view->bufferPublished = false;
+			}
+		}
+	}
+};
+
+PreparedMapVisibilityState::PreparedMapVisibilityState()
+	: impl(new (std::nothrow) Impl)
+{}
+
+PreparedMapVisibilityState::~PreparedMapVisibilityState() = default;
+PreparedMapVisibilityState::PreparedMapVisibilityState(
+	PreparedMapVisibilityState&&) noexcept = default;
+PreparedMapVisibilityState& PreparedMapVisibilityState::operator=(
+	PreparedMapVisibilityState&&) noexcept = default;
+
+bool PreparedMapVisibilityState::prepare(
+	const map_t& candidate, std::string& error)
+{
+	error.clear();
+	if (!impl)
+	{
+		error = "unable to allocate prepared visibility state";
+		return false;
+	}
+	if (impl->prepared || std::any_of(impl->views.begin(), impl->views.end(),
+		[](const Impl::ViewEntry& view) { return view.bufferPublished; }))
+	{
+		error = "visibility state is already prepared or published";
+		return false;
+	}
+	impl->views.clear();
+	impl->candidateTiles = nullptr;
+	impl->candidateWidth = 0;
+	impl->candidateHeight = 0;
+	impl->tileCount = 0;
+	impl->prepared = false;
+	if (!candidate.tiles || candidate.width == 0 || candidate.height == 0
+		|| candidate.width > 256 || candidate.height > 256)
+	{
+		error = "candidate visibility requires bounded map geometry";
+		return false;
+	}
+	const std::size_t width = candidate.width;
+	const std::size_t height = candidate.height;
+	if (height > std::numeric_limits<std::size_t>::max() / width)
+	{
+		error = "candidate visibility dimensions overflow";
+		return false;
+	}
+	const std::size_t tileCount = width * height;
+	std::array<view_t*, MAXPLAYERS + 2> activeViews{};
+	std::size_t viewCount = 0;
+	activeViews[viewCount++] = &menucam;
+	for (int player = 0; player < MAXPLAYERS; ++player)
+	{
+		activeViews[viewCount++] = &cameras[player];
+	}
+#ifdef EDITOR
+	activeViews[viewCount++] = &camera;
+#endif
+
+	try
+	{
+		impl->views.reserve(viewCount);
+		std::size_t missingRendererStates = 0;
+		for (std::size_t index = 0; index < viewCount; ++index)
+		{
+			Impl::ViewEntry entry;
+			entry.view = activeViews[index];
+			entry.expectedVismap = entry.view->vismap;
+			entry.candidateVismap.reset(static_cast<bool*>(
+				std::calloc(tileCount, sizeof(bool))));
+			if (!entry.candidateVismap)
+			{
+				error = "unable to allocate candidate view visibility buffer";
+				return false;
+			}
+			auto existing = rendererVisibilityStates.find(entry.view);
+			entry.hadRendererState = existing != rendererVisibilityStates.end();
+			entry.candidateRendererState.visibleLayers.assign(
+				tileCount, 0xffffffffu);
+			entry.candidateRendererState.width = 0;
+			entry.candidateRendererState.height = 0;
+			entry.candidateRendererState.textureAllocated = false;
+			entry.candidateRendererState.visibilityDirty = true;
+			entry.candidateRendererState.visibilityAllLayers = false;
+			if (entry.hadRendererState)
+			{
+				entry.candidateRendererState.texture = existing->second.texture;
+			}
+			else
+			{
+				Impl::VisibilityMap temporary;
+				temporary.emplace(entry.view,
+					std::move(entry.candidateRendererState));
+				entry.candidateRendererNode = temporary.extract(entry.view);
+				++missingRendererStates;
+			}
+			impl->views.push_back(std::move(entry));
+		}
+		// Ensure allocation-free insertion of prebuilt cache nodes during publish.
+		rendererVisibilityStates.reserve(
+			rendererVisibilityStates.size() + missingRendererStates);
+	}
+	catch (...)
+	{
+		impl->views.clear();
+		error = "unable to stage candidate visibility buffers and renderer caches";
+		return false;
+	}
+	impl->candidateTiles = candidate.tiles;
+	impl->candidateWidth = candidate.width;
+	impl->candidateHeight = candidate.height;
+	impl->tileCount = tileCount;
+	impl->prepared = true;
+	return true;
+}
+
+bool PreparedMapVisibilityState::publish(
+	const map_t& activeCandidate) noexcept
+{
+	if (!ready() || activeCandidate.tiles != impl->candidateTiles
+		|| activeCandidate.width != impl->candidateWidth
+		|| activeCandidate.height != impl->candidateHeight)
+	{
+		return false;
+	}
+	for (const Impl::ViewEntry& view : impl->views)
+	{
+		const bool cacheExists =
+			rendererVisibilityStates.find(view.view) != rendererVisibilityStates.end();
+		if (view.view->vismap != view.expectedVismap
+			|| cacheExists != view.hadRendererState
+			|| (!view.hadRendererState && view.candidateRendererNode.empty()))
+		{
+			return false;
+		}
+	}
+	for (Impl::ViewEntry& view : impl->views)
+	{
+		view.displacedVismap = view.view->vismap;
+		view.view->vismap = view.candidateVismap.release();
+		view.bufferPublished = true;
+		if (view.hadRendererState)
+		{
+			auto state = rendererVisibilityStates.find(view.view);
+			std::swap(state->second, view.candidateRendererState);
+		}
+		else
+		{
+			auto inserted = rendererVisibilityStates.insert(
+				std::move(view.candidateRendererNode));
+			if (!inserted.inserted)
+			{
+				impl->detach();
+				return false;
+			}
+			view.candidateRendererNode = std::move(inserted.node);
+		}
+		view.cachePublished = true;
+	}
+	return true;
+}
+
+void PreparedMapVisibilityState::detach() noexcept
+{
+    if (impl) impl->detach();
+}
+
+void PreparedMapVisibilityState::retireDisplaced() noexcept
+{
+	if (!impl || !impl->prepared
+		|| !std::all_of(impl->views.begin(), impl->views.end(),
+			[](const Impl::ViewEntry& view) {
+				return view.bufferPublished && view.cachePublished;
+			}))
+	{
+		return;
+	}
+	for (Impl::ViewEntry& view : impl->views)
+	{
+		std::free(view.displacedVismap);
+		view.displacedVismap = nullptr;
+		view.bufferPublished = false;
+		view.cachePublished = false;
+	}
+	impl->prepared = false;
+	impl->candidateTiles = nullptr;
+	impl->candidateWidth = 0;
+	impl->candidateHeight = 0;
+	impl->tileCount = 0;
+}
+
+bool PreparedMapVisibilityState::ready() const noexcept
+{
+	return impl && impl->prepared && !impl->views.empty()
+		&& impl->candidateTiles && impl->candidateWidth > 0
+		&& impl->candidateHeight > 0 && impl->tileCount > 0;
+}
+
 PlayableFloorId getCameraPlayableFloor(const view_t* camera)
 {
 	if ( !camera )
@@ -551,6 +810,7 @@ void createCommonDrawResources() {
 		"uniform sampler2D uLightmap;"
 		"uniform vec2 uMapDims;"
 		"uniform float uLightLayer;"
+		"uniform float uLightHeightOrigin;"
 		"uniform float uFogDistance;"
 		"uniform vec4 uFogColor;"
 		"out vec4 FragColor;"
@@ -560,11 +820,20 @@ void createCommonDrawResources() {
 		"    (uColorRemap[0].rgb * Color.r)+"
 		"    (uColorRemap[1].rgb * Color.g)+"
 		"    (uColorRemap[2].rgb * Color.b);"
+// Sample neighboring lightmap slices at each voxel fragment's height relative
+// to its entity origin. Tall/modded models no longer inherit one flat slice.
+"float ContinuousLayer = clamp(uLightLayer + (WorldPos.y - uLightHeightOrigin) / 32.0, 0.0, 31.0);"
+"float LowerLayer = floor(ContinuousLayer);"
+"float UpperLayer = min(LowerLayer + 1.0, 31.0);"
 "vec2 LightCoord;"
 "LightCoord.x = WorldPos.x / (uMapDims.x * 32.0);"
-"LightCoord.y = (WorldPos.z / 32.0 + uLightLayer * uMapDims.y)"
+"LightCoord.y = (WorldPos.z / 32.0 + LowerLayer * uMapDims.y)"
 "/ (uMapDims.y * 32.0);"
-"vec4 Lightmap = texture(uLightmap, LightCoord);"
+"vec4 LowerLightmap = texture(uLightmap, LightCoord);"
+"LightCoord.y = (WorldPos.z / 32.0 + UpperLayer * uMapDims.y)"
+"/ (uMapDims.y * 32.0);"
+"vec4 UpperLightmap = texture(uLightmap, LightCoord);"
+"vec4 Lightmap = mix(LowerLightmap, UpperLightmap, fract(ContinuousLayer));"
 "FragColor = vec4(Remapped, 1.0) * uLightFactor * (Lightmap + uLightColor) + uColorAdd;"
 
 		"if (uFogDistance > 0.0) {"
@@ -624,6 +893,7 @@ void createCommonDrawResources() {
 		"uniform sampler2D uLightmap;"
 		"uniform vec2 uMapDims;"
 		"uniform float uLightLayer;"
+		"uniform float uLightHeightOrigin;"
 		"uniform float uFogDistance;"
 		"uniform vec4 uFogColor;"
 		"out vec4 FragColor;"
@@ -646,11 +916,18 @@ void createCommonDrawResources() {
 		"    (uColorRemap[0].rgb * Color.r)+"
 		"    (uColorRemap[1].rgb * Color.g)+"
 		"    (uColorRemap[2].rgb * Color.b);"
+"float ContinuousLayer = clamp(uLightLayer + (WorldPos.y - uLightHeightOrigin) / 32.0, 0.0, 31.0);"
+"float LowerLayer = floor(ContinuousLayer);"
+"float UpperLayer = min(LowerLayer + 1.0, 31.0);"
 "vec2 LightCoord;"
 "LightCoord.x = WorldPos.x / (uMapDims.x * 32.0);"
-"LightCoord.y = (WorldPos.z / 32.0 + uLightLayer * uMapDims.y)"
+"LightCoord.y = (WorldPos.z / 32.0 + LowerLayer * uMapDims.y)"
 "/ (uMapDims.y * 32.0);"
-"vec4 Lightmap = texture(uLightmap, LightCoord);"
+"vec4 LowerLightmap = texture(uLightmap, LightCoord);"
+"LightCoord.y = (WorldPos.z / 32.0 + UpperLayer * uMapDims.y)"
+"/ (uMapDims.y * 32.0);"
+"vec4 UpperLightmap = texture(uLightmap, LightCoord);"
+"vec4 Lightmap = mix(LowerLightmap, UpperLightmap, fract(ContinuousLayer));"
 "FragColor = vec4(Remapped, 1.0) * uLightFactor * (Lightmap + uLightColor) + uColorAdd;"
 
 		"if (uFogDistance > 0.0) {"
@@ -3690,7 +3967,10 @@ void drawEntities2D(long camx, long camy)
 		)
 	{
 		entity = (Entity*)node->element;
-		if ( entity->structuralMapLayer() != drawlayer )
+		const int entityLayer = entity->structuralMapLayer();
+		const bool lowerTileStackLayer = alllayers
+			&& entityLayer < drawlayer;
+		if ( entityLayer != drawlayer && !lowerTileStackLayer )
 		{
 			continue;
 		}
@@ -4189,6 +4469,17 @@ void drawEntities2D(long camx, long camy)
 					int spriteType = checkSpriteType(entity->sprite);
 					//offsety = 0;
 					Stat* tmpStats = nullptr;
+					if ( entity->structuralMapLayer() != drawlayer )
+					{
+						ttfPrintTextFormatted(
+							ttf8,
+							padx,
+							pady - offsety,
+							"Map layer: %d",
+							entity->structuralMapLayer() + 1
+						);
+						offsety += 10;
+					}
 					if ( spriteType == 1 )
 					{
 						tmpStats = entity->getStats();

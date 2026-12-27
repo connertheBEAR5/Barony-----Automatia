@@ -1,0 +1,6 @@
+{
+  "automatia_suite_version": 1,
+  "name": "steam-smoke",
+  "stop_on_failure": true,
+  "tests": ["steam_init", "steam_session_lifecycle"]
+}

@@ -95,9 +95,26 @@ ReadRegStr $R1 HKCU "Software\Automatia\Barony Steam Install" "VanillaInstallDir
 StrCmp $R0 "" barony_automatia_side_helper_failed
 StrCmp $R1 "" barony_automatia_side_helper_failed
 IfFileExists "$R1\barony.exe" 0 barony_automatia_side_helper_failed
-StrCpy $R2 "$R1 Automatia"
-StrCmp $R1 $R2 barony_automatia_side_helper_unsafe_destination
 ReadRegStr $R7 HKCU "Software\Automatia\Barony Steam Install" "AutomatiaInstallDir"
+StrCpy $R2 "$R1 Automatia"
+StrCmp $R7 "" barony_automatia_side_default_destination
+StrCmp $R7 $R1 barony_automatia_side_helper_unsafe_destination
+IfFileExists "$R7\barony_automatia_install.marker" barony_automatia_side_use_recorded_destination
+; Older side-by-side installs predate the marker. A recorded, non-vanilla
+; destination with the game, editor, and Barony data is a recognizable legacy
+; install; adopt it and write the marker after the update succeeds.
+IfFileExists "$R7\barony.exe" 0 barony_automatia_side_default_destination
+IfFileExists "$R7\editor.exe" 0 barony_automatia_side_default_destination
+IfFileExists "$R7\data\*.*" 0 barony_automatia_side_default_destination
+barony_automatia_side_use_recorded_destination:
+; Prefer the recorded Automatia folder so updates keep targeting the existing
+; build even if vanilla Barony later moved to another Steam library.
+StrCpy $R2 "$R7"
+Goto barony_automatia_side_destination_ready
+barony_automatia_side_default_destination:
+StrCpy $R2 "$R1 Automatia"
+barony_automatia_side_destination_ready:
+StrCmp $R1 $R2 barony_automatia_side_helper_unsafe_destination
 IfFileExists "$R2\barony_automatia_install.marker" barony_automatia_side_existing_destination
 StrCmp $R7 $R2 barony_automatia_side_existing_destination
 IfFileExists "$R2\*.*" barony_automatia_side_unsafe_existing_destination barony_automatia_side_new_destination
@@ -113,7 +130,7 @@ barony_automatia_side_destination_choices:
 WriteRegStr HKCU "Software\Automatia\Barony Steam Install" "SteamRoot" "$R0"
 WriteRegStr HKCU "Software\Automatia\Barony Steam Install" "VanillaInstallDir" "$R1"
 WriteRegStr HKCU "Software\Automatia\Barony Steam Install" "AutomatiaInstallDir" "$R2"
-MessageBox MB_OK|MB_ICONINFORMATION "Automatia will be installed beside vanilla Barony. Exit Steam completely before continuing so the Automatia shortcut can be added."
+MessageBox MB_OK|MB_ICONINFORMATION "Barony Automatia's game files will be installed or updated first. Close Barony and the editor before continuing. Steam can stay open; if its shortcut cannot be refreshed while it is running, the installer will offer a retry after the files are updated."
 StrCpy $R5 0
 MessageBox MB_YESNO|MB_ICONQUESTION "Also add Barony Automatia Editor as a separate Steam Library shortcut?" IDYES barony_automatia_side_helper_editor_shortcut_requested IDNO barony_automatia_side_helper_editor_shortcut_choice_done
 barony_automatia_side_helper_editor_shortcut_requested:
@@ -125,12 +142,6 @@ barony_automatia_side_helper_vr_shortcut_requested:
 StrCpy $R4 1
 barony_automatia_side_helper_vr_shortcut_choice_done:
 WriteRegStr HKCU "Software\Automatia\Barony Steam Install" "VRShortcut" "$R4"
-ExecWait '"$INSTDIR\barony_automatia_steam_shortcut.exe" --check-stopped' $R3
-IntCmpU $R3 0 barony_automatia_side_helper_steam_stopped barony_automatia_side_helper_steam_running barony_automatia_side_helper_steam_running
-barony_automatia_side_helper_steam_running:
-MessageBox MB_OK|MB_ICONSTOP "Steam is still running. Exit Steam completely, then run this installer again. No Automatia files were copied."
-Abort
-barony_automatia_side_helper_steam_stopped:
 Goto barony_automatia_side_helper_destination_safe
 barony_automatia_side_helper_unsafe_destination:
 MessageBox MB_OK|MB_ICONSTOP "Automatia refused to install because its destination matches vanilla Barony. Vanilla Barony is never modified by this installer."
@@ -165,9 +176,9 @@ barony_automatia_side_new_install:
 MessageBox MB_OK|MB_ICONINFORMATION "Barony Automatia will be installed beside vanilla Barony."
 barony_automatia_side_install_copy:
 CreateDirectory "$R2"
-; Copy every vanilla asset and data file, but never its executables, DLLs, or
-; Steam cloud configuration. Automatia supplies its own compatible runtime.
-ExecWait '"$SYSDIR\robocopy.exe" "$R1" "$R2" /E /COPY:DAT /DCOPY:DAT /IS /IT /R:2 /W:1 /XF *.exe *.dll steam_appid.txt steam_autocloud.vdf' $R3
+; Add missing or newer vanilla assets, but don't force-replace user-customized
+; assets on updates. Never copy vanilla executables, DLLs, or Steam cloud data.
+ExecWait '"$SYSDIR\robocopy.exe" "$R1" "$R2" /E /COPY:DAT /DCOPY:DAT /R:2 /W:1 /XF *.exe *.dll steam_appid.txt steam_autocloud.vdf' $R3
 IntCmpU $R3 7 barony_automatia_side_assets_ok barony_automatia_side_assets_ok barony_automatia_side_assets_failed
 barony_automatia_side_assets_failed:
 MessageBox MB_OK|MB_ICONSTOP "The vanilla Barony asset copy failed. Automatia was not completed."
@@ -200,7 +211,7 @@ barony_automatia_side_shortcut_attempt:
 ExecWait '"$INSTDIR\barony_automatia_steam_shortcut.exe" --add "$R0" "Barony Automatia" "$R2\barony.exe" "$R2" "$INSTDIR\automatia_steam_artwork"' $R3
 IntCmpU $R3 0 barony_automatia_side_shortcut_ok barony_automatia_side_shortcut_failed barony_automatia_side_shortcut_failed
 barony_automatia_side_shortcut_failed:
-MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Steam could not add the Automatia library shortcut. Steam may still be running in the background. Exit it from Steam > Exit, then choose Retry. The helper log is: $INSTDIR\barony_automatia_steam_shortcut.log" IDRETRY barony_automatia_side_shortcut_attempt IDCANCEL barony_automatia_side_shortcut_ok
+MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Barony Automatia's game files were updated, but Steam's shortcut was not refreshed. Exit Steam completely, then choose Retry. Cancel keeps the existing shortcut unchanged. The helper log is: $INSTDIR\barony_automatia_steam_shortcut.log" IDRETRY barony_automatia_side_shortcut_attempt IDCANCEL barony_automatia_side_shortcut_ok
 barony_automatia_side_shortcut_ok:
 @BARONY_AUTOMATIA_EDITOR_SHORTCUT_CLEANUP@
 @BARONY_AUTOMATIA_VR_SHORTCUT_CLEANUP@

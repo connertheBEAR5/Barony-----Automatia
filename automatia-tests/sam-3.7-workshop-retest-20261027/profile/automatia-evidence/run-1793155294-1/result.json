@@ -1,0 +1,12 @@
+{
+  "assertion_failures": [],
+  "end_tick": 38,
+  "failure_categories": [],
+  "first_known_divergence_tick": null,
+  "message": "application exited before the evidence run completed",
+  "result_version": 1,
+  "run_id": "run-1793155294-1",
+  "start_tick": 0,
+  "status": "ABORTED",
+  "test": "automatia_run"
+}

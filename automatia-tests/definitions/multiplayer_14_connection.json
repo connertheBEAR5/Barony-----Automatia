@@ -1,0 +1,41 @@
+{
+  "automatia_test_version": 1,
+  "name": "multiplayer_14_connection",
+  "type": "multiplayer",
+  "classification": "MULTIPLAYER_SCALE",
+  "timeout_seconds": 2400,
+  "result_mode": "evidence",
+  "session": {
+    "host": "127.0.0.1",
+    "port": 0,
+    "client_count": 14,
+    "expected_highest_player_slot": 14,
+    "startup_timeout_seconds": 900,
+    "connection_timeout_seconds": 1200,
+    "join_timeout_seconds": 1200,
+    "session_timeout_seconds": 300,
+    "shutdown_timeout_seconds": 180,
+    "required_paths": ["{data_dir}/maps/start.lmp", "{data_dir}/images"],
+    "server": {
+      "result_mode": "evidence",
+      "evidence_mode": "native",
+      "arguments": [
+        "--headless", "--LAN", "--late-join", "--bind=127.0.0.1", "--nosteam",
+        "--port={port}", "-datadir={data_dir}", "--automatia-network-role=server",
+        "--automatia-network-port={port}", "--automatia-network-scenario=connection",
+        "--automatia-network-output={evidence_root}", "--automatia-network-ticks=20",
+        "--automatia-network-timeout-ms=300000"
+      ]
+    },
+    "client": {
+      "result_mode": "evidence",
+      "evidence_mode": "native",
+      "arguments": [
+        "--headless", "--nosteam", "-datadir={data_dir}", "--automatia-network-role=client",
+        "--automatia-network-port={port}", "--automatia-network-scenario=connection",
+        "--automatia-network-output={evidence_root}", "--automatia-network-ticks=20",
+        "--automatia-network-timeout-ms=300000"
+      ]
+    }
+  }
+}

@@ -511,6 +511,8 @@ typedef struct map_t
 	std::unordered_set<int> liquidSfxPlayedTiles;
 	std::unordered_map<int, Uint32> tileAttributes;
 	PlayableFloorTable playableFloors;
+	/* WorldState stores non-owning references, so it must not register this map. */
+	bool detachedCandidateOwned = false;
 	/*
 	 * Named editor cuboids. Bounds are physical authored map layers; entity
 	 * gameplay-floor membership and local model Z remain independent fields.
@@ -561,6 +563,8 @@ typedef struct map_t
 	bool hasAuthoredPlayableFloorStack() const;
 	const Sint32* tilesForPlayableFloorRendering(PlayableFloorId playableFloor) const;
 	bool ensurePlayableFloorGeometry(PlayableFloorId playableFloor, bool copyDefaultGeometry = false);
+	/* Prepare map-entity floor geometry without replacing explicit FLOR data. */
+	bool ensurePlayableFloorGeometryForEntity(PlayableFloorId playableFloor);
 	bool findLowerPlayableFloorLanding(
 		int x, int y, PlayableFloorId fromFloor,
 		PlayableFloorId& landingFloor, int& floorsFallen) const;
@@ -982,6 +986,8 @@ extern SDL_Surface** sprites;
 extern SDL_Surface** tiles;
 
 extern voxel_t** models;
+// Appended procedural voxel model used by authored Playable-Z stairs.
+extern int automatiaStairVoxelModelIndex;
 extern polymodel_t* polymodels;
 extern bool useModelCache;
 extern Uint32 imgref, vboref;

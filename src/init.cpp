@@ -10,6 +10,7 @@
 -------------------------------------------------------------------------------*/
 
 #include "main.hpp"
+#include "automatia_entity_deletion_diagnostics.hpp"
 
 #include <memory>
 #include <ctime>
@@ -57,15 +58,58 @@ static ConsoleVariable<bool> cvar_sdl_disablejoystickrawinput("/sdl_joystick_raw
 #include <future>
 #include <chrono>
 
+static voxel_t* createAutomatiaZStairVoxel()
+{
+	// A Barony tile spans 32 renderer units. Voxel model vertices are emitted
+	// one renderer unit apart, while map tiles span 32 units, so use 32 voxels
+	// on each axis to make the unscaled model exactly one tile. `sizey` is
+	// vertical. The stair profile runs along model Z so the editor's default camera sees its side
+	// profile instead of looking down its length and reading the treads as posts.
+	constexpr int sx = 32, sy = 32, sz = 32;
+	auto* voxel = static_cast<voxel_t*>(std::calloc(1, sizeof(voxel_t)));
+	if ( !voxel ) { return nullptr; }
+	voxel->sizex = sx;
+	voxel->sizey = sy;
+	voxel->sizez = sz;
+	const size_t count = static_cast<size_t>(sx) * sy * sz;
+	voxel->data = static_cast<Uint8*>(std::malloc(count));
+	if ( !voxel->data ) { std::free(voxel); return nullptr; }
+	std::memset(voxel->data, 255, count); // 255 is air.
+	voxel->palette[0][0] = 66; voxel->palette[0][1] = 68; voxel->palette[0][2] = 74;
+	voxel->palette[1][0] = 108; voxel->palette[1][1] = 110; voxel->palette[1][2] = 116;
+	voxel->palette[2][0] = 164; voxel->palette[2][1] = 166; voxel->palette[2][2] = 172;
+	constexpr int stairCount = 4;
+	for ( int z = 0; z < sz; ++z )
+	{
+		// Four broad, level treads fit inside one tile in all three dimensions.
+		const int step = 1 + (z * stairCount) / sz;
+		const int treadHeight = step * sy / stairCount;
+		for ( int y = 0; y < treadHeight; ++y )
+		{
+			for ( int x = 0; x < sx; ++x )
+			{
+				const size_t index = static_cast<size_t>(z + y * sz + x * sy * sz);
+				voxel->data[index] = static_cast<Uint8>(
+					y == treadHeight - 1
+						? 2
+						: (x == 0 || x == sx - 1 ? 0 : 1));
+			}
+		}
+	}
+	return voxel;
+}
+
 bool mountBaseDataFolders() {
     if (isCurrentHoliday()) {
         const auto holiday = getCurrentHoliday();
         const auto holiday_dir = holidayThemeDirs[holiday];
         const auto holiday_dir_str = (std::string(datadir) + "/") + holiday_dir;
         if (!PHYSFS_mount(holiday_dir_str.c_str(), NULL, 1)) {
-            printlog("[PhysFS]: unsuccessfully mounted holiday %s folder. Error: %s",
+            // Holiday themes are optional overrides. A build or mod test
+            // directory may contain the base game data without copying the
+            // seasonal assets, so this must not prevent the game from starting.
+            printlog("[PhysFS]: optional holiday %s folder unavailable; continuing without it. Error: %s",
                 holiday_dir_str.c_str(), PHYSFS_getErrorByCode(PHYSFS_getLastErrorCode()));
-            return false;
         }
     }
 
@@ -194,12 +238,18 @@ int initApp(char const * const title, int fullscreen)
 	}*/
 
 	// init some lists
+	const std::size_t deletedQueueBeforeInitialization =
+		static_cast<std::size_t>(list_Size(&entitiesdeleted));
 	button_l.first = NULL;
 	button_l.last = NULL;
 	light_l.first = NULL;
 	light_l.last = NULL;
 	entitiesdeleted.first = NULL;
 	entitiesdeleted.last = NULL;
+	AutomatiaDeletionDiagnostics::recordBoundary(
+		AutomatiaDeletionDiagnostics::Operation::ProcessInitialization,
+		deletedQueueBeforeInitialization,
+		entitiesdeleted.first ? static_cast<std::size_t>(list_Size(&entitiesdeleted)) : 0);
 	for (int c = 0; c < HASH_SIZE; ++c)
 	{
 		ttfTextHash[c].first = NULL;
@@ -565,10 +615,10 @@ int initApp(char const * const title, int fullscreen)
 	createLoadingScreen(10);
 	doLoadingScreen();
 
+	updateLoadingScreen(10);
 	std::atomic_bool loading_music_done{ false };
 	auto loading_music_task = std::async(std::launch::async, [&loading_music_done]() {
 		File* fp;
-		updateLoadingScreen(10);
 #ifndef EDITOR
         if ( !headless && !loadMusic() )
         {
@@ -577,11 +627,10 @@ int initApp(char const * const title, int fullscreen)
 #endif
 		loading_music_done = true;
 	});
-	while ( !loading_music_done )
-	{
-		doLoadingScreen();
-		std::this_thread::sleep_for(std::chrono::milliseconds(1));
-	}
+	// Music setup uses the audio backend and can proceed while the main thread
+	// decodes/uploads the sprite and tile images. Waiting here serialized those
+	// independent startup costs, so the user paid the full music-load duration
+	// before any of the visual assets began loading.
 
 	// load sprites
 	printlog("loading sprites...\n");
@@ -688,6 +737,14 @@ int initApp(char const * const title, int fullscreen)
 		}
 	}
 	FileIO::close(fp);
+
+	// The menu can start music as soon as startup returns, so keep the existing
+	// ready-before-menu guarantee while overlapping audio setup with image work.
+	while ( !loading_music_done )
+	{
+		doLoadingScreen();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
  
     // load animated.txt
 	if (!PHYSFS_getRealDir("images/animated.txt")) {
@@ -794,6 +851,34 @@ int initApp(char const * const title, int fullscreen)
 		}
 		updateLoadingScreen(30);
 		generatePolyModels(0, nummodels, false);
+		// This small built-in voxel is appended after the game models so authored
+		// stairs have a real stone step model in both the editor and runtime.
+		{
+			const int stairIndex = nummodels;
+			auto** grownModels = static_cast<voxel_t**>(
+				std::realloc(models, sizeof(voxel_t*) * static_cast<size_t>(nummodels + 1)));
+			if ( grownModels )
+			{
+				models = grownModels;
+				auto* grownPolyModels = static_cast<polymodel_t*>(
+					std::realloc(polymodels, sizeof(polymodel_t) * static_cast<size_t>(nummodels + 1)));
+				if ( grownPolyModels )
+				{
+					polymodels = grownPolyModels;
+					std::memset(&polymodels[stairIndex], 0, sizeof(polymodel_t));
+					models[stairIndex] = createAutomatiaZStairVoxel();
+					if ( models[stairIndex] )
+					{
+						::automatiaStairVoxelModelIndex = stairIndex;
+						++nummodels;
+#ifdef EDITOR
+						modelFileNames[stairIndex] = "Automatia Stone Stair (built in)";
+#endif
+						generatePolyModels(stairIndex, stairIndex + 1, true);
+					}
+				}
+			}
+		}
 		FileIO::close(fp);
 		updateLoadingScreen(60);
 
@@ -1241,7 +1326,22 @@ int deinitApp()
 
 	printlog("freeing engine resources...\n");
 	list_FreeAll(&button_l);
+	AutomatiaDeletionDiagnostics::PhaseGuard deletionPhase(
+		AutomatiaDeletionDiagnostics::Phase::Shutdown);
+	const std::size_t deletedQueueBeforeShutdown =
+		static_cast<std::size_t>(list_Size(&entitiesdeleted));
+	AutomatiaDeletionDiagnostics::emitReport(
+		"application-shutdown-before-queue-drain",
+		deletedQueueBeforeShutdown, printlog);
 	list_FreeAll(&entitiesdeleted);
+	AutomatiaDeletionDiagnostics::recordDrained(
+		deletedQueueBeforeShutdown,
+		AutomatiaDeletionDiagnostics::Operation::Shutdown,
+		deletedQueueBeforeShutdown,
+		static_cast<std::size_t>(list_Size(&entitiesdeleted)));
+	AutomatiaDeletionDiagnostics::emitReport(
+		"application-shutdown-after-queue-drain",
+		static_cast<std::size_t>(list_Size(&entitiesdeleted)), printlog);
 	if (font8x8_bmp) {
 		SDL_FreeSurface(font8x8_bmp);
 	}

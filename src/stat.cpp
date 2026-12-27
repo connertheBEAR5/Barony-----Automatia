@@ -13,6 +13,9 @@
 #include "main.hpp"
 #include "game.hpp"
 #include "stat.hpp"
+#ifdef EDITOR
+#include "editor.hpp"
+#endif
 #include "entity.hpp"
 #include "items.hpp"
 #include "magic/magic.hpp"
@@ -421,6 +424,7 @@ Stat::~Stat()
 		spell->magic_effects_node = NULL;
 	}
 	list_FreeAll(&this->magic_effects);
+	list_FreeAll(&this->FOLLOWERS);
 	list_FreeAll(&this->inventory);
 	list_FreeAll(&this->void_chest_inventory);
 }
@@ -721,6 +725,8 @@ Stat* Stat::copyStats()
 	newStat->leader_uid = this->leader_uid;
 	newStat->FOLLOWERS.first = NULL;
 	newStat->FOLLOWERS.last = NULL;
+	// list_Copy() copies each owned UID using node->size, so every FOLLOWERS
+	// insertion must record sizeof(Uint32) as well as the default deconstructor.
 	list_Copy(&newStat->FOLLOWERS, &this->FOLLOWERS);
 
 	newStat->inventory.first = NULL;

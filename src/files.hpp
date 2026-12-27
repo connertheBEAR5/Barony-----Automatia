@@ -316,6 +316,9 @@ int physfsLoadMapFile(int levelToLoad, Uint32 seed, bool useRandSeed, int *check
 std::list<std::string> physfsGetFileNamesInDirectory(const char* dir);
 // Applies an authored map-wide ambient-light base to the active lightmaps.
 void initializeMapAmbientLightmap(const map_t& loadedMap);
+// Rebuilds the map's complete ambient/default lightmap base from clean buffers.
+// Used before first-time staged restoration reapplies captured Light fields.
+void initializeMapLightmapBase(const map_t& loadedMap);
 std::string physfsFormatMapName(char const * const levelfilename);
 bool physfsModelIndexUpdate(int &start, int &end);
 bool physfsSearchModelsToUpdate();

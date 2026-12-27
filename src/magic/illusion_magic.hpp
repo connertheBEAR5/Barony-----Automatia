@@ -50,6 +50,10 @@ bool applyNavigationOverlays(int* pathMap, int width, int height,
 bool supportsActorAt(const Entity& actor, int tileX, int tileY);
 bool hidesWallAt(int playableFloor, int tileX, int tileY);
 bool hidesFloorAt(int playableFloor, int tileX, int tileY);
+bool hidesWallAtForInstance(const std::string& mapInstance,
+	int playableFloor, int tileX, int tileY);
+bool hidesFloorAtForInstance(const std::string& mapInstance,
+	int playableFloor, int tileX, int tileY);
 std::uint64_t visualRevision();
 
 // Receives a bounded server-authored visual/navigation snapshot. Clients never

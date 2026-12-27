@@ -1,0 +1,43 @@
+{
+  "tool": "sam_workshop_acceptance",
+  "workshop_root": "automatia-tests\\sam-3.7-live-fixture",
+  "barony_executable": "build-codex-master\\Release\\barony.exe",
+  "datadir": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Barony",
+  "watchdog_seconds": 180,
+  "mods_tested": 1,
+  "results": [
+    {
+      "workshop_id": "sam37_acceptance",
+      "name": "Automatia SAM 3.7 Live Acceptance",
+      "namespace": "automatia_acceptance",
+      "version": "1.0.0",
+      "framework_min_version": "3.7.0",
+      "custom_class_tested": "",
+      "custom_race_tested": "automatia_acceptance:ratcaller",
+      "status": "LOAD_OR_SCRIPT_FAILURE",
+      "return_code": 2,
+      "mounted": true,
+      "elapsed_seconds": 219.57,
+      "process_log": "automatia-tests\\sam-3.7-live-acceptance-20261027\\sam37_acceptance.process.log",
+      "sam_log": "automatia-tests\\sam-3.7-live-acceptance-20261027\\sam37_acceptance.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [
+        "!!! [22:39:21] ERROR [SPELLS  ] grant: engine spell not built for 'automatia_acceptance:mystic_spark' (id 2000) \u2014 cannot grant."
+      ],
+      "interactive_walk": {
+        "enabled": false,
+        "delay_seconds": 0,
+        "duration_seconds": 0,
+        "gameplay_state_reported_w_held": false,
+        "player_position_before": null,
+        "player_position_during_walk": null,
+        "player_position_after_release": null,
+        "player_position_changed": false,
+        "controlled_quit_acknowledged": false,
+        "screenshot_count": 0,
+        "screenshots": []
+      },
+      "error": ""
+    }
+  ]
+}

@@ -11,6 +11,7 @@
 
 #include "main.hpp"
 #include "editor.hpp"
+#include "editor_stair_properties.hpp"
 #include "entity.hpp"
 #include "files.hpp"
 #include "player.hpp"
@@ -197,11 +198,38 @@ static std::string samItemCatalogPath;
 static std::string getSAMItemCatalogPath()
 {
     const char* home = std::getenv("HOME");
+    std::string homePath;
     if ( home == nullptr || home[0] == '\0' )
     {
-        return ".barony/sam_item_catalog.json";
+        homePath = ".barony/sam_item_catalog.json";
     }
-    return std::string(home) + "/.barony/sam_item_catalog.json";
+    else
+    {
+        homePath = std::string(home) + "/.barony/sam_item_catalog.json";
+    }
+
+    // The game exports the catalog to outputdir. On Windows this is the
+    // process working directory, which is also where the Steam-launched
+    // editor looks for its dialogue files. Preserve the per-user location
+    // when present, but fall back to the runtime export location.
+    std::ifstream homeCatalog(homePath);
+    if ( homeCatalog.is_open() )
+    {
+        return homePath;
+    }
+
+    std::string outputPath = outputdir[0] ? outputdir : ".";
+    if ( outputPath.back() != '/' && outputPath.back() != '\\' )
+    {
+        outputPath += "/";
+    }
+    outputPath += "sam_item_catalog.json";
+    std::ifstream outputCatalog(outputPath);
+    if ( outputCatalog.is_open() )
+    {
+        return outputPath;
+    }
+    return homePath;
 }
 
 static bool readCatalogInt(const rapidjson::Value& object, const char* name, Sint32& value)
@@ -2999,102 +3027,13 @@ void buttonOpenPrevMap(button_t* my)
 	messagetime = 60; // 60*50 ms = 3000 ms (3 seconds)
 }
 
-static void readDecorationInteractTextIntoSpriteProperties(const Entity* entity)
+static bool isCircuitWireForSpriteProperties(const Entity* entity)
 {
-	if ( !entity )
-	{
-		return;
-	}
-	char buf[256] = "";
-	int totalChars = 0;
-	for ( int i = 8; i < 60; ++i )
-	{
-		if ( entity->skill[i] != 0 && i != 28 )
-		{
-			for ( int c = 0; c < 4; ++c )
-			{
-				const char ch = static_cast<char>((entity->skill[i] >> (c * 8)) & 0xFF);
-				if ( ch == '\0' && i != 59 && entity->skill[i + 1] != 0 )
-				{
-					// Continue through packed text just like floor decorations.
-				}
-				else
-				{
-					buf[totalChars] = ch;
-					++totalChars;
-				}
-			}
-		}
-	}
-	if ( totalChars >= static_cast<int>(sizeof(buf)) )
-	{
-		totalChars = static_cast<int>(sizeof(buf)) - 1;
-	}
-	buf[totalChars] = '\0';
-	strncpy(spriteProperties[6], buf, 48);
-	strncpy(spriteProperties[7], buf + 48, 48);
-	strncpy(spriteProperties[8], buf + 96, 48);
-	strncpy(spriteProperties[9], buf + 144, 48);
-	spriteProperties[6][48] = '\0';
-	spriteProperties[7][48] = '\0';
-	spriteProperties[8][48] = '\0';
-	spriteProperties[9][48] = '\0';
-}
-
-static void writeDecorationInteractTextFromSpriteProperties(Entity* entity)
-{
-	if ( !entity )
-	{
-		return;
-	}
-	int totalChars = 0;
-	char checkChr = 'a';
-	const int kMaxCharacters = 192;
-	for ( int i = 8; i < 60 && totalChars < kMaxCharacters; ++i )
-	{
-		if ( i != 28 )
-		{
-			entity->skill[i] = 0;
-		}
-	}
-	for ( int i = 8; i < 60 && totalChars < kMaxCharacters; ++i )
-	{
-		if ( i == 28 )
-		{
-			continue;
-		}
-		for ( int c = 0; c < 4; ++c )
-		{
-			if ( totalChars >= 144 )
-			{
-				entity->skill[i] |= (spriteProperties[9][totalChars - 144]) << (c * 8);
-				checkChr = spriteProperties[9][totalChars - 144];
-			}
-			else if ( totalChars >= 96 )
-			{
-				entity->skill[i] |= (spriteProperties[8][totalChars - 96]) << (c * 8);
-				checkChr = spriteProperties[8][totalChars - 96];
-			}
-			else if ( totalChars >= 48 )
-			{
-				entity->skill[i] |= (spriteProperties[7][totalChars - 48]) << (c * 8);
-				checkChr = spriteProperties[7][totalChars - 48];
-			}
-			else
-			{
-				entity->skill[i] |= (spriteProperties[6][totalChars]) << (c * 8);
-				checkChr = spriteProperties[6][totalChars];
-			}
-			if ( checkChr == '\0' )
-			{
-				totalChars += (48 - (totalChars % 48));
-			}
-			else
-			{
-				++totalChars;
-			}
-		}
-	}
+	return entity
+		&& entity->flags[PASSABLE]
+		&& entity->flags[INVISIBLE]
+		&& entity->flags[NOUPDATE]
+		&& (entity->skill[28] == 1 || entity->skill[28] == 2);
 }
 
 void buttonSpriteProperties(button_t* my)
@@ -3113,6 +3052,7 @@ void buttonSpriteProperties(button_t* my)
 	if ( selectedEntity[0] == NULL && lastSelectedEntity[0] != NULL )
 	{
 		if ( checkSpriteType(lastSelectedEntity[0]->sprite) != 0
+			|| isCircuitWireForSpriteProperties(lastSelectedEntity[0])
 			|| lastSelectedEntity[0]->verticalLayerTransitionDelta != 0 )
 		{
 			selectedEntity[0] = lastSelectedEntity[0];
@@ -3132,9 +3072,10 @@ void buttonSpriteProperties(button_t* my)
 			strcpy(spriteProperties[i], "");
 		}
 
-		spriteType = selectedEntity[0]->verticalLayerTransitionDelta != 0
+			spriteType = selectedEntity[0]->verticalLayerTransitionDelta != 0
 			? 41
-			: checkSpriteType(selectedEntity[0]->sprite);
+			: (isCircuitWireForSpriteProperties(selectedEntity[0])
+				? 42 : checkSpriteType(selectedEntity[0]->sprite));
 		switch ( spriteType )
 		{
 			case 1: //monsters
@@ -3920,21 +3861,43 @@ void buttonSpriteProperties(button_t* my)
 					static_cast<int>(selectedEntity[0]->floorDecorationYOffset));
 				snprintf(spriteProperties[5], 5, "%d",
 					static_cast<int>(selectedEntity[0]->floorDecorationDestroyIfNoWall));
-				readDecorationInteractTextIntoSpriteProperties(selectedEntity[0]);
+				// Stair fields 6..10 are numeric. Leave packed interaction text untouched.
+				snprintf(spriteProperties[6], sizeof(spriteProperties[6]), "%d",
+					static_cast<int>(selectedEntity[0]->verticalLayerTransitionDelta));
+				snprintf(spriteProperties[7], sizeof(spriteProperties[7]), "%d",
+					static_cast<int>(selectedEntity[0]->verticalLayerTransitionScalePercent));
+				snprintf(spriteProperties[8], sizeof(spriteProperties[8]), "%d",
+					static_cast<int>(selectedEntity[0]->verticalLayerTransitionPitch));
+				snprintf(spriteProperties[9], sizeof(spriteProperties[9]), "%d",
+					static_cast<int>(selectedEntity[0]->verticalLayerTransitionRoll));
+				snprintf(spriteProperties[10], sizeof(spriteProperties[10]), "%d",
+					static_cast<int>(selectedEntity[0]->verticalLayerTransitionYawDegrees));
 				inputstr = spriteProperties[0];
 				cursorflash = ticks;
 				menuVisible = 0;
 				subwindow = 1;
 				// Reuse the exact floor-decoration property page so stairs expose
-				// model, direction, height/X/Y offsets, wall attachment and text.
+				// model, direction, height/X/Y offsets and wall attachment.
 				newwindow = 15;
 				subx1 = xres / 2 - 200;
 				subx2 = xres / 2 + 200;
-				suby1 = yres / 2 - 190;
-				suby2 = yres / 2 + 190;
-				strcpy(subtext, selectedEntity[0]->verticalLayerTransitionDelta > 0
-					? "Z Stair Up Decoration Properties:"
-					: "Z Stair Down Decoration Properties:");
+				suby1 = yres / 2 - 220;
+				suby2 = yres / 2 + 220;
+				strcpy(subtext, "Z Stair Properties:");
+				break;
+			case 42: // insulated wire
+				snprintf(spriteProperties[0], sizeof(spriteProperties[0]), "%d",
+					selectedEntity[0]->skill[29] != 0 ? 1 : 0);
+				inputstr = spriteProperties[0];
+				cursorflash = ticks;
+				menuVisible = 0;
+				subwindow = 1;
+				newwindow = 37;
+				subx1 = xres / 2 - 170;
+				subx2 = xres / 2 + 170;
+				suby1 = yres / 2 - 90;
+				suby2 = yres / 2 + 90;
+				strcpy(subtext, "Wire Properties:");
 				break;
 			default:
 				strcpy(message, "No properties available for current sprite.");
@@ -4554,7 +4517,8 @@ void buttonSpritePropertiesConfirm(button_t* my)
 	{
 		int spriteType = selectedEntity[0]->verticalLayerTransitionDelta != 0
 			? 41
-			: checkSpriteType(selectedEntity[0]->sprite);
+			: (isCircuitWireForSpriteProperties(selectedEntity[0])
+				? 42 : checkSpriteType(selectedEntity[0]->sprite));
 		switch ( spriteType )
 		{
 			case 1: //monsters
@@ -5320,15 +5284,48 @@ void buttonSpritePropertiesConfirm(button_t* my)
 				selectedEntity[0]->skill[0] = (Sint32)atoi(spriteProperties[0]);
 				break;
 			case 41:
+			{
+				// Reject before modifying any property or closing the dialog.
+				const int delta = editorStairDelta(spriteProperties[6],
+					selectedEntity[0]->authoredMapLayer, EDITOR_STAIR_HIGHEST_FLOOR);
+				if ( !delta )
+				{
+					strcpy(message, "Invalid stair destination. Check Floors.");
+					messagetime = 60;
+					return;
+				}
 				selectedEntity[0]->verticalLayerTransitionModel =
 					std::max(0, atoi(spriteProperties[0]));
 				selectedEntity[0]->verticalLayerTransitionRotation = static_cast<Sint16>(
-					std::max(-1, std::min(7, atoi(spriteProperties[1]))));
+					std::max(0, std::min(7, atoi(spriteProperties[1]))));
 				selectedEntity[0]->floorDecorationHeightOffset = (Sint32)atoi(spriteProperties[2]);
 				selectedEntity[0]->floorDecorationXOffset = (Sint32)atoi(spriteProperties[3]);
 				selectedEntity[0]->floorDecorationYOffset = (Sint32)atoi(spriteProperties[4]);
 				selectedEntity[0]->floorDecorationDestroyIfNoWall = (Sint32)atoi(spriteProperties[5]);
-				writeDecorationInteractTextFromSpriteProperties(selectedEntity[0]);
+				selectedEntity[0]->verticalLayerTransitionDelta = static_cast<Sint16>(delta);
+				selectedEntity[0]->verticalLayerTransitionScalePercent = std::max(25,
+					std::min(300, atoi(spriteProperties[7])));
+				selectedEntity[0]->verticalLayerTransitionPitch = static_cast<Sint16>(
+					std::max(-180, std::min(180, atoi(spriteProperties[8]))));
+				selectedEntity[0]->verticalLayerTransitionRoll = static_cast<Sint16>(
+					std::max(-180, std::min(180, atoi(spriteProperties[9]))));
+				selectedEntity[0]->verticalLayerTransitionYawDegrees = static_cast<Sint16>(
+					std::max(-180, std::min(180, atoi(spriteProperties[10]))));
+				selectedEntity[0]->yaw =
+					selectedEntity[0]->verticalLayerTransitionYawDegrees * (PI / 180.0);
+				selectedEntity[0]->pitch =
+					selectedEntity[0]->verticalLayerTransitionPitch * (PI / 180.0);
+				selectedEntity[0]->roll =
+					selectedEntity[0]->verticalLayerTransitionRoll * (PI / 180.0);
+				const real_t stairScale =
+					selectedEntity[0]->verticalLayerTransitionScalePercent / 100.0;
+				selectedEntity[0]->scalex = stairScale;
+				selectedEntity[0]->scaley = stairScale;
+				selectedEntity[0]->scalez = stairScale;
+				break;
+			}
+			case 42:
+				selectedEntity[0]->skill[29] = atoi(spriteProperties[0]) != 0 ? 1 : 0;
 				break;
 			default:
 				break;

@@ -10,6 +10,7 @@
 -------------------------------------------------------------------------------*/
 
 #include "main.hpp"
+#include "automatia_performance.hpp"
 #include "draw.hpp"
 #include "entity.hpp"
 #include "files.hpp"
@@ -1228,6 +1229,10 @@ static void uploadLightUniforms(view_t* camera, Shader& shader, Entity* entity, 
 	GL_CHECK_ERR(glUniform1f(
 		shader.uniform("uLightLayer"),
 		static_cast<GLfloat>(entity->visualLightmapLayer())));
+	GL_CHECK_ERR(glUniform1f(
+		shader.uniform("uLightHeightOrigin"),
+		static_cast<GLfloat>(-(entity->flags[OVERDRAW]
+			? entity->z : entity->worldRenderZ()) * 2.0 - 1.0)));
     const float cameraPos[4] = {(float)camera->x * 32.f, -(float)camera->z, (float)camera->y * 32.f, 1.f};
     GL_CHECK_ERR(glUniform4fv(shader.uniform("uCameraPos"), 1, cameraPos));
     if (mode == REALCOLORS) {
@@ -2922,11 +2927,69 @@ static bool shouldDrawClouds(const map_t& map, int* cloudtile = nullptr, bool fo
     return clouds;
 }
 
+static bool shouldGenerateFallbackCeiling(const bool cloudsVisible)
+{
+#ifdef EDITOR
+    // The editor's 3D viewport is an inspection view. Synthetic dungeon roofs
+    // hide the map when the camera is raised; authored ceiling tiles remain
+    // part of the map geometry and are still rendered normally.
+    (void)cloudsVisible;
+    return false;
+#else
+    return !cloudsVisible;
+#endif
+}
+
 #include "ui/Image.hpp"
 
-std::unordered_map<PlayableFloorId, std::vector<Chunk>> chunksByPlayableFloor;
+std::unordered_map<PlayableFloorId, FloorChunkCache> chunksByPlayableFloor;
 
-static std::vector<Chunk>& chunkCacheForFloor(const PlayableFloorId playableFloor)
+#ifdef AUTOMATIA_GAME_TEST_SEAMS
+namespace
+{
+constexpr std::size_t MAX_CHUNK_TEST_SNAPSHOT_COUNT = 64;
+GLuint chunkCacheTestObjectNames[MAX_CHUNK_TEST_SNAPSHOT_COUNT][5] = {};
+GLint chunkCacheTestIndexCounts[MAX_CHUNK_TEST_SNAPSHOT_COUNT] = {};
+std::size_t chunkCacheTestSnapshotCount = 0;
+int chunkCacheTestFailureAfterSuccessfulBuilds = -1;
+}
+
+void automatiaSetChunkCacheFailureAfterBuildsForTesting(int count) noexcept
+{
+    chunkCacheTestFailureAfterSuccessfulBuilds = count;
+}
+
+std::size_t automatiaGetChunkCacheSnapshotCountForTesting() noexcept
+{
+    return chunkCacheTestSnapshotCount;
+}
+
+bool automatiaCopyChunkCacheSnapshotForTesting(
+    std::size_t index, GLuint* names, std::size_t nameCount,
+    GLint* indexCount) noexcept
+{
+    if (!names || nameCount < 5 || !indexCount
+        || index >= chunkCacheTestSnapshotCount)
+    {
+        return false;
+    }
+    for (std::size_t object = 0; object < 5; ++object)
+    {
+        names[object] = chunkCacheTestObjectNames[index][object];
+    }
+    *indexCount = chunkCacheTestIndexCounts[index];
+    return true;
+}
+
+FloorChunkCache* automatiaGetActiveChunkCacheForTesting(
+    PlayableFloorId playableFloor) noexcept
+{
+    const auto found = chunksByPlayableFloor.find(playableFloor);
+    return found == chunksByPlayableFloor.end() ? nullptr : &found->second;
+}
+#endif
+
+static FloorChunkCache& chunkCacheForFloor(const PlayableFloorId playableFloor)
 {
     return chunksByPlayableFloor[playableFloor];
 }
@@ -3132,20 +3195,27 @@ void glDrawWorld(view_t* camera, int mode)
 #ifndef EDITOR
     // Mirage overlays never mutate map.tiles. Rebuild only this floor's
     // visual cache when its bounded overlay registry changes.
-    static std::unordered_map<PlayableFloorId, std::uint64_t>
-        illusionVisualRevisions;
     const std::uint64_t illusionRevision = IllusionMagic::visualRevision();
-    if (illusionVisualRevisions[renderFloor] != illusionRevision)
+    auto existingCache = chunksByPlayableFloor.find(renderFloor);
+    if (existingCache != chunksByPlayableFloor.end()
+        && existingCache->second.illusionVisualRevision != illusionRevision)
     {
         chunksByPlayableFloor.erase(renderFloor);
-        illusionVisualRevisions[renderFloor] = illusionRevision;
     }
 #endif
-    auto& chunks = chunkCacheForFloor(renderFloor);
-    if (chunks.empty())
+    auto cacheEntry = chunksByPlayableFloor.find(renderFloor);
+    if (cacheEntry == chunksByPlayableFloor.end()
+        || cacheEntry->second.chunks.empty())
     {
         createChunks(renderFloor);
+        cacheEntry = chunksByPlayableFloor.find(renderFloor);
     }
+    if (cacheEntry == chunksByPlayableFloor.end()
+        || cacheEntry->second.chunks.empty())
+    {
+        return;
+    }
+    auto& chunks = cacheEntry->second.chunks;
     const Sint32* renderFloorTiles =
         map.tilesForPlayableFloorRendering(renderFloor);
 #ifndef EDITOR
@@ -3328,7 +3398,7 @@ void glDrawWorld(view_t* camera, int mode)
                         auto& chunk = *pair.second;
                         chunk.build(
                             map,
-                            !rebuildClouds,
+                            shouldGenerateFallbackCeiling(rebuildClouds),
                             chunk.x,
                             chunk.y,
                             chunk.w,
@@ -3482,7 +3552,30 @@ void GO_SwapBuffers(SDL_Window* screen)
         main_framebuffer.draw(vidgamma);
     }
 	
-    SDL_GL_SwapWindow(screen);
+	{
+		AutomatiaPerformance::ScopedMeasurement measurement(
+			AutomatiaPerformance::Metric::PRESENT_CALL);
+		SDL_GL_SwapWindow(screen);
+	}
+	if (AutomatiaPerformance::collector().enabled())
+	{
+		const auto summary = AutomatiaPerformance::collector().recordPresentedFrame(
+			AutomatiaPerformance::Collector::Clock::now());
+		if (summary)
+		{
+			const std::string frameRecord = AutomatiaPerformance::serializeSummary(*summary);
+			const std::string costRecord = AutomatiaPerformance::serializeCostSummary(*summary);
+			if (frameRecord.size() < 900 && costRecord.size() < 900)
+			{
+				printlog("[AUTOMATIA PERF] %s", frameRecord.c_str());
+				printlog("[AUTOMATIA PERF] %s", costRecord.c_str());
+			}
+			else
+			{
+				printlog("[AUTOMATIA PERF] SUMMARY_REJECTED reason=logger_record_budget_exceeded");
+			}
+		}
+	}
     
 #ifndef EDITOR
     // enable HDR if desired
@@ -3502,8 +3595,27 @@ static inline void makeTexCoords(float x, float y, float tile) {
     chunkTexCoords[1] = floorf(fdivf(tile, dim) + y) / dim;
 }
 
-void Chunk::build(const map_t& map, bool ceiling, int startX, int startY, int w, int h,
-    PlayableFloorId playableFloor) {
+bool Chunk::build(const map_t& map, bool ceiling, int startX, int startY,
+    int w, int h, PlayableFloorId playableFloor,
+    const std::string& mapInstanceKey)
+{
+    Chunk candidate;
+    if (!candidate.buildInPlace(map, ceiling, startX, startY, w, h,
+            playableFloor, mapInstanceKey))
+    {
+        return false;
+    }
+    candidate.dithering.swap(dithering);
+    destroyBuffers();
+    *this = std::move(candidate);
+    return true;
+}
+
+bool Chunk::buildInPlace(const map_t& map, bool ceiling,
+    int startX, int startY, int w, int h,
+    PlayableFloorId playableFloor, const std::string& mapInstanceKey) {
+    try
+    {
     // Chunk uploads are synchronous, so retain the temporary vertex storage
     // between rebuilds instead of allocating four buffers for every dirty
     // chunk.  thread_local keeps this safe if editor/render work ever moves
@@ -3547,8 +3659,14 @@ void Chunk::build(const map_t& map, bool ceiling, int startX, int startY, int w,
     {
         std::fill(this->tiles.begin(), this->tiles.end(), 0);
         indices = 0;
-        buildBuffers(positions, texcoords, colors, lightLayers);
-        return;
+        if (!buildBuffers(positions, texcoords, colors, lightLayers))
+        {
+            indices = 0;
+            tiles.clear();
+            destroyBuffers();
+            return false;
+        }
+        return true;
     }
 
     const auto readTileVisuallySolid = [&](const int tileX, const int tileY,
@@ -3569,9 +3687,17 @@ void Chunk::build(const map_t& map, bool ceiling, int startX, int startY, int w,
         }
 #ifndef EDITOR
         if ((tileZ == FLOORLAYER
-                && IllusionMagic::hidesFloorAt(playableFloor, tileX, tileY))
+                && (mapInstanceKey.empty()
+                    ? IllusionMagic::hidesFloorAt(
+                        playableFloor, tileX, tileY)
+                    : IllusionMagic::hidesFloorAtForInstance(
+                        mapInstanceKey, playableFloor, tileX, tileY)))
             || (tileZ == OBSTACLELAYER
-                && IllusionMagic::hidesWallAt(playableFloor, tileX, tileY)))
+                && (mapInstanceKey.empty()
+                    ? IllusionMagic::hidesWallAt(
+                        playableFloor, tileX, tileY)
+                    : IllusionMagic::hidesWallAtForInstance(
+                        mapInstanceKey, playableFloor, tileX, tileY))))
         {
             return false;
         }
@@ -4165,103 +4291,258 @@ assert(lightLayers.size() == vertexCount);
 indices =
 	static_cast<int>(vertexCount);
 
-buildBuffers(
+if (!buildBuffers(
 	positions,
 	texcoords,
 	colors,
 	lightLayers
-);
+))
+{
+    indices = 0;
+    tiles.clear();
+    destroyBuffers();
+    return false;
+}
+return true;
+    }
+    catch (...)
+    {
+        indices = 0;
+        tiles.clear();
+        destroyBuffers();
+        return false;
+    }
 }
 
-void Chunk::buildBuffers(
+namespace
+{
+bool checkChunkGlErrors(const char* operation) noexcept
+{
+	bool success = true;
+	GLenum error = GL_NO_ERROR;
+	while ((error = glGetError()) != GL_NO_ERROR)
+	{
+		success = false;
+		printlog(
+			"[OpenGL]: chunk preparation failed after %s, type = 0x%x, message = %s",
+			operation,
+			error,
+			gl_error_string(error));
+	}
+	return success;
+}
+
+class ChunkGlStateGuard
+{
+public:
+	ChunkGlStateGuard() noexcept
+	{
+		if (!checkChunkGlErrors("pre-existing renderer state"))
+		{
+			return;
+		}
+#ifdef VERTEX_ARRAYS_ENABLED
+		glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousVertexArray);
+		if (!checkChunkGlErrors("querying the current vertex array"))
+		{
+			return;
+		}
+#endif
+		glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &previousArrayBuffer);
+		ready = checkChunkGlErrors("querying the current array buffer");
+	}
+
+	ChunkGlStateGuard(const ChunkGlStateGuard&) = delete;
+	ChunkGlStateGuard& operator=(const ChunkGlStateGuard&) = delete;
+
+	~ChunkGlStateGuard() noexcept
+	{
+		(void)restore();
+	}
+
+	bool restore() noexcept
+	{
+		if (!ready)
+		{
+			return false;
+		}
+		bool success = true;
+#ifdef VERTEX_ARRAYS_ENABLED
+		glBindVertexArray(static_cast<GLuint>(previousVertexArray));
+		success = checkChunkGlErrors(
+			"restoring the vertex-array binding") && success;
+#endif
+		glBindBuffer(GL_ARRAY_BUFFER,
+			static_cast<GLuint>(previousArrayBuffer));
+		success = checkChunkGlErrors(
+			"restoring the array-buffer binding") && success;
+		ready = false;
+		return success;
+	}
+
+	bool isReady() const noexcept { return ready; }
+
+private:
+	GLint previousVertexArray = 0;
+	GLint previousArrayBuffer = 0;
+	bool ready = false;
+};
+}
+
+bool Chunk::buildBuffers(
 	const std::vector<float>& positions,
 	const std::vector<float>& texcoords,
 	const std::vector<float>& colors,
-	const std::vector<float>& lightLayers
-) {
-    // create buffers
-#ifdef VERTEX_ARRAYS_ENABLED
-    if (!vao) {
-        GL_CHECK_ERR(glGenVertexArrays(1, &vao));
-    }
-    GL_CHECK_ERR(glBindVertexArray(vao));
-#endif
-    if (!vbo_positions) {
-        GL_CHECK_ERR(glGenBuffers(1, &vbo_positions));
-    }
-    if (!vbo_texcoords) {
-        GL_CHECK_ERR(glGenBuffers(1, &vbo_texcoords));
-    }
-    if (!vbo_colors) {
-        GL_CHECK_ERR(glGenBuffers(1, &vbo_colors));
-    }
-    if (!vbo_lightlayers) {
-        GL_CHECK_ERR(
-            glGenBuffers(
-                1,
-                &vbo_lightlayers
-            )
-        );
-    }
-    // upload positions
-    GL_CHECK_ERR(glBindBuffer(GL_ARRAY_BUFFER, vbo_positions));
-    GL_CHECK_ERR(glBufferData(GL_ARRAY_BUFFER, positions.size() * sizeof(float), positions.data(), GL_DYNAMIC_DRAW));
-#ifdef VERTEX_ARRAYS_ENABLED
-    GL_CHECK_ERR(glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr));
-    GL_CHECK_ERR(glEnableVertexAttribArray(0));
-#endif
-    
-    // upload texcoords
-    GL_CHECK_ERR(glBindBuffer(GL_ARRAY_BUFFER, vbo_texcoords));
-    GL_CHECK_ERR(glBufferData(GL_ARRAY_BUFFER, texcoords.size() * sizeof(float), texcoords.data(), GL_DYNAMIC_DRAW));
-#ifdef VERTEX_ARRAYS_ENABLED
-    GL_CHECK_ERR(glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, nullptr));
-    GL_CHECK_ERR(glEnableVertexAttribArray(1));
-#endif
-    
-    // upload colors
-    GL_CHECK_ERR(glBindBuffer(GL_ARRAY_BUFFER, vbo_colors));
-    GL_CHECK_ERR(glBufferData(GL_ARRAY_BUFFER, colors.size() * sizeof(float), colors.data(), GL_DYNAMIC_DRAW));
-#ifdef VERTEX_ARRAYS_ENABLED
-    GL_CHECK_ERR(glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 0, nullptr));
-    GL_CHECK_ERR(glEnableVertexAttribArray(2));
-#endif
-// upload exact structural light layers
-GL_CHECK_ERR(
-	glBindBuffer(
-		GL_ARRAY_BUFFER,
-		vbo_lightlayers
-	)
-);
+	const std::vector<float>& lightLayers)
+{
+	const std::size_t vertexCount = positions.size() / 3;
+	if (positions.size() % 3 != 0
+		|| texcoords.size() / 2 != vertexCount
+		|| texcoords.size() % 2 != 0
+		|| colors.size() / 3 != vertexCount
+		|| colors.size() % 3 != 0
+		|| lightLayers.size() != vertexCount
+		|| positions.size() > static_cast<std::size_t>(
+			std::numeric_limits<GLsizeiptr>::max()) / sizeof(float)
+		|| texcoords.size() > static_cast<std::size_t>(
+			std::numeric_limits<GLsizeiptr>::max()) / sizeof(float)
+		|| colors.size() > static_cast<std::size_t>(
+			std::numeric_limits<GLsizeiptr>::max()) / sizeof(float)
+		|| lightLayers.size() > static_cast<std::size_t>(
+			std::numeric_limits<GLsizeiptr>::max()) / sizeof(float)
+		|| positions.size() > static_cast<std::size_t>(
+			std::numeric_limits<GLint>::max()) / sizeof(float)
+		|| texcoords.size() > static_cast<std::size_t>(
+			std::numeric_limits<GLint>::max()) / sizeof(float)
+		|| colors.size() > static_cast<std::size_t>(
+			std::numeric_limits<GLint>::max()) / sizeof(float)
+		|| lightLayers.size() > static_cast<std::size_t>(
+			std::numeric_limits<GLint>::max()) / sizeof(float))
+	{
+		return false;
+	}
 
-GL_CHECK_ERR(
-	glBufferData(
-		GL_ARRAY_BUFFER,
-		lightLayers.size() * sizeof(float),
-		lightLayers.data(),
-		GL_DYNAMIC_DRAW
-	)
-);
+	ChunkGlStateGuard stateGuard;
+	if (!stateGuard.isReady())
+	{
+		return false;
+	}
+	auto checked = [](const char* operation, const auto& call) noexcept
+	{
+		call();
+		return checkChunkGlErrors(operation);
+	};
 
 #ifdef VERTEX_ARRAYS_ENABLED
-GL_CHECK_ERR(
-	glVertexAttribPointer(
-		3,
-		1,
-		GL_FLOAT,
-		GL_FALSE,
-		0,
-		nullptr
-	)
-);
-
-GL_CHECK_ERR(
-	glEnableVertexAttribArray(3)
-);
-#endif    
-#ifndef VERTEX_ARRAYS_ENABLED
-    GL_CHECK_ERR(glBindBuffer(GL_ARRAY_BUFFER, 0));
+	if (!vao
+		&& (!checked("creating the candidate vertex array",
+			[&]() { glGenVertexArrays(1, &vao); }) || !vao))
+	{
+		return false;
+	}
+	if (!checked("binding the candidate vertex array",
+		[&]() { glBindVertexArray(vao); }))
+	{
+		return false;
+	}
 #endif
+	auto ensureBuffer = [&](GLuint& buffer, const char* operation)
+	{
+		return buffer || (checked(operation, [&]() { glGenBuffers(1, &buffer); })
+			&& buffer != 0);
+	};
+	if (!ensureBuffer(vbo_positions, "creating the position buffer")
+		|| !ensureBuffer(vbo_texcoords, "creating the texture-coordinate buffer")
+		|| !ensureBuffer(vbo_colors, "creating the color buffer")
+		|| !ensureBuffer(vbo_lightlayers, "creating the light-layer buffer"))
+	{
+		return false;
+	}
+	auto upload = [&](GLuint buffer, const std::vector<float>& data,
+		const char* operation)
+	{
+		if (!checked("binding a candidate vertex buffer",
+			[&]() { glBindBuffer(GL_ARRAY_BUFFER, buffer); })
+			|| !checked(operation, [&]()
+			{
+				glBufferData(GL_ARRAY_BUFFER,
+					static_cast<GLsizeiptr>(data.size() * sizeof(float)),
+					data.empty() ? nullptr : data.data(), GL_DYNAMIC_DRAW);
+			}))
+		{
+			return false;
+		}
+		GLint allocatedBytes = -1;
+		if (!checked("checking the allocated vertex-buffer size",
+			[&]() { glGetBufferParameteriv(GL_ARRAY_BUFFER,
+				GL_BUFFER_SIZE, &allocatedBytes); }))
+		{
+			return false;
+		}
+		return allocatedBytes == static_cast<GLint>(
+			data.size() * sizeof(float));
+	};
+
+	if (!upload(vbo_positions, positions, "uploading candidate positions"))
+	{
+		return false;
+	}
+#ifdef VERTEX_ARRAYS_ENABLED
+	if (!checked("configuring candidate position attributes",
+		[&]() { glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr); })
+		|| !checked("enabling candidate position attributes",
+			[&]() { glEnableVertexAttribArray(0); }))
+	{
+		return false;
+	}
+#endif
+	if (!upload(vbo_texcoords, texcoords, "uploading candidate texture coordinates"))
+	{
+		return false;
+	}
+#ifdef VERTEX_ARRAYS_ENABLED
+	if (!checked("configuring candidate texture-coordinate attributes",
+		[&]() { glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, nullptr); })
+		|| !checked("enabling candidate texture-coordinate attributes",
+			[&]() { glEnableVertexAttribArray(1); }))
+	{
+		return false;
+	}
+#endif
+	if (!upload(vbo_colors, colors, "uploading candidate colors"))
+	{
+		return false;
+	}
+#ifdef VERTEX_ARRAYS_ENABLED
+	if (!checked("configuring candidate color attributes",
+		[&]() { glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 0, nullptr); })
+		|| !checked("enabling candidate color attributes",
+			[&]() { glEnableVertexAttribArray(2); }))
+	{
+		return false;
+	}
+#endif
+	if (!upload(vbo_lightlayers, lightLayers,
+		"uploading candidate light layers"))
+	{
+		return false;
+	}
+#ifdef VERTEX_ARRAYS_ENABLED
+	if (!checked("configuring candidate light-layer attributes",
+		[&]() { glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, 0, nullptr); })
+		|| !checked("enabling candidate light-layer attributes",
+			[&]() { glEnableVertexAttribArray(3); }))
+	{
+		return false;
+	}
+#else
+	if (!checked("unbinding the candidate array buffer",
+		[&]() { glBindBuffer(GL_ARRAY_BUFFER, 0); }))
+	{
+		return false;
+	}
+#endif
+	return stateGuard.restore();
 }
 
 void Chunk::destroyBuffers() {
@@ -4396,20 +4677,253 @@ void clearChunks() {
     currentSkyPlayableFloor = DEFAULT_PLAYABLE_FLOOR;
 }
 
-void createChunks(PlayableFloorId playableFloor) {
+bool PreparedChunkCache::readyFor(const map_t& sourceMap,
+    const PlayableFloorId playableFloor,
+    const std::string& expectedMapInstanceKey) const noexcept
+{
+    if (!prepared || caches.size() != 1
+        || sourceTiles == nullptr
+        || sourceMap.width != sourceWidth
+        || sourceMap.height != sourceHeight
+        || sourcePlayableFloor != playableFloor
+        || mapInstanceKey != expectedMapInstanceKey
+        || sourceMap.tilesForPlayableFloorRendering(playableFloor)
+            != sourceTiles
+        || sourceWidth <= 0 || sourceHeight <= 0
+        || sourceWidth > std::numeric_limits<int>::max() - 3
+        || sourceHeight > std::numeric_limits<int>::max() - 3)
+    {
+        return false;
+    }
+
     constexpr int chunkSize = 4;
-    auto& chunks = chunkCacheForFloor(playableFloor);
-    chunks.clear();
-    const int chunksWide = (map.width + chunkSize - 1) / chunkSize;
-    const int chunksHigh = (map.height + chunkSize - 1) / chunkSize;
-    chunks.reserve(static_cast<std::size_t>(chunksWide)
-        * static_cast<std::size_t>(chunksHigh));
-    for (int x = 0; x < map.width; x += chunkSize) {
-        for (int y = 0; y < map.height; y += chunkSize) {
-            chunks.emplace_back();
-            auto& chunk = chunks.back();
-            chunk.build(map, !shouldDrawClouds(map), x, y, chunkSize, chunkSize, playableFloor);
+    const std::size_t chunksWide = static_cast<std::size_t>(
+        (sourceWidth + chunkSize - 1) / chunkSize);
+    const std::size_t chunksHigh = static_cast<std::size_t>(
+        (sourceHeight + chunkSize - 1) / chunkSize);
+    if (chunksWide == 0 || chunksHigh == 0
+        || chunksWide > std::numeric_limits<std::size_t>::max() / chunksHigh
+        || expectedChunkCount != chunksWide * chunksHigh)
+    {
+        return false;
+    }
+
+    const auto floorCache = caches.find(playableFloor);
+    if (floorCache == caches.end()
+        || floorCache->second.chunks.size() != expectedChunkCount
+        || floorCache->second.illusionVisualRevision != illusionVisualRevision)
+    {
+        return false;
+    }
+#ifndef EDITOR
+    if (IllusionMagic::visualRevision() != illusionVisualRevision)
+    {
+        return false;
+    }
+#endif
+    return true;
+}
+
+bool prepareChunkCache(const map_t& sourceMap,
+    const PlayableFloorId playableFloor,
+    const std::string& mapInstanceKey,
+    PreparedChunkCache& prepared,
+    std::string& error)
+{
+#ifdef AUTOMATIA_GAME_TEST_SEAMS
+    chunkCacheTestSnapshotCount = 0;
+#endif
+    const auto setError = [&error](const char* message) noexcept
+    {
+        try
+        {
+            error = message;
         }
+        catch (...)
+        {
+            error.clear();
+        }
+    };
+    if (prepared.prepared || !prepared.caches.empty())
+    {
+        setError("prepared chunk cache token is already populated");
+        return false;
+    }
+    const Sint32* const sourceTiles =
+        sourceMap.tilesForPlayableFloorRendering(playableFloor);
+    if (sourceMap.width <= 0 || sourceMap.height <= 0
+        || sourceMap.width > std::numeric_limits<int>::max() - 3
+        || sourceMap.height > std::numeric_limits<int>::max() - 3
+        || !sourceTiles)
+    {
+        setError("candidate map has no renderable tiles for the requested floor");
+        return false;
+    }
+
+    try
+    {
+        PreparedChunkCache staged;
+        staged.sourceTiles = sourceTiles;
+        staged.sourceWidth = sourceMap.width;
+        staged.sourceHeight = sourceMap.height;
+        staged.sourcePlayableFloor = playableFloor;
+        staged.mapInstanceKey = mapInstanceKey;
+        auto inserted = staged.caches.emplace(
+            playableFloor, FloorChunkCache{});
+        if (!inserted.second)
+        {
+            setError("could not allocate candidate chunk-cache entry");
+            return false;
+        }
+        FloorChunkCache& floorCache = inserted.first->second;
+#ifndef EDITOR
+        const std::uint64_t sourceRevision = IllusionMagic::visualRevision();
+        floorCache.illusionVisualRevision = sourceRevision;
+#else
+        constexpr std::uint64_t sourceRevision = 0;
+#endif
+        constexpr int chunkSize = 4;
+        const int chunksWide = (sourceMap.width + chunkSize - 1) / chunkSize;
+        const int chunksHigh = (sourceMap.height + chunkSize - 1) / chunkSize;
+        if (chunksWide <= 0 || chunksHigh <= 0
+            || static_cast<std::size_t>(chunksWide)
+                > std::numeric_limits<std::size_t>::max()
+                    / static_cast<std::size_t>(chunksHigh))
+        {
+            setError("candidate chunk-grid dimensions overflow");
+            return false;
+        }
+        const std::size_t chunkCount = static_cast<std::size_t>(chunksWide)
+            * static_cast<std::size_t>(chunksHigh);
+        floorCache.chunks.reserve(chunkCount);
+        const bool fallbackCeiling = shouldGenerateFallbackCeiling(
+            shouldDrawClouds(sourceMap));
+        for (int x = 0; x < sourceMap.width; x += chunkSize)
+        {
+            for (int y = 0; y < sourceMap.height; y += chunkSize)
+            {
+                floorCache.chunks.emplace_back();
+                if (!floorCache.chunks.back().build(
+                        sourceMap, fallbackCeiling, x, y,
+                        chunkSize, chunkSize, playableFloor, mapInstanceKey))
+                {
+                    setError("candidate chunk CPU or GPU construction failed");
+                    return false;
+                }
+#ifdef AUTOMATIA_GAME_TEST_SEAMS
+                if (chunkCacheTestSnapshotCount < MAX_CHUNK_TEST_SNAPSHOT_COUNT)
+                {
+                    const Chunk& chunk = floorCache.chunks.back();
+                    const std::size_t snapshot = chunkCacheTestSnapshotCount++;
+                    chunkCacheTestObjectNames[snapshot][0] = chunk.vao;
+                    chunkCacheTestObjectNames[snapshot][1] = chunk.vbo_positions;
+                    chunkCacheTestObjectNames[snapshot][2] = chunk.vbo_texcoords;
+                    chunkCacheTestObjectNames[snapshot][3] = chunk.vbo_colors;
+                    chunkCacheTestObjectNames[snapshot][4] = chunk.vbo_lightlayers;
+                    chunkCacheTestIndexCounts[snapshot] = chunk.indices;
+                }
+                if (chunkCacheTestFailureAfterSuccessfulBuilds > 0
+                    && static_cast<std::size_t>(chunkCacheTestFailureAfterSuccessfulBuilds)
+                        == chunkCacheTestSnapshotCount)
+                {
+                    chunkCacheTestFailureAfterSuccessfulBuilds = -1;
+                    setError("injected candidate chunk-cache preparation failure");
+                    return false;
+                }
+#endif
+            }
+        }
+#ifndef EDITOR
+        if (IllusionMagic::visualRevision() != sourceRevision)
+        {
+            setError("illusion overlay state changed during chunk construction");
+            return false;
+        }
+#endif
+        staged.expectedChunkCount = chunkCount;
+        staged.illusionVisualRevision = sourceRevision;
+        error.clear();
+        prepared.caches.swap(staged.caches);
+        prepared.sourceTiles = staged.sourceTiles;
+        prepared.sourceWidth = staged.sourceWidth;
+        prepared.sourceHeight = staged.sourceHeight;
+        prepared.sourcePlayableFloor = staged.sourcePlayableFloor;
+        prepared.expectedChunkCount = staged.expectedChunkCount;
+        prepared.illusionVisualRevision = staged.illusionVisualRevision;
+        prepared.mapInstanceKey.swap(staged.mapInstanceKey);
+        prepared.prepared = true;
+        return true;
+    }
+    catch (...)
+    {
+        setError("candidate chunk-cache allocation failed");
+        return false;
+    }
+}
+
+void commitPreparedChunkCache(PreparedChunkCache& prepared) noexcept
+{
+    if (!prepared.prepared || prepared.caches.size() != 1
+        || prepared.sourceTiles == nullptr
+        || prepared.expectedChunkCount == 0)
+    {
+        printlog("[World State] Refusing to commit an incomplete prepared chunk cache.");
+        return;
+    }
+    chunksByPlayableFloor.swap(prepared.caches);
+    prepared.sourceTiles = nullptr;
+    prepared.sourceWidth = 0;
+    prepared.sourceHeight = 0;
+    prepared.sourcePlayableFloor = DEFAULT_PLAYABLE_FLOOR;
+    prepared.expectedChunkCount = 0;
+    prepared.illusionVisualRevision = 0;
+    prepared.mapInstanceKey.clear();
+    prepared.prepared = false;
+    // The candidate's sky plane is derived from its authored map geometry.
+    // Force the first destination draw to rebuild that map-affine resource.
+    currentSkyLayer = -1;
+    currentSkyPlayableFloor = DEFAULT_PLAYABLE_FLOOR;
+}
+
+void createChunks(PlayableFloorId playableFloor) {
+    PreparedChunkCache prepared;
+    std::string error;
+    if (!prepareChunkCache(map, playableFloor, {}, prepared, error))
+    {
+        printlog("[OpenGL] Failed to rebuild chunks for floor %d: %s.",
+            static_cast<int>(playableFloor), error.c_str());
+        return;
+    }
+    if (!prepared.readyFor(map, playableFloor, {}))
+    {
+        printlog("[OpenGL] Prepared chunk cache is not bound to the active map for floor %d.",
+            static_cast<int>(playableFloor));
+        return;
+    }
+    const auto staged = prepared.caches.find(playableFloor);
+    if (staged == prepared.caches.end())
+    {
+        printlog("[OpenGL] Prepared chunk cache is missing floor %d.",
+            static_cast<int>(playableFloor));
+        return;
+    }
+    const auto current = chunksByPlayableFloor.find(playableFloor);
+    if (current != chunksByPlayableFloor.end())
+    {
+        current->second.chunks.swap(staged->second.chunks);
+        std::swap(current->second.illusionVisualRevision,
+            staged->second.illusionVisualRevision);
+        return;
+    }
+    try
+    {
+        chunksByPlayableFloor.emplace(playableFloor,
+            std::move(staged->second));
+    }
+    catch (...)
+    {
+        printlog("[OpenGL] Could not publish rebuilt chunks for floor %d.",
+            static_cast<int>(playableFloor));
     }
 }
 
@@ -4427,7 +4941,7 @@ void updateChunks() {
 #ifndef EDITOR
 static ConsoleCommand ccmd_build_test_chunk("/build_test_chunk", "builds a chunk covering the whole level",
     [](int argc, const char* argv[]){
-    auto& chunks = chunkCacheForFloor(DEFAULT_PLAYABLE_FLOOR);
+    auto& chunks = chunkCacheForFloor(DEFAULT_PLAYABLE_FLOOR).chunks;
     chunks.emplace_back();
     auto& chunk = chunks.back();
     chunk.build(map, !shouldDrawClouds(map), 0, 0, map.width, map.height, DEFAULT_PLAYABLE_FLOOR);

@@ -181,6 +181,35 @@ size_t BaronyRNG::bytesRead() const {
     return bytes_read;
 }
 
+BaronyRNG::State BaronyRNG::snapshot() const
+{
+    State state;
+    state.seeded = seeded;
+    state.seed_size = seed_size;
+    state.i1 = i1;
+    state.i2 = i2;
+    state.bytes_read = static_cast<uint64_t>(bytes_read);
+    memcpy(state.seed.data(), seed, state.seed.size());
+    memcpy(state.buffer.data(), buf, state.buffer.size());
+    return state;
+}
+
+bool BaronyRNG::restore(const State& state) noexcept
+{
+    if (state.seed_size > 256)
+    {
+        return false;
+    }
+    seeded = state.seeded;
+    seed_size = state.seed_size;
+    i1 = state.i1;
+    i2 = state.i2;
+    bytes_read = static_cast<size_t>(state.bytes_read);
+    memcpy(seed, state.seed.data(), state.seed.size());
+    memcpy(buf, state.buffer.data(), state.buffer.size());
+    return true;
+}
+
 static inline void swap_byte(uint8_t& a, uint8_t& b) {
     uint8_t t = a;
     a = b;

@@ -1,0 +1,8 @@
+{
+  "automatia_suite_version": 1,
+  "name": "multiplayer-replay",
+  "stop_on_failure": true,
+  "tests": [
+    "multiplayer_determinism"
+  ]
+}

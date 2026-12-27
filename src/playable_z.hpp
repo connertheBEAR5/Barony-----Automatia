@@ -22,10 +22,36 @@
 using PlayableFloorId = std::int16_t;
 
 constexpr PlayableFloorId DEFAULT_PLAYABLE_FLOOR = 0;
-constexpr std::size_t MAX_PLAYABLE_FLOORS_PER_MAP = 64;
+constexpr std::size_t MAX_PLAYABLE_FLOORS_PER_MAP = 32;
+// Playable floor N is driven by authored map layer N, so ids and count are capped at 32.
 // Persistent schemas cannot include main.hpp's legacy MAPLAYERS macro.
 // This is the serialized authored structural-layer range: indices 0..31.
 constexpr std::size_t AUTHORED_MAP_LAYER_COUNT = 32;
+
+constexpr int authoredMapLayerStairSourceFloor(const int authoredMapLayer)
+{
+    return authoredMapLayer > 0 ? authoredMapLayer - 1 : 0;
+}
+
+constexpr bool authoredMapLayerStairTransitionIsInRange(
+    const int authoredMapLayer,
+    const int floorDelta,
+    const int highestPlayableFloor)
+{
+    if (authoredMapLayer < 0
+        || authoredMapLayer >= static_cast<int>(AUTHORED_MAP_LAYER_COUNT)
+        || (floorDelta != -1 && floorDelta != 1)
+        || highestPlayableFloor < 0)
+    {
+        return false;
+    }
+
+    const int sourceFloor = authoredMapLayerStairSourceFloor(authoredMapLayer);
+    const int destinationFloor = sourceFloor + floorDelta;
+    return sourceFloor <= highestPlayableFloor
+        && destinationFloor >= 0
+        && destinationFloor <= highestPlayableFloor;
+}
 
 struct SpatialSpawnContext
 {

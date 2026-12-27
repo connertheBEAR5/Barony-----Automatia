@@ -1,0 +1,16 @@
+{
+  "$schema": "https://spider12223.github.io/SAM-Framework/schemas/mod.schema.json",
+  "namespace": "greater_imp",
+  "name": "Greater Imp",
+  "author": "fireninjalol",
+  "version": "1.0.0",
+  "framework_min_version": "0.1.0",
+  "dependencies": [],
+  "classes": [],
+  "items": [],
+  "races": [
+    "races/lesser_imp.json"
+  ],
+  "plugins": [],
+  "description": "Adds the Imp as a standalone race."
+}

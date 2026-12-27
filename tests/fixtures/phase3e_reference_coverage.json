@@ -1,0 +1,36 @@
+{
+  "format": "barony-phase3e-reference-coverage",
+  "version": 1,
+  "capsule_session_id": "32cb7d26-50f8-4ce6-80f7-33354213e826",
+  "capsule_created_by_build": "v5.0.2",
+  "reference_run_id": "run-1793922719-1",
+  "reference_timeline": "automatia-tests/results/mcp-game/32cb7d26-50f8-4ce6-80f7-33354213e826/evidence/run-1793922719-1/timeline.jsonl",
+  "reference_timeline_sha256": "8f045eb8a64d9cbd0a5cfc6c99111703d30cab64f367a1651373eb95df4d2bc8",
+  "reference_metadata_build": "v5.0.2",
+  "approved_executable_sha256": "de49706b9173c156c967214de8f3e7cfdc9eddb9c1367d5ab3ec9fce66a9e161",
+  "recording_room_fixture_sha256": "254dde351be64918fb612b02d3b76210ef1c8de6e2542f511c13f13bd9fba608",
+  "capsule_component_sha256": {
+    "manifest.json": "620f193cc3085b340846636d9e51dac6a60ba669cc4dcdae891819a479c8f06f",
+    "checkpoint.json": "1ed94c50a57c50434aebe4701d18e0de004ed29c6fb3eaddc9e44eca1e9b4fd2",
+    "character.json": "2804b25f984c3896eb1650942b7d70852b67ad4b241fef79a7c8b2f920fdcd23",
+    "replay.json": "ab9e06e9fa7eb31beb5063597f45b20659944bbc45f896f94adf7559a22868ea",
+    "diagnostics.json": "89cf5ee17eb07f403b1362f10a560025325ac1f5b46fa9909a263e0fa67e6429",
+    "mcp_actions.json": "e0f293590d4154b042c903f2101e53410a5528bd14e34da6ee96b29387a61c30"
+  },
+  "hash_version": 1,
+  "comparison": "root_and_categories_exact",
+  "mandatory_samples": [
+    { "tick": 1124, "phase": "checkpoint_boundary" }
+  ],
+  "mandatory_ranges": [
+    { "start_tick": 1124, "end_tick": 1637, "phase": "post_simulation" }
+  ],
+  "action_stream_sha256": "e0f293590d4154b042c903f2101e53410a5528bd14e34da6ee96b29387a61c30",
+  "event_contract": {
+    "dispatch_tick": "exact_recorded_simulation_tick",
+    "consumption_order": "same_event_after_dispatch_before_next_required_event",
+    "consumption_tick_delta_min": 0,
+    "consumption_tick_delta_max": 0,
+    "source_frame_is_not_simulation_tick": true
+  }
+}

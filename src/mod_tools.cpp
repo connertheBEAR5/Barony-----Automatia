@@ -35,6 +35,7 @@ See LICENSE for details.
 #include "sam/framework/sam_items.hpp"
 #include "sam/framework/sam_monsters.hpp"
 #include "sam/framework/sam_races.hpp"
+#include "sam/framework/sam_spells.hpp"
 #include "sam/framework/sam_sounds.hpp"
 #endif
 #endif
@@ -3516,6 +3517,9 @@ std::string ItemTooltips_t::getCostOfSpellString(const int player, Item& item)
 node_t* ItemTooltips_t::getSpellNodeFromSpellID(int spellID)
 {
 	node_t* spellImageNode = nullptr;
+#if defined(SAM_FRAMEWORK_ENABLED) && !defined(EDITOR)
+	if ( spellID >= SAM_SPELL_ID_BASE ) { return SAMSpells::getIconNode(spellID); }
+#endif
 	if ( spellID >= NUM_SPELLS || spellID < SPELL_NONE )
 	{
 		return nullptr;
@@ -10217,6 +10221,12 @@ ClassHotbarConfig_t::ClassHotbar_t ClassHotbarConfig_t::ClassHotbars[NUMCLASSES]
 
 void ClassHotbarConfig_t::writeToFile(HotbarConfigType fileWriteType, HotbarConfigWriteMode writeMode)
 {
+	if ( fileWriteType == HOTBAR_LAYOUT_CUSTOM_CONFIG
+		&& (client_classes[clientnum] < 0 || client_classes[clientnum] >= NUMCLASSES) )
+	{
+		printlog("[JSON]: Custom hotbar layouts are only available for built-in classes.");
+		return;
+	}
 	std::string outputDir = "/config/";
 	if ( fileWriteType == HOTBAR_LAYOUT_DEFAULT_CONFIG )
 	{
@@ -10641,6 +10651,20 @@ void ClassHotbarConfig_t::init()
 void ClassHotbarConfig_t::assignHotbarSlots(const int player)
 {
 	int classnum = client_classes[player];
+	if ( classnum < 0 || classnum >= NUMCLASSES )
+	{
+		// Vanilla hotbar layout tables are indexed only by built-in classes.
+		// A SAM class supplies its own starting-item pins, which are restored here.
+		for ( int i = 0; i < NUM_HOTBAR_SLOTS; ++i )
+		{
+			players[player]->hotbar.slots()[i].item = 0;
+			players[player]->hotbar.slots()[i].resetLastItem();
+		}
+#if defined(SAM_FRAMEWORK_ENABLED) && !defined(EDITOR)
+		SAMClasses::reapplyHotbarPins(player);
+#endif
+		return;
+	}
 	auto& layoutDefault = players[player]->hotbar.useHotbarFaceMenu ? ClassHotbarsDefault[classnum].layoutModern : ClassHotbarsDefault[classnum].layoutClassic;
 	auto& layoutCustom = players[player]->hotbar.useHotbarFaceMenu ? ClassHotbars[classnum].layoutModern : ClassHotbars[classnum].layoutClassic;
 
@@ -10753,6 +10777,15 @@ void ClassHotbarConfig_t::assignHotbarSlots(const int player)
 			}
 		}
 	}
+#if defined(SAM_FRAMEWORK_ENABLED) && !defined(EDITOR)
+	// The vanilla layout replaces the initial hotbar. Restore SAM class item
+	// pins first, then put known race/class innate spells in free slots.
+	// New-game callers skip this rebuild entirely when loading a saved game.
+	if ( !loadingsavegame )
+	{
+		SAMClasses::reapplyHotbarPins(player);
+	}
+#endif
 }
 
 LocalAchievements_t LocalAchievements;

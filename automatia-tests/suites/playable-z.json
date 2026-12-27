@@ -1,0 +1,8 @@
+{
+  "automatia_suite_version": 1,
+  "name": "playable-z",
+  "description": "Playable-Z characterization checks.",
+  "tests": [
+    "playable_z_characterization"
+  ]
+}

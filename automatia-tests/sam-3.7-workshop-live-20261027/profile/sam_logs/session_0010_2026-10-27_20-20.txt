@@ -1,0 +1,88 @@
+
+╔══════════════════════════════════════════════════════╗
+║  S.A.M Framework v3.7.0                              ║
+║  Session #10 - 2026-10-27 20:20:35                   ║
+║  Barony v5.0.2 - PID 8172                            ║
+╚══════════════════════════════════════════════════════╝
+  Every function and event, with arguments and return values:
+  https://github.com/spider12223/SAM-Framework/blob/main/docs/function-reference.md
+
+
+── INIT ────────────────────────────────────────────────
+[20:20:35] INFO  [CORE    ] S.A.M logger ready - v3.7.0, session #10
+
+── MOD LOAD ────────────────────────────────────────────
+[20:20:35] INFO  [CORE    ] Automatia S.A.M manifest loader active
+[20:20:35] INFO  [CORE    ] S.A.M framework version 3.7.0
+[20:20:35] INFO  [CORE    ] Barony version v5.0.2
+[20:20:35] INFO  [CORE    ] Scanning mounted mod paths: 1
+[20:20:35] INFO  [ITEMS   ] Reserved framework item [sam:hunters_workbench] as runtime id 6000
+[20:20:35] INFO  [ITEMS   ] Runtime item boundary verified: vanilla [0, 539], total slots 25000, S.A.M [5000, 24999], capacity 20000
+[20:20:35] INFO  [CORE    ] Load order 1: [linked] Linked v1.0.0
+[20:20:35] INFO  [CORE    ] Valid S.A.M manifests ready: 1
+[20:20:35] INFO  [CORE    ] Class declarations registered: 0
+[20:20:36] INFO  [CATALOG ] Stable content entries: 2
+[20:20:36] INFO  [CATALOG ]   item:sam:hunters_workbench
+[20:20:36] INFO  [CATALOG ]   mod:linked@1.0.0#49d8f0a5f61ca85b
+[20:20:36] INFO  [CATALOG ] Content fingerprint: 6571f773c7a4af3c
+[20:20:36] INFO  [ITEMS   ] Installed live item definition [sam:hunters_workbench] into items[6000] using visual template 125
+[20:20:36] INFO  [ITEMS   ] Live S.A.M item definitions installed: 1
+[20:20:36] INFO  [ITEMS   ] Controlled construction passed [sam:hunters_workbench] runtime id 6000 name 'hunter's workbench'
+[20:20:36] INFO  [ITEMS   ] Controlled S.A.M item constructions passed: 1/1
+[20:20:36] INFO  [CATALOG ] Exported item catalog schema 1 with 1 item(s) to ./sam_item_catalog.json
+[20:20:36] INFO  [CORE    ] S.A.M initializing... (Barony v5.0.2)
+[20:20:36] INFO  [JS      ] runtime shut down.
+[20:20:36] INFO  [LUA     ] Lua 5.4 runtime initialized (mem cap 10MB, instr budget 500000, watchdog every 1000 instr).
+[20:20:36] INFO  [JS      ] QuickJS runtime initialized (mem cap 10MB, callback budget 250ms, watchdog on).
+[20:20:36] INFO  [WORKBENCH] Hunter's Workbench assets ready (35/35).
+[20:20:36] INFO  [ITEMS   ] Item [sam:hunters_workbench] custom inventory icon -> ./sam_builtin/workbench/Hunters_Toolkit.png
+[20:20:36] INFO  [ITEMS   ] Registering item: hunter's workbench [sam:hunters_workbench] -> slot 6000 (TOOL)
+[20:20:36] INFO  [WORKBENCH] Hunter's Workbench registered as item id 6000 [sam:hunters_workbench].
+[20:20:36] INFO  [WORKSHOP] Content id order: linked
+[20:20:36] INFO  [WORKSHOP] Found mod: Linked [linked] v1.0.0 (0 classes, 0 items, 0 monsters, 0 plugins)
+[20:20:36] INFO  [RACES   ] Registered race: Linked [linked:linked] -> id 200 on body human (STR 0 DEX 0 CON 0 INT 0 PER 0 CHR 0 HP 0 MP 0)
+[20:20:36] INFO  [LUA     ] Loaded script './/mods/3768823611/races/linked.lua' (on_event + on_tick registered).
+[20:20:36] INFO  [LUA     ] Loaded script: linked.lua (Lua) for race [linked:linked]
+
+── LOAD SUMMARY ────────────────────────────────────────
+  Mods loaded:    1
+  Classes:        0 registered (0 declared)
+  Items:          1 registered (0 declared)
+  Monsters:       0
+  Scripts:        1 (1 Lua, 0 JS/TS)
+  Patch ops:      0 applied across 0 file(s)
+  Plugins:        0 declared
+  Warnings:       0
+  Errors:         0
+  Load time:      949ms
+[20:20:36] INFO  [CORE    ] Item declarations registered: 1
+[20:20:36] INFO  [ITEMS   ] Public item catalog API ready: 1 registered, range [5000, 24999], capacity 20000
+[20:20:36] INFO  [CORE    ] S.A.M 3.7.0 runtime registries and sandbox lifecycle active
+
+── LOAD SUMMARY ────────────────────────────────────────
+  Mods loaded:    1
+  Classes:        0 registered (0 declared)
+  Items:          1 registered (0 declared)
+  Monsters:       0
+  Scripts:        0 (0 Lua, 0 JS/TS)
+  Patch ops:      0 applied across 0 file(s)
+  Plugins:        0 declared
+  Warnings:       0
+  Errors:         0
+  Load time:      950ms
+[20:20:57] INFO  [ITEMS   ] Re-applied 1 custom item(s) after a vanilla data reload (tooltips restored).
+[20:20:57] INFO  [MODELS  ]   model [sam_builtin/workbench/Hunters_Toolkit.vox] -> index 2411  (sam_builtin/workbench/Hunters_Toolkit.vox)
+[20:20:57] INFO  [MODELS  ]   model [sam_builtin/workbench/Hunters_Toolkit_FP.vox] -> index 2412  (sam_builtin/workbench/Hunters_Toolkit_FP.vox)
+[20:20:57] INFO  [MODELS  ] Registered 2 custom model(s); model table 2411 -> 2413.
+[20:20:57] INFO  [ITEMS   ] Item [sam:hunters_workbench] model 'sam_builtin/workbench/Hunters_Toolkit.vox' -> model index 2411
+[20:20:57] INFO  [ITEMS   ] Item [sam:hunters_workbench] model_fp 'sam_builtin/workbench/Hunters_Toolkit_FP.vox' -> model index 2412
+[20:21:01] INFO  [TEST    ] Playing as race linked:linked (id 200).
+
+── SESSION SUMMARY ─────────────────────────────────────
+  Duration:       0m 27s
+  Hooks fired:    0 (Lua+JS dispatches, 0 script deliveries)
+  API calls:      0
+  Script errors:  0
+  Warnings:       0 (gameplay)
+  Errors:         0 (gameplay)
+╚══════════════════════════════════════════════════════╝

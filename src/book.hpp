@@ -27,7 +27,9 @@ class BookParser_t
 {
 	static const int MAX_FILE_LENGTH = 192000;
 	const int versionJSON = 1;
+	bool booksLoaded = false;
 public:
+	void ensureLoaded();
 	bool booksRequireCompiling();
 	bool readCompiledBooks();
 	void writeCompiledBooks();

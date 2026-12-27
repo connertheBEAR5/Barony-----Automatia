@@ -1,0 +1,96 @@
+
+╔══════════════════════════════════════════════════════╗
+║  S.A.M Framework v3.7.0                              ║
+║  Session #7 - 2026-10-27 20:39:28                    ║
+║  Barony v5.0.2 - PID 20508                           ║
+╚══════════════════════════════════════════════════════╝
+  Every function and event, with arguments and return values:
+  https://github.com/spider12223/SAM-Framework/blob/main/docs/function-reference.md
+
+
+── INIT ────────────────────────────────────────────────
+[20:39:28] INFO  [CORE    ] S.A.M logger ready - v3.7.0, session #7
+
+── MOD LOAD ────────────────────────────────────────────
+[20:39:28] INFO  [CORE    ] Automatia S.A.M manifest loader active
+[20:39:28] INFO  [CORE    ] S.A.M framework version 3.7.0
+[20:39:28] INFO  [CORE    ] Barony version v5.0.2
+[20:39:28] INFO  [CORE    ] Scanning mounted mod paths: 1
+[20:39:28] INFO  [ITEMS   ] Reserved framework item [sam:hunters_workbench] as runtime id 6000
+[20:39:28] INFO  [ITEMS   ] Runtime item boundary verified: vanilla [0, 539], total slots 25000, S.A.M [5000, 24999], capacity 20000
+[20:39:28] INFO  [CORE    ] Load order 1: [juggler] Juggler mod v1.0.0
+[20:39:28] INFO  [CLASSES ] Registered class [juggler:juggler] as runtime id 1000 (Juggler)
+[20:39:28] INFO  [CORE    ] Valid S.A.M manifests ready: 1
+[20:39:28] INFO  [CORE    ] Class declarations registered: 1
+[20:39:29] INFO  [CATALOG ] Stable content entries: 3
+[20:39:29] INFO  [CATALOG ]   class:juggler:juggler
+[20:39:29] INFO  [CATALOG ]   item:sam:hunters_workbench
+[20:39:29] INFO  [CATALOG ]   mod:juggler@1.0.0#229ee627049e3692
+[20:39:29] INFO  [CATALOG ] Content fingerprint: a6e3137318d47d58
+[20:39:29] INFO  [ITEMS   ] Installed live item definition [sam:hunters_workbench] into items[6000] using visual template 125
+[20:39:29] INFO  [ITEMS   ] Live S.A.M item definitions installed: 1
+[20:39:29] INFO  [ITEMS   ] Controlled construction passed [sam:hunters_workbench] runtime id 6000 name 'hunter's workbench'
+[20:39:29] INFO  [ITEMS   ] Controlled S.A.M item constructions passed: 1/1
+[20:39:29] INFO  [CATALOG ] Exported item catalog schema 1 with 1 item(s) to ./sam_item_catalog.json
+[20:39:29] INFO  [CORE    ] S.A.M initializing... (Barony v5.0.2)
+[20:39:29] INFO  [JS      ] runtime shut down.
+[20:39:29] INFO  [LUA     ] Lua 5.4 runtime initialized (mem cap 10MB, instr budget 500000, watchdog every 1000 instr).
+[20:39:29] INFO  [JS      ] QuickJS runtime initialized (mem cap 10MB, callback budget 250ms, watchdog on).
+[20:39:29] INFO  [WORKBENCH] Hunter's Workbench assets ready (35/35).
+[20:39:29] INFO  [ITEMS   ] Item [sam:hunters_workbench] custom inventory icon -> ./sam_builtin/workbench/Hunters_Toolkit.png
+[20:39:29] INFO  [ITEMS   ] Registering item: hunter's workbench [sam:hunters_workbench] -> slot 6000 (TOOL)
+[20:39:29] INFO  [WORKBENCH] Hunter's Workbench registered as item id 6000 [sam:hunters_workbench].
+[20:39:29] INFO  [WORKSHOP] Content id order: juggler
+[20:39:29] INFO  [WORKSHOP] Found mod: Juggler mod [juggler] v1.0.0 (1 classes, 0 items, 0 monsters, 0 plugins)
+[20:39:29] INFO  [CLASSES ] Class [juggler:juggler] portrait -> .//mods/3766810831/portraits/juggler.png
+[20:39:29] INFO  [CLASSES ] Registering class: Juggler [juggler:juggler] -> runtime id 1000
+[20:39:29] INFO  [LUA     ] Loaded script './/mods/3766810831/classes/juggler.lua' (on_event registered).
+[20:39:29] INFO  [LUA     ] Loaded script: juggler.lua (Lua) for class [juggler:juggler]
+
+── LOAD SUMMARY ────────────────────────────────────────
+  Mods loaded:    1
+  Classes:        1 registered (1 declared)
+  Items:          1 registered (0 declared)
+  Monsters:       0
+  Scripts:        1 (1 Lua, 0 JS/TS)
+  Patch ops:      0 applied across 0 file(s)
+  Plugins:        0 declared
+  Warnings:       0
+  Errors:         0
+  Load time:      1014ms
+[20:39:29] INFO  [CORE    ] Item declarations registered: 1
+[20:39:29] INFO  [ITEMS   ] Public item catalog API ready: 1 registered, range [5000, 24999], capacity 20000
+[20:39:29] INFO  [CORE    ] S.A.M 3.7.0 runtime registries and sandbox lifecycle active
+
+── LOAD SUMMARY ────────────────────────────────────────
+  Mods loaded:    1
+  Classes:        1 registered (1 declared)
+  Items:          1 registered (0 declared)
+  Monsters:       0
+  Scripts:        0 (0 Lua, 0 JS/TS)
+  Patch ops:      0 applied across 0 file(s)
+  Plugins:        0 declared
+  Warnings:       0
+  Errors:         0
+  Load time:      1015ms
+[20:39:58] INFO  [ITEMS   ] Re-applied 1 custom item(s) after a vanilla data reload (tooltips restored).
+[20:39:58] INFO  [MODELS  ]   model [sam_builtin/workbench/Hunters_Toolkit.vox] -> index 2411  (sam_builtin/workbench/Hunters_Toolkit.vox)
+[20:39:58] INFO  [MODELS  ]   model [sam_builtin/workbench/Hunters_Toolkit_FP.vox] -> index 2412  (sam_builtin/workbench/Hunters_Toolkit_FP.vox)
+[20:39:58] INFO  [MODELS  ] Registered 2 custom model(s); model table 2411 -> 2413.
+[20:39:58] INFO  [ITEMS   ] Item [sam:hunters_workbench] model 'sam_builtin/workbench/Hunters_Toolkit.vox' -> model index 2411
+[20:39:58] INFO  [ITEMS   ] Item [sam:hunters_workbench] model_fp 'sam_builtin/workbench/Hunters_Toolkit_FP.vox' -> model index 2412
+[20:40:02] INFO  [CLASSES ] Applied stats for [juggler:juggler] (STR 0 DEX 3 CON -2 INT -2 PER 3 CHR 0 HP 5 MP -5 GOLD 200), 6 skill(s).
+[20:40:02] INFO  [CLASSES ] Applied loadout for [juggler:juggler]: 10 item stack(s).
+[20:40:02] INFO  [CLASSES ] Applied 1 starting spell(s) for [juggler:juggler].
+[20:40:02] INFO  [CLASSES ] Applied stats for [juggler:juggler] (STR 0 DEX 3 CON -2 INT -2 PER 3 CHR 0 HP 5 MP -5 GOLD 200), 6 skill(s).
+[20:40:02] INFO  [CLASSES ] Applied loadout for [juggler:juggler]: 10 item stack(s).
+[20:40:02] INFO  [CLASSES ] Applied 1 starting spell(s) for [juggler:juggler].
+
+── SESSION SUMMARY ─────────────────────────────────────
+  Duration:       0m 35s
+  Hooks fired:    0 (Lua+JS dispatches, 0 script deliveries)
+  API calls:      0
+  Script errors:  0
+  Warnings:       0 (gameplay)
+  Errors:         0 (gameplay)
+╚══════════════════════════════════════════════════════╝

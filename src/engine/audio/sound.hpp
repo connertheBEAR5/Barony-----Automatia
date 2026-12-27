@@ -19,6 +19,7 @@
 #ifdef USE_FMOD
 #include <fmod.hpp>
 #endif
+
 #ifdef USE_OPENAL
 #ifdef APPLE
 #include <OpenAL/al.h>
@@ -29,6 +30,7 @@
 #endif
 #endif
 #include <mutex>
+#include <memory>
 #include <queue>
 #ifdef USE_OPUS
 #ifdef NINTENDO
@@ -52,7 +54,51 @@ void setAudioDevice(const std::string& device);
 void setRecordDevice(const std::string& device);
 bool loadMusic();
 // Keeps a single non-spatial environmental loop scoped to the active map instance.
-// The implementation is a no-op for headless/no-audio builds.
+// Candidate ambience can be opened and started silently before map publication,
+// then transferred after commit. Destroying an uncommitted token releases only
+// its staged channel and leaves the currently active ambience untouched.
+// Commit outcomes describe resource publication, not measured audible output.
+enum class MapAmbienceCommitResult
+{
+	NoChange,
+	Applied,
+	PreviousRetained
+};
+
+class PreparedMapAmbience
+{
+public:
+	PreparedMapAmbience();
+	~PreparedMapAmbience();
+	PreparedMapAmbience(PreparedMapAmbience&&) noexcept;
+	PreparedMapAmbience& operator=(PreparedMapAmbience&&) noexcept;
+	PreparedMapAmbience(const PreparedMapAmbience&) = delete;
+	PreparedMapAmbience& operator=(const PreparedMapAmbience&) = delete;
+
+	// True when this token owns a structurally complete explicit outcome.
+	// This does not claim that the backend will confirm audible output.
+	bool readyForCommit() const noexcept;
+
+private:
+	struct Impl;
+	std::unique_ptr<Impl> impl_;
+	friend bool prepareMapAmbience(
+		const map_t&, const std::string&, PreparedMapAmbience&, std::string&);
+	friend MapAmbienceCommitResult commitPreparedMapAmbience(PreparedMapAmbience&) noexcept;
+#if defined(AUTOMATIA_GAME_TEST_SEAMS) && defined(USE_OPENAL)
+	friend bool automatiaExercisePreparedMapAmbienceForTesting() noexcept;
+#endif
+};
+
+bool prepareMapAmbience(
+	const map_t& map,
+	const std::string& mapInstanceKey,
+	PreparedMapAmbience& prepared,
+	std::string& error);
+MapAmbienceCommitResult commitPreparedMapAmbience(PreparedMapAmbience& prepared) noexcept;
+#if defined(AUTOMATIA_GAME_TEST_SEAMS) && defined(USE_OPENAL)
+bool automatiaExercisePreparedMapAmbienceForTesting() noexcept;
+#endif
 void syncMapAmbience(const map_t& map, const std::string& mapInstanceKey);
 void stopMapAmbience();
 void updateMapAmbience();
@@ -603,8 +649,12 @@ int OPENAL_CreateStreamSound(const char* name, OPENAL_BUFFER **buffer);
 
 void OPENAL_ChannelGroup_Stop(OPENAL_CHANNELGROUP* group);
 void OPENAL_ChannelGroup_SetVolume(OPENAL_CHANNELGROUP* group, float f);
-void OPENAL_Channel_SetChannelGroup(OPENAL_SOUND *channel, OPENAL_CHANNELGROUP *group);
+bool OPENAL_Channel_SetChannelGroup(OPENAL_SOUND *channel, OPENAL_CHANNELGROUP *group);
 void OPENAL_Channel_SetVolume(OPENAL_SOUND *channel, float f);
+// Writes AL_GAIN and verifies the effective gain by reading AL_GAIN back from
+// the source. This deliberately does not consume the context-global alGetError
+// queue, which may contain errors from unrelated audio operations.
+bool OPENAL_Channel_SetVolumeVerified(OPENAL_SOUND *channel, float f);
 float OPENAL_Channel_GetVolume(OPENAL_SOUND *channel);
 void OPENAL_Channel_Stop(void* channel);
 void OPENAL_Channel_Pause(OPENAL_SOUND* channel);
@@ -613,6 +663,9 @@ OPENAL_SOUND* OPENAL_CreateChannel(OPENAL_BUFFER* buffer);
 void OPENAL_Channel_Set3DAttributes(OPENAL_SOUND* channel, float x, float y, float z);
 void OPENAL_Channel_Play(OPENAL_SOUND* channel);
 void OPENAL_GetBuffer(OPENAL_SOUND* channel, OPENAL_BUFFER** buffer);
+// Read back AL_LOOPING for ordinary sources and verify the stream worker's
+// per-channel loop flag without consuming the context-global AL error queue.
+bool OPENAL_Channel_SetLoopVerified(OPENAL_SOUND* channel, ALboolean looping);
 void OPENAL_SetLoop(OPENAL_SOUND* channel, ALboolean looping);
 void OPENAL_Channel_GetPosition(OPENAL_SOUND* channel, unsigned int *position);
 void OPENAL_Sound_GetLength(OPENAL_BUFFER* buffer, unsigned int *length);
@@ -629,4 +682,9 @@ void* playSoundEntityLocal(Entity*, Uint16, Uint8);
 void* playSoundPlayer(int, Uint16, Uint8);
 void* playSoundNotification(Uint16, Uint8);
 void* playSoundNotificationPlayer(int, Uint16, Uint8);
+#endif
+
+#if defined(SAM_FRAMEWORK_ENABLED) && (defined(USE_FMOD) || defined(USE_OPENAL))
+// Stops locally active channels whose backing sound is sounds[index].
+int SAM_StopSoundChannels(Uint32 index);
 #endif

@@ -1,0 +1,28 @@
+# Evidence register | 2026-12-20
+
+[Status](STATUS.md) for current claims, [roadmap](MOD_DEVELOPMENT_ROADMAP.md) for work. Historical reports are evidence, not instructions. Below, TEMP means the local temporary directory. Temporary artifacts may expire. Missing evidence is not PASS.
+
+## Before edits
+
+Single master worktree `17d226ce3d1f12dd9cc3201bcd357502b531f1fc`. Uncollapsed `git status --porcelain=v1 -uall`: 148 modified, 13,277 untracked. TEMP/astra-baseline-26o05mga/before.txt SHA-256 `aeed503c5b7a40492cbeee1aafd1194afe73abee579382184d4d2e7e90b1dd9f`. Individual files rather than folded directories. Jcode v1.11.7 (632b29e76). Root instructions and overlay were injected and separately read. Neither edited. Routing via existing checkpoint. New-session loading NOT TESTED.
+
+## Current Release evidence
+
+- EDITOR-01: buttonSpritePropertiesConfirm case 41 clamped magnitude, not destination, and packed numeric fields 6..9 into skill words consumed by playableLayerStairInteractText. Pre-fix source regression `438208b462` FAILED at the old writer as expected. Replaced the assertion requiring that writer with mutation guards. Added parser checks over 32 layers by 61 deltas plus malformed and signed inputs. Preview now shows source and destination without rewriting incomplete input. Confirmation rejects before property writes. No map format or game change.
+- MSVC comparison `5741762fqk` in baseline scratch directory: extracted old/new switch bodies with field doubles, not a linked GUI. Floor zero, delta -1 and model edit: unchanged false then true. Valid +2 accepted both. Packed ABC word `434241` became `3100322b` before, stayed `434241` after. Does not recover previously damaged maps.
+- `4689736y9l` built game, editor and tests. CTest 3/3 VERIFIED: custom_dialogue_document, text_source_script, playable_z_characterization. `626068sric` rebuilt and passed 13/13 (rerun on the current tree at 2026-12-20 23:01 after the final editor string change): vertical_navigation, cross_floor_path, player_movement_math, minimimic_authored_characterization, procedural_room_generation, sam_room_generation, sam_framework_refresh, vr_pose_replay, vr_ui_math, vr_controls, vr_gestures, vr_item_pose, vr_model_profile. Not a full gate. [Commands](architecture/workflow.md).
+- Pre-SDL `536603o6bo` exit 0, TEMP/astra-z3-1fks19d1/output.txt. [Invoked cases](../tests/playable_z_runtime_characterization.cpp), runPlayableZRuntimeCharacterization: one-floor control, isolation, transitions, navigation, saves and ambience. Graphical CTest still disabled. Task outputs under TEMP/jcode-bg-tasks when retained.
+- SHA-256: barony.exe 20,969,984 bytes `1f667809ac9bb5298ffa2d329f3f149cc520c94b2476cdea0cec0df57680d60c` unchanged. editor.exe 2,775,040 bytes `f2bbd49ab4ed22af99fa4f8989e4afb3d3269d62f1df96133e877affb105c879` (before `2f00abc9bf1b63f49f3b73e32c8c920d9d9b2089081c2b35a68526c2dada9eaa`).
+
+## Earlier records and conflicts
+
+- October [README](../README.md), [BUILD](BUILD.md), [architecture](ARCHITECTURE.md), [testing](TESTING.md) and old status table describe earlier profiles. Steam OFF and 33 tests are not current. [Multiplayer](MULTIPLAYER.md) distinguishes completed and interrupted scale attempts. Not rerun. [VR](VR.md) and [pose notes](../BARONY_VR_HELD_ITEM_POSES.md) do not certify hardware. [Timing audit](AUTOMATIA_PERFORMANCE_TIMING_AUDIT.md) is not a laptop baseline.
+- December 18-19 [checkpoint](AI_CHECKPOINT.md) and [Playable-Z](PLAYABLE_Z.md): later normal-start evidence supersedes early NOT TESTED. Re-read TEMP/playable-z-flor-ID/profile/sam_log.txt assertions: `lgy2cwpx` stopped X=91.86, light 165/0 and `gafzlnn0` continued X=171.43, light 0/0 (2/0 each). `2dkl8t7i` held Use to (28,40), 1/0. Previously pending reciprocal and blocked controls: `0m_7m_m1` reached (28,40), returned (60,88), camera/shared 168/0, 3/0. `s8d9o634` stayed (56,88), 2/0. These are mod assertions, not recovered wrapper exits or a fresh launch. Short presses, Unicode wrapper error, bad Z0 assignment and zero-glow combined failure remain failures. Window captures reported historically, not reassessed. No live /loadmap.
+- [SAM](SAM_MODDING.md) reports Lua/JS controls. Source confirms 3.8.0. No matching authorized 1.11 package established by limited root and Downloads naming check. Do not infer version ordering across products.
+- [Master plan](Barony_Automatia_JCode_Master_Plan.md), [matrix](AUTOMATIA_JCODE_ACCEPTANCE_MATRIX.md), [issues](AUTOMATIA_JCODE_ISSUES.md), [progress](AUTOMATIA_JCODE_PROGRESS.md) and previous checkpoint sections are history. November [fresh attempt](AUTOMATIA_PHASE3E_FRESH_ACCEPTANCE_20261105.md) failed/blocked during fixture load. [Exact replay](AUTOMATIA_PHASE3E_EXACT_REPLAY_20261106.md) remains FAIL. Later detached/schema work is not authoritative acceptance. See [owner goal](AI_MASTER_GOAL.md), not an old NEXT paragraph.
+
+## Preservation and navigation checks
+
+Owner goal SHA-256 before and after `70400e785533ecdf4dc47988734cbd2f27d8c168524b6739e693b245e393d3c1`. Pre-handoff checkpoint payload `caf7d41d3c3ca1d0b4a23f5958cdcfc821d3bec11480d83b6628e9e133f3cb78` retained below the new handoff. No historical file transfers. Scoped source comparison against working copies, not HEAD alone. No game process left by the pre-SDL check. No Steam, external, headset, graphical or replay session launched.
+
+Desktop review: [intro](architecture/README.md) separates creator, game and test tools before code. [Atlas pilot](knowledge/pilot.md) resolves three concrete questions without loading reports. [Demo](demo/DEMONSTRATION_GUIDE.md) traces statements to this record. Relative file links and card spellings checked locally. This is not a usability study or an independent teammate walkthrough.

@@ -9,6 +9,8 @@
 
 -------------------------------------------------------------------------------*/
 #pragma once
+
+#include <cstdint>
 // ============================================================
 // LAYERED LIGHTMAP HELPERS
 //
@@ -171,10 +173,23 @@ enum LightSourceTag : Uint8
 	LIGHT_SOURCE_GHOST_GREEN_SNEAKING_AMBIENT,
 	LIGHT_SOURCE_GHOST_RED_SNEAKING_AMBIENT,
 	LIGHT_SOURCE_GHOST_PINK_SNEAKING_AMBIENT,
-	LIGHT_SOURCE_GHOST_WHITE_SNEAKING_AMBIENT
+	LIGHT_SOURCE_GHOST_WHITE_SNEAKING_AMBIENT,
+	// Keep new source tags at the end so existing in-memory identifiers remain stable
+	// while callback-owned magic Light resources gain typed IDs.
+	LIGHT_SOURCE_MAGIC_LIGHT,
+		LIGHT_SOURCE_MAGIC_LIGHT_FLICKER,
+		LIGHT_SOURCE_MAGIC_SHADE,
+		LIGHT_SOURCE_MAGIC_SHADE_FLICKER,
+		LIGHT_SOURCE_ASSIST_SHRINE,
+		LIGHT_SOURCE_WALL_TORCH,
+		LIGHT_SOURCE_WALL_TORCH_FLICKER
 };
 
 LightSourceTag lightSourceTagForName(const char* name);
+// Returns the canonical LightDef key for a source tag, or nullptr when the
+// tag is unknown or has no stable authored definition. This is a name lookup,
+// not permission to recreate a runtime light without its map-affine ownership.
+const char* lightSourceNameForTag(LightSourceTag sourceTag);
 
 typedef struct light_t
 {
@@ -198,6 +213,48 @@ typedef struct light_t
 	// a pointer to the light's location in a list
 	node_t* node;
 } light_t;
+
+// Stable within a matching production build. Covers all value fields and the
+// generated per-tile contribution payload, but intentionally excludes pointers.
+std::uint64_t runtimeLightFieldFingerprint(const light_t& light) noexcept;
+
+// Replaces a reconstructed Light's cached contribution slices with the exact
+// captured runtime field without changing shared lightmap sums. Candidate restore
+// applies all validated cached fields once, in their captured Light-list order,
+// after reconstruction is complete. The caller must have bound the candidate map
+// and floor lightmaps as the active runtime context. Ownership and fingerprint
+// validation remain mandatory at the caller.
+bool restoreRuntimeLightContributionField(
+	light_t& light,
+	const Sint32* contributionLayers,
+	Sint32 contributionLayerCount,
+	const vec4_t* contributions,
+	std::size_t contributionCount
+);
+
+// Builds the production Light field for candidate activation without adding the
+// generated field to shared lightmaps. The captured field is installed separately
+// before the ordered aggregate is applied.
+light_t* buildRuntimeLightFieldOnPlayableFloor(
+	int index,
+	Sint32 x,
+	Sint32 y,
+	PlayableFloorId playableFloor,
+	Sint32 layer,
+	Sint32 radius,
+	float r,
+	float g,
+	float b,
+	float a,
+	float exp,
+	bool shadows
+);
+
+// Applies already-validated runtime Light fields to the active candidate's raw
+// lightmaps in the exact list order supplied by the captured graph.
+bool applyRuntimeLightContributionFieldsInOrder(
+	const std::vector<const light_t*>& orderedLights
+);
 
 light_t* lightSphereShadow(
 	int index,

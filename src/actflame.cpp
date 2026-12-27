@@ -14,6 +14,7 @@
 #include "collision.hpp"
 #include "entity.hpp"
 #include "prng.hpp"
+#include "automatia_network_session.hpp"
 #include "player.hpp"
 #include "draw.hpp"
 #include "light.hpp"
@@ -171,7 +172,9 @@ Entity* spawnFlame(Entity* parentent, Sint32 sprite )
 		return nullptr;
 	}
 #endif
-	if ( *cvar_flame_use_vismap && !intro )
+	// Visibility depends on render frames. The explicit test provider creates
+	// particles consistently and compares their state without excluding hashes.
+	if ( *cvar_flame_use_vismap && !intro && !AutomatiaNetworkSession::enabled() )
 	{
 		if ( parentent->behavior != actPlayer
 			&& parentent->behavior != actPlayerLimb

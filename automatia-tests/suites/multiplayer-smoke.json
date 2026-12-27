@@ -1,0 +1,6 @@
+{
+  "automatia_suite_version": 1,
+  "name": "multiplayer-smoke",
+  "stop_on_failure": true,
+  "tests": ["multiplayer_connection"]
+}

@@ -29,6 +29,27 @@
 
 #include "sam_js_runtime.hpp"
 #include "sam_lua_runtime.hpp" // Part 2: sam_fire_hook cross-dispatches to Lua scripts too
+#include "sam_test.hpp"
+#include "sam_speed.hpp"
+#include "sam_loot.hpp"
+#include "sam_settings.hpp"
+#include "sam_mp_input.hpp" // script-held gameplay controls
+
+// These shared 3.6 helpers are implemented by the Lua runtime integration. Keep
+// their declarations local until its public header is updated by the Lua slice.
+namespace SAMLua
+{
+	bool recruitFollower(long long leaderArg, long long monsterUid, const char* who);
+	struct LimbInfo
+	{
+		int sprite = 0;
+		std::string model;
+		bool visible = false;
+		double x = 0, y = 0, z = 0, yaw = 0, pitch = 0, roll = 0;
+		double focalx = 0, focaly = 0, focalz = 0, scalex = 0, scaley = 0, scalez = 0;
+	};
+	bool limbInfo(long long ownerUid, const std::string& part, LimbInfo& out);
+}
 #include "sam_logger.hpp"
 #include "sam_errors.hpp"   // writeFileAtomic
 
@@ -54,6 +75,7 @@ extern "C" {
 // (mirrors sam_lua_runtime). Standalone (this PoC) uses a logging stub.
 #if defined(__has_include) && __has_include("items.hpp")
 #	define SAM_JS_HAVE_BARONY 1
+#	include "sam_net.hpp" // one-time warnings for refused script controls
 #	include "main.hpp"
 #	include "game.hpp"
 #	include "items.hpp"
@@ -73,6 +95,9 @@ extern "C" {
 #	include "sam_monster_patches.hpp" // v0.7.0 F5: SAMMonsterPatch::set
 #	include "sam_monsters.hpp" // SAMMonsters::traitBitForName (sam_monster_has_trait)
 #	include "sam_combat.hpp" // species damage resistance + the on_damage_multiplier hook
+#	include "sam_camera.hpp"
+#	include "sam_rules.hpp"
+#	include "sam_music.hpp"
 #	include "sam_bodies.hpp"   // runtime model control (sam_set_model)
 #	include "sam_spells.hpp"  // custom-spell registry (sam_grant_spell)
 #	include "sam_sounds.hpp"  // custom sounds (resolve "ns:sound" ids in sam_play_sound)
@@ -1066,6 +1091,120 @@ namespace
 		const char* b = SAMLua::actionBinding(player, action);
 		if ( !b || !b[0] ) { return JS_NULL; }
 		return JS_NewString(ctx, b);
+	}
+
+	static bool samJsReqStr(JSContext* ctx, int argc, JSValueConst* argv, int i,
+		const char* who, std::string* out);
+
+	JSValue js_sam_hold_input(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t player = -1;
+		if ( !samJsReqI32(ctx, argc, argv, 0, &player, "sam_hold_input") ) { return JS_FALSE; }
+		std::string action;
+		if ( !samJsReqStr(ctx, argc, argv, 1, "sam_hold_input", &action) ) { return JS_FALSE; }
+		double strength = 1.0;
+		if ( samHasArg(argc, argv, 2) && !samJsReqF64(ctx, argc, argv, 2, &strength, "sam_hold_input") ) { return JS_FALSE; }
+#ifdef SAM_JS_HAVE_BARONY
+		std::string why;
+		if ( !SAMScriptInput::hold(player, action, (float)strength, 0, &why) )
+		{
+			SAMNet::warnOnce("sam_hold_input:" + why, "sam_hold_input refused: " + why);
+			return JS_FALSE;
+		}
+		return JS_TRUE;
+#else
+		(void)player; (void)strength;
+		return JS_FALSE;
+#endif
+	}
+
+	JSValue js_sam_press_input(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t player = -1;
+		if ( !samJsReqI32(ctx, argc, argv, 0, &player, "sam_press_input") ) { return JS_FALSE; }
+		std::string action;
+		if ( !samJsReqStr(ctx, argc, argv, 1, "sam_press_input", &action) ) { return JS_FALSE; }
+		int32_t ticksToHold = 3;
+		if ( samHasArg(argc, argv, 2) )
+		{
+			double requestedTicks = 3.0;
+			if ( !samJsNum(ctx, argv[2], &requestedTicks) || std::trunc(requestedTicks) != requestedTicks )
+			{
+				SAM_ERROR("JS", "sam_press_input: argument 3 must be an integer number of ticks.");
+				return JS_FALSE;
+			}
+			// Clamp before conversion so large finite inputs cannot overflow int32.
+			requestedTicks = std::max(1.0, std::min(3000.0, requestedTicks));
+			ticksToHold = (int32_t)requestedTicks;
+		}
+
+#ifdef SAM_JS_HAVE_BARONY
+		std::string why;
+		if ( !SAMScriptInput::hold(player, action, 1.f, ticksToHold, &why) )
+		{
+			SAMNet::warnOnce("sam_press_input:" + why, "sam_press_input refused: " + why);
+			return JS_FALSE;
+		}
+		return JS_TRUE;
+#else
+		(void)player;
+		return JS_FALSE;
+#endif
+	}
+
+	JSValue js_sam_release_input(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t player = -1;
+		if ( !samJsReqI32(ctx, argc, argv, 0, &player, "sam_release_input") ) { return JS_FALSE; }
+		std::string action;
+		if ( samHasArg(argc, argv, 1) && !JS_IsNull(argv[1]) && !JS_IsUndefined(argv[1]) )
+		{
+			const char* s = JS_ToCString(ctx, argv[1]);
+			if ( !s ) { return JS_FALSE; }
+			action = s;
+			JS_FreeCString(ctx, s);
+		}
+#ifdef SAM_JS_HAVE_BARONY
+		const int released = SAMScriptInput::release(player, action);
+		if ( released < 0 )
+		{
+			SAMNet::warnOnce("sam_release_input:" + std::to_string(player),
+				"sam_release_input: player " + std::to_string(player) + " does not play on this machine.");
+		}
+		return released >= 0 ? JS_TRUE : JS_FALSE;
+#else
+		(void)player;
+		return JS_FALSE;
+#endif
+	}
+
+	JSValue js_sam_set_facing(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t player = -1;
+		if ( !samJsReqI32(ctx, argc, argv, 0, &player, "sam_set_facing") ) { return JS_FALSE; }
+		if ( !samHasArg(argc, argv, 1) )
+		{
+			SAM_ERROR("JS", "sam_set_facing: argument 2 (the angle) is required.");
+			return JS_FALSE;
+		}
+		double yaw = 0.0;
+		if ( JS_ToFloat64(ctx, &yaw, argv[1]) < 0 ) { return JS_FALSE; }
+#ifdef SAM_JS_HAVE_BARONY
+		std::string why;
+		if ( !SAMScriptInput::setFacing(player, yaw, &why) )
+		{
+			SAMNet::warnOnce("sam_set_facing:" + why, "sam_set_facing refused: " + why);
+			return JS_FALSE;
+		}
+		return JS_TRUE;
+#else
+		(void)player; (void)yaw;
+		return JS_FALSE;
+#endif
 	}
 
 	JSValue js_sam_get_inventory_count(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
@@ -2565,7 +2704,7 @@ namespace
 		if ( c ) { JS_FreeCString(ctx, c); }
 		if ( t < 0 || t >= NUM_ITEM_SLOTS ) { return JS_FALSE; }
 		const ItemType ty = (ItemType)t;
-		// All ELEVEN traits a mod may declare. See the Lua twin: the bit a custom item declared
+		// All twelve recognized traits. See the Lua twin: the bit a custom item declared
 		// (ItemGeneric::samTraits) OR the engine's predicate for a vanilla one. Four of these had
 		// no reader anywhere before.
 		const Uint64 declared = ::items[t].samTraits;
@@ -2580,9 +2719,10 @@ namespace
 		if ( u == "TINKER_THROWABLE" ) { return JS_NewBool(ctx, ( declared & SAMItemTrait::TINKER_THROWABLE ) ? 1 : 0); }
 		if ( u == "USABLE" )           { return JS_NewBool(ctx, ( declared & SAMItemTrait::USABLE ) ? 1 : 0); }
 		if ( u == "BEATITUDE_AC" )     { return JS_NewBool(ctx, ( declared & SAMItemTrait::BEATITUDE_AC ) ? 1 : 0); }
+		if ( u == "UNBREAKABLE" )      { return JS_NewBool(ctx, samItemIsUnbreakable(declared) ? 1 : 0); }
 		SAM_ERROR("JS", "sam_item_has_trait: unknown trait '" + u + "'. Valid: RANGED, QUIVER, FOCI,"
 			" INSTRUMENT, THROWN_BALL, SHIELD_SLOT, POTION_BAD, AUTOMATON_FOOD, TINKER_THROWABLE,"
-			" USABLE, BEATITUDE_AC.");
+			" USABLE, BEATITUDE_AC, UNBREAKABLE.");
 		return JS_FALSE;
 	}
 
@@ -2918,6 +3058,19 @@ namespace
 		int64_t uid = 0;
 		if ( !samJsReqI32Wide(ctx, argc, argv, 0, &uid, "sam_remove_entity") ) { return JS_FALSE; }
 		return JS_NewBool(ctx, SAMLua::queueRemoveEntity((unsigned int)uid, "sam_remove_entity") ? 1 : 0);
+	}
+
+	JSValue js_sam_make_follower(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int64_t leader = 0, uid = 0;
+		if ( !samJsReqI32Wide(ctx, argc, argv, 0, &leader, "sam_make_follower") ) { return JS_FALSE; }
+		if ( !samJsReqI32Wide(ctx, argc, argv, 1, &uid, "sam_make_follower") ) { return JS_FALSE; }
+#ifdef SAM_JS_HAVE_BARONY
+		return JS_NewBool(ctx, SAMLua::recruitFollower((long long)leader, (long long)uid, "sam_make_follower") ? 1 : 0);
+#else
+		return JS_FALSE;
+#endif
 	}
 
 	// sam_spawn_companion(player, model_id [, scale]) -> uid | null. Twin of the Lua binding:
@@ -5787,6 +5940,33 @@ namespace
 #endif
 	}
 
+	JSValue js_sam_get_hotbar(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t player = -1;
+		if ( !samJsReqI32(ctx, argc, argv, 0, &player, "sam_get_hotbar") ) { return JS_NewArray(ctx); }
+#ifdef SAM_JS_HAVE_BARONY
+		std::vector<SAMSpells::HotbarEntry> bar;
+		if ( !SAMSpells::hotbarOf((int)player, &bar) ) { return JS_UNDEFINED; }
+		JSValue arr = JS_NewArray(ctx);
+		uint32_t n = 0;
+		for ( const SAMSpells::HotbarEntry& e : bar )
+		{
+			JSValue o = JS_NewObject(ctx);
+			JS_SetPropertyStr(ctx, o, "slot", JS_NewInt32(ctx, e.slot));
+			JS_SetPropertyStr(ctx, o, "kind", JS_NewString(ctx, e.isSpell ? "spell" : "item"));
+			JS_SetPropertyStr(ctx, o, "name", JS_NewString(ctx, e.name.c_str()));
+			JS_SetPropertyStr(ctx, o, "type", JS_NewInt32(ctx, e.type));
+			JS_SetPropertyStr(ctx, o, "uid", JS_NewInt64(ctx, (int64_t)e.uid));
+			JS_SetPropertyUint32(ctx, arr, n++, o);
+		}
+		return arr;
+#else
+		(void)player;
+		return JS_NewArray(ctx);
+#endif
+	}
+
 	JSValue js_sam_player_knows_spell(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
 	{
 		SAMLogger::noteApiCall();
@@ -5843,6 +6023,28 @@ namespace
 		if ( !s ) { return; }
 		*io = s;
 		JS_FreeCString(ctx, s);
+	}
+
+	JSValue js_sam_get_limb(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int64_t uid = 0;
+		if ( !samJsReqI32Wide(ctx, argc, argv, 0, &uid, "sam_get_limb") ) { return JS_UNDEFINED; }
+		std::string part;
+		if ( !samJsReqStr(ctx, argc, argv, 1, "sam_get_limb", &part) ) { return JS_UNDEFINED; }
+		SAMLua::LimbInfo li;
+		if ( !SAMLua::limbInfo((long long)uid, part, li) ) { return JS_UNDEFINED; }
+		JSValue o = JS_NewObject(ctx);
+		JS_SetPropertyStr(ctx, o, "sprite", JS_NewInt32(ctx, li.sprite));
+		JS_SetPropertyStr(ctx, o, "model", li.model.empty() ? JS_UNDEFINED : JS_NewString(ctx, li.model.c_str()));
+		JS_SetPropertyStr(ctx, o, "visible", JS_NewBool(ctx, li.visible));
+		const struct { const char* k; double v; } nums[] = {
+			{ "x", li.x }, { "y", li.y }, { "z", li.z }, { "yaw", li.yaw }, { "pitch", li.pitch },
+			{ "roll", li.roll }, { "focalx", li.focalx }, { "focaly", li.focaly }, { "focalz", li.focalz },
+			{ "scalex", li.scalex }, { "scaley", li.scaley }, { "scalez", li.scalez },
+		};
+		for ( const auto& n : nums ) { JS_SetPropertyStr(ctx, o, n.k, JS_NewFloat64(ctx, n.v)); }
+		return o;
 	}
 
 	// sam_heal(uid, amount) -> the HP actually restored, or null. See the Lua twin: sam_deal_damage
@@ -6650,6 +6852,1176 @@ namespace
 #endif
 	}
 
+
+	// sam_test_done(passed, failed) -> boolean. The JavaScript twin of the Lua binding: ends
+	// an unattended -samtest run and sets the process exit code from `failed`. False outside
+	// a test run, so a published mod may keep the call.
+	JSValue js_sam_test_done(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t passed = 0, failed = 0;
+		if ( !samJsReqI32(ctx, argc, argv, 0, &passed, "sam_test_done") ) { return JS_NewBool(ctx, 0); }
+		if ( !samJsReqI32(ctx, argc, argv, 1, &failed, "sam_test_done") ) { return JS_NewBool(ctx, 0); }
+#ifdef SAM_JS_HAVE_BARONY
+		return JS_NewBool(ctx, SAMTest::done((int)passed, (int)failed) ? 1 : 0);
+#else
+		return JS_NewBool(ctx, 0);
+#endif
+	}
+
+	// sam_set_game_speed(multiplier [, ticks]) -> bool. JS twin. Singleplayer only.
+	JSValue js_sam_set_game_speed(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		double mult = 1.0;
+		int64_t forTicks = 0;
+		// Required, as luaL_checknumber makes it in Lua: a missing multiplier is refused, not read as 1x.
+		if ( !samJsReqF64(ctx, argc, argv, 0, &mult, "sam_set_game_speed") ) { return JS_FALSE; }
+		// Read wide and clamp as the Lua twin does: past INT_MAX ticks means "for the rest of the
+		// run". The plain int32 cast in samJsOptI32 turned 1e10 into a negative number and then
+		// into 0 = not a window, so the same script ended at a different speed in JavaScript.
+		samJsOptI64(ctx, argc, argv, 1, &forTicks, "sam_set_game_speed");
+#ifdef SAM_JS_HAVE_BARONY
+		const int window = forTicks > 2147483647LL ? 2147483647 : ( forTicks < 0 ? 0 : (int)forTicks );
+		return JS_NewBool(ctx, SAMSpeed::set(mult, window) ? 1 : 0);
+#else
+		(void)mult; (void)forTicks;
+		return JS_FALSE;
+#endif
+	}
+
+	// sam_get_game_speed() -> number. JS twin.
+	JSValue js_sam_get_game_speed(JSContext* ctx, JSValueConst /*this_val*/, int /*argc*/, JSValueConst* /*argv*/)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_JS_HAVE_BARONY
+		return JS_NewFloat64(ctx, SAMSpeed::multiplier());
+#else
+		return JS_NewFloat64(ctx, 1.0);
+#endif
+	}
+
+	// ---- music, and controlling sounds (Lua parity) ----------------------------------------
+
+	// Defined with the batch-4 helpers further down; declared here so these can refuse a
+	// missing name the same way.
+	static bool samJsReqStr(JSContext* ctx, int argc, JSValueConst* argv, int i,
+		const char* who, std::string* out);
+
+	static std::string samJsMusicId(const std::string& in)
+	{
+		if ( in.find(':') == std::string::npos && !g_currentNs.empty() ) { return g_currentNs + ":" + in; }
+		return in;
+	}
+
+	JSValue js_sam_play_music(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		std::string id;
+		if ( !samJsReqStr(ctx, argc, argv, 0, "sam_play_music", &id) ) { return JS_FALSE; }
+		double fade = 1.5;
+		samJsOptF64(ctx, argc, argv, 1, &fade, "sam_play_music");
+		const bool loop = samBoolArgJs(ctx, argc, argv, 2, true);
+		const bool persist = samBoolArgJs(ctx, argc, argv, 3, false);
+#ifdef SAM_JS_HAVE_BARONY
+		if ( multiplayer == CLIENT )
+		{
+			SAM_WARN("JS", "sam_play_music refused: host only. The host picks forced music and sends it to everyone.");
+			return JS_FALSE;
+		}
+		std::string err;
+		if ( !SAMMusic::play(samJsMusicId(id), fade, loop, persist, &err) )
+		{
+			SAM_ERROR("JS", "sam_play_music: " + err + ". A track is a file in the mod's music/ folder,"
+				" \"<namespace>:<file name>\"; sam_list_music() lists every one loaded.");
+			return JS_FALSE;
+		}
+		return JS_TRUE;
+#else
+		(void)loop; (void)persist; return JS_FALSE;
+#endif
+	}
+
+	JSValue js_sam_stop_music(JSContext* ctx, JSValueConst, int, JSValueConst*)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_JS_HAVE_BARONY
+		if ( multiplayer == CLIENT ) { SAM_WARN("JS", "sam_stop_music refused: host only."); return JS_FALSE; }
+		return SAMMusic::stop() ? JS_TRUE : JS_FALSE;
+#else
+		(void)ctx; return JS_FALSE;
+#endif
+	}
+
+	JSValue js_sam_get_music(JSContext* ctx, JSValueConst, int, JSValueConst*)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_JS_HAVE_BARONY
+		const std::string n = SAMMusic::nowPlaying();
+		if ( n.empty() ) { return JS_UNDEFINED; }
+		return JS_NewString(ctx, n.c_str());
+#else
+		(void)ctx; return JS_UNDEFINED;
+#endif
+	}
+
+	JSValue js_sam_list_music(JSContext* ctx, JSValueConst, int, JSValueConst*)
+	{
+		SAMLogger::noteApiCall();
+		JSValue arr = JS_NewArray(ctx);
+#ifdef SAM_JS_HAVE_BARONY
+		uint32_t i = 0;
+		for ( const std::string& id : SAMMusic::listIds() ) { JS_SetPropertyUint32(ctx, arr, i++, JS_NewString(ctx, id.c_str())); }
+#endif
+		return arr;
+	}
+
+	JSValue js_sam_list_sounds(JSContext* ctx, JSValueConst, int, JSValueConst*)
+	{
+		SAMLogger::noteApiCall();
+		JSValue arr = JS_NewArray(ctx);
+#ifdef SAM_JS_HAVE_BARONY
+		uint32_t i = 0;
+		for ( int index = 0; index < SAMSounds::count(); ++index )
+		{
+			const std::string id = SAMSounds::idAtIndex(index);
+			JS_SetPropertyUint32(ctx, arr, i++, JS_NewString(ctx, id.c_str()));
+		}
+#endif
+		return arr;
+	}
+
+	JSValue js_sam_stop_sound(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		std::string in;
+		if ( !samJsReqStr(ctx, argc, argv, 0, "sam_stop_sound", &in) ) { return JS_NewInt32(ctx, 0); }
+#ifdef SAM_JS_HAVE_BARONY
+		std::string id = in;
+		if ( SAMSounds::soundIndexForId(id) < 0 ) { id = samJsMusicId(in); }
+		if ( SAMSounds::soundIndexForId(id) < 0 )
+		{
+			SAM_WARN("JS", "sam_stop_sound: unknown sound '" + in + "'.");
+			return JS_NewInt32(ctx, 0);
+		}
+		return JS_NewInt32(ctx, SAMSounds::stopLocal(id));
+#else
+		return JS_NewInt32(ctx, 0);
+#endif
+	}
+
+	// ===== mod actions and mod settings (sam_settings.cpp) -- the Lua twins' rules, one for one =====
+
+#ifdef SAM_JS_HAVE_BARONY
+	// A JS value as a setting value: a boolean, a number or a string, and nothing else.
+	static void samJsToSettingValue(JSContext* ctx, JSValueConst v, SAMSettings::Value& out)
+	{
+		out = SAMSettings::Value();
+		if ( JS_IsBool(v) ) { out.kind = SAMSettings::Kind::Bool; out.flag = ( JS_ToBool(ctx, v) > 0 ); }
+		else if ( JS_IsNumber(v) )
+		{
+			double d = 0.0;
+			if ( JS_ToFloat64(ctx, &d, v) == 0 ) { out.kind = SAMSettings::Kind::Number; out.number = d; }
+		}
+		else if ( JS_IsString(v) )
+		{
+			const char* s = JS_ToCString(ctx, v);
+			if ( s ) { out.kind = SAMSettings::Kind::String; out.text = s; JS_FreeCString(ctx, s); }
+		}
+	}
+
+	static JSValue samJsFromSettingValue(JSContext* ctx, const SAMSettings::Value& v)
+	{
+		switch ( v.kind )
+		{
+			case SAMSettings::Kind::Number: return JS_NewFloat64(ctx, v.number);   // a whole number prints as 2, not 2.0
+			case SAMSettings::Kind::Bool:   return JS_NewBool(ctx, v.flag ? 1 : 0);
+			case SAMSettings::Kind::String: return JS_NewString(ctx, v.text.c_str());
+			default: return JS_UNDEFINED;
+		}
+	}
+
+	// samJsGetIntProp's twin for a double: min, max and step are not integers.
+	static bool samJsGetNumProp(JSContext* ctx, JSValueConst obj, const char* key, double& out)
+	{
+		JSValue v = samJsGetPropCI(ctx, obj, key);
+		bool ok = false;
+		if ( JS_IsNumber(v) ) { double d = 0.0; if ( JS_ToFloat64(ctx, &d, v) == 0 ) { out = d; ok = true; } }
+		JS_FreeValue(ctx, v);
+		return ok;
+	}
+
+	// The object sam_register_setting takes: the Lua twin's keys, case-insensitive, a number
+	// only from a number and a string only from a string.
+	static bool samJsReadSettingSpec(JSContext* ctx, JSValueConst obj, SAMSettings::Spec& spec, std::string& why)
+	{
+		std::string sv;
+		if ( !samJsGetStrProp(ctx, obj, "type", sv) )
+		{
+			why = "'" + spec.id + "': the object needs type: \"slider\" | \"toggle\" | \"dropdown\" | \"number\" | \"text\"";
+			return false;
+		}
+		if ( !SAMSettings::typeFromName(sv, spec.type) )
+		{
+			why = "'" + spec.id + "': unknown type \"" + sv + "\" (slider, toggle, dropdown, number or text)";
+			return false;
+		}
+		if ( samJsGetStrProp(ctx, obj, "label", sv) ) { spec.label = sv; }
+		if ( samJsGetStrProp(ctx, obj, "tip", sv) || samJsGetStrProp(ctx, obj, "tooltip", sv) ) { spec.tooltip = sv; }
+		double d = 0.0;
+		if ( samJsGetNumProp(ctx, obj, "min", d) ) { spec.hasMin = true; spec.min = d; }
+		if ( samJsGetNumProp(ctx, obj, "max", d) ) { spec.hasMax = true; spec.max = d; }
+		if ( samJsGetNumProp(ctx, obj, "step", d) ) { spec.step = d; }
+		JSValue def = samJsGetPropCI(ctx, obj, "default");
+		samJsToSettingValue(ctx, def, spec.def);
+		JS_FreeValue(ctx, def);
+		JSValue opts = samJsGetPropCI(ctx, obj, "options");
+		if ( JS_IsArray(opts) )
+		{
+			int64_t len = 0;
+			JSValue lenv = JS_GetPropertyStr(ctx, opts, "length");
+			JS_ToInt64(ctx, &len, lenv);
+			JS_FreeValue(ctx, lenv);
+			for ( int64_t i = 0; i < len && i < 256; ++i )
+			{
+				JSValue o = JS_GetPropertyUint32(ctx, opts, (uint32_t)i);
+				if ( JS_IsString(o) ) { const char* s = JS_ToCString(ctx, o); if ( s ) { spec.options.push_back(s); JS_FreeCString(ctx, s); } }
+				JS_FreeValue(ctx, o);
+			}
+		}
+		JS_FreeValue(ctx, opts);
+		return true;
+	}
+#endif
+
+	// An optional string argument, or `fallback` when it is missing, null or undefined.
+	static std::string samJsStrArgOr(JSContext* ctx, int argc, JSValueConst* argv, int i, const char* fallback)
+	{
+		std::string out = fallback;
+		if ( samHasArg(argc, argv, i) )
+		{
+			const char* s = JS_ToCString(ctx, argv[i]);
+			if ( s ) { out = s; JS_FreeCString(ctx, s); }
+		}
+		return out;
+	}
+
+	// sam_register_action(id, label, default_key [, default_pad]) -> bool. JS twin.
+	JSValue js_sam_register_action(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		std::string id;
+		if ( !samJsReqStr(ctx, argc, argv, 0, "sam_register_action", &id) ) { return JS_FALSE; }
+		const std::string label = samJsStrArgOr(ctx, argc, argv, 1, "");
+		const std::string key = samJsStrArgOr(ctx, argc, argv, 2, "");
+		const std::string pad = samJsStrArgOr(ctx, argc, argv, 3, "");
+#ifdef SAM_JS_HAVE_BARONY
+		if ( g_currentNs.empty() ) { SAM_WARN("JS", "sam_register_action: no owning mod namespace; ignored."); return JS_FALSE; }
+		std::string why;
+		if ( !SAMSettings::registerAction(g_currentNs, id, label, key, pad, &why) )
+		{
+			SAM_WARN("JS", "sam_register_action refused: " + why);
+			return JS_FALSE;
+		}
+		return JS_TRUE;
+#else
+		(void)label; (void)key; (void)pad;
+		return JS_FALSE;
+#endif
+	}
+
+	// sam_register_setting(id, { type, label, tip, default, min, max, step, options }) -> bool. JS twin.
+	JSValue js_sam_register_setting(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		std::string id;
+		if ( !samJsReqStr(ctx, argc, argv, 0, "sam_register_setting", &id) ) { return JS_FALSE; }
+#ifdef SAM_JS_HAVE_BARONY
+		if ( g_currentNs.empty() ) { SAM_WARN("JS", "sam_register_setting: no owning mod namespace; ignored."); return JS_FALSE; }
+		if ( !samHasArg(argc, argv, 1) || !JS_IsObject(argv[1]) )
+		{
+			SAM_WARN("JS", "sam_register_setting('" + id + "'): the second argument must be an object { type, label, default, ... }.");
+			return JS_FALSE;
+		}
+		SAMSettings::Spec spec;
+		spec.id = id;
+		std::string why;
+		if ( !samJsReadSettingSpec(ctx, argv[1], spec, why) || !SAMSettings::registerSetting(g_currentNs, spec, &why) )
+		{
+			SAM_WARN("JS", "sam_register_setting refused: " + why);
+			return JS_FALSE;
+		}
+		return JS_TRUE;
+#else
+		return JS_FALSE;
+#endif
+	}
+
+	// sam_get_setting(id) -> number | boolean | string | undefined. JS twin.
+	JSValue js_sam_get_setting(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		std::string id;
+		if ( !samJsReqStr(ctx, argc, argv, 0, "sam_get_setting", &id) ) { return JS_UNDEFINED; }
+#ifdef SAM_JS_HAVE_BARONY
+		const SAMSettings::Setting* s = SAMSettings::find(g_currentNs, id);
+		if ( !s ) { return JS_UNDEFINED; }
+		return samJsFromSettingValue(ctx, s->value);
+#else
+		return JS_UNDEFINED;
+#endif
+	}
+
+	// sam_set_setting(id, value) -> bool. JS twin.
+	JSValue js_sam_set_setting(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		std::string id;
+		if ( !samJsReqStr(ctx, argc, argv, 0, "sam_set_setting", &id) ) { return JS_FALSE; }
+#ifdef SAM_JS_HAVE_BARONY
+		SAMSettings::Value v;
+		samJsToSettingValue(ctx, samHasArg(argc, argv, 1) ? argv[1] : JS_UNDEFINED, v);
+		std::string why;
+		if ( !SAMSettings::set(g_currentNs, id, v, SAMSettings::Source::Script, &why) )
+		{
+			SAM_WARN("JS", "sam_set_setting refused: " + why);
+			return JS_FALSE;
+		}
+		return JS_TRUE;
+#else
+		return JS_FALSE;
+#endif
+	}
+
+	// sam_list_settings() -> array of { id, type, label, value, default, min?, max?, step?, options? }. JS twin.
+	JSValue js_sam_list_settings(JSContext* ctx, JSValueConst /*this_val*/, int /*argc*/, JSValueConst* /*argv*/)
+	{
+		SAMLogger::noteApiCall();
+		JSValue arr = JS_NewArray(ctx);
+#ifdef SAM_JS_HAVE_BARONY
+		uint32_t n = 0;
+		for ( const SAMSettings::Setting& s : SAMSettings::settings() )
+		{
+			if ( s.ns != g_currentNs ) { continue; }
+			JSValue o = JS_NewObject(ctx);
+			JS_SetPropertyStr(ctx, o, "id", JS_NewString(ctx, s.id.c_str()));
+			JS_SetPropertyStr(ctx, o, "type", JS_NewString(ctx, SAMSettings::typeName(s.type)));
+			JS_SetPropertyStr(ctx, o, "label", JS_NewString(ctx, s.label.c_str()));
+			JS_SetPropertyStr(ctx, o, "value", samJsFromSettingValue(ctx, s.value));
+			JS_SetPropertyStr(ctx, o, "default", samJsFromSettingValue(ctx, s.def));
+			if ( s.hasMin ) { JS_SetPropertyStr(ctx, o, "min", JS_NewFloat64(ctx, s.min)); }
+			if ( s.hasMax ) { JS_SetPropertyStr(ctx, o, "max", JS_NewFloat64(ctx, s.max)); }
+			if ( s.type == SAMSettings::Type::Slider ) { JS_SetPropertyStr(ctx, o, "step", JS_NewFloat64(ctx, s.step)); }
+			if ( s.type == SAMSettings::Type::Dropdown )
+			{
+				JSValue opts = JS_NewArray(ctx);
+				uint32_t k = 0;
+				for ( const std::string& opt : s.options ) { JS_SetPropertyUint32(ctx, opts, k++, JS_NewString(ctx, opt.c_str())); }
+				JS_SetPropertyStr(ctx, o, "options", opts);
+			}
+			JS_SetPropertyUint32(ctx, arr, n++, o);
+		}
+#endif
+		return arr;
+	}
+
+	static bool samJsRuleInt(JSContext*, int, JSValueConst*, int, int32_t*, const char*, bool);
+
+	// =====================================================================================
+	//  CAMERA (v3.0.0), the JS twins. Same units, same refusals, same reasons; both runtimes
+	//  call one shared SAMCamera so the two cannot drift apart.
+	// =====================================================================================
+
+	// sam_set_camera_offset(player, back [, up [, right]]) -> boolean. The third-person rig.
+	// Pair with sam_show_own_body or you are looking at an invisible character.
+	JSValue js_sam_set_camera_offset(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t player = 0; double back = 0.0, up = 0.0, right = 0.0;
+		if ( !samJsRuleInt(ctx, argc, argv, 0, &player, "sam_set_camera_offset", true) ) { return JS_FALSE; }
+		if ( !samJsReqF64(ctx, argc, argv, 1, &back, "sam_set_camera_offset") ) { return JS_FALSE; }
+		samJsOptF64(ctx, argc, argv, 2, &up, "sam_set_camera_offset");
+		samJsOptF64(ctx, argc, argv, 3, &right, "sam_set_camera_offset");
+#ifdef SAM_JS_HAVE_BARONY
+		return SAMCamera::setOffset((int)player, back, up, right) ? JS_TRUE : JS_FALSE;
+#else
+		return JS_FALSE;
+#endif
+	}
+
+	// sam_set_camera_position(player, x, y [, height]) -> boolean. Tiles; height above the floor.
+	JSValue js_sam_set_camera_position(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t player = 0; double x = 0.0, y = 0.0, h = 0.64;
+		if ( !samJsRuleInt(ctx, argc, argv, 0, &player, "sam_set_camera_position", true) ) { return JS_FALSE; }
+		if ( !samJsReqF64(ctx, argc, argv, 1, &x, "sam_set_camera_position") ) { return JS_FALSE; }
+		if ( !samJsReqF64(ctx, argc, argv, 2, &y, "sam_set_camera_position") ) { return JS_FALSE; }
+		samJsOptF64(ctx, argc, argv, 3, &h, "sam_set_camera_position");
+#ifdef SAM_JS_HAVE_BARONY
+		return SAMCamera::setPosition((int)player, x, y, h) ? JS_TRUE : JS_FALSE;
+#else
+		return JS_FALSE;
+#endif
+	}
+
+	// sam_set_camera_angle(player [, yaw, pitch]) -> boolean. No angle goes back to the
+	// player's own look, which is what the mouse drives.
+	JSValue js_sam_set_camera_angle(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t player = 0; double yaw = 0.0, pitch = 0.0;
+		if ( !samJsRuleInt(ctx, argc, argv, 0, &player, "sam_set_camera_angle", true) ) { return JS_FALSE; }
+#ifdef SAM_JS_HAVE_BARONY
+		if ( !samHasArg(argc, argv, 1) )
+		{
+			return SAMCamera::clearAngle((int)player) ? JS_TRUE : JS_FALSE;
+		}
+		if ( !samJsReqF64(ctx, argc, argv, 1, &yaw, "sam_set_camera_angle") ) { return JS_FALSE; }
+		samJsOptF64(ctx, argc, argv, 2, &pitch, "sam_set_camera_angle");
+		return SAMCamera::setAngle((int)player, yaw, pitch) ? JS_TRUE : JS_FALSE;
+#else
+		(void)yaw; (void)pitch; return JS_FALSE;
+#endif
+	}
+
+	// sam_set_camera_target(player, uid) -> boolean. 0 stops tracking.
+	JSValue js_sam_set_camera_target(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t player = 0; int64_t uid = 0;
+		if ( !samJsRuleInt(ctx, argc, argv, 0, &player, "sam_set_camera_target", true) ) { return JS_FALSE; }
+		if ( !samJsReqI32Wide(ctx, argc, argv, 1, &uid, "sam_set_camera_target") ) { return JS_FALSE; }
+#ifdef SAM_JS_HAVE_BARONY
+		return SAMCamera::setTarget((int)player, (long long)uid) ? JS_TRUE : JS_FALSE;
+#else
+		return JS_FALSE;
+#endif
+	}
+
+	// sam_set_camera_collision(player, on) -> boolean.
+	JSValue js_sam_set_camera_collision(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t player = 0; bool on = true;
+		if ( !samJsRuleInt(ctx, argc, argv, 0, &player, "sam_set_camera_collision", true) ) { return JS_FALSE; }
+		if ( !samBoolReqJs(ctx, argc, argv, 1, "sam_set_camera_collision", &on) ) { return JS_FALSE; }
+#ifdef SAM_JS_HAVE_BARONY
+		return SAMCamera::setCollision((int)player, on) ? JS_TRUE : JS_FALSE;
+#else
+		(void)on; return JS_FALSE;
+#endif
+	}
+
+	// sam_get_camera(player) -> { x, y, height, yaw, pitch, mode } or undefined. Where the camera
+	// actually IS, which differs from what was asked for the moment the boom hits a wall.
+	JSValue js_sam_get_camera(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t player = 0;
+		if ( !samJsRuleInt(ctx, argc, argv, 0, &player, "sam_get_camera", true) ) { return JS_UNDEFINED; }
+#ifdef SAM_JS_HAVE_BARONY
+		double x = 0, y = 0, h = 0, yaw = 0, pitch = 0;
+		int mode = 0;
+		if ( !SAMCamera::get((int)player, &x, &y, &h, &yaw, &pitch, &mode) ) { return JS_UNDEFINED; }
+		JSValue o = JS_NewObject(ctx);
+		JS_SetPropertyStr(ctx, o, "x", JS_NewFloat64(ctx, x));
+		JS_SetPropertyStr(ctx, o, "y", JS_NewFloat64(ctx, y));
+		JS_SetPropertyStr(ctx, o, "height", JS_NewFloat64(ctx, h));
+		JS_SetPropertyStr(ctx, o, "yaw", JS_NewFloat64(ctx, yaw));
+		JS_SetPropertyStr(ctx, o, "pitch", JS_NewFloat64(ctx, pitch));
+		JS_SetPropertyStr(ctx, o, "mode",
+			JS_NewString(ctx, mode == 1 ? "orbit" : ( mode == 2 ? "absolute" : "vanilla" )));
+		return o;
+#else
+		return JS_UNDEFINED;
+#endif
+	}
+
+	// sam_reset_camera(player) -> boolean. Hands the camera back to the engine.
+	JSValue js_sam_reset_camera(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t player = 0;
+		if ( !samJsRuleInt(ctx, argc, argv, 0, &player, "sam_reset_camera", true) ) { return JS_FALSE; }
+#ifdef SAM_JS_HAVE_BARONY
+		return SAMCamera::reset((int)player) ? JS_TRUE : JS_FALSE;
+#else
+		return JS_FALSE;
+#endif
+	}
+
+	// sam_show_own_body(player, on) -> boolean. The engine's own switch, the one /thirdperson
+	// flips: shows your character and hides the first-person weapon. What /thirdperson does
+	// NOT do is move the camera -- sam_set_camera_offset is that half.
+	JSValue js_sam_show_own_body(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t player = 0; bool on = true;
+		if ( !samJsRuleInt(ctx, argc, argv, 0, &player, "sam_show_own_body", true) ) { return JS_FALSE; }
+		if ( !samBoolReqJs(ctx, argc, argv, 1, "sam_show_own_body", &on) ) { return JS_FALSE; }
+#ifdef SAM_JS_HAVE_BARONY
+		return SAMCamera::showOwnBody((int)player, on) ? JS_TRUE : JS_FALSE;
+#else
+		(void)on; return JS_FALSE;
+#endif
+	}
+
+	// =====================================================================================
+	//  THE RULES (v3.0.0), the JS twins. Same tables, same refusals; both runtimes call one
+	//  shared SAMRules so the two cannot drift apart.
+	// =====================================================================================
+
+#ifdef SAM_JS_HAVE_BARONY
+	static bool samJsStatKind(const char* name, const char* who, int* out)
+	{
+		const int k = SAMRules::statKindFromName(name);
+		if ( k >= 0 ) { *out = k; return true; }
+		SAM_ERROR("JS", std::string(who) + ": '" + (name ? name : "") + "' is not a stat this can"
+			" modify. The eleven are STR, DEX, CON, INT, PER, CHR, AC, ATTACK, SPEED, VISION and SNEAK_VISION.");
+		return false;
+	}
+#endif
+
+	// The integer twin. samJsReqI32 casts with (int32_t), which turns 5e9 into INT_MIN on MSVC and
+	// 2.5 into 2, and samJsOptI32 ignores a non-number and keeps the default -- so
+	// sam_clear_stat_modifiers(true) cleared every player where Lua raised. This refuses all three,
+	// the same things luaL_checkinteger refuses. `required` false lets an absent argument keep *io.
+	static bool samJsRuleInt(JSContext* ctx, int argc, JSValueConst* argv, int i, int32_t* io, const char* who, bool required)
+	{
+		if ( !samHasArg(argc, argv, i) )
+		{
+			if ( !required ) { return true; }
+			SAM_ERROR("JS", std::string(who) + ": argument " + std::to_string(i + 1) + " is required.");
+			return false;
+		}
+		double d = 0.0;
+		if ( !samJsNum(ctx, argv[i], &d) || !std::isfinite(d) || d != std::floor(d)
+			|| d < -2147483648.0 || d > 2147483647.0 )
+		{
+			SAM_ERROR("JS", std::string(who) + ": argument " + std::to_string(i + 1)
+				+ " must be a whole number that fits in 32 bits.");
+			return false;
+		}
+		*io = (int32_t)d;
+		return true;
+	}
+
+	// An amount that is present but is not a number is REFUSED, not ignored. The shared
+	// samJsOptF64 falls back to the default with a warning, which for a writer means a mod asking
+	// for "+eleven" is told yes and handed +0. Lua raises on the same call, so this keeps the two
+	// runtimes giving the same answer.
+	static bool samJsRuleAmount(JSContext* ctx, int argc, JSValueConst* argv, int i, double* io, const char* who)
+	{
+		if ( !samHasArg(argc, argv, i) ) { return true; }
+		double d = 0.0;
+		if ( !samJsNum(ctx, argv[i], &d) )
+		{
+			SAM_ERROR("JS", std::string(who) + ": argument " + std::to_string(i + 1) + " must be a number.");
+			return false;
+		}
+		*io = d;
+		return true;
+	}
+
+	// sam_add_stat_modifier(player, stat, id, add [, multiply]) -> boolean.
+	// Adds sum and multipliers multiply ACROSS EVERY MOD, so two mods stack instead of fighting.
+	JSValue js_sam_add_stat_modifier(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t player = 0; std::string stat, id; double add = 0.0, mult = 1.0;
+		if ( !samJsRuleInt(ctx, argc, argv, 0, &player, "sam_add_stat_modifier", true) ) { return JS_FALSE; }
+		if ( !samJsReqStr(ctx, argc, argv, 1, "sam_add_stat_modifier", &stat) ) { return JS_FALSE; }
+		if ( !samJsReqStr(ctx, argc, argv, 2, "sam_add_stat_modifier", &id) ) { return JS_FALSE; }
+		if ( !samJsRuleAmount(ctx, argc, argv, 3, &add, "sam_add_stat_modifier") ) { return JS_FALSE; }
+		if ( !samJsRuleAmount(ctx, argc, argv, 4, &mult, "sam_add_stat_modifier") ) { return JS_FALSE; }
+#ifdef SAM_JS_HAVE_BARONY
+		if ( multiplayer == CLIENT )
+		{
+			SAM_WARN("JS", "sam_add_stat_modifier refused: host only. The host owns the table and"
+				" sends the totals on.");
+			return JS_FALSE;
+		}
+		int kind = 0;
+		if ( !samJsStatKind(stat.c_str(), "sam_add_stat_modifier", &kind) ) { return JS_FALSE; }
+		return SAMRules::addPlayerModifier((int)player, kind, g_currentNs.c_str(), id.c_str(), add, mult) ? JS_TRUE : JS_FALSE;
+#else
+		return JS_FALSE;
+#endif
+	}
+
+	// sam_add_monster_stat_modifier(uid, stat, id, add [, multiply]) -> boolean. Dies with the floor.
+	JSValue js_sam_add_monster_stat_modifier(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int64_t uid = 0; std::string stat, id; double add = 0.0, mult = 1.0;
+		if ( !samJsReqI32Wide(ctx, argc, argv, 0, &uid, "sam_add_monster_stat_modifier") ) { return JS_FALSE; }
+		if ( !samJsReqStr(ctx, argc, argv, 1, "sam_add_monster_stat_modifier", &stat) ) { return JS_FALSE; }
+		if ( !samJsReqStr(ctx, argc, argv, 2, "sam_add_monster_stat_modifier", &id) ) { return JS_FALSE; }
+		if ( !samJsRuleAmount(ctx, argc, argv, 3, &add, "sam_add_monster_stat_modifier") ) { return JS_FALSE; }
+		if ( !samJsRuleAmount(ctx, argc, argv, 4, &mult, "sam_add_monster_stat_modifier") ) { return JS_FALSE; }
+#ifdef SAM_JS_HAVE_BARONY
+		if ( multiplayer == CLIENT ) { SAM_WARN("JS", "sam_add_monster_stat_modifier refused: host only."); return JS_FALSE; }
+		int kind = 0;
+		if ( !samJsStatKind(stat.c_str(), "sam_add_monster_stat_modifier", &kind) ) { return JS_FALSE; }
+		if ( !samResolveMonster((long long)uid) )
+		{
+			SAM_ERROR("JS", "sam_add_monster_stat_modifier: uid " + std::to_string((long long)uid)
+				+ " is not a living monster. For a player, use sam_add_stat_modifier.");
+			return JS_FALSE;
+		}
+		return SAMRules::addMonsterModifier((long long)uid, kind, g_currentNs.c_str(), id.c_str(), add, mult) ? JS_TRUE : JS_FALSE;
+#else
+		return JS_FALSE;
+#endif
+	}
+
+	JSValue js_sam_remove_stat_modifier(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t player = 0; std::string id;
+		if ( !samJsRuleInt(ctx, argc, argv, 0, &player, "sam_remove_stat_modifier", true) ) { return JS_NewInt32(ctx, 0); }
+		if ( !samJsReqStr(ctx, argc, argv, 1, "sam_remove_stat_modifier", &id) ) { return JS_NewInt32(ctx, 0); }
+#ifdef SAM_JS_HAVE_BARONY
+		return JS_NewInt32(ctx, SAMRules::removePlayerModifier((int)player, g_currentNs.c_str(), id.c_str()));
+#else
+		return JS_NewInt32(ctx, 0);
+#endif
+	}
+
+	JSValue js_sam_remove_monster_stat_modifier(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int64_t uid = 0; std::string id;
+		if ( !samJsReqI32Wide(ctx, argc, argv, 0, &uid, "sam_remove_monster_stat_modifier") ) { return JS_NewInt32(ctx, 0); }
+		if ( !samJsReqStr(ctx, argc, argv, 1, "sam_remove_monster_stat_modifier", &id) ) { return JS_NewInt32(ctx, 0); }
+#ifdef SAM_JS_HAVE_BARONY
+		return JS_NewInt32(ctx, SAMRules::removeMonsterModifier((long long)uid, g_currentNs.c_str(), id.c_str()));
+#else
+		return JS_NewInt32(ctx, 0);
+#endif
+	}
+
+	// sam_clear_stat_modifiers([player]) -> count. No argument clears every player AND monster.
+	JSValue js_sam_clear_stat_modifiers(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t player = -1;
+		if ( !samJsRuleInt(ctx, argc, argv, 0, &player, "sam_clear_stat_modifiers", false) ) { return JS_NewInt32(ctx, 0); }
+#ifdef SAM_JS_HAVE_BARONY
+		int n = SAMRules::clearPlayerModifiers((int)player, g_currentNs.c_str());
+		if ( player < 0 ) { n += SAMRules::clearMonsterModifiers(0, g_currentNs.c_str()); }
+		return JS_NewInt32(ctx, n);
+#else
+		return JS_NewInt32(ctx, 0);
+#endif
+	}
+
+	// sam_get_stat_modifier(player, stat, id) -> { add, multiply } or undefined.
+	JSValue js_sam_get_stat_modifier(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t player = 0; std::string stat, id;
+		if ( !samJsRuleInt(ctx, argc, argv, 0, &player, "sam_get_stat_modifier", true) ) { return JS_UNDEFINED; }
+		if ( !samJsReqStr(ctx, argc, argv, 1, "sam_get_stat_modifier", &stat) ) { return JS_UNDEFINED; }
+		if ( !samJsReqStr(ctx, argc, argv, 2, "sam_get_stat_modifier", &id) ) { return JS_UNDEFINED; }
+#ifdef SAM_JS_HAVE_BARONY
+		int kind = 0;
+		if ( !samJsStatKind(stat.c_str(), "sam_get_stat_modifier", &kind) ) { return JS_UNDEFINED; }
+		double add = 0.0, mult = 1.0;
+		if ( !SAMRules::getPlayerModifier((int)player, kind, g_currentNs.c_str(), id.c_str(), &add, &mult) ) { return JS_UNDEFINED; }
+		JSValue o = JS_NewObject(ctx);
+		JS_SetPropertyStr(ctx, o, "add", JS_NewFloat64(ctx, add));
+		JS_SetPropertyStr(ctx, o, "multiply", JS_NewFloat64(ctx, mult));
+		return o;
+#else
+		return JS_UNDEFINED;
+#endif
+	}
+
+	// sam_set_immunity(player, effect [, on]) -> boolean.
+	JSValue js_sam_set_immunity(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t player = 0; std::string eff;
+		if ( !samJsRuleInt(ctx, argc, argv, 0, &player, "sam_set_immunity", true) ) { return JS_FALSE; }
+		if ( !samJsReqStr(ctx, argc, argv, 1, "sam_set_immunity", &eff) ) { return JS_FALSE; }
+		const bool on = samBoolArgJs(ctx, argc, argv, 2, true);
+#ifdef SAM_JS_HAVE_BARONY
+		if ( multiplayer == CLIENT ) { SAM_WARN("JS", "sam_set_immunity refused: host only."); return JS_FALSE; }
+		const int id = samEffectNameToId(eff.c_str());
+		if ( id < 0 ) { SAM_ERROR("JS", "sam_set_immunity: unknown effect '" + eff + "'."); return JS_FALSE; }
+		return SAMRules::setPlayerImmunity((int)player, id, on, g_currentNs.c_str()) ? JS_TRUE : JS_FALSE;
+#else
+		(void)on; return JS_FALSE;
+#endif
+	}
+
+	JSValue js_sam_set_monster_immunity(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int64_t uid = 0; std::string eff;
+		if ( !samJsReqI32Wide(ctx, argc, argv, 0, &uid, "sam_set_monster_immunity") ) { return JS_FALSE; }
+		if ( !samJsReqStr(ctx, argc, argv, 1, "sam_set_monster_immunity", &eff) ) { return JS_FALSE; }
+		const bool on = samBoolArgJs(ctx, argc, argv, 2, true);
+#ifdef SAM_JS_HAVE_BARONY
+		if ( multiplayer == CLIENT ) { SAM_WARN("JS", "sam_set_monster_immunity refused: host only."); return JS_FALSE; }
+		const int id = samEffectNameToId(eff.c_str());
+		if ( id < 0 ) { SAM_ERROR("JS", "sam_set_monster_immunity: unknown effect '" + eff + "'."); return JS_FALSE; }
+		if ( on && !samResolveMonster((long long)uid) )
+		{
+			SAM_ERROR("JS", "sam_set_monster_immunity: uid " + std::to_string((long long)uid)
+				+ " is not a living monster. For a player, use sam_set_immunity.");
+			return JS_FALSE;
+		}
+		return SAMRules::setMonsterImmunity((long long)uid, id, on, g_currentNs.c_str()) ? JS_TRUE : JS_FALSE;
+#else
+		(void)on; return JS_FALSE;
+#endif
+	}
+
+	JSValue js_sam_set_species_immunity(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		std::string species, eff;
+		if ( !samJsReqStr(ctx, argc, argv, 0, "sam_set_species_immunity", &species) ) { return JS_FALSE; }
+		if ( !samJsReqStr(ctx, argc, argv, 1, "sam_set_species_immunity", &eff) ) { return JS_FALSE; }
+		const bool on = samBoolArgJs(ctx, argc, argv, 2, true);
+#ifdef SAM_JS_HAVE_BARONY
+		if ( multiplayer == CLIENT ) { SAM_WARN("JS", "sam_set_species_immunity refused: host only."); return JS_FALSE; }
+		const int sp = samMonsterNameToId(species.c_str());
+		if ( sp < 0 ) { SAM_ERROR("JS", "sam_set_species_immunity: '" + species + "' is not a creature this game has."); return JS_FALSE; }
+		const int id = samEffectNameToId(eff.c_str());
+		if ( id < 0 ) { SAM_ERROR("JS", "sam_set_species_immunity: unknown effect '" + eff + "'."); return JS_FALSE; }
+		return SAMRules::setSpeciesImmunity(sp, id, on, g_currentNs.c_str()) ? JS_TRUE : JS_FALSE;
+#else
+		(void)on; return JS_FALSE;
+#endif
+	}
+
+	// sam_is_immune(uid, effect) -> boolean. OUR table only; vanilla's own immunities cannot be
+	// queried, so a false does not promise the effect will land.
+	JSValue js_sam_is_immune(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int64_t uid = 0; std::string eff;
+		if ( !samJsReqI32Wide(ctx, argc, argv, 0, &uid, "sam_is_immune") ) { return JS_FALSE; }
+		if ( !samJsReqStr(ctx, argc, argv, 1, "sam_is_immune", &eff) ) { return JS_FALSE; }
+#ifdef SAM_JS_HAVE_BARONY
+		const int id = samEffectNameToId(eff.c_str());
+		if ( id < 0 ) { return JS_FALSE; }
+		Entity* e = SAMLua::resolveEntityQuiet((long long)uid);
+		if ( !e ) { return JS_FALSE; }
+		return SAMRules::isImmune(e->getStats(), e, id) ? JS_TRUE : JS_FALSE;
+#else
+		return JS_FALSE;
+#endif
+	}
+
+	JSValue js_sam_clear_immunities(JSContext* ctx, JSValueConst, int, JSValueConst*)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_JS_HAVE_BARONY
+		return JS_NewInt32(ctx, SAMRules::clearImmunities(g_currentNs.c_str()));
+#else
+		return JS_NewInt32(ctx, 0);
+#endif
+	}
+
+	// sam_set_xp_curve(level, threshold) -> boolean. Level -1 sets the flat value for every level.
+	JSValue js_sam_set_xp_curve(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t level = 0, threshold = 100;
+		if ( !samJsRuleInt(ctx, argc, argv, 0, &level, "sam_set_xp_curve", true) ) { return JS_FALSE; }
+		if ( !samJsRuleInt(ctx, argc, argv, 1, &threshold, "sam_set_xp_curve", true) ) { return JS_FALSE; }
+#ifdef SAM_JS_HAVE_BARONY
+		if ( multiplayer == CLIENT ) { SAM_WARN("JS", "sam_set_xp_curve refused: host only."); return JS_FALSE; }
+		return SAMRules::setXpThreshold((int)level, (int)threshold, g_currentNs.c_str()) ? JS_TRUE : JS_FALSE;
+#else
+		return JS_FALSE;
+#endif
+	}
+
+	JSValue js_sam_clear_xp_curve(JSContext* ctx, JSValueConst, int, JSValueConst*)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_JS_HAVE_BARONY
+		return JS_NewInt32(ctx, SAMRules::clearXpCurve(g_currentNs.c_str()));
+#else
+		return JS_NewInt32(ctx, 0);
+#endif
+	}
+
+	JSValue js_sam_get_xp_threshold(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t level = 0;
+		if ( !samJsRuleInt(ctx, argc, argv, 0, &level, "sam_get_xp_threshold", true) ) { return JS_NewInt32(ctx, 100); }
+#ifdef SAM_JS_HAVE_BARONY
+		return JS_NewInt32(ctx, SAMRules::xpThreshold((int)level));
+#else
+		return JS_NewInt32(ctx, 100);
+#endif
+	}
+
+	// sam_grant_xp(player, amount) -> the EXP afterwards, or undefined.
+	JSValue js_sam_grant_xp(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+		int32_t player = 0, amount = 0;
+		if ( !samJsRuleInt(ctx, argc, argv, 0, &player, "sam_grant_xp", true) ) { return JS_UNDEFINED; }
+		if ( !samJsRuleInt(ctx, argc, argv, 1, &amount, "sam_grant_xp", true) ) { return JS_UNDEFINED; }
+#ifdef SAM_JS_HAVE_BARONY
+		if ( multiplayer == CLIENT ) { SAM_WARN("JS", "sam_grant_xp refused: host only."); return JS_UNDEFINED; }
+		if ( player < 0 || player >= MAXPLAYERS || !stats[player] )
+		{
+			SAM_ERROR("JS", "sam_grant_xp: invalid player index " + std::to_string(player) + ".");
+			return JS_UNDEFINED;
+		}
+		long long v = (long long)stats[player]->EXP + (long long)amount;
+		if ( v < 0 ) { v = 0; }
+		if ( v > 2147483647LL ) { v = 2147483647LL; }
+		stats[player]->EXP = (Sint32)v;
+		SAMLua::flushStatToClient((int)player);
+		return JS_NewInt32(ctx, stats[player]->EXP);
+#else
+		return JS_UNDEFINED;
+#endif
+	}
+
+	// ===== P_ITEMS: the loot pool (sam_loot.cpp) -- JS twins of the Lua bindings ==============
+
+#ifdef SAM_JS_HAVE_BARONY
+	// A category argument: a name or the numeric Category; -1 when it is neither. With allowAny,
+	// "ANY" sets isAny and returns -1.
+	static int samJsLootCategoryArg(JSContext* ctx, int argc, JSValueConst* argv, int i, bool allowAny, bool& isAny)
+	{
+		isAny = false;
+		if ( !samHasArg(argc, argv, i) ) { return -1; }
+		if ( JS_IsNumber(argv[i]) ) { int32_t n = 0; JS_ToInt32(ctx, &n, argv[i]); return n; }
+		if ( !JS_IsString(argv[i]) ) { return -1; }
+		const char* s = JS_ToCString(ctx, argv[i]);
+		if ( !s ) { return -1; }
+		int cat = -1;
+		if ( allowAny && SAMLoot::isAnyCategoryName(s) ) { isAny = true; }
+		else { cat = SAMLoot::categoryFromName(s); }
+		JS_FreeCString(ctx, s);
+		return cat;
+	}
+
+	// A context argument: -1 absent (undefined or null), -2 not a context (logged), else the kind.
+	static int samJsLootContextArg(JSContext* ctx, int argc, JSValueConst* argv, int i, const char* who)
+	{
+		if ( !samHasArg(argc, argv, i) ) { return -1; }
+		std::string s;
+		samJsOptStr(ctx, argc, argv, i, &s);
+		const int kind = SAMLoot::kindFromName(s);
+		if ( kind < 0 )
+		{
+			SAM_ERROR("JS", std::string(who) + ": '" + s + "' is not a loot context. Valid: floor chest shop monster recipe console other.");
+			return -2;
+		}
+		return kind;
+	}
+#endif
+
+	// sam_get_loot_pool(category, min_level, max_level [, context]) -> array | undefined. JS twin.
+	JSValue js_sam_get_loot_pool(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_JS_HAVE_BARONY
+		bool any = false;
+		const int cat = samJsLootCategoryArg(ctx, argc, argv, 0, false, any);
+		int32_t minLevel = 0, maxLevel = 0;
+		if ( !samJsReqI32(ctx, argc, argv, 1, &minLevel, "sam_get_loot_pool") ) { return JS_UNDEFINED; }
+		if ( !samJsReqI32(ctx, argc, argv, 2, &maxLevel, "sam_get_loot_pool") ) { return JS_UNDEFINED; }
+		const int kind = samJsLootContextArg(ctx, argc, argv, 3, "sam_get_loot_pool");
+		if ( kind == -2 ) { return JS_UNDEFINED; }
+		std::vector<SAMLoot::PoolEntry> out;
+		if ( !SAMLoot::pool(cat, minLevel, maxLevel, kind, out) ) { return JS_UNDEFINED; }
+		JSValue arr = JS_NewArray(ctx);
+		uint32_t n = 0;
+		for ( const SAMLoot::PoolEntry& e : out )
+		{
+			JSValue o = JS_NewObject(ctx);
+			JS_SetPropertyStr(ctx, o, "type", JS_NewInt32(ctx, e.type));
+			JS_SetPropertyStr(ctx, o, "name", JS_NewString(ctx, e.name.c_str()));
+			JS_SetPropertyStr(ctx, o, "level", JS_NewInt32(ctx, e.level));
+			JS_SetPropertyStr(ctx, o, "weight", JS_NewInt32(ctx, e.weight));
+			JS_SetPropertyUint32(ctx, arr, n++, o);
+		}
+		return arr;
+#else
+		return JS_UNDEFINED;
+#endif
+	}
+
+	// sam_set_loot_weight(item, weight) -> bool. JS twin.
+	JSValue js_sam_set_loot_weight(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_JS_HAVE_BARONY
+		// A call with no arguments names itself in the log, as the Lua twin's "unknown item" does;
+		// a bare false left a data-driven table silently short.
+		if ( argc < 1 ) { SAM_ERROR("JS", "sam_set_loot_weight: argument 1 (the item) is required."); return JS_FALSE; }
+		const int id = samJsResolveItem(ctx, argv[0]);
+		if ( id < 0 ) { SAM_ERROR("JS", "sam_set_loot_weight: unknown item."); return JS_FALSE; }
+		int32_t weight = 1;
+		if ( !samJsReqI32(ctx, argc, argv, 1, &weight, "sam_set_loot_weight") ) { return JS_FALSE; }
+		return SAMLoot::setWeight(id, weight) ? JS_TRUE : JS_FALSE;
+#else
+		return JS_FALSE;
+#endif
+	}
+
+	// sam_set_loot_category_weight(category, weight) -> bool. JS twin.
+	JSValue js_sam_set_loot_category_weight(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_JS_HAVE_BARONY
+		bool any = false;
+		const int cat = samJsLootCategoryArg(ctx, argc, argv, 0, false, any);
+		int32_t weight = 1;
+		if ( !samJsReqI32(ctx, argc, argv, 1, &weight, "sam_set_loot_category_weight") ) { return JS_FALSE; }
+		return SAMLoot::setCategoryWeight(cat, weight) ? JS_TRUE : JS_FALSE;
+#else
+		return JS_FALSE;
+#endif
+	}
+
+	// sam_set_loot_floor_range(item, min_floor [, max_floor]) -> bool. JS twin.
+	JSValue js_sam_set_loot_floor_range(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_JS_HAVE_BARONY
+		if ( argc < 1 ) { SAM_ERROR("JS", "sam_set_loot_floor_range: argument 1 (the item) is required."); return JS_FALSE; }
+		const int id = samJsResolveItem(ctx, argv[0]);
+		if ( id < 0 ) { SAM_ERROR("JS", "sam_set_loot_floor_range: unknown item."); return JS_FALSE; }
+		int32_t minFloor = 0, maxFloor = -1;
+		if ( !samJsReqI32(ctx, argc, argv, 1, &minFloor, "sam_set_loot_floor_range") ) { return JS_FALSE; }
+		samJsOptI32(ctx, argc, argv, 2, &maxFloor, "sam_set_loot_floor_range");
+		return SAMLoot::setFloorRange(id, minFloor, maxFloor) ? JS_TRUE : JS_FALSE;
+#else
+		return JS_FALSE;
+#endif
+	}
+
+	// sam_set_loot_context(item, context, allowed) -> bool. JS twin.
+	JSValue js_sam_set_loot_context(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_JS_HAVE_BARONY
+		if ( argc < 1 ) { SAM_ERROR("JS", "sam_set_loot_context: argument 1 (the item) is required."); return JS_FALSE; }
+		const int id = samJsResolveItem(ctx, argv[0]);
+		if ( id < 0 ) { SAM_ERROR("JS", "sam_set_loot_context: unknown item."); return JS_FALSE; }
+		const int kind = samJsLootContextArg(ctx, argc, argv, 1, "sam_set_loot_context");
+		if ( kind < 0 )
+		{
+			if ( kind == -1 ) { SAM_ERROR("JS", "sam_set_loot_context: argument 2 (the context) is required."); }
+			return JS_FALSE;
+		}
+		bool allowed = false;
+		if ( !samBoolReqJs(ctx, argc, argv, 2, "sam_set_loot_context", &allowed) ) { return JS_FALSE; }
+		return SAMLoot::setContextAllowed(id, kind, allowed) ? JS_TRUE : JS_FALSE;
+#else
+		return JS_FALSE;
+#endif
+	}
+
+	// sam_set_spell_droppable(spell, allowed [, min_floor]) -> bool. JS twin.
+	JSValue js_sam_set_spell_droppable(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_JS_HAVE_BARONY
+		if ( argc < 1 ) { SAM_ERROR("JS", "sam_set_spell_droppable: argument 1 (the spell) is required."); return JS_FALSE; }
+		int spell = -1;
+		if ( JS_IsNumber(argv[0]) ) { int32_t n = 0; JS_ToInt32(ctx, &n, argv[0]); spell = n; }
+		else if ( JS_IsString(argv[0]) )
+		{
+			const char* s = JS_ToCString(ctx, argv[0]);
+			if ( s ) { spell = SAMSpells::resolveSpellRef(s); JS_FreeCString(ctx, s); }
+		}
+		if ( spell < 0 )
+		{
+			SAM_ERROR("JS", "sam_set_spell_droppable: unknown spell (expected a SPELL_ name, \"namespace:spell\" or a spell id).");
+			return JS_FALSE;
+		}
+		bool allowed = false;
+		if ( !samBoolReqJs(ctx, argc, argv, 1, "sam_set_spell_droppable", &allowed) ) { return JS_FALSE; }
+		int32_t minFloor = 0;
+		samJsOptI32(ctx, argc, argv, 2, &minFloor, "sam_set_spell_droppable");
+		return SAMLoot::setSpellDroppable(spell, allowed, minFloor) ? JS_TRUE : JS_FALSE;
+#else
+		return JS_FALSE;
+#endif
+	}
+
+	// sam_set_loot_fallback(category, item [, context]) -> bool. JS twin (item null/undefined =
+	// vanilla again).
+	JSValue js_sam_set_loot_fallback(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_JS_HAVE_BARONY
+		bool any = false;
+		const int cat = samJsLootCategoryArg(ctx, argc, argv, 0, true, any);
+		if ( cat < 0 && !any )
+		{
+			SAM_ERROR("JS", "sam_set_loot_fallback: not a category. Valid: ANY WEAPON ARMOR AMULET POTION SCROLL MAGICSTAFF RING SPELLBOOK GEM THROWN TOOL FOOD BOOK");
+			return JS_FALSE;
+		}
+		int item = -1;
+		if ( samHasArg(argc, argv, 1) )
+		{
+			item = samJsResolveItem(ctx, argv[1]);
+			if ( item < 0 ) { SAM_ERROR("JS", "sam_set_loot_fallback: unknown item."); return JS_FALSE; }
+		}
+		const int kind = samJsLootContextArg(ctx, argc, argv, 2, "sam_set_loot_fallback");
+		if ( kind == -2 ) { return JS_FALSE; }
+		return SAMLoot::setFallback(cat, item, kind) ? JS_TRUE : JS_FALSE;
+#else
+		return JS_FALSE;
+#endif
+	}
+
+	// sam_roll_loot(category, min_level, max_level [, context]) -> item type | undefined. JS twin.
+	JSValue js_sam_roll_loot(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_JS_HAVE_BARONY
+		bool any = false;
+		const int cat = samJsLootCategoryArg(ctx, argc, argv, 0, false, any);
+		int32_t minLevel = 0, maxLevel = 0;
+		if ( !samJsReqI32(ctx, argc, argv, 1, &minLevel, "sam_roll_loot") ) { return JS_UNDEFINED; }
+		if ( !samJsReqI32(ctx, argc, argv, 2, &maxLevel, "sam_roll_loot") ) { return JS_UNDEFINED; }
+		const int kind = samJsLootContextArg(ctx, argc, argv, 3, "sam_roll_loot");
+		if ( kind == -2 ) { return JS_UNDEFINED; }
+		const int type = SAMLoot::roll(cat, minLevel, maxLevel, kind);
+		if ( type < 0 ) { return JS_UNDEFINED; }
+		return JS_NewInt32(ctx, type);
+#else
+		return JS_UNDEFINED;
+#endif
+	}
+
+	// sam_add_item_to_container(uid, item [, count [, status [, beatitude [, identified [, appearance]]]]])
+	//   -> item uid | undefined. JS twin.
+	JSValue js_sam_add_item_to_container(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_JS_HAVE_BARONY
+		int64_t uid = 0;
+		if ( !samJsReqI32Wide(ctx, argc, argv, 0, &uid, "sam_add_item_to_container") ) { return JS_UNDEFINED; }
+		if ( argc < 2 ) { SAM_ERROR("JS", "sam_add_item_to_container: argument 2 (the item) is required."); return JS_UNDEFINED; }
+		const int type = samJsResolveItem(ctx, argv[1]);
+		if ( type < 0 ) { SAM_ERROR("JS", "sam_add_item_to_container: unknown item."); return JS_UNDEFINED; }
+		int32_t count = 1, status = (int32_t)EXCELLENT, beatitude = 0;
+		int64_t appearance = -1;
+		samJsOptI32(ctx, argc, argv, 2, &count, "sam_add_item_to_container");
+		samJsOptI32(ctx, argc, argv, 3, &status, "sam_add_item_to_container");
+		samJsOptI32(ctx, argc, argv, 4, &beatitude, "sam_add_item_to_container");
+		const bool identified = samBoolArgJs(ctx, argc, argv, 5, true);
+		samJsOptI64(ctx, argc, argv, 6, &appearance, "sam_add_item_to_container");
+		const long long itemUid = SAMLoot::addToContainer((std::uint32_t)uid, type, count, status, beatitude, identified, (long long)appearance);
+		if ( itemUid < 0 ) { return JS_UNDEFINED; }
+		return JS_NewInt64(ctx, (int64_t)itemUid);
+#else
+		return JS_UNDEFINED;
+#endif
+	}
+
+	// sam_remove_item_from_container(uid, item_or_uid [, count]) -> bool. JS twin.
+	JSValue js_sam_remove_item_from_container(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_JS_HAVE_BARONY
+		int64_t uid = 0;
+		if ( !samJsReqI32Wide(ctx, argc, argv, 0, &uid, "sam_remove_item_from_container") ) { return JS_FALSE; }
+		if ( argc < 2 ) { SAM_ERROR("JS", "sam_remove_item_from_container: argument 2 (an item uid or type) is required."); return JS_FALSE; }
+		long long what = -1;
+		if ( JS_IsNumber(argv[1]) ) { double d = 0.0; if ( !samJsNum(ctx, argv[1], &d) ) { return JS_FALSE; } what = (long long)d; }
+		else
+		{
+			what = samJsResolveItem(ctx, argv[1]);
+			if ( what < 0 ) { SAM_ERROR("JS", "sam_remove_item_from_container: unknown item."); return JS_FALSE; }
+		}
+		int32_t count = 0;
+		samJsOptI32(ctx, argc, argv, 2, &count, "sam_remove_item_from_container");
+		return SAMLoot::removeFromContainer((std::uint32_t)uid, what, count) ? JS_TRUE : JS_FALSE;
+#else
+		return JS_FALSE;
+#endif
+	}
+
+	// sam_set_shop_stock(shopkeeper_uid, items) -> bool. JS twin: an array of { item, count,
+	// status, beatitude, identified } objects or bare item names / ids.
+	JSValue js_sam_set_shop_stock(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_JS_HAVE_BARONY
+		int64_t uid = 0;
+		if ( !samJsReqI32Wide(ctx, argc, argv, 0, &uid, "sam_set_shop_stock") ) { return JS_FALSE; }
+		if ( argc < 2 || !JS_IsArray(argv[1]) )
+		{
+			SAM_ERROR("JS", "sam_set_shop_stock: argument 2 must be an array of items.");
+			return JS_FALSE;
+		}
+		JSValue lenV = JS_GetPropertyStr(ctx, argv[1], "length");
+		uint32_t n = 0;
+		JS_ToUint32(ctx, &n, lenV);
+		JS_FreeValue(ctx, lenV);
+		std::vector<SAMLoot::StockEntry> entries;
+		for ( uint32_t i = 0; i < n; ++i )
+		{
+			JSValue v = JS_GetPropertyUint32(ctx, argv[1], i);
+			SAMLoot::StockEntry en;
+			if ( JS_IsObject(v) && !JS_IsArray(v) )
+			{
+				JSValue it = samJsGetPropCI(ctx, v, "item");
+				if ( JS_IsUndefined(it) ) { JS_FreeValue(ctx, it); it = samJsGetPropCI(ctx, v, "type"); }
+				en.type = samJsResolveItem(ctx, it);
+				JS_FreeValue(ctx, it);
+				int iv = 0;
+				if ( samJsGetIntProp(ctx, v, "count", iv) ) { en.count = iv; }
+				if ( samJsGetIntProp(ctx, v, "status", iv) ) { en.status = iv; }
+				if ( samJsGetIntProp(ctx, v, "beatitude", iv) ) { en.beatitude = iv; }
+				JSValue idv = samJsGetPropCI(ctx, v, "identified");
+				if ( !JS_IsUndefined(idv) ) { en.identified = ( JS_ToBool(ctx, idv) != 0 ); }
+				JS_FreeValue(ctx, idv);
+			}
+			else
+			{
+				en.type = samJsResolveItem(ctx, v);
+			}
+			JS_FreeValue(ctx, v);
+			if ( en.type < 0 )
+			{
+				SAM_ERROR("JS", "sam_set_shop_stock: entry " + std::to_string(i + 1) + " is not an item this game has. Nothing was changed.");
+				return JS_FALSE;
+			}
+			entries.push_back(en);
+		}
+		return SAMLoot::setShopStock((std::uint32_t)uid, entries) ? JS_TRUE : JS_FALSE;
+#else
+		return JS_FALSE;
+#endif
+	}
+
+	// sam_set_shop_type(shopkeeper_uid, store_type) -> bool. JS twin.
+	JSValue js_sam_set_shop_type(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv)
+	{
+		SAMLogger::noteApiCall();
+#ifdef SAM_JS_HAVE_BARONY
+		int64_t uid = 0;
+		int32_t storeType = 0;
+		if ( !samJsReqI32Wide(ctx, argc, argv, 0, &uid, "sam_set_shop_type") ) { return JS_FALSE; }
+		if ( !samJsReqI32(ctx, argc, argv, 1, &storeType, "sam_set_shop_type") ) { return JS_FALSE; }
+		return SAMLoot::setShopType((std::uint32_t)uid, storeType) ? JS_TRUE : JS_FALSE;
+#else
+		return JS_FALSE;
+#endif
+	}
+
 	// ---- sandbox construction -------------------------------------------------
 	JSContext* newSandboxContext(JSRuntime* rt)
 	{
@@ -6667,6 +8039,55 @@ namespace
 	void registerHostApi(JSContext* ctx)
 	{
 		JSValue g = JS_GetGlobalObject(ctx);
+		JS_SetPropertyStr(ctx, g, "sam_add_stat_modifier", JS_NewCFunction(ctx, js_sam_add_stat_modifier, "sam_add_stat_modifier", 5));
+		JS_SetPropertyStr(ctx, g, "sam_add_monster_stat_modifier", JS_NewCFunction(ctx, js_sam_add_monster_stat_modifier, "sam_add_monster_stat_modifier", 5));
+		JS_SetPropertyStr(ctx, g, "sam_remove_stat_modifier", JS_NewCFunction(ctx, js_sam_remove_stat_modifier, "sam_remove_stat_modifier", 2));
+		JS_SetPropertyStr(ctx, g, "sam_remove_monster_stat_modifier", JS_NewCFunction(ctx, js_sam_remove_monster_stat_modifier, "sam_remove_monster_stat_modifier", 2));
+		JS_SetPropertyStr(ctx, g, "sam_clear_stat_modifiers", JS_NewCFunction(ctx, js_sam_clear_stat_modifiers, "sam_clear_stat_modifiers", 1));
+		JS_SetPropertyStr(ctx, g, "sam_get_stat_modifier", JS_NewCFunction(ctx, js_sam_get_stat_modifier, "sam_get_stat_modifier", 3));
+		JS_SetPropertyStr(ctx, g, "sam_set_immunity", JS_NewCFunction(ctx, js_sam_set_immunity, "sam_set_immunity", 3));
+		JS_SetPropertyStr(ctx, g, "sam_set_monster_immunity", JS_NewCFunction(ctx, js_sam_set_monster_immunity, "sam_set_monster_immunity", 3));
+		JS_SetPropertyStr(ctx, g, "sam_set_species_immunity", JS_NewCFunction(ctx, js_sam_set_species_immunity, "sam_set_species_immunity", 3));
+		JS_SetPropertyStr(ctx, g, "sam_is_immune", JS_NewCFunction(ctx, js_sam_is_immune, "sam_is_immune", 2));
+		JS_SetPropertyStr(ctx, g, "sam_clear_immunities", JS_NewCFunction(ctx, js_sam_clear_immunities, "sam_clear_immunities", 0));
+		JS_SetPropertyStr(ctx, g, "sam_set_xp_curve", JS_NewCFunction(ctx, js_sam_set_xp_curve, "sam_set_xp_curve", 2));
+		JS_SetPropertyStr(ctx, g, "sam_clear_xp_curve", JS_NewCFunction(ctx, js_sam_clear_xp_curve, "sam_clear_xp_curve", 0));
+		JS_SetPropertyStr(ctx, g, "sam_get_xp_threshold", JS_NewCFunction(ctx, js_sam_get_xp_threshold, "sam_get_xp_threshold", 1));
+		JS_SetPropertyStr(ctx, g, "sam_grant_xp", JS_NewCFunction(ctx, js_sam_grant_xp, "sam_grant_xp", 2));
+		JS_SetPropertyStr(ctx, g, "sam_set_camera_offset", JS_NewCFunction(ctx, js_sam_set_camera_offset, "sam_set_camera_offset", 4));
+		JS_SetPropertyStr(ctx, g, "sam_set_camera_position", JS_NewCFunction(ctx, js_sam_set_camera_position, "sam_set_camera_position", 4));
+		JS_SetPropertyStr(ctx, g, "sam_set_camera_angle", JS_NewCFunction(ctx, js_sam_set_camera_angle, "sam_set_camera_angle", 3));
+		JS_SetPropertyStr(ctx, g, "sam_set_camera_target", JS_NewCFunction(ctx, js_sam_set_camera_target, "sam_set_camera_target", 2));
+		JS_SetPropertyStr(ctx, g, "sam_set_camera_collision", JS_NewCFunction(ctx, js_sam_set_camera_collision, "sam_set_camera_collision", 2));
+		JS_SetPropertyStr(ctx, g, "sam_get_camera", JS_NewCFunction(ctx, js_sam_get_camera, "sam_get_camera", 1));
+		JS_SetPropertyStr(ctx, g, "sam_reset_camera", JS_NewCFunction(ctx, js_sam_reset_camera, "sam_reset_camera", 1));
+		JS_SetPropertyStr(ctx, g, "sam_show_own_body", JS_NewCFunction(ctx, js_sam_show_own_body, "sam_show_own_body", 2));
+		JS_SetPropertyStr(ctx, g, "sam_test_done", JS_NewCFunction(ctx, js_sam_test_done, "sam_test_done", 2));
+		JS_SetPropertyStr(ctx, g, "sam_play_music", JS_NewCFunction(ctx, js_sam_play_music, "sam_play_music", 4));
+		JS_SetPropertyStr(ctx, g, "sam_stop_music", JS_NewCFunction(ctx, js_sam_stop_music, "sam_stop_music", 0));
+		JS_SetPropertyStr(ctx, g, "sam_get_music", JS_NewCFunction(ctx, js_sam_get_music, "sam_get_music", 0));
+		JS_SetPropertyStr(ctx, g, "sam_list_music", JS_NewCFunction(ctx, js_sam_list_music, "sam_list_music", 0));
+		JS_SetPropertyStr(ctx, g, "sam_list_sounds", JS_NewCFunction(ctx, js_sam_list_sounds, "sam_list_sounds", 0));
+		JS_SetPropertyStr(ctx, g, "sam_stop_sound", JS_NewCFunction(ctx, js_sam_stop_sound, "sam_stop_sound", 1));
+		JS_SetPropertyStr(ctx, g, "sam_register_action", JS_NewCFunction(ctx, js_sam_register_action, "sam_register_action", 4));
+		JS_SetPropertyStr(ctx, g, "sam_register_setting", JS_NewCFunction(ctx, js_sam_register_setting, "sam_register_setting", 2));
+		JS_SetPropertyStr(ctx, g, "sam_get_setting", JS_NewCFunction(ctx, js_sam_get_setting, "sam_get_setting", 1));
+		JS_SetPropertyStr(ctx, g, "sam_set_setting", JS_NewCFunction(ctx, js_sam_set_setting, "sam_set_setting", 2));
+		JS_SetPropertyStr(ctx, g, "sam_list_settings", JS_NewCFunction(ctx, js_sam_list_settings, "sam_list_settings", 0));
+		JS_SetPropertyStr(ctx, g, "sam_set_game_speed", JS_NewCFunction(ctx, js_sam_set_game_speed, "sam_set_game_speed", 2));
+		JS_SetPropertyStr(ctx, g, "sam_get_game_speed", JS_NewCFunction(ctx, js_sam_get_game_speed, "sam_get_game_speed", 0));
+		JS_SetPropertyStr(ctx, g, "sam_get_loot_pool", JS_NewCFunction(ctx, js_sam_get_loot_pool, "sam_get_loot_pool", 4));
+		JS_SetPropertyStr(ctx, g, "sam_set_loot_weight", JS_NewCFunction(ctx, js_sam_set_loot_weight, "sam_set_loot_weight", 2));
+		JS_SetPropertyStr(ctx, g, "sam_set_loot_category_weight", JS_NewCFunction(ctx, js_sam_set_loot_category_weight, "sam_set_loot_category_weight", 2));
+		JS_SetPropertyStr(ctx, g, "sam_set_loot_floor_range", JS_NewCFunction(ctx, js_sam_set_loot_floor_range, "sam_set_loot_floor_range", 3));
+		JS_SetPropertyStr(ctx, g, "sam_set_loot_context", JS_NewCFunction(ctx, js_sam_set_loot_context, "sam_set_loot_context", 3));
+		JS_SetPropertyStr(ctx, g, "sam_set_spell_droppable", JS_NewCFunction(ctx, js_sam_set_spell_droppable, "sam_set_spell_droppable", 3));
+		JS_SetPropertyStr(ctx, g, "sam_set_loot_fallback", JS_NewCFunction(ctx, js_sam_set_loot_fallback, "sam_set_loot_fallback", 3));
+		JS_SetPropertyStr(ctx, g, "sam_roll_loot", JS_NewCFunction(ctx, js_sam_roll_loot, "sam_roll_loot", 4));
+		JS_SetPropertyStr(ctx, g, "sam_add_item_to_container", JS_NewCFunction(ctx, js_sam_add_item_to_container, "sam_add_item_to_container", 7));
+		JS_SetPropertyStr(ctx, g, "sam_remove_item_from_container", JS_NewCFunction(ctx, js_sam_remove_item_from_container, "sam_remove_item_from_container", 3));
+		JS_SetPropertyStr(ctx, g, "sam_set_shop_stock", JS_NewCFunction(ctx, js_sam_set_shop_stock, "sam_set_shop_stock", 2));
+		JS_SetPropertyStr(ctx, g, "sam_set_shop_type", JS_NewCFunction(ctx, js_sam_set_shop_type, "sam_set_shop_type", 2));
 		JS_SetPropertyStr(ctx, g, "sam_log", JS_NewCFunction(ctx, js_sam_log, "sam_log", 1));
 		// ---- v2.8 batch 4: combat ----------------------------------------------
 		JS_SetPropertyStr(ctx, g, "sam_heal", JS_NewCFunction(ctx, js_sam_heal, "sam_heal", 2));
@@ -6830,6 +8251,7 @@ namespace
 		JS_SetPropertyStr(ctx, g, "sam_cast_spell_pos", JS_NewCFunction(ctx, js_sam_cast_spell_pos, "sam_cast_spell_pos", 4));
 		JS_SetPropertyStr(ctx, g, "sam_monster_cast_spell", JS_NewCFunction(ctx, js_sam_monster_cast_spell, "sam_monster_cast_spell", 2));
 		JS_SetPropertyStr(ctx, g, "sam_get_spells", JS_NewCFunction(ctx, js_sam_get_spells, "sam_get_spells", 1));
+		JS_SetPropertyStr(ctx, g, "sam_get_hotbar", JS_NewCFunction(ctx, js_sam_get_hotbar, "sam_get_hotbar", 1));
 		JS_SetPropertyStr(ctx, g, "sam_player_knows_spell", JS_NewCFunction(ctx, js_sam_player_knows_spell, "sam_player_knows_spell", 2));
 		JS_SetPropertyStr(ctx, g, "sam_remove_spell", JS_NewCFunction(ctx, js_sam_remove_spell, "sam_remove_spell", 2));
 #ifdef SAM_JS_HAVE_BARONY
@@ -6866,6 +8288,10 @@ namespace
 		JS_SetPropertyStr(ctx, g, "sam_get_equipped_item_id", JS_NewCFunction(ctx, js_sam_get_equipped_item_id, "sam_get_equipped_item_id", 2));
 		JS_SetPropertyStr(ctx, g, "sam_is_defending", JS_NewCFunction(ctx, js_sam_is_defending, "sam_is_defending", 1));
 		JS_SetPropertyStr(ctx, g, "sam_is_action_held", JS_NewCFunction(ctx, js_sam_is_action_held, "sam_is_action_held", 2));
+		JS_SetPropertyStr(ctx, g, "sam_hold_input", JS_NewCFunction(ctx, js_sam_hold_input, "sam_hold_input", 3));
+		JS_SetPropertyStr(ctx, g, "sam_press_input", JS_NewCFunction(ctx, js_sam_press_input, "sam_press_input", 3));
+		JS_SetPropertyStr(ctx, g, "sam_release_input", JS_NewCFunction(ctx, js_sam_release_input, "sam_release_input", 2));
+		JS_SetPropertyStr(ctx, g, "sam_set_facing", JS_NewCFunction(ctx, js_sam_set_facing, "sam_set_facing", 2));
 		JS_SetPropertyStr(ctx, g, "sam_get_action_binding", JS_NewCFunction(ctx, js_sam_get_action_binding, "sam_get_action_binding", 2));
 		JS_SetPropertyStr(ctx, g, "sam_get_inventory_count", JS_NewCFunction(ctx, js_sam_get_inventory_count, "sam_get_inventory_count", 2));
 		JS_SetPropertyStr(ctx, g, "sam_has_effect", JS_NewCFunction(ctx, js_sam_has_effect, "sam_has_effect", 2));
@@ -6881,6 +8307,7 @@ namespace
 		JS_SetPropertyStr(ctx, g, "sam_spawn_monster", JS_NewCFunction(ctx, js_sam_spawn_monster, "sam_spawn_monster", 4));
 		JS_SetPropertyStr(ctx, g, "sam_spawn_portal", JS_NewCFunction(ctx, js_sam_spawn_portal, "sam_spawn_portal", 2));
 		JS_SetPropertyStr(ctx, g, "sam_remove_entity", JS_NewCFunction(ctx, js_sam_remove_entity, "sam_remove_entity", 1));
+		JS_SetPropertyStr(ctx, g, "sam_make_follower", JS_NewCFunction(ctx, js_sam_make_follower, "sam_make_follower", 2));
 		JS_SetPropertyStr(ctx, g, "sam_set_entity_facing", JS_NewCFunction(ctx, js_sam_set_entity_facing, "sam_set_entity_facing", 2));
 		JS_SetPropertyStr(ctx, g, "sam_look_at", JS_NewCFunction(ctx, js_sam_look_at, "sam_look_at", 2));
 		JS_SetPropertyStr(ctx, g, "sam_get_entity_facing", JS_NewCFunction(ctx, js_sam_get_entity_facing, "sam_get_entity_facing", 1));
@@ -6915,6 +8342,7 @@ namespace
 		JS_SetPropertyStr(ctx, g, "sam_get_velocity", JS_NewCFunction(ctx, js_sam_get_velocity, "sam_get_velocity", 1));
 		JS_SetPropertyStr(ctx, g, "sam_get_entity_size", JS_NewCFunction(ctx, js_sam_get_entity_size, "sam_get_entity_size", 1));
 		JS_SetPropertyStr(ctx, g, "sam_get_entity_sprite", JS_NewCFunction(ctx, js_sam_get_entity_sprite, "sam_get_entity_sprite", 1));
+		JS_SetPropertyStr(ctx, g, "sam_get_limb", JS_NewCFunction(ctx, js_sam_get_limb, "sam_get_limb", 2));
 		JS_SetPropertyStr(ctx, g, "sam_get_entity_ticks", JS_NewCFunction(ctx, js_sam_get_entity_ticks, "sam_get_entity_ticks", 1));
 		JS_SetPropertyStr(ctx, g, "sam_get_map_seed", JS_NewCFunction(ctx, js_sam_get_map_seed, "sam_get_map_seed", 0));
 		JS_SetPropertyStr(ctx, g, "sam_is_dark_level", JS_NewCFunction(ctx, js_sam_is_dark_level, "sam_is_dark_level", 0));

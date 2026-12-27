@@ -1,0 +1,10 @@
+{
+  "automatia_suite_version": 1,
+  "name": "smoke",
+  "description": "Fast foundation and logical replay smoke checks.",
+  "tests": [
+    "automatia_foundation",
+    "logical_replay"
+  ],
+  "stop_on_failure": true
+}

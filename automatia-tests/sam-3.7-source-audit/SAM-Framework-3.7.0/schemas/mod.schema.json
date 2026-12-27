@@ -1,0 +1,425 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://sam-framework.dev/schemas/mod.schema.json",
+  "title": "S.A.M Mod Manifest",
+  "description": "Manifest (mod.json) for a Support-All-Mods content pack. Declares the mod's identity, its S.A.M framework requirements, and the class/item/plugin files it ships. S.A.M reads this at launch to load the mod.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "namespace",
+    "name",
+    "version",
+    "framework_min_version"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional. URL of this JSON Schema, so editors (VS Code, etc.) give autocomplete + validation as you type. Ignored by S.A.M itself."
+    },
+    "namespace": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "description": "Unique lowercase mod namespace. Every class and item id in this mod is prefixed with it (e.g. 'darkblade' -> 'darkblade:assassin')."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable mod name shown to players and in the workshop listing."
+    },
+    "author": {
+      "type": "string",
+      "description": "Name or handle of the mod author."
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "description": "This mod's version in MAJOR.MINOR.PATCH form (e.g. '1.0.0')."
+    },
+    "framework_min_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "description": "Minimum S.A.M framework version this mod needs, in MAJOR.MINOR.PATCH form. If S.A.M is older, the mod is loaded anyway with a warning (it may use features that aren't present yet) — S.A.M never hard-blocks on a version mismatch."
+    },
+    "framework_max_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "description": "Optional. Highest S.A.M version this mod was built for. If S.A.M is newer, the mod is loaded anyway with a warning (a breaking S.A.M change may affect it)."
+    },
+    "barony_min_version": {
+      "type": "string",
+      "pattern": "^v?[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "description": "Optional. Minimum Barony version this mod targets (e.g. \"5.0.0\"). If the running Barony is older, the mod is loaded anyway with a warning."
+    },
+    "barony_max_version": {
+      "type": "string",
+      "pattern": "^v?[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "description": "Optional. Highest Barony version this mod targets (e.g. \"5.9.9\"). If the running Barony is newer, the mod is loaded anyway with a warning."
+    },
+    "incompatible_with_barony_version": {
+      "type": "string",
+      "pattern": "^v?[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "description": "Optional, rare. An exact Barony version this mod is KNOWN to be broken on. This is the only version field that hard-blocks: if it matches the running Barony version, the mod is skipped (logged) instead of loaded."
+    },
+    "dependencies": {
+      "type": "array",
+      "description": "Other S.A.M mods this one relates to. A bare namespace is REQUIRED (this mod is skipped if it's missing). Prefix with '?' for OPTIONAL (integrate if present, fine if not; it loads first) or '!' for INCOMPATIBLE (this mod is skipped if that one is present). Optionally pin a minimum version with '@1.0.0'.",
+      "items": {
+        "type": "string",
+        "pattern": "^[?!]?[a-z][a-z0-9_]*(@[0-9]+\\.[0-9]+\\.[0-9]+)?$",
+        "description": "e.g. 'darkblade_core' (required), '?enchanting_system' (optional), '!old_mod' (incompatible), 'core@1.2.0' (required, min version)."
+      }
+    },
+    "classes": {
+      "type": "array",
+      "description": "Relative paths (from the mod folder) to class definition JSON files provided by this mod.",
+      "items": {
+        "type": "string",
+        "pattern": "\\.json$",
+        "description": "Path to a class JSON file conforming to class.schema.json."
+      }
+    },
+    "items": {
+      "type": "array",
+      "description": "Relative paths (from the mod folder) to item/weapon definition JSON files provided by this mod.",
+      "items": {
+        "type": "string",
+        "pattern": "\\.json$",
+        "description": "Path to an item JSON file conforming to item.schema.json."
+      }
+    },
+    "patches": {
+      "type": "array",
+      "description": "Relative paths (from the mod folder) to layered-patch JSON files. Patches ADDITIVELY modify existing vanilla data files (e.g. items/items.json) without replacing them, so multiple mods can edit the same file and stack instead of conflicting. Each file conforms to patch.schema.json.",
+      "items": {
+        "type": "string",
+        "pattern": "\\.json$",
+        "description": "Path to a patch JSON file conforming to patch.schema.json."
+      }
+    },
+    "monsters": {
+      "type": "array",
+      "description": "Relative paths (from the mod folder) to monster definition JSON files provided by this mod. Each monster is a variant of an existing Barony creature type (custom stats/gear/name/behaviour) and, via its 'spawn' block, is woven into the world spawn tables. Each file conforms to monster.schema.json.",
+      "items": {
+        "type": "string",
+        "pattern": "\\.json$",
+        "description": "Path to a monster JSON file conforming to monster.schema.json."
+      }
+    },
+    "spells": {
+      "type": "array",
+      "description": "Relative paths (from the mod folder) to custom spell definition JSON files provided by this mod. The spell loader registers each into S.A.M's spell registry at a reserved runtime id (>=2000) so it can be referenced by 'namespace:spell' (e.g. in a class's starting_spells or via sam_grant_spell). Each file conforms to spell.schema.json.",
+      "items": {
+        "type": "string",
+        "pattern": "\\.json$",
+        "description": "Path to a spell JSON file conforming to spell.schema.json."
+      }
+    },
+    "effects": {
+      "type": "array",
+      "description": "Relative paths (from the mod folder) to custom status effect definition JSON files provided by this mod. The effect loader registers each into a reserved engine effect slot (135-159) so it can be applied by 'namespace:effect' (e.g. via sam_apply_effect) and carries real mechanics: flat attribute modifiers, a move-speed multiplier and per-second HP/MP deltas while active, plus a HUD icon. Each file conforms to effect.schema.json.",
+      "items": {
+        "type": "string",
+        "pattern": "\\.json$",
+        "description": "Path to an effect JSON file conforming to effect.schema.json."
+      }
+    },
+    "races": {
+      "type": "array",
+      "description": "Relative paths (from the mod folder) to custom playable-race definition JSON files provided by this mod. The race loader registers each into a reserved race id (200-255); the race then appears in the character-select picker, renders as its chosen existing monster body in both views, and applies flat attribute/HP/MP bonuses at character creation. Each file conforms to race.schema.json.",
+      "items": {
+        "type": "string",
+        "pattern": "\\.json$",
+        "description": "Path to a race JSON file conforming to race.schema.json."
+      }
+    },
+    "sounds": {
+      "type": "array",
+      "description": "Sounds this mod adds or replaces. Usually you need none of this: a file in your mod's sounds/ folder is \"<namespace>:<file name>\", and a file in sounds/replace/ named after a vanilla sound replaces it. List entries here for more control. Each entry is an object ({ \"id\": \"boom\", \"file\": \"sounds/boom.ogg\" } or { \"replace\": \"SwingWeapon\", \"file\": \"sounds/whoosh.ogg\" }), a path to an audio file, or a path to a sound JSON file (sound.schema.json).",
+      "items": {
+        "oneOf": [
+          {
+            "type": "string",
+            "pattern": "\\.([Jj][Ss][Oo][Nn]|[Oo][Gg][Gg]|[Ww][Aa][Vv]|[Mm][Pp]3|[Ff][Ll][Aa][Cc])$",
+            "description": "A sound JSON file, or an audio file (its id is its file name)."
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "oneOf": [
+              {
+                "required": [
+                  "id",
+                  "file"
+                ]
+              },
+              {
+                "required": [
+                  "replace",
+                  "file"
+                ]
+              }
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^([a-z0-9_]+:)?[a-z0-9_]+$",
+                "description": "The name scripts use, e.g. \"boom\" (your namespace is added: \"mymod:boom\"). Give either id, to add a sound, or replace."
+              },
+              "replace": {
+                "type": [
+                  "string",
+                  "integer"
+                ],
+                "description": "A vanilla sound to replace instead of adding one: an exact name (\"SwingWeapon3V1\"), a whole group (\"SwingWeapon\" = all five swings), or an index. Names are the game's sound files; see docs/vanilla-sounds.md or type /sam_sounds vanilla <text> in the console. Players without your mod still hear the original."
+              },
+              "file": {
+                "description": "Mod-relative audio file(s): .ogg, .wav, .mp3 or .flac. A list plays one of them at random each time -- how the game varies its own footsteps and swings.",
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "pattern": "\\.([Oo][Gg][Gg]|[Ww][Aa][Vv]|[Mm][Pp]3|[Ff][Ll][Aa][Cc])$"
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "pattern": "\\.([Oo][Gg][Gg]|[Ww][Aa][Vv]|[Mm][Pp]3|[Ff][Ll][Aa][Cc])$"
+                    }
+                  }
+                ]
+              },
+              "volume": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 4,
+                "default": 1,
+                "description": "Multiplies the volume the game plays it at. 0.5 is half. Above 1 raises a quiet use toward the game's maximum, not past it."
+              },
+              "loop": {
+                "type": "boolean",
+                "default": false,
+                "description": "Loop until stopped (sam_stop_sound) -- for ambience. Most effects leave this false."
+              }
+            }
+          }
+        ]
+      }
+    },
+    "music": {
+      "type": "array",
+      "description": "Music this mod adds or replaces. Usually you need none of this: a file in your mod's music/ folder is a track \"<namespace>:<file name>\" that scripts (sam_play_music) and monsters (\"music\") can play, and a file in music/replace/ named after a vanilla track replaces it. List entries here to give floors or maps their own music, or to replace a track with several files that take turns.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "id",
+              "file"
+            ]
+          },
+          {
+            "required": [
+              "replace",
+              "file"
+            ]
+          }
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^([a-z0-9_]+:)?[a-z0-9_]+$",
+            "description": "The track's name, e.g. \"boss\" (your namespace is added). Give either id, to add a track, or replace."
+          },
+          "replace": {
+            "type": "string",
+            "description": "A vanilla track to replace. \"mines\" (the Mines level tracks), \"mines_combat\" (its fight track), an exact file (\"mines03\"), or a theme: shop, minetown, library, temple, mainmenu, gameover, herx, devil, minotaur, escape, sanctum, ... -- /sam_music vanilla lists every name.",
+            "examples": [
+              "mines",
+              "mines_combat",
+              "swamp",
+              "labyrinth",
+              "ruins",
+              "underworld",
+              "hell",
+              "caves",
+              "citadel",
+              "fortress",
+              "shop",
+              "minetown",
+              "library",
+              "temple",
+              "mainmenu",
+              "gameover",
+              "herx",
+              "devil",
+              "minotaur",
+              "minotaur_maze",
+              "escape",
+              "sanctum",
+              "intermission",
+              "tutorial",
+              "endgame",
+              "story"
+            ]
+          },
+          "file": {
+            "description": "Mod-relative audio file(s). A list takes turns, the way the game rotates an area's tracks.",
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "\\.([Oo][Gg][Gg]|[Ww][Aa][Vv]|[Mm][Pp]3|[Ff][Ll][Aa][Cc])$"
+              },
+              {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "\\.([Oo][Gg][Gg]|[Ww][Aa][Vv]|[Mm][Pp]3|[Ff][Ll][Aa][Cc])$"
+                }
+              }
+            ]
+          },
+          "loop": {
+            "type": "boolean",
+            "description": "Loop the track. Default: one file loops, several take turns."
+          },
+          "floors": {
+            "description": "Play this track on these floors instead of the game's own music. Same numbers as sam_get_floor().",
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              }
+            ]
+          },
+          "maps": {
+            "description": "Play this track on maps with these names -- a vanilla one (\"Minetown\") or your own level's.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "combat": {
+            "type": "string",
+            "pattern": "\\.([Oo][Gg][Gg]|[Ww][Aa][Vv]|[Mm][Pp]3|[Ff][Ll][Aa][Cc])$",
+            "description": "A fight track for those floors or maps, played while monsters are after you."
+          }
+        }
+      }
+    },
+    "recipes": {
+      "type": "array",
+      "description": "Relative paths (from the mod folder) to crafting recipe JSON files provided by this mod. Each recipe makes one of YOUR items craftable at a bench you name with 'kit' - either the framework's built-in Hunter's Workbench ('sam:hunters_workbench'), which every player already has, or one of your own items used as a bench. The vanilla tinkering kit cannot be changed by a mod. Each bench has its own 5x4 = 20 cell grid.",
+      "items": {
+        "type": "string",
+        "pattern": "\\.json$",
+        "description": "Path to a recipe JSON file conforming to recipe.schema.json."
+      }
+    },
+    "plugins": {
+      "type": "array",
+      "description": "PLANNED — the S.A.M plugin system is not yet implemented; declared .dll files are counted but NOT loaded. Leave this empty for now. (Relative paths to compiled plugin .dll files.)",
+      "items": {
+        "type": "string",
+        "pattern": "\\.dll$",
+        "description": "Path to a compiled S.A.M plugin DLL."
+      }
+    },
+    "models": {
+      "type": "array",
+      "description": "Register a custom .vox under a friendly \"namespace:id\" so the rest of the mod can refer to it. Use the id for a class appearance.body_model or head, for a monster body.model, or from a script with sam_spawn_companion. (An item's model field is different: it takes a path, and the path is its own id.) Both Barony's slab .vox AND a MagicaVoxel .vox are accepted: a MagicaVoxel export is converted in memory when the mod loads, so there is nothing to convert by hand and the file on disk is left alone. Two caveats: a file holding several models uses only the first, and a model saved on MagicaVoxel's untouched default palette carries no palette chunk, so recolour any voxel before saving. v1.4.0+.",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "file"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]+:[a-z0-9_./-]+$",
+            "description": "How a script names this model, e.g. \"mymod:star_platinum\". Pass this to sam_spawn_companion."
+          },
+          "file": {
+            "type": "string",
+            "pattern": "\\.vox$",
+            "description": "Mod-relative path to the .vox file (Barony slab format), e.g. \"models/star_platinum/star_platinum.vox\"."
+          }
+        }
+      }
+    },
+    "images": {
+      "type": "array",
+      "description": "Pictures this mod ships and draws itself \u2014 sam_show_image (a full-screen overlay that removes itself: a jumpscare, a title card, a death splash) and sam_hud_image (a persistent picture in the script HUD). Declaring them here rather than passing a raw path means a missing or misspelled file is reported when the mod LOADS, instead of a picture that silently never appears. v1.10.3+.",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "file"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]+:[a-z0-9_./-]+$",
+            "description": "How a script names this picture, e.g. \"mymod:jumpscare\". Pass this to sam_show_image / sam_hud_image."
+          },
+          "file": {
+            "type": "string",
+            "pattern": "\\.(png|jpg|jpeg|bmp)$",
+            "description": "Mod-relative path to the image file, e.g. \"art/jumpscare.png\". PNG keeps transparency; around 1280x720 is a good size for a full-screen overlay."
+          }
+        }
+      }
+    },
+    "rooms": {
+      "type": "object",
+      "description": "Prefab rooms added to an EXISTING levelset, so your content appears in the ordinary dungeon instead of only in your own branch. Keys are levelset names as Barony uses them (\"mine\", \"swamp\", \"labyrinth\", \"ruins\", \"caves\", \"citadel\"), values are mod-relative paths to .lmp room files built in Barony's level editor. Rooms repeat rather than being used up, so adding rooms raises variety, not density. In multiplayer every player must have the same mods enabled or you will generate different dungeons.",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "\\.lmp$"
+        }
+      }
+    },
+    "description": {
+      "type": "string",
+      "description": "Short description of what the mod adds, shown to players."
+    }
+  },
+  "examples": [
+    {
+      "namespace": "darkblade",
+      "name": "Darkblade Pack",
+      "author": "coolmodder",
+      "version": "1.0.0",
+      "framework_min_version": "0.1.0",
+      "dependencies": [],
+      "classes": [
+        "classes/assassin.json"
+      ],
+      "items": [
+        "items/shadowblade.json",
+        "items/smoke_bomb.json"
+      ],
+      "plugins": [],
+      "description": "Adds the Assassin class and a set of shadow-themed weapons."
+    }
+  ]
+}

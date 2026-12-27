@@ -1,0 +1,95 @@
+
+╔══════════════════════════════════════════════════════╗
+║  S.A.M Framework v3.7.0                              ║
+║  Session #16 - 2026-10-27 20:27:30                   ║
+║  Barony v5.0.2 - PID 8960                            ║
+╚══════════════════════════════════════════════════════╝
+  Every function and event, with arguments and return values:
+  https://github.com/spider12223/SAM-Framework/blob/main/docs/function-reference.md
+
+
+── INIT ────────────────────────────────────────────────
+[20:27:30] INFO  [CORE    ] S.A.M logger ready - v3.7.0, session #16
+
+── MOD LOAD ────────────────────────────────────────────
+[20:27:30] INFO  [CORE    ] Automatia S.A.M manifest loader active
+[20:27:30] INFO  [CORE    ] S.A.M framework version 3.7.0
+[20:27:30] INFO  [CORE    ] Barony version v5.0.2
+[20:27:30] INFO  [CORE    ] Scanning mounted mod paths: 1
+[20:27:30] INFO  [ITEMS   ] Reserved framework item [sam:hunters_workbench] as runtime id 6000
+[20:27:30] INFO  [ITEMS   ] Runtime item boundary verified: vanilla [0, 539], total slots 25000, S.A.M [5000, 24999], capacity 20000
+[20:27:30] INFO  [CORE    ] Load order 1: [pro_shopper] Pro Shopper mod v1.0.0
+[20:27:30] INFO  [CLASSES ] Registered class [pro_shopper:pro_shopper] as runtime id 1000 (Pro Shopper)
+[20:27:30] INFO  [CORE    ] Valid S.A.M manifests ready: 1
+[20:27:30] INFO  [CORE    ] Class declarations registered: 1
+[20:27:31] INFO  [CATALOG ] Stable content entries: 3
+[20:27:31] INFO  [CATALOG ]   class:pro_shopper:pro_shopper
+[20:27:31] INFO  [CATALOG ]   item:sam:hunters_workbench
+[20:27:31] INFO  [CATALOG ]   mod:pro_shopper@1.0.0#d7a8b93f2dc1350b
+[20:27:31] INFO  [CATALOG ] Content fingerprint: 3498c7ddb97289ef
+[20:27:31] INFO  [ITEMS   ] Installed live item definition [sam:hunters_workbench] into items[6000] using visual template 125
+[20:27:31] INFO  [ITEMS   ] Live S.A.M item definitions installed: 1
+[20:27:31] INFO  [ITEMS   ] Controlled construction passed [sam:hunters_workbench] runtime id 6000 name 'hunter's workbench'
+[20:27:31] INFO  [ITEMS   ] Controlled S.A.M item constructions passed: 1/1
+[20:27:31] INFO  [CATALOG ] Exported item catalog schema 1 with 1 item(s) to ./sam_item_catalog.json
+[20:27:31] INFO  [CORE    ] S.A.M initializing... (Barony v5.0.2)
+[20:27:31] INFO  [JS      ] runtime shut down.
+[20:27:31] INFO  [LUA     ] Lua 5.4 runtime initialized (mem cap 10MB, instr budget 500000, watchdog every 1000 instr).
+[20:27:31] INFO  [JS      ] QuickJS runtime initialized (mem cap 10MB, callback budget 250ms, watchdog on).
+[20:27:31] INFO  [WORKBENCH] Hunter's Workbench assets ready (35/35).
+[20:27:31] INFO  [ITEMS   ] Item [sam:hunters_workbench] custom inventory icon -> ./sam_builtin/workbench/Hunters_Toolkit.png
+[20:27:31] INFO  [ITEMS   ] Registering item: hunter's workbench [sam:hunters_workbench] -> slot 6000 (TOOL)
+[20:27:31] INFO  [WORKBENCH] Hunter's Workbench registered as item id 6000 [sam:hunters_workbench].
+[20:27:31] INFO  [WORKSHOP] Content id order: pro_shopper
+[20:27:31] INFO  [WORKSHOP] Found mod: Pro Shopper mod [pro_shopper] v1.0.0 (1 classes, 0 items, 0 monsters, 0 plugins)
+[20:27:31] INFO  [CLASSES ] Class [pro_shopper:pro_shopper] portrait -> .//mods/3771967065/portraits/pro_shopper.png
+[20:27:31] INFO  [CLASSES ] Registering class: Pro Shopper [pro_shopper:pro_shopper] -> runtime id 1000
+!!! [20:27:31] ERROR [SPELLS  ] Spell file not found: .//mods/3771967065/spells/summon_merchant.json (declared by [pro_shopper])
+[20:27:31] INFO  [LUA     ] Loaded script './/mods/3771967065/classes/pro_shopper.lua' (on_event + on_tick registered).
+[20:27:31] INFO  [LUA     ] Loaded script: pro_shopper.lua (Lua) for class [pro_shopper:pro_shopper]
+
+── LOAD SUMMARY ────────────────────────────────────────
+  Mods loaded:    1
+  Classes:        1 registered (1 declared)
+  Items:          1 registered (0 declared)
+  Monsters:       0
+  Scripts:        1 (1 Lua, 0 JS/TS)
+  Patch ops:      0 applied across 0 file(s)
+  Plugins:        0 declared
+  Warnings:       0
+  Errors:         1
+  Load time:      1004ms
+[20:27:31] INFO  [CORE    ] Item declarations registered: 1
+[20:27:31] INFO  [ITEMS   ] Public item catalog API ready: 1 registered, range [5000, 24999], capacity 20000
+[20:27:31] INFO  [CORE    ] S.A.M 3.7.0 runtime registries and sandbox lifecycle active
+
+── LOAD SUMMARY ────────────────────────────────────────
+  Mods loaded:    1
+  Classes:        1 registered (1 declared)
+  Items:          1 registered (0 declared)
+  Monsters:       0
+  Scripts:        0 (0 Lua, 0 JS/TS)
+  Patch ops:      0 applied across 0 file(s)
+  Plugins:        0 declared
+  Warnings:       0
+  Errors:         1
+  Load time:      1004ms
+[20:27:55] INFO  [ITEMS   ] Re-applied 1 custom item(s) after a vanilla data reload (tooltips restored).
+[20:27:55] INFO  [MODELS  ]   model [sam_builtin/workbench/Hunters_Toolkit.vox] -> index 2411  (sam_builtin/workbench/Hunters_Toolkit.vox)
+[20:27:55] INFO  [MODELS  ]   model [sam_builtin/workbench/Hunters_Toolkit_FP.vox] -> index 2412  (sam_builtin/workbench/Hunters_Toolkit_FP.vox)
+[20:27:55] INFO  [MODELS  ] Registered 2 custom model(s); model table 2411 -> 2413.
+[20:27:55] INFO  [ITEMS   ] Item [sam:hunters_workbench] model 'sam_builtin/workbench/Hunters_Toolkit.vox' -> model index 2411
+[20:27:55] INFO  [ITEMS   ] Item [sam:hunters_workbench] model_fp 'sam_builtin/workbench/Hunters_Toolkit_FP.vox' -> model index 2412
+[20:27:59] INFO  [CLASSES ] Applied stats for [pro_shopper:pro_shopper] (STR 0 DEX -2 CON -2 INT 0 PER 2 CHR 2 HP 0 MP 0 GOLD 800), 4 skill(s).
+[20:27:59] INFO  [CLASSES ] Applied loadout for [pro_shopper:pro_shopper]: 8 item stack(s).
+[20:27:59] INFO  [CLASSES ] Applied stats for [pro_shopper:pro_shopper] (STR 0 DEX -2 CON -2 INT 0 PER 2 CHR 2 HP 0 MP 0 GOLD 800), 4 skill(s).
+[20:27:59] INFO  [CLASSES ] Applied loadout for [pro_shopper:pro_shopper]: 8 item stack(s).
+
+── SESSION SUMMARY ─────────────────────────────────────
+  Duration:       0m 30s
+  Hooks fired:    0 (Lua+JS dispatches, 0 script deliveries)
+  API calls:      164
+  Script errors:  0
+  Warnings:       0 (gameplay)
+  Errors:         0 (gameplay)
+╚══════════════════════════════════════════════════════╝

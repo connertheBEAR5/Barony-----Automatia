@@ -5,6 +5,27 @@ include(CTest)
 
 option(BARONY_ENABLE_GRAPHICAL_RUNTIME_CTEST
 	"Enable the full graphical Barony runtime characterization test under CTest" OFF)
+option(AUTOMATIA_PRIVATE_RELEASE_SYMBOLS
+	"Generate a local, non-packaged Release PDB for Automatia diagnostics" OFF)
+option(AUTOMATIA_BUILD_PRODUCTION_PLAYER_TEST_HARNESS
+	"Build the native Player/Stat test against the complete production engine" OFF)
+
+if(BUILD_TESTING)
+	# The unattended runner is intentionally a small standard-library Python
+	# tool.  Keep it optional so native C++ builds remain usable on machines
+	# without Python, while registering it automatically when Python is present.
+	find_package(Python3 COMPONENTS Interpreter QUIET)
+	if(Python3_Interpreter_FOUND)
+		add_test(
+			NAME automatia_runner
+			COMMAND ${Python3_EXECUTABLE}
+				${PROJECT_SOURCE_DIR}/tools/automatia_test.py
+				self-test
+				--repo-root ${PROJECT_SOURCE_DIR}
+		)
+		set_tests_properties(automatia_runner PROPERTIES LABELS "automation;runner")
+	endif()
+endif()
 
 if (WIN32)
 	# Keep Windows' min/max macros out of the Automatia and RapidJSON code.
@@ -45,6 +66,170 @@ if(BUILD_TESTING)
     )
     target_compile_features(automatia_foundation_tests PRIVATE cxx_std_17)
     add_test(NAME automatia_foundation COMMAND automatia_foundation_tests)
+
+    add_executable(
+        automatia_replay_tests
+        tests/automatia_replay_tests.cpp
+        src/automatia_replay.cpp
+    )
+    target_include_directories(
+        automatia_replay_tests
+        PRIVATE
+        "${PROJECT_SOURCE_DIR}/src"
+    )
+    target_compile_features(automatia_replay_tests PRIVATE cxx_std_17)
+    add_test(NAME automatia_replay COMMAND automatia_replay_tests)
+
+    add_executable(
+        automatia_network_replay_tests
+        tests/automatia_network_replay_tests.cpp
+        src/automatia_network_replay.cpp
+        src/automatia_replay.cpp
+    )
+    target_include_directories(
+        automatia_network_replay_tests
+        PRIVATE
+        "${PROJECT_SOURCE_DIR}/src"
+    )
+    target_compile_features(automatia_network_replay_tests PRIVATE cxx_std_17)
+    add_test(NAME automatia_network_replay COMMAND automatia_network_replay_tests)
+
+	add_executable(
+		automatia_bug_capsule_tests
+		tests/automatia_bug_capsule_tests.cpp
+		src/automatia_bug_capsule.cpp
+		src/automatia_evidence.cpp
+		src/automatia_performance.cpp
+		src/automatia_network_replay.cpp
+        src/automatia_replay.cpp
+    )
+    target_include_directories(
+        automatia_bug_capsule_tests
+        PRIVATE
+        "${PROJECT_SOURCE_DIR}/src"
+    )
+    target_compile_features(automatia_bug_capsule_tests PRIVATE cxx_std_17)
+	add_test(NAME automatia_bug_capsule COMMAND automatia_bug_capsule_tests)
+
+	add_executable(
+		automatia_restore_lifecycle_tests
+		tests/automatia_restore_lifecycle_tests.cpp
+	)
+	target_include_directories(
+		automatia_restore_lifecycle_tests
+		PRIVATE
+		"${PROJECT_SOURCE_DIR}/src"
+	)
+	target_compile_definitions(
+		automatia_restore_lifecycle_tests
+		PRIVATE
+		BARONY_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+	)
+	target_compile_features(automatia_restore_lifecycle_tests PRIVATE cxx_std_17)
+	add_test(NAME automatia_restore_lifecycle COMMAND automatia_restore_lifecycle_tests)
+
+	add_executable(
+		automatia_entity_deletion_lifecycle_tests
+		tests/automatia_entity_deletion_lifecycle_tests.cpp
+	)
+	if(NOT (WIN32 AND AUTOMATIA_BUILD_PRODUCTION_PLAYER_TEST_HARNESS))
+		target_sources(automatia_entity_deletion_lifecycle_tests PRIVATE
+			src/automatia_detached_world.cpp
+			src/automatia_entity_registration.cpp
+			src/automatia_world_activation.cpp
+			src/automatia_bug_capsule.cpp
+			src/automatia_replay.cpp
+			src/automatia_network_replay.cpp
+			src/entity_deletion.cpp
+			src/entity_shared.cpp
+			src/automatia_runtime_graph.cpp
+			src/automatia_evidence.cpp
+			src/automatia_performance.cpp
+			src/list.cpp
+			src/world_state_storage.cpp
+			src/stat_shared.cpp
+			src/stat.cpp
+			src/player.cpp
+			src/automatia_entity_deletion_diagnostics.cpp
+			src/prng.cpp)
+	endif()
+	target_include_directories(
+		automatia_entity_deletion_lifecycle_tests
+		PRIVATE
+		"${PROJECT_SOURCE_DIR}/src"
+	)
+	target_compile_definitions(
+		automatia_entity_deletion_lifecycle_tests
+		PRIVATE
+		EDITOR
+		SDL_MAIN_HANDLED
+		AUTOMATIA_TESTING
+	)
+	if(WIN32 AND AUTOMATIA_BUILD_PRODUCTION_PLAYER_TEST_HARNESS)
+		target_compile_definitions(automatia_entity_deletion_lifecycle_tests PRIVATE
+			AUTOMATIA_FULL_PRODUCTION_TEST_ENGINE)
+	endif()
+	target_compile_features(automatia_entity_deletion_lifecycle_tests PRIVATE cxx_std_17)
+	if(MSVC)
+		target_compile_options(automatia_entity_deletion_lifecycle_tests PRIVATE /Gy)
+		target_link_options(automatia_entity_deletion_lifecycle_tests PRIVATE /OPT:REF)
+	endif()
+	add_test(
+		NAME automatia_entity_deletion_lifecycle
+		COMMAND automatia_entity_deletion_lifecycle_tests
+	)
+
+	add_executable(
+        automatia_evidence_tests
+        tests/automatia_evidence_tests.cpp
+        src/automatia_evidence.cpp
+        src/automatia_performance.cpp
+    )
+    target_include_directories(
+        automatia_evidence_tests
+        PRIVATE
+        "${PROJECT_SOURCE_DIR}/src"
+    )
+    target_compile_features(automatia_evidence_tests PRIVATE cxx_std_17)
+    add_test(NAME automatia_evidence COMMAND automatia_evidence_tests)
+
+    add_executable(
+        automatia_performance_tests
+        tests/automatia_performance_tests.cpp
+        src/automatia_performance.cpp
+    )
+    target_include_directories(
+        automatia_performance_tests
+        PRIVATE
+        "${PROJECT_SOURCE_DIR}/src"
+    )
+    target_compile_features(automatia_performance_tests PRIVATE cxx_std_17)
+    add_test(NAME automatia_performance COMMAND automatia_performance_tests)
+
+    add_executable(
+        automatia_ui_tests
+        tests/automatia_ui_tests.cpp
+    )
+    target_include_directories(
+        automatia_ui_tests
+        PRIVATE
+        "${PROJECT_SOURCE_DIR}/src"
+    )
+    target_compile_features(automatia_ui_tests PRIVATE cxx_std_17)
+    add_test(NAME automatia_ui COMMAND automatia_ui_tests)
+
+    add_executable(
+        vr_pose_replay_tests
+        tests/vr_pose_replay_tests.cpp
+        src/vr/vr_pose_replay.cpp
+    )
+    target_include_directories(
+        vr_pose_replay_tests
+        PRIVATE
+        "${PROJECT_SOURCE_DIR}/src"
+    )
+    target_compile_features(vr_pose_replay_tests PRIVATE cxx_std_17)
+    add_test(NAME vr_pose_replay COMMAND vr_pose_replay_tests)
 
     add_executable(
         sam_21_integration_contract_tests
@@ -1186,6 +1371,12 @@ if (GAME_ENABLED AND WIN32)
 	else()
 		set_target_properties(barony PROPERTIES WIN32_EXECUTABLE TRUE)
 	endif()
+	if(MSVC AND AUTOMATIA_PRIVATE_RELEASE_SYMBOLS)
+		# Keep matching symbols in the build tree for offline diagnostic
+		# attribution. This option is off by default and does not package the PDB.
+		target_compile_options(barony PRIVATE "$<$<CONFIG:Release>:/Zi>")
+		target_link_options(barony PRIVATE "$<$<CONFIG:Release>:/DEBUG:FULL>")
+	endif()
 endif()
 
 if (GAME_ENABLED)
@@ -1260,9 +1451,11 @@ if (GAME_ENABLED)
 	endif()
   endif()
 	if (SAM_FRAMEWORK_ENABLED)
-	set(SAM_RUNTIME_28_SOURCES
+	set(SAM_RUNTIME_SOURCES
+		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_ally_items.cpp"
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_backup.cpp"
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_bodies.cpp"
+		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_camera.cpp"
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_catalog.cpp"
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_classes.cpp"
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_combat.cpp"
@@ -1273,16 +1466,29 @@ if (GAME_ENABLED)
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_items.cpp"
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_js_runtime.cpp"
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_loader.cpp"
+		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_lobby.cpp"
+		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_loot.cpp"
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_lua_runtime.cpp"
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_models.cpp"
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_monster_patches.cpp"
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_monsters.cpp"
+		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_mp_entities.cpp"
+		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_mp_input.cpp"
+		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_mp_inventory.cpp"
+		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_music.cpp"
+		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_net.cpp"
+		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_party.cpp"
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_patcher.cpp"
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_races.cpp"
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_recipes.cpp"
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_rooms.cpp"
+		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_rules.cpp"
+		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_settings.cpp"
+		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_value.cpp"
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_sounds.cpp"
+		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_speed.cpp"
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_spells.cpp"
+		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_test.cpp"
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_ui.cpp"
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_workbench.cpp"
 		"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_world.cpp"
@@ -1331,7 +1537,7 @@ if (GAME_ENABLED)
 	target_sources(
 		barony
 		PRIVATE
-			${SAM_RUNTIME_28_SOURCES}
+			${SAM_RUNTIME_SOURCES}
 			"${PROJECT_SOURCE_DIR}/src/sam/sam_automatia_adapter.cpp"
 			"${PROJECT_SOURCE_DIR}/src/sam/sam_foundation.cpp"
 			"${PROJECT_SOURCE_DIR}/src/sam/sam_class_registry_foundation.cpp"
@@ -1360,7 +1566,7 @@ if (GAME_ENABLED)
 	)
 	message(
 		STATUS
-		"Building Automatia with S.A.M 2.8.0 runtime and stable-identity adapters"
+		"Building Automatia with S.A.M 3.8.0 runtime and stable-identity adapters"
 	)
   endif()
 
@@ -1496,15 +1702,194 @@ if (GAME_ENABLED)
   endif()
   target_link_libraries(barony ${EXTRA_LIBS}) #Apple needs this for OpenGL to work.
 
-  if (OPENAL)
-	target_link_libraries(barony ${OPENAL_LIBRARY})
+	if (OPENAL)
+		target_link_libraries(barony ${OPENAL_LIBRARY})
 	if(TREMOR_ENABLED)
 	  target_link_libraries(barony ${TREMOR_LIBRARY})
 	else()
 	  target_link_libraries(barony
 		${VORBISFILE_LIBRARY} ${VORBIS_LIBRARY} ${OGG_LIBRARY})
 	endif()
-  endif()
+	endif()
+
+	if (BUILD_TESTING AND WIN32 AND AUTOMATIA_BUILD_PRODUCTION_PLAYER_TEST_HARNESS)
+		# Player owns substantial production UI subobjects. Link this focused
+		# lifecycle regression against the real engine object set instead of
+		# inventing hundreds of UI/global stubs. game.cpp's entrypoint is renamed
+		# in a test-only wrapper, so this executable runs only the test main.
+		set(AUTOMATIA_PLAYER_TEST_ENGINE_SOURCES ${GAME_SOURCES})
+		list(REMOVE_ITEM AUTOMATIA_PLAYER_TEST_ENGINE_SOURCES
+			"${PROJECT_SOURCE_DIR}/src/game.cpp")
+		list(APPEND AUTOMATIA_PLAYER_TEST_ENGINE_SOURCES
+			"${PROJECT_SOURCE_DIR}/tests/automatia_game_entrypoint_renamed.cpp"
+			"${PROJECT_SOURCE_DIR}/tests/playable_z_runtime_characterization.cpp")
+		set_source_files_properties(
+			"${PROJECT_SOURCE_DIR}/tests/automatia_game_entrypoint_renamed.cpp"
+			PROPERTIES COMPILE_DEFINITIONS SDL_MAIN_HANDLED)
+		if(SAM_FRAMEWORK_ENABLED)
+			list(APPEND AUTOMATIA_PLAYER_TEST_ENGINE_SOURCES
+				${SAM_RUNTIME_SOURCES}
+				"${PROJECT_SOURCE_DIR}/src/sam/sam_automatia_adapter.cpp"
+				"${PROJECT_SOURCE_DIR}/src/sam/sam_foundation.cpp"
+				"${PROJECT_SOURCE_DIR}/src/sam/sam_class_registry_foundation.cpp"
+				"${PROJECT_SOURCE_DIR}/src/sam/sam_item_registry_foundation.cpp"
+				"${PROJECT_SOURCE_DIR}/src/sam/sam_content_catalog.cpp"
+				"${PROJECT_SOURCE_DIR}/src/sam/sam_item_catalog_exporter.cpp"
+				"${PROJECT_SOURCE_DIR}/src/sam/sam_item_definition_bridge.cpp"
+				"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_logger.cpp"
+				"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_errors.cpp"
+				"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_sync.cpp"
+				"${PROJECT_SOURCE_DIR}/src/sam/framework/sam_workshop.cpp")
+		endif()
+		add_library(automatia_player_test_engine OBJECT
+			${AUTOMATIA_PLAYER_TEST_ENGINE_SOURCES})
+		target_include_directories(automatia_player_test_engine PRIVATE
+			$<TARGET_PROPERTY:barony,INCLUDE_DIRECTORIES>)
+		target_compile_definitions(automatia_player_test_engine PRIVATE
+			$<TARGET_PROPERTY:barony,COMPILE_DEFINITIONS>
+			AUTOMATIA_GAME_TEST_SEAMS)
+		target_compile_options(automatia_player_test_engine PRIVATE
+			$<TARGET_PROPERTY:barony,COMPILE_OPTIONS>
+			$<$<CXX_COMPILER_ID:MSVC>:/bigobj>)
+		target_compile_features(automatia_player_test_engine PRIVATE cxx_std_17)
+		if(MSVC)
+			target_compile_options(automatia_player_test_engine PRIVATE /Gy)
+		endif()
+
+		add_executable(automatia_player_stat_binding_tests
+			tests/automatia_player_stat_binding_tests.cpp
+			$<TARGET_OBJECTS:automatia_player_test_engine>)
+		target_sources(automatia_entity_deletion_lifecycle_tests PRIVATE
+			$<TARGET_OBJECTS:automatia_player_test_engine>)
+		target_link_libraries(automatia_entity_deletion_lifecycle_tests PRIVATE
+			$<TARGET_PROPERTY:barony,LINK_LIBRARIES>)
+		target_include_directories(automatia_player_stat_binding_tests PRIVATE
+			"${PROJECT_SOURCE_DIR}/src")
+		target_link_libraries(automatia_player_stat_binding_tests PRIVATE
+			$<TARGET_PROPERTY:barony,LINK_LIBRARIES>)
+		target_compile_features(automatia_player_stat_binding_tests PRIVATE cxx_std_17)
+		target_compile_definitions(automatia_player_stat_binding_tests PRIVATE
+			SDL_MAIN_HANDLED AUTOMATIA_GAME_TEST_SEAMS)
+		if(MSVC)
+			target_link_options(automatia_player_stat_binding_tests PRIVATE /OPT:REF)
+		endif()
+		add_test(NAME automatia_player_stat_binding
+			COMMAND automatia_player_stat_binding_tests)
+		add_test(NAME automatia_render_cache_gl
+			COMMAND automatia_player_stat_binding_tests --render-cache-gl)
+		set_tests_properties(automatia_render_cache_gl PROPERTIES
+			TIMEOUT 120 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+		if(BARONY_AUDIO_BACKEND_RESOLVED STREQUAL "OPENAL")
+			add_test(NAME automatia_openal_gain_device
+				COMMAND automatia_player_stat_binding_tests --openal-gain-device)
+			set_tests_properties(automatia_openal_gain_device PROPERTIES
+				TIMEOUT 30 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+		endif()
+		add_test(NAME automatia_isolated_startup_binding
+			COMMAND automatia_player_stat_binding_tests --isolated-startup-binding)
+		add_test(NAME automatia_candidate_storage_owner
+			COMMAND automatia_player_stat_binding_tests --candidate-storage-owner)
+		add_test(NAME automatia_candidate_movement_context
+			COMMAND automatia_player_stat_binding_tests --candidate-movement-context)
+		add_test(NAME automatia_candidate_native_restore
+			COMMAND automatia_player_stat_binding_tests --candidate-native-restore)
+		add_test(NAME automatia_restore_startup_atomicity
+			COMMAND automatia_player_stat_binding_tests --restore-startup-contract)
+		if(WIN32 AND EXISTS "${PROJECT_SOURCE_DIR}/windows-package/Automatia/maps")
+			add_test(NAME automatia_production_restore_startup
+				COMMAND automatia_player_stat_binding_tests
+					--production-restore-startup-driver
+					"${PROJECT_SOURCE_DIR}/windows-package/Automatia")
+			add_test(NAME automatia_production_restore_first_tick
+				COMMAND automatia_player_stat_binding_tests
+					--production-restore-first-tick-driver
+					"${PROJECT_SOURCE_DIR}/windows-package/Automatia")
+			add_test(NAME automatia_minimal_production_restore_startup
+				COMMAND automatia_player_stat_binding_tests
+					--minimal-production-restore-startup-driver
+					"${PROJECT_SOURCE_DIR}/windows-package/Automatia")
+			add_test(NAME automatia_production_source_first_tick
+				COMMAND automatia_player_stat_binding_tests
+					--production-source-first-tick-driver
+					"${PROJECT_SOURCE_DIR}/windows-package/Automatia")
+			add_test(NAME automatia_production_source_restore_first_tick
+				COMMAND automatia_player_stat_binding_tests
+					--production-source-restore-first-tick-driver
+					"${PROJECT_SOURCE_DIR}/windows-package/Automatia")
+			add_test(NAME automatia_production_generated_source_restore_first_tick
+				COMMAND automatia_player_stat_binding_tests
+					--production-generated-source-restore-first-tick-driver
+					"${PROJECT_SOURCE_DIR}/windows-package/Automatia")
+			set_tests_properties(automatia_production_restore_startup PROPERTIES
+				TIMEOUT 360
+				RUN_SERIAL TRUE)
+			set_tests_properties(automatia_production_restore_first_tick PROPERTIES
+				TIMEOUT 600
+				RUN_SERIAL TRUE)
+			set_tests_properties(automatia_minimal_production_restore_startup PROPERTIES
+				TIMEOUT 240
+				RUN_SERIAL TRUE)
+			set_tests_properties(automatia_production_source_first_tick PROPERTIES
+				TIMEOUT 240
+				RUN_SERIAL TRUE)
+			set_tests_properties(automatia_production_source_restore_first_tick PROPERTIES
+				TIMEOUT 600
+				RUN_SERIAL TRUE)
+			set_tests_properties(automatia_production_generated_source_restore_first_tick PROPERTIES
+				TIMEOUT 900
+				RUN_SERIAL TRUE)
+		endif()
+		# Keep the protected acceptance name stable, but delegate its verdict to
+		# the existing authoritative evaluator. It accepts only the explicitly
+		# selected canonical replay-session manifest from the caller's environment;
+		# it never discovers or substitutes historical evidence.
+		if(Python3_Interpreter_FOUND)
+			add_test(NAME automatia_real_first_tick_equivalence
+				COMMAND ${Python3_EXECUTABLE}
+					${PROJECT_SOURCE_DIR}/tools/automatia_phase3e_acceptance.py
+					--protected-ctest
+					--repo-root ${PROJECT_SOURCE_DIR})
+		else()
+			# Without the evaluator runtime the protected gate must remain blocked.
+			add_test(NAME automatia_real_first_tick_equivalence
+				COMMAND automatia_player_stat_binding_tests --real-first-tick-equivalence)
+		endif()
+		set_tests_properties(automatia_real_first_tick_equivalence PROPERTIES
+			TIMEOUT 120
+			RUN_SERIAL TRUE)
+		if(WIN32
+			AND EXISTS "${PROJECT_SOURCE_DIR}/windows-package/Automatia/maps"
+			AND EXISTS "${PROJECT_SOURCE_DIR}/windows-package/Automatia/items/items.json")
+			add_test(NAME automatia_production_spell_event_rng
+				COMMAND automatia_player_stat_binding_tests
+					--production-spell-event-data-driver
+					"${PROJECT_SOURCE_DIR}/windows-package/Automatia")
+			set_tests_properties(automatia_production_spell_event_rng PROPERTIES
+				TIMEOUT 240
+				RUN_SERIAL TRUE)
+			add_test(NAME automatia_production_generated_lightball_restore
+				COMMAND automatia_player_stat_binding_tests
+					--production-generated-lightball-restore-driver
+					"${PROJECT_SOURCE_DIR}/windows-package/Automatia")
+			set_tests_properties(automatia_production_generated_lightball_restore PROPERTIES
+				TIMEOUT 900
+				RUN_SERIAL TRUE)
+			add_test(NAME automatia_production_generated_multislot_restore
+				COMMAND automatia_player_stat_binding_tests
+					--production-generated-multislot-restore-driver
+					"${PROJECT_SOURCE_DIR}/windows-package/Automatia")
+			set_tests_properties(automatia_production_generated_multislot_restore PROPERTIES
+				TIMEOUT 900
+				RUN_SERIAL TRUE)
+			add_test(NAME automatia_production_generated_progressed_restore
+				COMMAND automatia_player_stat_binding_tests
+					--production-generated-progressed-restore-driver
+					"${PROJECT_SOURCE_DIR}/windows-package/Automatia")
+			set_tests_properties(automatia_production_generated_progressed_restore PROPERTIES
+				TIMEOUT 900
+				RUN_SERIAL TRUE)
+		endif()
+	endif()
 endif(GAME_ENABLED)
 
 set(BASE_DATA_DIR "./" CACHE INTERNAL "Base data dir")
@@ -1658,6 +2043,41 @@ if (WIN32 AND FMOD AND BARONY_FMOD_RUNTIME_DLL)
 				"${BARONY_FMOD_RUNTIME_DLL}" "$<TARGET_FILE_DIR:${EDITOR_EXE_NAME}>/fmod.dll"
 			COMMENT "Deploying FMOD runtime for editor"
 			VERBATIM)
+	endif()
+endif()
+
+# Visual Studio links Steamworks through the import library but does not deploy
+# the matching runtime DLL. Keep Steam-enabled local builds runnable directly
+# from their output directory; installer packaging has its own runtime staging.
+if (WIN32 AND STEAMWORKS_ENABLED AND STEAMWORKS_LIBRARY)
+	get_filename_component(_barony_steam_runtime_dir
+		"${STEAMWORKS_LIBRARY}" DIRECTORY)
+	if (CMAKE_SIZEOF_VOID_P EQUAL 8)
+		set(_barony_steam_runtime_dll
+			"${_barony_steam_runtime_dir}/steam_api64.dll")
+		set(_barony_steam_runtime_name "steam_api64.dll")
+	else()
+		set(_barony_steam_runtime_dll
+			"${_barony_steam_runtime_dir}/steam_api.dll")
+		set(_barony_steam_runtime_name "steam_api.dll")
+	endif()
+	if (EXISTS "${_barony_steam_runtime_dll}")
+		if (GAME_ENABLED)
+			add_custom_command(TARGET barony POST_BUILD
+				COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+					"${_barony_steam_runtime_dll}"
+					"$<TARGET_FILE_DIR:barony>/${_barony_steam_runtime_name}"
+				COMMENT "Deploying Steamworks runtime for barony"
+				VERBATIM)
+		endif()
+		if (EDITOR_ENABLED)
+			add_custom_command(TARGET ${EDITOR_EXE_NAME} POST_BUILD
+				COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+					"${_barony_steam_runtime_dll}"
+					"$<TARGET_FILE_DIR:${EDITOR_EXE_NAME}>/${_barony_steam_runtime_name}"
+				COMMENT "Deploying Steamworks runtime for editor"
+				VERBATIM)
+		endif()
 	endif()
 endif()
 

@@ -26,6 +26,7 @@
 #include "ui/MainMenu.hpp"
 #include "colors.hpp"
 #include "world_state.hpp"
+#include "vertical_navigation.hpp"
 
 /*-------------------------------------------------------------------------------
 
@@ -37,6 +38,214 @@
 -------------------------------------------------------------------------------*/
 
 Uint32 mpPokeCooldown[MAXPLAYERS] = { 0 };
+
+namespace
+{
+struct SmoothStairTraversal
+{
+	Uint32 stairUID = 0;
+	PlayableFloorId destinationFloor = DEFAULT_PLAYABLE_FLOOR;
+	real_t floorDelta = 0.0;
+	real_t startX = 0.0;
+	real_t startY = 0.0;
+	real_t startZ = 0.0;
+	real_t exitDirectionX = 0.0;
+	real_t exitDirectionY = 0.0;
+	real_t rampLength = 1.0;
+	real_t startPitch = 0.0;
+	real_t destinationX = 0.0;
+	real_t destinationY = 0.0;
+};
+
+std::unordered_map<Uint32, SmoothStairTraversal> smoothStairTraversals;
+
+real_t stairRampProgress(
+	const SmoothStairTraversal& traversal,
+	const Entity& traveler)
+{
+	const real_t forwardDistance =
+		(traveler.x - traversal.startX) * traversal.exitDirectionX
+		+ (traveler.y - traversal.startY) * traversal.exitDirectionY;
+	return std::clamp(forwardDistance / traversal.rampLength, 0.0, 1.0);
+}
+
+bool beginSmoothStairTraversal(
+	Entity& stair,
+	Entity& traveler)
+{
+	if (stair.verticalLayerTransitionDelta == 0
+		|| traveler.playableFloor != stair.playableFloor
+		|| traveler.playableZStairTraversalActive)
+	{
+		return false;
+	}
+	const int destinationFloorValue = static_cast<int>(stair.playableFloor)
+		+ static_cast<int>(stair.verticalLayerTransitionDelta);
+	if (destinationFloorValue < 0
+		|| destinationFloorValue > MAPLAYERS - CEILINGLAYER - 1)
+	{
+		return false;
+	}
+	const auto destinationFloor = static_cast<PlayableFloorId>(destinationFloorValue);
+	int destinationTileX = 0;
+	int destinationTileY = 0;
+	if (!resolveVerticalLayerStairDestination(
+			map, stair, destinationFloor,
+			destinationTileX, destinationTileY))
+	{
+		return false;
+	}
+	static constexpr real_t exitDirectionX[8] = {
+		1.0, 0.7071067811865475, 0.0, -0.7071067811865475,
+		-1.0, -0.7071067811865475, 0.0, 0.7071067811865475
+	};
+	static constexpr real_t exitDirectionY[8] = {
+		0.0, 0.7071067811865475, 1.0, 0.7071067811865475,
+		0.0, -0.7071067811865475, -1.0, -0.7071067811865475
+	};
+	const int exitDirection = std::clamp(
+		static_cast<int>(stair.verticalLayerTransitionRotation), 0, 7);
+	const real_t moveAlongRamp = traveler.vel_x * exitDirectionX[exitDirection]
+		+ traveler.vel_y * exitDirectionY[exitDirection];
+	const int stairTileX = static_cast<int>(stair.x / 16.0);
+	const int stairTileY = static_cast<int>(stair.y / 16.0);
+	if (moveAlongRamp <= 0.05
+		|| static_cast<int>(traveler.x / 16.0) != stairTileX
+		|| static_cast<int>(traveler.y / 16.0) != stairTileY)
+	{
+		return false;
+	}
+
+	auto& traversal = smoothStairTraversals[traveler.getUID()];
+	traversal.stairUID = stair.getUID();
+	traversal.destinationFloor = destinationFloor;
+	traversal.floorDelta = stair.verticalLayerTransitionDelta;
+	traversal.startX = traveler.x;
+	traversal.startY = traveler.y;
+	traversal.startZ = traveler.z;
+	traversal.exitDirectionX = exitDirectionX[exitDirection];
+	traversal.exitDirectionY = exitDirectionY[exitDirection];
+	traversal.startPitch = traveler.pitch;
+	traversal.destinationX = destinationTileX * 16.0 + 8.0;
+	traversal.destinationY = destinationTileY * 16.0 + 8.0;
+	traversal.rampLength = std::max(4.0,
+		(traversal.destinationX - traversal.startX) * traversal.exitDirectionX
+		+ (traversal.destinationY - traversal.startY) * traversal.exitDirectionY);
+	traveler.playableZStairTraversalActive = true;
+	traveler.vel_z = 0.0;
+	return true;
+}
+
+void updateSmoothStairTraversals(Entity& stair)
+{
+	for (auto it = smoothStairTraversals.begin();
+		it != smoothStairTraversals.end(); )
+	{
+		auto& traversal = it->second;
+		if (traversal.stairUID != stair.getUID())
+		{
+			++it;
+			continue;
+		}
+		Entity* traveler = uidToEntity(it->first);
+		if (!traveler || !traveler->playableZStairTraversalActive)
+		{
+			it = smoothStairTraversals.erase(it);
+			continue;
+		}
+		int playerIndex = -1;
+		for (int index = 0; index < MAXPLAYERS; ++index)
+		{
+			if (players[index] && players[index]->entity == traveler)
+			{
+				playerIndex = index;
+				break;
+			}
+		}
+
+		const real_t lateralDistance =
+			-(traveler->x - traversal.startX) * traversal.exitDirectionY
+			+ (traveler->y - traversal.startY) * traversal.exitDirectionX;
+		const real_t forwardDistance =
+			(traveler->x - traversal.startX) * traversal.exitDirectionX
+			+ (traveler->y - traversal.startY) * traversal.exitDirectionY;
+		if (std::abs(lateralDistance) > 12.0 || forwardDistance < -2.0)
+		{
+			traveler->z = traversal.startZ;
+			traveler->new_z = traveler->z;
+			traveler->pitch = traversal.startPitch;
+			traveler->playableZStairTraversalActive = false;
+			traveler->vel_z = 0.0;
+			if (traveler->myTileListNode)
+			{
+				TileEntityList.updateEntity(*traveler);
+			}
+			it = smoothStairTraversals.erase(it);
+			continue;
+		}
+		const real_t progress = stairRampProgress(traversal, *traveler);
+		const real_t cameraArc = std::sin(PI * progress) * (PI / 4.0)
+			* (traversal.floorDelta > 0.0 ? 1.0 : -1.0);
+		traveler->pitch = std::clamp(
+			traversal.startPitch + cameraArc, -PI / 2.0, PI / 2.0);
+		// The player keeps normal control. Their position along the authored
+		// exit direction determines ramp height, so they can pause or back down.
+		traveler->z = traversal.startZ - 16.0 * traversal.floorDelta * progress;
+		traveler->new_z = traveler->z;
+		traveler->vel_z = 0.0;
+		if (traveler->myTileListNode)
+		{
+			TileEntityList.updateEntity(*traveler);
+		}
+
+		if (progress < 1.0)
+		{
+			++it;
+			continue;
+		}
+
+		// The floor commit adds the destination layer's world height. Reset local
+		// Z first so the rendered height remains continuous at the landing.
+		traveler->z = traversal.startZ;
+		traveler->new_z = traversal.startZ;
+		traveler->pitch = traversal.startPitch;
+		traveler->playableZStairTraversalActive = false;
+		const bool transitioned = playerIndex >= 0
+			&& transitionAutomatiaPlayerThroughPlayableFloorEndpoint(
+				playerIndex, &stair);
+		if (!transitioned)
+		{
+			traveler->x = traversal.startX;
+			traveler->y = traversal.startY;
+			traveler->z = traversal.startZ;
+			traveler->new_x = traveler->x;
+			traveler->new_y = traveler->y;
+			traveler->new_z = traveler->z;
+			traveler->vel_x = 0.0;
+			traveler->vel_y = 0.0;
+			if (traveler->myTileListNode)
+			{
+				TileEntityList.updateEntity(*traveler);
+			}
+			if (traveler->myTileListNode)
+			{
+				TileEntityList.updateEntity(*traveler);
+			}
+			if (playerIndex >= 0)
+			{
+				messagePlayer(playerIndex, MESSAGE_INTERACTION,
+					"The way to the other floor is blocked.");
+			}
+		}
+		else if (playerIndex >= 0)
+		{
+			messagePlayer(playerIndex, MESSAGE_INTERACTION,
+				"You walk up the stairs.");
+		}
+		it = smoothStairTraversals.erase(it);
+	}
+}
+}
 
 #define LADDER_AMBIENCE my->skill[1]
 #define LADDER_SECRET_ENTRANCE my->skill[3]
@@ -339,7 +548,11 @@ void actLadderUp(Entity* my)
 
 static bool playableLayerStairHasRequiredWall(const Entity* stair)
 {
-	if ( !stair || stair->floorDecorationDestroyIfNoWall < 0 )
+	// Only authored decoration stairs own skill[6] as an attachment direction.
+	// Ordinary ladders/portals reused by ZTRN have zeroed generic skills and
+	// must not be deleted for lacking an east-adjacent wall.
+	if ( !stair || stair->verticalLayerTransitionDelta == 0
+		|| stair->floorDecorationDestroyIfNoWall < 0 )
 	{
 		return true;
 	}
@@ -407,9 +620,12 @@ void actPlayableFloorTransition(Entity* my)
         my->createWorldUITooltip();
     }
 
-    // Floor changes are server-authoritative. Clients receive the PZTR
-    // transaction and then resume ordinary floor-scoped ENTU updates.
-    if (multiplayer == CLIENT)
+    // The default path remains the ordinary click-to-teleport interaction.
+    // Smooth mode follows player movement over the ramp and commits the floor
+    // only after the player physically reaches its authored exit side.
+	const bool smoothStairTransitionsEnabled =
+		(svFlags & SV_FLAG_SMOOTH_STAIR_TRANSITIONS) != 0;
+	if (multiplayer == CLIENT && !smoothStairTransitionsEnabled)
     {
         return;
     }
@@ -421,6 +637,27 @@ void actPlayableFloorTransition(Entity* my)
         list_RemoveNode(my->mynode);
         return;
     }
+
+	if (smoothStairTransitionsEnabled)
+	{
+		updateSmoothStairTraversals(*my);
+		const int stairTileX = static_cast<int>(my->x / 16.0);
+		const int stairTileY = static_cast<int>(my->y / 16.0);
+		for (int i = 0; i < MAXPLAYERS; ++i)
+		{
+			if (client_disconnected[i] || !players[i] || !players[i]->entity
+				|| players[i]->entity->playableFloor != my->playableFloor
+				|| players[i]->entity->playableZStairTraversalActive
+				|| (multiplayer == CLIENT && !players[i]->isLocalPlayer())
+				|| static_cast<int>(players[i]->entity->x / 16.0) != stairTileX
+				|| static_cast<int>(players[i]->entity->y / 16.0) != stairTileY)
+			{
+				continue;
+			}
+			beginSmoothStairTraversal(*my, *players[i]->entity);
+		}
+		return;
+	}
 
     for (int i = 0; i < MAXPLAYERS; ++i)
     {

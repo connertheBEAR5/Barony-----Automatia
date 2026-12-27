@@ -31,8 +31,14 @@
 #include "mod_tools.hpp"     // ItemTooltips.spellItems / spellNameStringToSpellID
 #include "items.hpp"         // items[], NUM_ITEM_SLOTS, SPELLBOOK, WOODEN_SHIELD (reverse map)
 #include "sam_items.hpp"     // SAM_ITEM_ID_BASE
+#include "sam_classes.hpp"       // SAMClasses::skillIdFromName: a spell's learn_requirements skills
 #include "sam_effects.hpp"       // v1.5.0: resolve on_hit_effect custom "ns:effect" -> slot
 #include "sam_lua_runtime.hpp"   // v1.5.0: SAMLua::effectIdFromName (vanilla EFF_ names)
+#include "sam_mp_inventory.hpp"  // noteOwnerRefusal: a carried grant/removal that failed here
+#include "player.hpp"            // players[]->magic (spell list, selected spells) and the hotbar
+#include "stat.hpp"              // stats[]->inventory (the spell items addSpell creates)
+#include "entity.hpp"            // uidToEntity, actMonster: the polymorph queue (3.15.0)
+#include "game.hpp"              // currentlevel, secretlevel
 
 #include <fstream>
 #include <sstream>
@@ -40,6 +46,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <cctype>
+#include <algorithm>
 
 using nlohmann::json;
 
@@ -50,6 +57,57 @@ static const char* MOD = "SPELLS";
 -------------------------------------------------------------------------------*/
 static std::map<int, SAMSpellDef> s_registry;
 static int s_nextSpellId = SAM_SPELL_ID_BASE;
+static std::map<int, std::string> s_spellIconPathCache;
+static std::map<int, node_t*> s_spellIconNodes;
+
+static node_t* samSetSpellIcon(int spellId, const std::string& path)
+{
+	auto it = s_spellIconNodes.find(spellId);
+	if ( it != s_spellIconNodes.end() )
+	{
+		auto* image = static_cast<string_t*>(it->second->element);
+		char* data = static_cast<char*>(malloc(path.size() + 1));
+		if ( !data ) { return it->second; }
+		memcpy(data, path.c_str(), path.size() + 1);
+		free(image->data);
+		image->data = data;
+		return it->second;
+	}
+	auto* node = static_cast<node_t*>(calloc(1, sizeof(node_t)));
+	auto* image = static_cast<string_t*>(calloc(1, sizeof(string_t)));
+	char* data = static_cast<char*>(malloc(path.size() + 1));
+	if ( !node || !image || !data ) { free(node); free(image); free(data); return nullptr; }
+	memcpy(data, path.c_str(), path.size() + 1);
+	image->data = data;
+	image->lines = 1;
+	image->node = node;
+	node->element = image;
+	node->size = sizeof(string_t);
+	s_spellIconNodes[spellId] = node;
+	return node;
+}
+
+static int samSkillFromRequirementName(const std::string& name)
+{
+	static const std::map<std::string, int> skills = {
+		{"PRO_LOCKPICKING", PRO_LOCKPICKING}, {"PRO_STEALTH", PRO_STEALTH},
+		{"PRO_TRADING", PRO_TRADING}, {"PRO_APPRAISAL", PRO_APPRAISAL},
+		{"PRO_THAUMATURGY", PRO_THAUMATURGY}, {"PRO_LEADERSHIP", PRO_LEADERSHIP},
+		{"PRO_MYSTICISM", PRO_MYSTICISM}, {"PRO_SORCERY", PRO_SORCERY},
+		{"PRO_RANGED", PRO_RANGED}, {"PRO_SWORD", PRO_SWORD}, {"PRO_MACE", PRO_MACE},
+		{"PRO_AXE", PRO_AXE}, {"PRO_POLEARM", PRO_POLEARM}, {"PRO_SHIELD", PRO_SHIELD},
+		{"PRO_UNARMED", PRO_UNARMED}, {"PRO_ALCHEMY", PRO_ALCHEMY}
+	};
+	auto it = skills.find(name);
+	return it == skills.end() ? -1 : it->second;
+}
+
+static int samSpellSkill(const std::string& school)
+{
+	if ( school == "mysticism" ) { return PRO_MYSTICISM; }
+	if ( school == "thaumaturgy" ) { return PRO_THAUMATURGY; }
+	return PRO_SORCERY;
+}
 
 static bool readWholeFile(const std::string& path, std::string& out)
 {
@@ -66,6 +124,25 @@ static std::string joinPath(const std::string& dir, const std::string& file)
 	if ( dir.empty() ) { return file; }
 	const char back = dir.back();
 	return ( back == '/' || back == '\\' ) ? (dir + file) : (dir + "/" + file);
+}
+
+static bool resolveSpellIconPath(const SAMSpellDef& def, std::string& path, bool& legacyPrefix)
+{
+	path.clear();
+	legacyPrefix = false;
+	std::string relative = def.icon;
+	const size_t separator = def.modPath.find_last_of("/\\");
+	const std::string folder = separator == std::string::npos
+		? def.modPath : def.modPath.substr(separator + 1);
+	const std::string prefix = "mods/" + folder + "/";
+	if ( !folder.empty() && relative.compare(0, prefix.size(), prefix) == 0 )
+	{
+		relative.erase(0, prefix.size());
+		legacyPrefix = true;
+	}
+	if ( relative.empty() || SAMErrors::relPathEscapes(relative) ) { return false; }
+	path = joinPath(def.modPath, relative);
+	return true;
 }
 
 // The spell.schema.json "payload" enum — used only to warn on an unknown value
@@ -201,10 +278,59 @@ void SAMSpells::loadFromManifest(const SAMModManifest& manifest)
 		def.description   = getStr("description");
 		def.manaCost      = getInt("mana_cost", 1);
 		def.difficulty    = getInt("difficulty", 0);
+		def.school = getStr("school");
+		if ( def.school.empty() ) { def.school = "sorcery"; }
+		if ( def.school != "sorcery" && def.school != "mysticism" && def.school != "thaumaturgy" )
+		{
+			SAMErrors::reportSemantic(MOD, fileLabel, "/school", def.school, "unknown school",
+				"sorcery, mysticism or thaumaturgy", "use a supported school", "Sorcery used.", true);
+			def.school = "sorcery";
+		}
+		def.skillID = samSpellSkill(def.school);
+		if ( j.contains("learn_requirements") && j["learn_requirements"].is_object() )
+		{
+			const auto& req = j["learn_requirements"];
+			static const std::map<std::string, int> statIds = {
+				{"STR", STAT_STR}, {"DEX", STAT_DEX}, {"CON", STAT_CON},
+				{"INT", STAT_INT}, {"PER", STAT_PER}, {"CHR", STAT_CHR}
+			};
+			for ( const auto& group : {std::string("stats"), std::string("skills")} )
+			{
+				auto it = req.find(group);
+				if ( it == req.end() || !it->is_object() ) { continue; }
+				for ( auto field = it->begin(); field != it->end(); ++field )
+				{
+					if ( !field.value().is_number_integer() )
+					{
+						SAM_WARN(MOD, "Spell [" + def.id + "] learn requirement '" + field.key() + "' is not an integer; ignored.");
+						continue;
+					}
+					const int required = field.value().get<int>();
+					if ( required < 1 || required > 100 )
+					{
+						SAM_WARN(MOD, "Spell [" + def.id + "] learn requirement '" + field.key() + "' is outside 1..100; ignored.");
+						continue;
+					}
+					if ( group == "stats" )
+					{
+						auto skill = statIds.find(field.key());
+						if ( skill == statIds.end() ) { SAM_WARN(MOD, "Spell [" + def.id + "] has unknown required stat '" + field.key() + "'; ignored."); continue; }
+						def.learnStats[skill->second] = required;
+					}
+					else
+					{
+						const int skill = samSkillFromRequirementName(field.key());
+						if ( skill < 0 ) { SAM_WARN(MOD, "Spell [" + def.id + "] has unknown required skill '" + field.key() + "'; ignored."); continue; }
+						def.learnSkills[skill] = required;
+					}
+				}
+			}
+		}
 		def.projectileType = getStr("projectile_type"); if ( def.projectileType.empty() ) { def.projectileType = "missile"; }
 		def.payload       = getStr("payload");
 		def.damageMin     = getInt("damage_min", 0);
 		def.damageMax     = getInt("damage_max", 0);
+		def.damageMaxSet  = j.contains("damage_max") && j["damage_max"].is_number_integer();
 		def.range         = getInt("range", 0);
 		// `range` is the bolt's lifetime in game TICKS (50 per second; the engine default is
 		// 75). A modder reading it as tiles and writing 6 gets a spell that dies on the
@@ -220,6 +346,75 @@ void SAMSpells::loadFromManifest(const SAMModManifest& manifest)
 		def.onHitChance   = getInt("on_hit_chance", 0);
 		def.icon          = getStr("icon");
 		def.startingSpell = getBool("starting_spell", false);
+
+		// school: which of the three schools of magic. An unknown word is reported and the spell stays
+		// Sorcery, as it was before the field existed.
+		def.school = getStr("school");
+		if ( def.school.empty() ) { def.school = "sorcery"; }
+		{
+			static const std::vector<std::string> kSchools = { "sorcery", "mysticism", "thaumaturgy" };
+			if ( !listHas(kSchools, def.school) )
+			{
+				const std::string sug = SAMErrors::suggest(def.school, kSchools);
+				SAMErrors::reportSemantic(MOD, fileLabel, "/school", def.school, "not a school of magic",
+					"\"sorcery\", \"mysticism\" or \"thaumaturgy\"",
+					sug.empty() ? "" : ("did you mean \"" + sug + "\"?"),
+					"treated as sorcery; the rest of the spell loaded.", /*warn=*/true);
+				def.school = "sorcery";
+			}
+		}
+
+		// learn_requirements: { "stats": { "CHR": 10 }, "skills": { "PRO_LEADERSHIP": 20 } }. A name the
+		// game does not know is reported and dropped, so a typo cannot quietly turn into "no requirement".
+		{
+			auto lr = j.find("learn_requirements");
+			if ( lr != j.end() && lr->is_object() )
+			{
+				static const std::vector<std::string> kStatNames = { "STR", "DEX", "CON", "INT", "PER", "CHR" };
+				auto readMap = [&](const char* group, std::map<std::string, int>& out, bool isSkill) {
+					auto g = lr->find(group);
+					if ( g == lr->end() || !g->is_object() ) { return; }
+					for ( auto it = g->begin(); it != g->end(); ++it )
+					{
+						const std::string key = it.key();
+						const bool known = isSkill ? (SAMClasses::skillIdFromName(key) >= 0) : listHas(kStatNames, key);
+						if ( !known || !it.value().is_number() )
+						{
+							SAMErrors::reportSemantic(MOD, fileLabel, std::string("/learn_requirements/") + group + "/" + key,
+								it.value().dump(), known ? "not a number" : (isSkill ? "not a skill" : "not a stat"),
+								isSkill ? "a skill name such as \"PRO_LEADERSHIP\"" : "STR, DEX, CON, INT, PER or CHR",
+								"", "that requirement ignored; the rest of the spell loaded.", /*warn=*/true);
+							continue;
+						}
+						const int need = it.value().get<int>();
+						if ( need > 0 ) { out[key] = need; }
+					}
+				};
+				readMap("stats", def.requireStats, false);
+				readMap("skills", def.requireSkills, true);
+			}
+		}
+
+		// Find the icon file once, here, where a mistake can be reported. A wrong path used to fall
+		// back to the generic orb with nothing in the log, and the file was opened again on every
+		// draw of every hotbar slot.
+		if ( !def.icon.empty() )
+		{
+			if ( SAMErrors::relPathEscapes(def.icon) )
+			{
+				SAM_WARN(MOD, "Spell [" + def.id + "] icon path '" + def.icon + "' escapes the mod folder; "
+					"ignoring it. The generic spell icon is used.");
+			}
+			else
+			{
+				def.iconResolved = SAMItems::resolveModImage(def.modPath, def.icon, "icon", def.id,
+					"SPELLS", "spells/shadow_bolt.png", "the generic spell icon");
+				if ( !def.iconResolved.empty() )
+				{
+					SAM_INFO(MOD, "Spell [" + def.id + "] custom icon -> " + def.iconResolved);
+				}
+			}
+		}
 
 		if ( def.payload.empty() )
 		{
@@ -248,6 +443,36 @@ void SAMSpells::loadFromManifest(const SAMModManifest& manifest)
 
 		// Session 2: build the real in-engine spell so it's grantable + castable + in the UI.
 		buildEngineSpell(s_registry[id]);
+		if ( !def.icon.empty() )
+		{
+			std::string iconPath;
+			bool legacyPrefix = false;
+			if ( !resolveSpellIconPath(def, iconPath, legacyPrefix) )
+			{
+				SAM_WARN(MOD, "Spell [" + def.id + "] icon path escapes the mod folder; using the default icon.");
+			}
+			else
+			{
+				std::ifstream iconFile(iconPath.c_str(), std::ios::binary);
+				if ( iconFile.good() )
+				{
+					if ( samSetSpellIcon(id, iconPath) )
+					{
+						s_spellIconPathCache[id] = iconPath;
+						if ( legacyPrefix )
+						{
+							SAM_WARN(MOD, "Spell [" + def.id + "] icon uses legacy mods/<folder>/ prefix; use a mod-relative path instead.");
+						}
+						SAM_INFO(MOD, "Spell [" + def.id + "] custom icon -> " + iconPath);
+					}
+					else
+					{
+						SAM_WARN(MOD, "Spell [" + def.id + "] icon could not be cached; using the default icon.");
+					}
+				}
+				else { SAM_WARN(MOD, "Spell [" + def.id + "] custom icon not found: " + iconPath + "; using the default icon."); }
+			}
+		}
 	}
 }
 
@@ -276,12 +501,14 @@ void SAMSpells::buildEngineSpell(const SAMSpellDef& def)
 	spell->spell_internal_name[sizeof(spell->spell_internal_name) - 1] = '\0';
 	spell->difficulty = (def.difficulty < 0 ? 0 : def.difficulty); // 0 = learnable by anyone (see below)
 	spell->mana = (def.manaCost < 0 ? 0 : def.manaCost);
-	spell->skillID = PRO_SORCERY;
+	spell->skillID = def.skillID;
+	spell->difficulty = std::max(0, std::min(100, def.difficulty));
 
 	const bool trio = (def.projectileType == "missile_trio");
 	const bool selfCast = (def.projectileType == "none");
 
-	// Root (propulsion). Even a "none"/self spell gets a missile root for now so it casts.
+	// Root (propulsion). A "none"/self spell gets a missile root too, so it casts like any other;
+	// castSpell sees "none" and sends no bolt (from 3.14.1).
 	spellElement_t* rootGlobal = trio ? &spellElement_missile_trio : &spellElement_missile;
 	node_t* node = list_AddNodeLast(&spell->elements);
 	node->element = copySpellElement(rootGlobal);
@@ -311,7 +538,9 @@ void SAMSpells::buildEngineSpell(const SAMSpellDef& def)
 		node->deconstructor = &spellElementDeconstructor;
 		spellElement_t* payload = (spellElement_t*)node->element;
 		payload->node = node;
-		if ( def.damageMax > 0 ) { payload->setDamage(def.damageMax); }
+		// A written damage_max is the damage, 0 included (3.15.0): "damage_max": 0 used to keep the
+		// payload's own damage, so a spell meant to do no harm hurt, and angered, what it hit.
+		if ( def.damageMaxSet ) { payload->setDamage(std::max(0, def.damageMax)); }
 	}
 	else
 	{
@@ -331,7 +560,15 @@ void SAMSpells::buildEngineSpell(const SAMSpellDef& def)
 		if ( slot < 0 ) { slot = SAMLua::effectIdFromName(def.onHitEffect.c_str()); }
 		if ( slot < 0 && def.onHitEffect.rfind("EFF_", 0) == 0 ) { slot = SAMLua::effectIdFromName(def.onHitEffect.c_str() + 4); }
 		def.onHitEffectSlot = slot;
-		if ( slot < 0 ) { SAM_WARN(MOD, "spell '" + def.id + "' on_hit_effect '" + def.onHitEffect + "' is unknown — ignored."); }
+		if ( slot < 0 )
+		{
+			SAM_WARN(MOD, "spell '" + def.id + "' on_hit_effect '" + def.onHitEffect + "' is unknown — ignored. "
+				"Use the effect's exact id (lowercase, with its namespace, e.g. \"mymod:plague\") or a vanilla name like EFF_POISONED.");
+		}
+		else
+		{
+			SAM_INFO(MOD, "spell '" + def.id + "' on_hit_effect '" + def.onHitEffect + "' -> effect slot " + std::to_string(slot));
+		}
 	}
 
 	// 2) Tooltip/UI metadata so the spell lists with its name + a sane tooltip. spellItem_t
@@ -342,14 +579,14 @@ void SAMSpells::buildEngineSpell(const SAMSpellDef& def)
 	si.name = def.name;
 	si.name_lowercase = toLowerStr(def.name);
 	si.mana = spell->mana;
-	si.skillID = PRO_SORCERY;
-	si.difficulty = 0;
+	si.skillID = def.skillID;
+	si.difficulty = spell->difficulty;
 	si.damage = def.damageMax;
 	si.spellType = trio ? ItemTooltips_t::SPELL_TYPE_PROJECTILE_SHORT_X3
 	                    : (selfCast ? ItemTooltips_t::SPELL_TYPE_SELF : ItemTooltips_t::SPELL_TYPE_PROJECTILE);
 	si.spellTags.clear();
 	if ( def.damageMax > 0 || def.damageMin > 0 ) { si.spellTags.insert(ItemTooltips_t::SPELL_TAG_DAMAGE); }
-	if ( !def.onHitEffect.empty() ) { si.spellTags.insert(ItemTooltips_t::SPELL_TAG_STATUS_EFFECT); }
+	if ( def.onHitEffectSlot >= 0 ) { si.spellTags.insert(ItemTooltips_t::SPELL_TAG_STATUS_EFFECT); }
 	ItemTooltips.spellNameStringToSpellID[internalName] = id;
 
 	// 3) Hover description. ItemTooltips_t::getSpellDescriptionText (mod_tools.cpp:2459)
@@ -379,7 +616,14 @@ void SAMSpells::buildEngineSpell(const SAMSpellDef& def)
 		}
 	}
 
-	SAM_INFO(MOD, "Built spell_t for " + def.name + " -> allGameSpells[" + std::to_string(id) + "]");
+	// School and learn requirements are in the line so a modder (and the test) can read what the game
+	// took from the file; there is no other place either is shown outside a tooltip.
+	std::string learnNote;
+	for ( const auto& r : def.requireStats )  { learnNote += (learnNote.empty() ? "" : ", ") + r.first + " " + std::to_string(r.second); }
+	for ( const auto& r : def.requireSkills ) { learnNote += (learnNote.empty() ? "" : ", ") + r.first + " " + std::to_string(r.second); }
+	SAM_INFO(MOD, "Built spell_t for " + def.name + " -> allGameSpells[" + std::to_string(id) + "] (school " + def.school
+		+ ", skill " + std::to_string(spell->skillID) + ", difficulty " + std::to_string(spell->difficulty)
+		+ (learnNote.empty() ? std::string() : (", learn needs " + learnNote)) + ")");
 }
 
 void SAMSpells::buildAllEngineSpells()
@@ -440,6 +684,324 @@ bool SAMSpells::grantCustomSpell(int player, const std::string& namespacedId)
 	return ok;
 }
 
+/*-------------------------------------------------------------------------------
+	The script API's spell operations. One copy for both runtimes: the Lua and JS twins of
+	these used to drift (the numeric id path existed in the casters but not in the grant,
+	custom spells came back under two different names).
+-------------------------------------------------------------------------------*/
+int SAMSpells::resolveSpellRef(const std::string& spell)
+{
+	// A numeric id as text. sam_get_tome_spell hands back a NUMBER and Lua turns it into "4"
+	// on the way in, so "read what this book teaches, then grant it" needs this path.
+	{
+		bool digits = !spell.empty();
+		for ( char c : spell ) { if ( c < '0' || c > '9' ) { digits = false; break; } }
+		if ( digits )
+		{
+			if ( spell.size() > 9 ) { return -1; }   // past any id, and past what an int holds
+			const int id = (int)strtol(spell.c_str(), nullptr, 10);
+			return ( ItemTooltips.spellItems.find(id) != ItemTooltips.spellItems.end() ) ? id : -1;
+		}
+	}
+	if ( spell.find(':') != std::string::npos )
+	{
+		const SAMSpellDef* def = getSpellByName(spell);
+		return def ? def->numericId : -1;
+	}
+	const std::string lower = toLowerStr(spell);
+	for ( const auto& kv : ItemTooltips.spellItems )
+	{
+		if ( kv.second.internalName == lower ) { return kv.first; }
+	}
+	return -1;
+}
+
+bool SAMSpells::hotbarOf(int player, std::vector<HotbarEntry>* out)
+{
+	if ( !out ) { return false; }
+	out->clear();
+	if ( player < 0 || player >= MAXPLAYERS || !players[player] || !players[player]->isLocalPlayer() ) { return false; }
+	auto& bar = players[player]->hotbar.slots();
+	for ( int i = 0; i < static_cast<int>(NUM_HOTBAR_SLOTS); ++i )
+	{
+		const Uint32 uid = bar[i].item;
+		if ( uid == 0 ) { continue; }
+		const Item* it = uidToItem(uid);
+		if ( !it ) { continue; }
+		HotbarEntry e;
+		e.slot = i;
+		e.uid = static_cast<long long>(uid);
+		if ( it->type == SPELL_ITEM )
+		{
+			int id = static_cast<int>(it->appearance);
+			// the shapeshift twin of a vanilla spell carries 1000 + its id
+			if ( id >= 1000 && id < 1000 + NUM_SPELLS ) { id -= 1000; }
+			e.isSpell = true;
+			e.type = id;
+			e.name = scriptName(id);
+		}
+		else
+		{
+			const int type = static_cast<int>(it->type);
+			e.isSpell = false;
+			e.type = type;
+			if ( type >= SAM_ITEM_ID_BASE )
+			{
+				const SAMItemDef* d = SAMItems::getItem(type);
+				e.name = d ? d->id : std::string();
+			}
+			else if ( type >= 0 && type < NUMITEMS ) { e.name = itemNameStrings[type + 2]; }
+		}
+		out->push_back(e);
+	}
+	return true;
+}
+
+std::string SAMSpells::scriptName(int spellId)
+{
+	// A mod's spell answers with the id its JSON declared, so a script can compare it with its
+	// own data instead of with the mangled internal name buildEngineSpell made up.
+	if ( const SAMSpellDef* def = getSpell(spellId) )
+	{
+		if ( !def->id.empty() ) { return def->id; }
+	}
+	// allGameSpells, not getSpellFromID: that one asserts on an id nothing defines.
+	auto it = allGameSpells.find(spellId);
+	if ( it != allGameSpells.end() && it->second ) { return std::string(it->second->spell_internal_name); }
+	return std::string();
+}
+
+namespace
+{
+	// The removal queue lives up here, above grantSpell, because a grant has to be able to
+	// take an entry back off it: see the comment in grantSpell.
+	struct SamPendingSpellRemoval { int player; int spellId; };
+	std::vector<SamPendingSpellRemoval> s_pendingSpellRemovals;
+
+	bool samPlayerKnowsSpell(int player, int spellId)
+	{
+		for ( node_t* node = players[player]->magic.spellList.first; node; node = node->next )
+		{
+			const spell_t* sp = (const spell_t*)node->element;
+			if ( sp && sp->ID == spellId ) { return true; }
+		}
+		return false;
+	}
+
+	// Take a queued removal back off the queue, if one is waiting. True if there was one.
+	bool samCancelPendingRemoval(int player, int spellId)
+	{
+		for ( auto it = s_pendingSpellRemovals.begin(); it != s_pendingSpellRemovals.end(); ++it )
+		{
+			if ( it->player == player && it->spellId == spellId )
+			{
+				s_pendingSpellRemovals.erase(it);
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
+bool SAMSpells::grantSpell(int player, int spellId)
+{
+	if ( player < 0 || player >= MAXPLAYERS || !players[player] || !stats[player] ) { return false; }
+	// addSpell asserts on an id with no engine spell, so it is never handed one.
+	if ( allGameSpells.find(spellId) == allGameSpells.end() )
+	{
+		SAM_ERROR(MOD, "grant: spell id " + std::to_string(spellId) + " has no engine spell; nothing granted.");
+		return false;
+	}
+	const std::string name = scriptName(spellId);
+	// addSpell only ever teaches a player who plays on this machine (spell.cpp:155-159): the
+	// spell list and its spell item live there and nowhere else.
+	if ( !players[player]->isLocalPlayer() )
+	{
+		SAMMpInventory::noteOwnerRefusal("sam_grant_spell", "player " + std::to_string(player)
+			+ " does not play on this machine, so '" + name + "' cannot be taught here.", true, "notlocal");
+		return false;
+	}
+	// A removal of this same spell is still waiting to be drained, so the player has not lost
+	// it yet. Swapping a vanilla spell for a mod's own version is written as sam_remove_spell
+	// then sam_grant_spell in one handler, and because the removal is only QUEUED (it has to
+	// be: the engine frame the script is answering may be casting that very spell_t, see
+	// queueRemoveSpell) addSpell below would refuse "already knows it" and the queued removal
+	// would then take the spell away a frame later, leaving the player with neither. Taking
+	// the removal back off the queue is the whole job: the spell is already in the list.
+	// The queue is not drained here instead, because this is not the safe point for it.
+	if ( samCancelPendingRemoval(player, spellId) && samPlayerKnowsSpell(player, spellId) )
+	{
+		SAM_INFO(MOD, "Granted spell " + name + " (id " + std::to_string(spellId) + ") to player "
+			+ std::to_string(player) + " by cancelling the removal queued for it in the same frame.");
+		return true;
+	}
+	// ignoreSkill: a script's grant is not a book being read, so no skill check. With that,
+	// the only way addSpell says no is that the spell is already known (it tells the player so).
+	if ( !addSpell(spellId, player, true) )
+	{
+		SAMMpInventory::noteOwnerRefusal("sam_grant_spell", "player " + std::to_string(player)
+			+ " already knows '" + name + "'; nothing changed.", true, "known");
+		return false;
+	}
+	SAM_INFO(MOD, "Granted spell " + name + " (id " + std::to_string(spellId) + ") to player " + std::to_string(player) + ".");
+	return true;
+}
+
+namespace
+{
+	// A hotbar slot keeps an item uid plus a copy of the last item it held, which it uses to
+	// re-bind a lookalike later. Clearing both is what the engine does when it takes a spell
+	// off the bar (charclass.cpp:3882-3886).
+	void samClearHotbarUid(int player, Uint32 uid)
+	{
+		auto& hotbar = players[player]->hotbar;
+		for ( auto& slot : hotbar.slots() )
+		{
+			if ( slot.item == uid ) { slot.item = 0; slot.resetLastItem(); }
+		}
+		for ( auto& alternate : hotbar.slotsAlternate() )
+		{
+			for ( auto& slot : alternate )
+			{
+				if ( slot.item == uid ) { slot.item = 0; slot.resetLastItem(); }
+			}
+		}
+	}
+}
+
+bool SAMSpells::queueRemoveSpell(int player, int spellId)
+{
+	if ( player < 0 || player >= MAXPLAYERS || !players[player] || !stats[player] ) { return false; }
+	const std::string name = scriptName(spellId);
+	if ( !players[player]->isLocalPlayer() )
+	{
+		SAMMpInventory::noteOwnerRefusal("sam_remove_spell", "player " + std::to_string(player)
+			+ " does not play on this machine, so '" + name + "' cannot be removed here.", true, "notlocal");
+		return false;
+	}
+	if ( !samPlayerKnowsSpell(player, spellId) )
+	{
+		SAMMpInventory::noteOwnerRefusal("sam_remove_spell", "player " + std::to_string(player)
+			+ " does not know '" + name + "'; nothing to remove.", true, "unknown");
+		return false;
+	}
+	for ( const auto& q : s_pendingSpellRemovals )
+	{
+		if ( q.player == player && q.spellId == spellId ) { return true; }   // already queued; not an error
+	}
+	s_pendingSpellRemovals.push_back({ player, spellId });
+	return true;
+}
+
+void SAMSpells::drainRemoveQueue()
+{
+	if ( s_pendingSpellRemovals.empty() ) { return; }
+
+	// Swapped out first, like the item queue: anything a removal causes to be queued belongs
+	// to the next frame.
+	std::vector<SamPendingSpellRemoval> batch;
+	batch.swap(s_pendingSpellRemovals);
+
+	for ( const auto& q : batch )
+	{
+		const int p = q.player;
+		if ( p < 0 || p >= MAXPLAYERS || !players[p] || !stats[p] || !players[p]->isLocalPlayer() ) { continue; }
+		auto& magic = players[p]->magic;
+		node_t* found = nullptr;
+		for ( node_t* node = magic.spellList.first; node; node = node->next )
+		{
+			const spell_t* sp = (const spell_t*)node->element;
+			if ( sp && sp->ID == q.spellId ) { found = node; break; }
+		}
+		if ( !found ) { continue; }   // ordinary play got there first
+		spell_t* const sp = (spell_t*)found->element;
+
+		// list_RemoveNode runs spellDeconstructor, which frees the spell_t (spell.cpp:612-650).
+		// The player keeps three kinds of raw pointer to it outside the list: the selected
+		// spell, the per-hotbar alternates and the quick-cast spell (player.hpp:1767-1771).
+		// Casting through any of them after the free is a use-after-free, so they go first,
+		// the way the engine itself drops a spell it takes away (charclass.cpp:4019-4027).
+		if ( magic.selectedSpell() == sp )
+		{
+			magic.equipSpell(nullptr);
+			magic.selected_spell_last_appearance = -1;
+		}
+		for ( unsigned c = 0; c < NUM_HOTBAR_ALTERNATES; ++c )
+		{
+			if ( magic.selected_spell_alternate[c] == sp ) { magic.selected_spell_alternate[c] = nullptr; }
+		}
+		if ( magic.quickCastSpell() == sp ) { magic.resetQuickCastSpell(); }
+
+		// The spell item addSpell put in the backpack (spell.cpp:458), and its shapeshift twin,
+		// whose appearance is 1000 + id for a vanilla spell (spell.cpp:375-377). Left behind,
+		// either one sits in the bag and on the hotbar and casts nothing.
+		std::vector<Uint32> itemUids;
+		for ( node_t* node = stats[p]->inventory.first; node; node = node->next )
+		{
+			const Item* it = (const Item*)node->element;
+			if ( !it || it->type != SPELL_ITEM ) { continue; }
+			const bool plain = ( it->appearance == (Uint32)q.spellId );
+			const bool shapeshift = ( q.spellId >= 0 && q.spellId < NUM_SPELLS
+				&& it->appearance == (Uint32)(1000 + q.spellId) );
+			if ( plain || shapeshift ) { itemUids.push_back(it->uid); }
+		}
+		for ( const Uint32 uid : itemUids )
+		{
+			samClearHotbarUid(p, uid);
+			if ( Item* it = uidToItem(uid) ) { SAMItems::destroyNow(it, p); }
+		}
+
+		const std::string name = scriptName(q.spellId);
+		list_RemoveNode(found);
+		SAM_INFO(MOD, "Removed spell " + name + " from player " + std::to_string(p) + ".");
+	}
+}
+
+namespace
+{
+	struct SamPendingPolymorph
+	{
+		unsigned int target;
+		unsigned int caster;
+		int duration;
+		int level;        // a uid is only good on its own floor
+		bool secret;
+	};
+	std::vector<SamPendingPolymorph> s_pendingPolymorphs;
+}
+
+void SAMSpells::queuePolymorph(unsigned int targetUid, unsigned int casterUid, int duration)
+{
+	if ( multiplayer == CLIENT || targetUid == 0 ) { return; }
+	for ( const auto& q : s_pendingPolymorphs ) { if ( q.target == targetUid ) { return; } }   // one change per hit
+	s_pendingPolymorphs.push_back({ targetUid, casterUid, duration, currentlevel, secretlevel });
+}
+
+void SAMSpells::drainPolymorphs()
+{
+	if ( s_pendingPolymorphs.empty() ) { return; }
+	std::vector<SamPendingPolymorph> batch;
+	batch.swap(s_pendingPolymorphs);
+	if ( multiplayer == CLIENT ) { return; }
+	for ( const auto& q : batch )
+	{
+		if ( q.level != currentlevel || q.secret != secretlevel ) { continue; }
+		Entity* target = uidToEntity(q.target);
+		if ( !target || (target->behavior != &actMonster && target->behavior != &actPlayer) ) { continue; }
+		Stat* st = target->getStats();
+		if ( !st || st->HP <= 0 ) { continue; }   // the hit itself killed it
+		// The game's own rules from here: bosses, shopkeepers and the like are left alone ("had no
+		// effect"), a monster's change is for good, a player's form lasts `duration`.
+		spellEffectPolymorph(target, uidToEntity(q.caster), true, q.duration);
+	}
+}
+
+void SAMSpells::clearRemoveQueue()
+{
+	s_pendingSpellRemovals.clear();
+	s_pendingPolymorphs.clear();   // the same rule for a polymorph: a uid from the old run means nothing
+}
+
 void SAMSpells::removeEngineSpells()
 {
 	for ( const auto& kv : s_registry )
@@ -462,7 +1024,22 @@ void SAMSpells::removeEngineSpells()
 		// Drop the hover-description template written by buildEngineSpell, so a mod
 		// reload cannot leave a stale entry behind in the shared templates map.
 		ItemTooltips.templates.erase("template_desc_" + samSpellInternalName(kv.second.id));
+		auto icon = s_spellIconNodes.find(id);
+		if ( icon != s_spellIconNodes.end() )
+		{
+			auto* image = static_cast<string_t*>(icon->second->element);
+			if ( image ) { free(image->data); free(image); }
+			free(icon->second);
+			s_spellIconNodes.erase(icon);
+		}
 	}
+	s_spellIconPathCache.clear();
+}
+
+node_t* SAMSpells::getIconNode(int spellId)
+{
+	auto it = s_spellIconNodes.find(spellId);
+	return it == s_spellIconNodes.end() ? nullptr : it->second;
 }
 
 int SAMSpells::count()
@@ -488,15 +1065,96 @@ const SAMSpellDef* SAMSpells::getSpellByName(const std::string& namespacedId)
 	return nullptr;
 }
 
-std::string SAMSpells::getIconPath(int spellId)
+std::string SAMSpells::unmetLearnRequirement(int spellId, int player)
 {
 	const SAMSpellDef* def = getSpell(spellId);
+	if ( !def || (def->requireStats.empty() && def->requireSkills.empty()) ) { return std::string(); }
+	if ( player < 0 || player >= MAXPLAYERS || !players[player] || !players[player]->entity || !stats[player] )
+	{
+		return std::string();
+	}
+	Entity* me = players[player]->entity;
+	Stat* st = stats[player];
+
+	// Gear and effects count, as they do for the vanilla learn check (it reads the player's INT).
+	for ( const auto& need : def->requireStats )
+	{
+		int have = 0;
+		const char* word = "";
+		if ( need.first == "STR" )      { have = me->getSTR(); word = "Strength"; }
+		else if ( need.first == "DEX" ) { have = me->getDEX(); word = "Dexterity"; }
+		else if ( need.first == "CON" ) { have = me->getCON(); word = "Constitution"; }
+		else if ( need.first == "INT" ) { have = me->getINT(); word = "Intelligence"; }
+		else if ( need.first == "PER" ) { have = me->getPER(); word = "Perception"; }
+		else if ( need.first == "CHR" ) { have = me->getCHR(); word = "Charisma"; }
+		else { continue; }
+		if ( have < need.second )
+		{
+			return "You need " + std::to_string(need.second) + " " + word + " to learn " + def->name
+				+ " (you have " + std::to_string(have) + ").";
+		}
+	}
+	for ( const auto& need : def->requireSkills )
+	{
+		const int pro = SAMClasses::skillIdFromName(need.first);
+		if ( pro < 0 ) { continue; }
+		const int have = st->getModifiedProficiency(pro);
+		if ( have < need.second )
+		{
+			// "PRO_LEADERSHIP" -> "Leadership"
+			std::string word = need.first.rfind("PRO_", 0) == 0 ? need.first.substr(4) : need.first;
+			for ( size_t i = 0; i < word.size(); ++i )
+			{
+				word[i] = (i == 0) ? (char)std::toupper((unsigned char)word[i]) : (char)std::tolower((unsigned char)word[i]);
+			}
+			return "You need " + word + " " + std::to_string(need.second) + " to learn " + def->name
+				+ " (you have " + std::to_string(have) + ").";
+		}
+	}
+	return std::string();
+}
+
+std::string SAMSpells::getIconPath(int spellId)
+{
+	auto cached = s_spellIconPathCache.find(spellId);
+	if ( cached != s_spellIconPathCache.end() ) { return cached->second; }
+	const SAMSpellDef* def = getSpell(spellId);
 	if ( !def || def->icon.empty() ) { return std::string(); }
-	// Path-traversal guard: def->icon is untrusted mod JSON; refuse to resolve a
-	// path that escapes the mod folder (fall back to no custom icon).
-	if ( SAMErrors::relPathEscapes(def->icon) ) { return std::string(); }
-	const std::string abs = joinPath(def->modPath, def->icon);
+	std::string abs;
+	bool legacyPrefix = false;
+	if ( !resolveSpellIconPath(*def, abs, legacyPrefix) ) { return std::string(); }
 	std::ifstream f(abs.c_str(), std::ios::binary);
-	if ( !f.good() ) { return std::string(); }
+	if ( !f.good() ) { s_spellIconPathCache[spellId] = std::string(); return std::string(); }
+	s_spellIconPathCache[spellId] = abs;
 	return abs;
+}
+
+bool SAMSpells::checkLearnRequirements(int spellId, int player)
+{
+	const SAMSpellDef* def = getSpell(spellId);
+	if ( !def || player < 0 || player >= MAXPLAYERS || !stats[player] ) { return true; }
+	Stat* st = stats[player];
+	static const char* statNames[] = {"STR", "DEX", "CON", "INT", "PER", "CHR"};
+	const Sint32 values[] = {st->STR, st->DEX, st->CON, st->INT, st->PER, st->CHR};
+	for ( const auto& req : def->learnStats )
+	{
+		if ( req.first < 0 || req.first >= 6 || values[req.first] < req.second )
+		{
+			messagePlayer(player, MESSAGE_HINT, "You need at least %d %s to learn %s.", req.second,
+				req.first >= 0 && req.first < 6 ? statNames[req.first] : "stat", def->name.c_str());
+			return false;
+		}
+	}
+	for ( const auto& req : def->learnSkills )
+	{
+		if ( st->getModifiedProficiency(req.first) < req.second )
+		{
+			const std::string skillName = req.first >= 0 && req.first < NUMPROFICIENCIES
+				? Player::SkillSheet_t::getSkillNameFromID(req.first) : "skill";
+			messagePlayer(player, MESSAGE_HINT, "You need at least %d proficiency in %s to learn %s.",
+				req.second, skillName.c_str(), def->name.c_str());
+			return false;
+		}
+	}
+	return true;
 }

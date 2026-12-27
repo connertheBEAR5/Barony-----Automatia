@@ -1344,6 +1344,10 @@ bool handleCustomMonsterDialogueChoice(
 	Uint32 npcUID,
 	int choiceIndex
 );
+bool customDialogueHasPendingChoiceForPlayer(int player) noexcept;
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+void automatiaSetPendingCustomDialogueChoiceForTesting(int player, bool active) noexcept;
+#endif
 // monster custom NPC chatter
 bool handleMonsterChatter(int monsterclicked, bool ringconflict, char namesays[64], Entity* my, Stat* myStats);
 // check qty of a certain creature race alive on a map

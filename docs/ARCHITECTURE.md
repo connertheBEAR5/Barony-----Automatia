@@ -1,104 +1,89 @@
 # Architecture
 
-Last verified against 7ee728300eb7451150fd12efc48e75b3342ddcc9 on 2026-10-09.
+Last verified against `HEAD` `17d226ce` on 2026-10-13.
 
-## Executables and ownership
+Automatia is an application-level testing and runtime extension around the
+base Barony game and editor:
 
-The CMake project produces two main executables:
+```text
+Barony gameplay/editor
+        +
+Playable-Z, persistence, S.A.M., multiplayer, VR, Automatia
+        +
+CTest, deterministic replay, capsules, evidence, and runner orchestration
+```
 
-- barony owns the game loop, network client/server roles, simulation, rendering,
-  audio, save/load, and optional Steam/EOS/PlayFab/OpenXR wiring.
-- editor owns ZED map authoring and shares data structures, serializers,
-  item/stat definitions, dialogue/quest models, and many rendering utilities.
+The implementation is intentionally not a process-memory snapshot system and
+does not expose a remote debug-control service.
 
-The editor does not run the OpenXR renderer. CMake keeps game and editor source
-lists separate while common source is compiled under the EDITOR definition when
-appropriate.
+## Runtime ownership
 
-## Runtime data flow
+### Bounded detached candidate maps
 
-~~~mermaid
-flowchart TD
-    CLI[Command line and CMake gates] --> Init[init.cpp / init_game.cpp]
-    Init --> Loop[game.cpp main simulation loop]
-    Loop --> Entities[Entity and behavior systems]
-    Loop --> Maps[Map loader and Playable-Z access]
-    Loop --> Net[net.cpp UDP/Steam/EOS paths]
-    Loop --> Save[Automatia world/character persistence]
-    Loop --> Desktop[OpenGL desktop renderer and GameUI]
-    Loop --> XR[Optional OpenXR frame loop]
-    Maps --> Paths[collision, paths, vertical navigation]
-    Maps --> Light[structural light volumes]
-    Net --> Party[server-authoritative party backend]
-    Net --> Late[bounded late-join snapshots]
-    Save --> Identity[durable identities and stable content IDs]
-    Editor[editor.cpp / entity_editor.cpp] --> Maps
-    Editor --> Save
-    SAM[S.A.M. registries and scripting adapters] --> Entities
-    SAM --> Editor
-~~~
+`AutomatiaDetachedWorld::CandidateMap` is a bounded offline construction owner for an independent `map_t`, geometry, entity and inventory lists, UID registry, and local allocator cursors. A scoped Entity registration context directs the production Entity constructor to candidate-owned state. It does not register a `WorldState::MapInstance`, swap global pointers, or promise full capsule reconstruction. Candidate destruction explicitly avoids the global deferred-deletion queue.
 
-game.cpp coordinates the frame and simulation. entity.cpp and the act*.cpp
-behavior files own entity lifecycle and gameplay behavior. maps.cpp turns
-authored map records into runtime entities and mechanisms. collision.cpp,
-paths.cpp, vertical_navigation*.cpp, and cross_floor_path*.cpp consume
-floor-aware geometry. draw.cpp, opengl.cpp, light.cpp, and shader.cpp own the
-common graphics path. src/ui/ and src/interface/ own widgets, menus, HUD,
-inventory, and editor-facing UI.
+Do not treat this candidate owner as an activation transaction. `WorldState::loadDetachedMap()` currently operates on shared registries and process-global map/context, while `WorldState::activate()` has mutations and potentially allocating work after the map swap without a complete rollback journal. Full restore capability remains 0 until isolated staging and a verified commit/rollback boundary cover Player, all lists, map/floor geometry, allocators, RNG, and canonical state. Detailed audit: `docs/AUTOMATIA_DETACHED_WORLD_CONSTRUCTION.md`.
 
-## Boundaries that matter
+- **Gameplay and persistence** own players, entities, maps, world state,
+  character saves, parties, quests, and normal input/render/audio behavior.
+- **Playable-Z** separates authored structural map layers from playable floor
+  identity. Floor-aware geometry, collision, navigation, entities, stairs,
+  lighting, serialization, and editor data use the mapping instead of treating
+  a structural layer as a player slot.
+- **Multiplayer** keeps the server authoritative. The dedicated automation
+  server has no local player character; remote clients occupy slots 1..14.
+  Listen-server slot-0 plus fourteen remote active characters is a separate
+  acceptance topology.
+- **S.A.M.** provides catalogs, namespaced/stable item identity, runtime
+  lookup, custom-item retention, monster inventory templates, and mod metadata.
+- **VR** is an optional Windows OpenXR path. OpenXR supplies runtime poses;
+  application code maps HMD/controllers into eye, hand, weapon, HUD, and audio
+  behavior. SteamVR is a runtime/provider use case, not a separate replay
+  format.
+- **ZED/editor** edits authored layers, stairs, entities, properties, and
+  serialized map data. Spatial/pointer interaction still needs manual
+  verification.
 
-### Simulation versus presentation
+## Automatia data flow
 
-Entities in the map list participate in simulation, collision, save state, and
-network replication. OpenXR hands and held-item previews are explicitly
-render-only entities; they are not map entities and do not become colliders or
-authoritative inventory positions. Remote VR hand poses are network data used
-for presentation only.
+```text
+logical input / pose / network event
+              |
+              v
+       application runtime
+              |
+       checkpoint + replay tail
+              |
+              v
+   evidence snapshot and hashes
+              |
+              v
+ runner result + suite aggregation + Bug Capsule
+```
 
-The ordinary desktop camera remains the base camera. The VR frame temporarily
-uses per-eye matrices and an external eye framebuffer, then restores the base
-camera before the desktop frame continues. This keeps VR projection state out
-of normal non-VR rendering.
+Replay and capsule formats are versioned JSON application documents. Evidence
+contains result metadata, timeline events, logs, assertions, optional
+screenshots, snapshots, category hashes, and first-known divergence details.
+The runner launches native processes only for explicitly requested tests,
+drains their output, terminates them on all result paths, validates child
+artifacts, and aggregates required/optional/expected-failure states.
 
-### Structural layer versus gameplay floor
+## Safety boundaries
 
-authoredMapLayer identifies physical/editor structure. PlayableFloorId
-identifies gameplay and spatial simulation membership. Entity::z remains a
-local model/animation elevation. These values are intentionally separate; see
-PLAYABLE_Z.md.
+Normal launches do not start evidence, replay, capsule, VR-recording, UI
+control, or network-test channels. UI control is opt-in and local stdin/local
+only. External networking requires an explicit allow flag and does not change
+firewall, router, or credential state. Steam automation has no login, password,
+auth-ticket persistence, or account-switching path.
 
-### Durable identity versus network slot
+## Verification boundaries
 
-Network player slots are bounded session indices. Automatia durable identities,
-party membership, character saves, persistent entity IDs, and S.A.M. stable
-item IDs are separate namespaces. Late join and reconnect code binds these
-namespaces explicitly instead of treating a slot number as permanent identity.
+The current automated proof is strongest for deterministic source,
+serialization, headless local multiplayer, and synthetic VR. It is not proof
+of a display-dependent game loop, headset tracking, a real Steam second party,
+an external second machine, WAN/NAT behavior, or a 15-active-player
+listen-server.
 
-### Authored data versus generated runtime state
-
-The editor writes .lmp records and metadata. Map loading then creates runtime
-children, lights, mechanisms, room candidates, and behavior state. Generated
-children receive their own persistent identity where persistence needs to
-restore them; an authored source ID is not automatically reused for every
-generated instance.
-
-## Audio and platform layers
-
-BARONY_AUDIO_BACKEND selects FMOD, OpenAL, or no audio. AUTO preserves legacy
-flags for older build scripts. OpenXR is discovered only on Windows for the
-game target and requires the official OpenXR loader with OpenGL support.
-Steamworks, EOS, and PlayFab are compile-time integrations; SDK presence does
-not imply runtime service availability.
-
-## Important source entry points
-
-- Main loop and command-line modes: src/game.cpp, src/main.cpp, src/init.cpp.
-- Common rendering and camera: src/draw.cpp, src/opengl.cpp, src/shader.cpp.
-- Maps/editor/serialization: src/files.cpp, src/maps.cpp, src/editor.cpp.
-- World state and persistence: src/world_state.*, src/automatia_save.*,
-  src/automatia_world_save.*.
-- Networking/parties: src/net.*, src/party_manager.*, src/party_protocol.*,
-  src/late_join_protocol.hpp.
-- S.A.M. and scripts: src/sam/, src/text_source_script*, src/mod_tools.*.
-- VR: src/vr/ and the OpenXR call site in src/game.cpp.
+See [STATUS.md](STATUS.md), [TESTING.md](TESTING.md), and
+[AUTOMATIA_FORMAT_COMPATIBILITY.md](AUTOMATIA_FORMAT_COMPATIBILITY.md) for the
+evidence and format details.

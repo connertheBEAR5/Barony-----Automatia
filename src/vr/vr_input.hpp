@@ -2,6 +2,7 @@
 
 #if defined(AUTOMATIA_OPENXR)
 #include <openxr/openxr.h>
+#include "vr/vr_pose_replay.hpp"
 
 class Entity;
 
@@ -19,7 +20,10 @@ void updateTouchInput(
     const XrVector3f& visualPositionCorrection,
     bool trackingOriginValid,
     bool sessionFocused,
-    bool loading);
+    bool loading,
+    PoseSample* poseSample = nullptr,
+	bool recordedPoseProvider = false,
+	bool captureControllerAims = false);
 // Destroy input spaces and the SDL bridge while the OpenXR session still
 // exists. The action set itself is destroyed only after that session is gone.
 void shutdownTouchInputSessionResources();

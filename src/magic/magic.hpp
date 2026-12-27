@@ -1002,6 +1002,23 @@ void actMagicStatusEffect(Entity* my);
 void actMagicMissile(Entity* my);
 void actMagicClient(Entity* my);
 void actMagicClientNoLight(Entity* my);
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+struct AutomatiaMagicLightballCallbackProbe
+{
+	unsigned int tileQueries = 0;
+	unsigned int obstacleTiles = 0;
+	unsigned int checkObstacleQueries = 0;
+	unsigned int checkObstacleHits = 0;
+	// Test-only ordered (map x, map y, obstacle result) observations from the
+	// production callback. The final component is 0 or 1.
+	std::vector<std::array<Sint32, 3>> tileSamples;
+	// Test-only ordered (pixel x, pixel y, collision result) observations from
+	// production checkObstacle calls. The final component is 0 or 1.
+	std::vector<std::array<Sint32, 3>> collisionSamples;
+};
+extern AutomatiaMagicLightballCallbackProbe automatiaMagicLightballCallbackProbe;
+void automatiaResetMagicLightballCallbackProbe();
+#endif
 void actMagicParticle(Entity* my);
 void actHUDMagicParticle(Entity* my);
 void actTouchCastThirdPersonParticle(Entity* my);

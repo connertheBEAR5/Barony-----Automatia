@@ -17,6 +17,28 @@
 #include "light.hpp"
 #include "monster.hpp"
 #include "interface/consolecommand.hpp"
+#include <cstddef>
+
+namespace AutomatiaEntityStats
+{
+// Shared by Entity::getStats and the offline production-boundary regression.
+// A present-but-invalid candidate binding fails closed; only an absent
+// candidate binding may fall back to the active game's stats array.
+inline Stat* resolvePlayerStats(Stat* candidateStats, bool candidateBindingPresent,
+	Sint32 playerSlot, Stat* const* activeStats, std::size_t activeStatsCount) noexcept
+{
+	if (candidateBindingPresent)
+	{
+		return candidateStats;
+	}
+	if (playerSlot < 0 || static_cast<std::size_t>(playerSlot) >= activeStatsCount
+		|| !activeStats)
+	{
+		return nullptr;
+	}
+	return activeStats[playerSlot];
+}
+}
 
 // entity flags
 #define BRIGHT 1
@@ -98,6 +120,13 @@ class Entity
 	static const int SWITCH_UNPOWERED = 0;
 	static const int SWITCH_POWERED = 1;
 	Uint32 uid;                    // entity uid
+	// Non-owning Player Stat association used only while this Entity belongs to
+	// an independently owned deterministic-restoration candidate. CandidateMap
+	// owns the Stat and clears this association before destroying it.
+	Stat* detachedCandidateStats = nullptr;
+	const map_t* detachedCandidateOwnerMap = nullptr;
+	Uint32 detachedCandidateEntityUid = 0;
+	Sint32 detachedCandidatePlayerSlot = -1;
 public:
 	Entity(Sint32 in_sprite, Uint32 pos, list_t* entlist, list_t* creaturelist);
 	~Entity();
@@ -150,7 +179,13 @@ public:
 	Sint16 verticalLayerTransitionDelta = 0;
 	/* Runtime voxel model and cardinal facing authored for a layer stair. */
 	Sint32 verticalLayerTransitionModel = 0;
-	Sint16 verticalLayerTransitionRotation = 0; // decor-style 0..7: E,SE,S,SW,W,NW,N,NE
+	Sint16 verticalLayerTransitionRotation = 0; // exit direction: E,SE,S,SW,W,NW,N,NE
+	Sint16 verticalLayerTransitionYawDegrees = 0; // visual model yaw, independent of exit direction
+	Sint32 verticalLayerTransitionScalePercent = 100;
+	Sint16 verticalLayerTransitionPitch = 0;
+	Sint16 verticalLayerTransitionRoll = 0;
+	// Runtime-only marker while an opt-in movement-driven stair ramp is active.
+	bool playableZStairTraversalActive = false;
 
 	/*
 	* Runtime monsters normally have persistentID == 0 and disappear when
@@ -216,7 +251,21 @@ public:
 	}
 
 	Uint32 getUID() const {return uid;}
+	bool bindDetachedCandidateStats(Stat* candidateStats, Sint32 playerSlot,
+		const map_t* ownerMap);
+	bool rebindDetachedCandidateStatsOwnerMap(const map_t* ownerMap) noexcept;
+	void clearDetachedCandidateStats() noexcept;
+	bool hasDetachedCandidateStatsBinding() const noexcept
+	{
+		return detachedCandidateStats != nullptr;
+	}
+	Stat* getDetachedCandidateStats() const noexcept;
 	void setUID(Uint32 new_uid);
+	// Advance the deterministic entity lifetime counter by one simulation tick.
+	void advanceSimulationAge() { ++ticks; }
+	// Exact-UID restoration is permitted only for an entity already registered
+	// in an owning map list and only when the destination UID is unoccupied.
+	bool restoreRuntimeUID(Uint32 new_uid);
 	// Changes discrete playable-floor identity at runtime. If the entity is
 	// currently in TileEntityList, the spatial index is moved atomically to
 	// the new floor and spatialRevision advances as a stale-packet barrier.
@@ -1067,11 +1116,15 @@ public:
 		}
 		else if ( entityBehavior == &actPlayer ) // players
 		{
-			return stats[this->skill[2]];
+			return AutomatiaEntityStats::resolvePlayerStats(
+				getDetachedCandidateStats(), hasDetachedCandidateStatsBinding(),
+				this->skill[2], stats, MAXPLAYERS);
 		}
 		else if ( entityBehavior == &actPlayerLimb ) // player bodyparts
 		{
-			return stats[this->skill[2]];
+			return AutomatiaEntityStats::resolvePlayerStats(
+				getDetachedCandidateStats(), hasDetachedCandidateStatsBinding(),
+				this->skill[2], stats, MAXPLAYERS);
 		}
 
 		return nullptr;
@@ -1707,6 +1760,7 @@ void actFloorDecoration(Entity* my);
 
 //--Collider decoration--
 void actColliderDecoration(Entity* my);
+bool automatiaColliderTransitionPending(Uint32 uid);
 
 //---Magic entity functions---
 void actMagiclightBall(Entity* my);

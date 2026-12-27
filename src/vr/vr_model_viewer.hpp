@@ -32,7 +32,7 @@ struct BrowserEntry
 };
 
 bool open(const std::string& modRoot, const std::string& modName,
-    std::string& error);
+    std::string& error, const std::string& profilePathOverride = {});
 void close(bool discardChanges = false);
 bool isOpen();
 bool dirty();

@@ -1,0 +1,41 @@
+{
+  "tool": "sam_workshop_acceptance",
+  "workshop_root": "C:\\Program Files (x86)\\Steam\\steamapps\\workshop\\content\\371970",
+  "barony_executable": "C:\\Users\\conne\\Barony-----Automatia\\build-codex-master\\Release\\barony.exe",
+  "datadir": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Barony",
+  "watchdog_seconds": 20,
+  "mods_tested": 1,
+  "results": [
+    {
+      "workshop_id": "3765143757",
+      "name": "Vanilla Plus",
+      "namespace": "vanillaplus",
+      "version": "1.0.0",
+      "framework_min_version": "0.7.0",
+      "custom_class_tested": "vanillaplus:ranger",
+      "custom_race_tested": "",
+      "status": "PROCESS_TIMEOUT",
+      "return_code": 1,
+      "mounted": false,
+      "elapsed_seconds": 50.14,
+      "process_log": "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-3.7-acceptance-smoke2\\3765143757.process.log",
+      "sam_log": "",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 4,
+        "duration_seconds": 2,
+        "gameplay_state_reported_w_held": false,
+        "player_position_before": null,
+        "player_position_during_walk": null,
+        "player_position_after_release": null,
+        "player_position_changed": false,
+        "controlled_quit_acknowledged": false,
+        "screenshot_count": 0,
+        "screenshots": []
+      },
+      "error": "interactive process did not exit after controlled quit"
+    }
+  ]
+}

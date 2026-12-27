@@ -1,0 +1,12 @@
+{
+  "automatia_test_version": 1,
+  "name": "playable_z_characterization",
+  "description": "Playable-Z and map/save compatibility characterization; no graphical runtime launch.",
+  "type": "automation",
+  "classification": "HEADLESS",
+  "executable": "{build_dir}/{config}/playable_z_characterization_tests.exe",
+  "result_mode": "process_exit",
+  "failure_markers": ["FAILED:"],
+  "timeout_seconds": 30,
+  "expected_status": "PASS"
+}

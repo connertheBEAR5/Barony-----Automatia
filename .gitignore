@@ -18,6 +18,7 @@ build/*
 !lang/item_names.json
 **/mods/*
 **/savegames/*
+automatia-tests/results/
 src/Config.hpp
 .buildconfig
 steam_appid.txt

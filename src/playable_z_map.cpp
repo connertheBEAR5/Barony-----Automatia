@@ -138,6 +138,13 @@ bool map_t::ensurePlayableFloorGeometry(
 		return false;
 	}
 
+	const bool derivedFromMapLayers = !copyDefaultGeometry;
+	if ( floor->derivedFromMapLayers != derivedFromMapLayers )
+	{
+		playableFloors.authoredLayerStackState = -1;
+		floor->derivedFromMapLayers = derivedFromMapLayers;
+	}
+
 	if ( floor->tiles.size() != count )
 	{
 		floor->tiles.assign(count, 0);
@@ -146,7 +153,6 @@ bool map_t::ensurePlayableFloorGeometry(
 	if ( copyDefaultGeometry )
 	{
 		/* Preserve the older Z2 characterization/compatibility path. */
-		floor->derivedFromMapLayers = false;
 		for ( std::size_t index = 0; index < count; ++index )
 		{
 			floor->tiles[index] = static_cast<std::int32_t>(tiles[index]);
@@ -161,7 +167,6 @@ bool map_t::ensurePlayableFloorGeometry(
 	 * the bridge from the old Barony 32-layer editor stack to stacked gameplay:
 	 * the wall layer of one floor is naturally the floor layer of the next.
 	 */
-	floor->derivedFromMapLayers = true;
 	for ( int x = 0; x < static_cast<int>(width); ++x )
 	{
 		for ( int y = 0; y < static_cast<int>(height); ++y )
@@ -188,6 +193,27 @@ bool map_t::ensurePlayableFloorGeometry(
 	}
 	invalidatePlayableFloorPathMaps();
 	return true;
+}
+
+bool map_t::ensurePlayableFloorGeometryForEntity(
+	const PlayableFloorId playableFloor)
+{
+	if ( playableFloor == DEFAULT_PLAYABLE_FLOOR )
+	{
+		return ensurePlayableFloorGeometry(playableFloor, false);
+	}
+
+	const PlayableFloorData* existingFloor = playableFloors.find(playableFloor);
+	if ( existingFloor && !existingFloor->derivedFromMapLayers )
+	{
+		// Explicit FLOR floors own their geometry and must not be rebuilt from
+		// authored map layers while entities are assigned to the floor.
+		const std::size_t tileCount = playableFloorTileCount();
+		return tiles && tileCount > 0 && existingFloor->tiles.size() == tileCount;
+	}
+
+	// Missing floors are created, and derived floors are refreshed from layers.
+	return ensurePlayableFloorGeometry(playableFloor, false);
 }
 
 bool map_t::findLowerPlayableFloorLanding(

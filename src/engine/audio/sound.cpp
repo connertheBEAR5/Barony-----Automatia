@@ -13,8 +13,10 @@
 #include "../../files.hpp"
 #include "../../game.hpp"
 #include "sound.hpp"
+#include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cmath>
 #include <limits>
 #include <vector>
 #ifndef EDITOR
@@ -737,6 +739,27 @@ OPENAL_SOUND openal_sounds[MAXSOUND];
 int lower_freechannel = 0;
 int upper_unfreechannel = 0;
 
+#ifdef AUTOMATIA_GAME_TEST_SEAMS
+int automatiaGetOpenAlActiveChannelsForTesting() noexcept
+{
+	if (!openal_mutex)
+	{
+		return -1;
+	}
+	SDL_LockMutex(openal_mutex);
+	int activeChannels = 0;
+	for (int index = 0; index < upper_unfreechannel; ++index)
+	{
+		if (openal_sounds[index].active)
+		{
+			++activeChannels;
+		}
+	}
+	SDL_UnlockMutex(openal_mutex);
+	return activeChannels;
+}
+#endif
+
 SDL_Thread* openal_soundthread;
 static std::atomic<bool> openalSoundRunning{ false };
 static bool openalInitialized = false;
@@ -1181,6 +1204,129 @@ void OPENAL_Channel_SetVolume(OPENAL_SOUND *channel, float f) {
 	SDL_UnlockMutex(openal_mutex);
 }
 
+bool OPENAL_Channel_SetVolumeVerified(OPENAL_SOUND* channel, const float volume)
+{
+	if (!channel || !openal_mutex || !std::isfinite(volume))
+	{
+		return false;
+	}
+	SDL_LockMutex(openal_mutex);
+	bool verified = false;
+	if (channel->active)
+	{
+		const float expectedGain = channel->group
+			? volume * channel->group->volume : volume;
+		if (std::isfinite(expectedGain))
+		{
+			alSourcef(channel->id, AL_GAIN, expectedGain);
+			ALfloat actualGain = std::numeric_limits<ALfloat>::quiet_NaN();
+			alGetSourcef(channel->id, AL_GAIN, &actualGain);
+			const float tolerance = std::max(1.0e-5f,
+				std::fabs(expectedGain) * 1.0e-4f);
+			verified = std::isfinite(actualGain)
+				&& std::fabs(actualGain - expectedGain) <= tolerance;
+			if (verified)
+			{
+				channel->volume = volume;
+			}
+		}
+	}
+	SDL_UnlockMutex(openal_mutex);
+	return verified;
+}
+
+#ifdef AUTOMATIA_GAME_TEST_SEAMS
+bool automatiaExerciseVerifiedOpenAlGainForTesting(
+	float* acceptedEffectiveGain, float* rejectedEffectiveGain,
+	float* retainedLogicalGain) noexcept
+{
+	if (!openal_device || !openal_context || !openal_mutex
+		|| alcGetCurrentContext() != openal_context)
+	{
+		return false;
+	}
+	if (alGetError() != AL_NO_ERROR)
+	{
+		return false;
+	}
+	ALuint source = 0;
+	alGenSources(1, &source);
+	if (!source || alGetError() != AL_NO_ERROR)
+	{
+		if (source) alDeleteSources(1, &source);
+		return false;
+	}
+	OPENAL_CHANNELGROUP group{};
+	group.volume = 0.5f;
+	OPENAL_BUFFER buffer{};
+	buffer.stream = false;
+	OPENAL_SOUND channel{};
+	channel.id = source;
+	channel.group = &group;
+	channel.buffer = &buffer;
+	channel.volume = 0.25f;
+	channel.active = true;
+	alSourcef(source, AL_GAIN, channel.volume * group.volume);
+	ALfloat effectiveGain = std::numeric_limits<ALfloat>::quiet_NaN();
+	alGetSourcef(source, AL_GAIN, &effectiveGain);
+	const bool initialized = alGetError() == AL_NO_ERROR
+		&& std::isfinite(effectiveGain)
+		&& std::fabs(effectiveGain - 0.125f) <= 1.0e-5f;
+	const bool accepted = initialized
+		&& OPENAL_Channel_SetVolumeVerified(&channel, 0.75f);
+	alGetSourcef(source, AL_GAIN, &effectiveGain);
+	const bool acceptedReadback = accepted
+		&& std::fabs(effectiveGain - 0.375f) <= 1.0e-5f
+		&& std::fabs(channel.volume - 0.75f) <= 1.0e-5f;
+	if (acceptedEffectiveGain) *acceptedEffectiveGain = effectiveGain;
+	const bool loopEnabled = OPENAL_Channel_SetLoopVerified(&channel, AL_TRUE);
+	ALint actualLooping = AL_FALSE;
+	alGetSourcei(source, AL_LOOPING, &actualLooping);
+	const bool loopReadback = loopEnabled && actualLooping == AL_TRUE
+		&& channel.loop;
+	const ALuint validSource = channel.id;
+	channel.id = std::numeric_limits<ALuint>::max();
+	const bool invalidLoopRejected =
+		!OPENAL_Channel_SetLoopVerified(&channel, AL_FALSE) && channel.loop;
+	channel.id = validSource;
+	const ALenum invalidLoopError = alGetError();
+	const bool loopRecovered =
+		OPENAL_Channel_SetLoopVerified(&channel, AL_FALSE);
+	alGetSourcei(source, AL_LOOPING, &actualLooping);
+	const bool loopRecoveryReadback = loopRecovered
+		&& actualLooping == AL_FALSE && !channel.loop
+		&& alGetError() == AL_NO_ERROR;
+
+	const bool rejected = !OPENAL_Channel_SetVolumeVerified(&channel, -0.5f);
+	ALfloat afterRejectedGain = std::numeric_limits<ALfloat>::quiet_NaN();
+	alGetSourcef(source, AL_GAIN, &afterRejectedGain);
+	const ALenum rejectedError = alGetError();
+	const bool rejectionPreserved = rejected
+		&& rejectedError == AL_INVALID_VALUE
+		&& std::fabs(channel.volume - 0.75f) <= 1.0e-5f
+		&& std::fabs(afterRejectedGain - 0.375f) <= 1.0e-5f;
+	if (rejectedEffectiveGain) *rejectedEffectiveGain = afterRejectedGain;
+	if (retainedLogicalGain) *retainedLogicalGain = channel.volume;
+
+	const bool recovered = OPENAL_Channel_SetVolumeVerified(&channel, 0.2f);
+	ALfloat recoveredGain = std::numeric_limits<ALfloat>::quiet_NaN();
+	alGetSourcef(source, AL_GAIN, &recoveredGain);
+	const bool recoveryVerified = recovered
+		&& std::fabs(recoveredGain - 0.1f) <= 1.0e-5f
+		&& std::fabs(channel.volume - 0.2f) <= 1.0e-5f
+		&& alGetError() == AL_NO_ERROR;
+	channel.active = false;
+	const bool inactiveRejected = !OPENAL_Channel_SetVolumeVerified(
+		&channel, 0.9f) && std::fabs(channel.volume - 0.2f) <= 1.0e-5f;
+	alDeleteSources(1, &source);
+	const bool cleanupVerified = alGetError() == AL_NO_ERROR;
+	return acceptedReadback && loopReadback && invalidLoopRejected
+		&& invalidLoopError == AL_INVALID_NAME && loopRecoveryReadback
+		&& rejectionPreserved && recoveryVerified && inactiveRejected
+		&& cleanupVerified;
+}
+#endif
+
 float OPENAL_Channel_GetVolume(OPENAL_SOUND *channel) {
 	if (!channel || !openal_mutex) return 0.f;
 	SDL_LockMutex(openal_mutex);
@@ -1218,13 +1364,17 @@ void OPENAL_ChannelGroup_SetVolume(OPENAL_CHANNELGROUP* group, float f) {
 	SDL_UnlockMutex(openal_mutex);
 }
 
-void OPENAL_Channel_SetChannelGroup(OPENAL_SOUND *channel, OPENAL_CHANNELGROUP *group) {
-	if (!channel || !channel->active || !group || !openal_mutex) return;
+bool OPENAL_Channel_SetChannelGroup(OPENAL_SOUND *channel, OPENAL_CHANNELGROUP *group) {
+	if (!channel || !group || !openal_mutex) return false;
 	SDL_LockMutex(openal_mutex);
+	if (!channel->active) {
+		SDL_UnlockMutex(openal_mutex);
+		return false;
+	}
 	if (channel->group == group) {
 		alSourcef(channel->id, AL_GAIN, channel->volume * group->volume);
 		SDL_UnlockMutex(openal_mutex);
-		return;
+		return true;
 	}
 	if (channel->group) {
 		OPENAL_RemoveChannelGroup(channel, channel->group);
@@ -1235,7 +1385,7 @@ void OPENAL_Channel_SetChannelGroup(OPENAL_SOUND *channel, OPENAL_CHANNELGROUP *
 			group->sounds, newCapacity * sizeof(OPENAL_SOUND*));
 		if (!grown) {
 			SDL_UnlockMutex(openal_mutex);
-			return;
+			return false;
 		}
 		group->sounds = grown;
 		group->cap = newCapacity;
@@ -1244,6 +1394,7 @@ void OPENAL_Channel_SetChannelGroup(OPENAL_SOUND *channel, OPENAL_CHANNELGROUP *
 	group->sounds[group->num++] = channel;
 	channel->group = group;
 	SDL_UnlockMutex(openal_mutex);
+	return true;
 }
 
 void OPENAL_RemoveChannelGroup(OPENAL_SOUND *channel, OPENAL_CHANNELGROUP *group) {
@@ -1663,6 +1814,30 @@ void OPENAL_Channel_Stop(void* chan) {
 	SDL_UnlockMutex(openal_mutex);
 }
 
+#ifdef SAM_FRAMEWORK_ENABLED
+int SAM_StopSoundChannels(Uint32 index)
+{
+	if (!openal_mutex || !openal_context || !sounds || index >= numsounds || !sounds[index]) { return 0; }
+	SDL_LockMutex(openal_mutex);
+	int stopped = 0;
+	for (int i = 0; i < upper_unfreechannel; ++i)
+	{
+		OPENAL_SOUND* channel = &openal_sounds[i];
+		if (!channel->active || channel->buffer != sounds[index]) { continue; }
+		ALint state = AL_STOPPED;
+		alGetSourcei(channel->id, AL_SOURCE_STATE, &state);
+		if (state == AL_PLAYING || state == AL_PAUSED || state == AL_INITIAL)
+		{
+			private_OPENAL_Channel_Stop(channel);
+			if (lower_freechannel > i) { lower_freechannel = i; }
+			++stopped;
+		}
+	}
+	SDL_UnlockMutex(openal_mutex);
+	return stopped;
+}
+#endif
+
 void OPENAL_Channel_Set3DAttributes(OPENAL_SOUND* channel, float x, float y, float z) {
 	if (!channel || !openal_mutex) return;
 	SDL_LockMutex(openal_mutex);
@@ -1740,6 +1915,41 @@ void OPENAL_SetLoop(OPENAL_SOUND* channel, ALboolean looping) {
 			alSourcei(channel->id, AL_LOOPING, looping);
 	}
 	SDL_UnlockMutex(openal_mutex);
+}
+
+bool OPENAL_Channel_SetLoopVerified(
+	OPENAL_SOUND* channel, const ALboolean looping)
+{
+	if (!channel || !openal_mutex
+		|| (looping != AL_TRUE && looping != AL_FALSE))
+	{
+		return false;
+	}
+	SDL_LockMutex(openal_mutex);
+	bool verified = false;
+	if (channel->active && channel->buffer)
+	{
+		if (channel->buffer->stream)
+		{
+			// Stream looping is controlled by the audio worker from this channel
+			// state rather than the OpenAL AL_LOOPING source property.
+			channel->loop = looping == AL_TRUE;
+			verified = channel->loop == (looping == AL_TRUE);
+		}
+		else
+		{
+			alSourcei(channel->id, AL_LOOPING, looping);
+			ALint actualLooping = std::numeric_limits<ALint>::min();
+			alGetSourcei(channel->id, AL_LOOPING, &actualLooping);
+			verified = actualLooping == static_cast<ALint>(looping);
+			if (verified)
+			{
+				channel->loop = looping == AL_TRUE;
+			}
+		}
+	}
+	SDL_UnlockMutex(openal_mutex);
+	return verified;
 }
 
 void OPENAL_Channel_GetPosition(OPENAL_SOUND* channel, unsigned int *position) {

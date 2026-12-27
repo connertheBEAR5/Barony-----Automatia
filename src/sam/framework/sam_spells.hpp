@@ -21,9 +21,12 @@
 #pragma once
 
 #include <string>
+#include <vector>
 #include <map>
+#include <set>
 
 struct SAMModManifest;  // from sam_workshop.hpp (full type only needed in the .cpp)
+struct node_t;          // engine linked-list node used by the spell icon UI
 
 // Custom spell ids occupy [2000, ...). Well clear of vanilla (<225), elements
 // (>=10000) and the 500-999 range used by other toolkits.
@@ -47,11 +50,23 @@ struct SAMSpellDef
 	// ignoreSkill for a difficulty-0 custom spell, matching "learnable by any caster").
 	// Set it above 0 to gate the spell behind magic skill like a vanilla spellbook.
 	int difficulty = 0;
+	// 3.7.0 school selects both the casting proficiency and engine power rules.
+	// (3.7.0) "school": "sorcery" (the default), "mysticism" or "thaumaturgy". Local code sets skillID from it.
+	std::string school = "sorcery";
+	int skillID = 7; // PRO_SORCERY, kept primitive so this header stays engine-decoupled.
+	std::map<int, int> learnStats;
+	std::map<int, int> learnSkills;
+	// (3.7.0) "learn_requirements": more than difficulty asks for, checked when a book or tome
+	// of this spell is read. Stat name ("STR".."CHR") -> least value, and skill name ("PRO_LEADERSHIP")
+	// -> least level. Empty = nothing extra.
+	std::map<std::string, int> requireStats;
+	std::map<std::string, int> requireSkills;
 	std::string projectileType = "missile"; // "missile" | "missile_trio" | "none"
 	std::string payload;            // e.g. "force", "fire", "drain_soul" (schema enum)
 
 	int damageMin = 0;
 	int damageMax = 0;
+	bool damageMaxSet = false;      // (3.15.0) written in the JSON: then 0 means no damage, not the payload's own
 	int range = 0;
 	int speed = 0;
 
@@ -61,6 +76,7 @@ struct SAMSpellDef
 	mutable int onHitEffectSlot = -1; // v1.5.0: resolved engine effect slot for onHitEffect (-1 = none/unknown)
 
 	std::string icon;               // mod-relative PNG path
+	std::string iconResolved;       // absolute path of that PNG, found once at load ("" = none: the generic orb)
 	bool startingSpell = false;
 };
 
@@ -101,8 +117,67 @@ public:
 	// the grant was refused (already known / non-local player).
 	static bool grantCustomSpell(int player, const std::string& namespacedId);
 
+	// ---- the script API's spell operations (sam_grant_spell / sam_remove_spell / readers) ----
+	// Shared by the Lua and JS bindings so the two cannot drift, and by the multiplayer
+	// inventory mirror.
+
+	// A script's spell reference -> engine spell id, or -1. Accepts a numeric id as text (what
+	// sam_get_tome_spell hands back), a mod's "namespace:spell", or a vanilla internal name
+	// ("spell_fireball", any case).
+	static int resolveSpellRef(const std::string& spell);
+
+	// The name scripts see for a spell id: the "namespace:spell" a mod declared, else the
+	// engine's internal name, else "" for an id nothing defines.
+	static std::string scriptName(int spellId);
+
+	// One occupied hotbar slot, for sam_get_hotbar. slot is 0 to 9. For a spell, `type` is the spell's
+	// id and `name` its scriptName; for an item, `type` is the item type and `name` its internal name
+	// (a mod item's "namespace:item").
+	struct HotbarEntry { int slot; bool isSpell; std::string name; int type; long long uid; };
+
+	// What is on the hotbar of a player who plays on THIS machine, every occupied slot in slot order.
+	// False (and `out` empty) for a player this machine cannot see: the bar is that machine's own.
+	static bool hotbarOf(int player, std::vector<HotbarEntry>* out);
+
+	// Teach spell `spellId` to `player` on THIS machine, through the engine's own addSpell (the
+	// spell list plus its spell item). The player must play here; in multiplayer the
+	// trampoline carries a remote player's grant to their machine before this runs. False
+	// (logged) when the spell is not built, the player is not on this machine, or they already
+	// know it. A removal of the same spell that is still queued (see queueRemoveSpell) is
+	// cancelled instead and the grant succeeds, so "remove it, then grant my own version of
+	// it" in one handler leaves the player with the spell rather than with neither.
+	static bool grantSpell(int player, int spellId);
+
+	// Forget spell `spellId` for `player` on this machine. Queued, never immediate: the engine
+	// frame that fired the event a script is answering may be casting that very spell_t (the
+	// player's selected spell IS the list element) or using its spell item. Returns false when
+	// the player does not know it or is not on this machine. drainRemoveQueue does the work at
+	// the same safe point as SAMItems::drainDestroyQueue, which calls it. Until it does, the
+	// player still knows the spell: a reader asked in the same frame says so, and a grant of
+	// the same spell cancels the removal (grantSpell).
+	static bool queueRemoveSpell(int player, int spellId);
+	static void drainRemoveQueue();
+	static void clearRemoveQueue();
+
+	// (3.15.0) An on_hit_effect of EFF_POLYMORPH (a spell's or a weapon's) really polymorphs,
+	// through the game's own spellEffectPolymorph: a monster becomes a random other one, a player
+	// takes a random form for `duration` ticks. That call deletes the monster it replaces at once,
+	// and every on-hit site still holds it, so the hit only queues it here (host only) and the
+	// host does it at the next safe point (drainPolymorphs, from SAMItems::drainDestroyQueue).
+	// clearRemoveQueue drops what is still waiting.
+	static void queuePolymorph(unsigned int targetUid, unsigned int casterUid, int duration);
+	static void drainPolymorphs();
+
+	// (3.7.0) What a player still lacks to learn this spell from a book or tome, in words
+	// ("You need 10 Charisma to learn Summon Rat (you have 7)."), or "" when they meet its
+	// learn_requirements or it declares none. Local players only; "" for anyone else.
+	static std::string unmetLearnRequirement(int spellId, int player);
+
 	// Absolute, Image::get-ready path to a custom spell's icon PNG (from the mod folder),
 	// or "" if the runtime id isn't a registered custom spell / has no icon / the file is
 	// missing. The spell-icon UI calls this for id >= SAM_SPELL_ID_BASE.
 	static std::string getIconPath(int spellId);
+	static node_t* getIconNode(int spellId);
+	// Extra learn gate applied only to a spellbook/tome use, never addSpell grants.
+	static bool checkLearnRequirements(int spellId, int player);
 };

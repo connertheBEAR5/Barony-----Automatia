@@ -12,6 +12,7 @@
 
 #include "../main.hpp"
 #include "../game.hpp"
+#include "../automatia_ui.hpp"
 #include "../menu.hpp"
 #include "../interface/interface.hpp"
 #include "../interface/consolecommand.hpp"
@@ -30,6 +31,9 @@
 #include "../book.hpp"
 #include "../player_slot_map.hpp"
 #include "../ui/MainMenu.hpp"
+#ifdef SAM_FRAMEWORK_ENABLED
+#include "../sam/framework/sam_spells.hpp"
+#endif
 #ifdef AUTOMATIA_OPENXR
 #include "../vr/openxr_backend.hpp"
 #endif
@@ -39129,9 +39133,11 @@ Frame::result_t doFrames() {
         }
 
         static ConsoleVariable<bool> gui_process("/gui_process", true);
+		AutomatiaUI::processFrameBeforeGui();
         if (*gui_process) {
             result = gui->process();
         }
+		AutomatiaUI::processFrameAfterGui();
 
         static ConsoleVariable<bool> gui_draw("/gui_draw", true);
         if (*gui_draw) {

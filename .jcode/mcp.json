@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "automatia": {
+      "command": "python",
+      "args": ["-B", "-u", "tools/automatia_mcp.py", "--repo-root", ".", "--build-dir", "build-codex-master-steam-p3b", "--config", "Release", "--data-dir", "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Barony"],
+      "env": {"PYTHONDONTWRITEBYTECODE": "1"}
+    }
+  }
+}

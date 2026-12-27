@@ -1,0 +1,188 @@
+
+╔══════════════════════════════════════════════════════╗
+║  S.A.M Framework v3.7.0                              ║
+║  Session #5 - 2026-10-27 20:36:51                    ║
+║  Barony v5.0.2 - PID 3504                            ║
+╚══════════════════════════════════════════════════════╝
+  Every function and event, with arguments and return values:
+  https://github.com/spider12223/SAM-Framework/blob/main/docs/function-reference.md
+
+
+── INIT ────────────────────────────────────────────────
+[20:36:51] INFO  [CORE    ] S.A.M logger ready - v3.7.0, session #5
+
+── MOD LOAD ────────────────────────────────────────────
+[20:36:51] INFO  [CORE    ] Automatia S.A.M manifest loader active
+[20:36:51] INFO  [CORE    ] S.A.M framework version 3.7.0
+[20:36:51] INFO  [CORE    ] Barony version v5.0.2
+[20:36:51] INFO  [CORE    ] Scanning mounted mod paths: 1
+[20:36:51] INFO  [ITEMS   ] Reserved framework item [sam:hunters_workbench] as runtime id 6000
+[20:36:51] INFO  [ITEMS   ] Runtime item boundary verified: vanilla [0, 539], total slots 25000, S.A.M [5000, 24999], capacity 20000
+[20:36:51] INFO  [CORE    ] Load order 1: [vocations] Vanilla Vocations v1.0.0
+[20:36:51] INFO  [CLASSES ] Registered class [vocations:pikeman] as runtime id 1000 (Pikeman)
+[20:36:51] INFO  [CLASSES ] Registered class [vocations:duelist] as runtime id 1001 (Duelist)
+[20:36:51] INFO  [CLASSES ] Registered class [vocations:arbalist] as runtime id 1002 (Arbalist)
+[20:36:51] INFO  [CLASSES ] Registered class [vocations:watchman] as runtime id 1003 (Watchman)
+[20:36:51] INFO  [CLASSES ] Registered class [vocations:brawler] as runtime id 1004 (Brawler)
+[20:36:51] INFO  [CLASSES ] Registered class [vocations:man_at_arms] as runtime id 1005 (Man-at-Arms)
+[20:36:51] INFO  [CLASSES ] Registered class [vocations:squire] as runtime id 1006 (Squire)
+[20:36:51] INFO  [CLASSES ] Registered class [vocations:acolyte] as runtime id 1007 (Acolyte)
+[20:36:51] INFO  [CLASSES ] Registered class [vocations:astrologer] as runtime id 1008 (Astrologer)
+[20:36:51] INFO  [CLASSES ] Registered class [vocations:hexer] as runtime id 1009 (Hexer)
+[20:36:51] INFO  [CLASSES ] Registered class [vocations:augur] as runtime id 1010 (Augur)
+[20:36:51] INFO  [CLASSES ] Registered class [vocations:herbalist] as runtime id 1011 (Herbalist)
+[20:36:51] INFO  [CLASSES ] Registered class [vocations:inquisitor] as runtime id 1012 (Inquisitor)
+[20:36:51] INFO  [CLASSES ] Registered class [vocations:cutthroat] as runtime id 1013 (Cutthroat)
+[20:36:51] INFO  [CLASSES ] Registered class [vocations:locksmith] as runtime id 1014 (Locksmith)
+[20:36:51] INFO  [CLASSES ] Registered class [vocations:fletcher] as runtime id 1015 (Fletcher)
+[20:36:51] INFO  [CLASSES ] Registered class [vocations:ratcatcher] as runtime id 1016 (Ratcatcher)
+[20:36:51] INFO  [CLASSES ] Registered class [vocations:butcher] as runtime id 1017 (Butcher)
+[20:36:51] INFO  [CLASSES ] Registered class [vocations:dowser] as runtime id 1018 (Dowser)
+[20:36:51] INFO  [CLASSES ] Registered class [vocations:smuggler] as runtime id 1019 (Smuggler)
+[20:36:51] INFO  [CORE    ] Valid S.A.M manifests ready: 1
+[20:36:51] INFO  [CORE    ] Class declarations registered: 20
+[20:36:52] INFO  [CATALOG ] Stable content entries: 22
+[20:36:52] INFO  [CATALOG ]   class:vocations:acolyte
+[20:36:52] INFO  [CATALOG ]   class:vocations:arbalist
+[20:36:52] INFO  [CATALOG ]   class:vocations:astrologer
+[20:36:52] INFO  [CATALOG ]   class:vocations:augur
+[20:36:52] INFO  [CATALOG ]   class:vocations:brawler
+[20:36:52] INFO  [CATALOG ]   class:vocations:butcher
+[20:36:52] INFO  [CATALOG ]   class:vocations:cutthroat
+[20:36:52] INFO  [CATALOG ]   class:vocations:dowser
+[20:36:52] INFO  [CATALOG ]   class:vocations:duelist
+[20:36:52] INFO  [CATALOG ]   class:vocations:fletcher
+[20:36:52] INFO  [CATALOG ]   class:vocations:herbalist
+[20:36:52] INFO  [CATALOG ]   class:vocations:hexer
+[20:36:52] INFO  [CATALOG ]   class:vocations:inquisitor
+[20:36:52] INFO  [CATALOG ]   class:vocations:locksmith
+[20:36:52] INFO  [CATALOG ]   class:vocations:man_at_arms
+[20:36:52] INFO  [CATALOG ]   class:vocations:pikeman
+[20:36:52] INFO  [CATALOG ]   class:vocations:ratcatcher
+[20:36:52] INFO  [CATALOG ]   class:vocations:smuggler
+[20:36:52] INFO  [CATALOG ]   class:vocations:squire
+[20:36:52] INFO  [CATALOG ]   class:vocations:watchman
+[20:36:52] INFO  [CATALOG ]   item:sam:hunters_workbench
+[20:36:52] INFO  [CATALOG ]   mod:vocations@1.0.0#5e76245c4d2296c2
+[20:36:52] INFO  [CATALOG ] Content fingerprint: 50ea2c3dd0e2e56a
+[20:36:52] INFO  [ITEMS   ] Installed live item definition [sam:hunters_workbench] into items[6000] using visual template 125
+[20:36:52] INFO  [ITEMS   ] Live S.A.M item definitions installed: 1
+[20:36:52] INFO  [ITEMS   ] Controlled construction passed [sam:hunters_workbench] runtime id 6000 name 'hunter's workbench'
+[20:36:52] INFO  [ITEMS   ] Controlled S.A.M item constructions passed: 1/1
+[20:36:52] INFO  [CATALOG ] Exported item catalog schema 1 with 1 item(s) to ./sam_item_catalog.json
+[20:36:52] INFO  [CORE    ] S.A.M initializing... (Barony v5.0.2)
+[20:36:52] INFO  [JS      ] runtime shut down.
+[20:36:52] INFO  [LUA     ] Lua 5.4 runtime initialized (mem cap 10MB, instr budget 500000, watchdog every 1000 instr).
+[20:36:52] INFO  [JS      ] QuickJS runtime initialized (mem cap 10MB, callback budget 250ms, watchdog on).
+[20:36:52] INFO  [WORKBENCH] Hunter's Workbench assets ready (35/35).
+[20:36:52] INFO  [ITEMS   ] Item [sam:hunters_workbench] custom inventory icon -> ./sam_builtin/workbench/Hunters_Toolkit.png
+[20:36:52] INFO  [ITEMS   ] Registering item: hunter's workbench [sam:hunters_workbench] -> slot 6000 (TOOL)
+[20:36:52] INFO  [WORKBENCH] Hunter's Workbench registered as item id 6000 [sam:hunters_workbench].
+[20:36:52] INFO  [WORKSHOP] Content id order: vocations
+[20:36:52] INFO  [WORKSHOP] Found mod: Vanilla Vocations [vocations] v1.0.0 (20 classes, 0 items, 0 monsters, 0 plugins)
+[20:36:52] INFO  [CLASSES ] Registering class: Pikeman [vocations:pikeman] -> runtime id 1000
+[20:36:52] INFO  [CLASSES ] Registering class: Duelist [vocations:duelist] -> runtime id 1001
+[20:36:52] INFO  [CLASSES ] Registering class: Arbalist [vocations:arbalist] -> runtime id 1002
+[20:36:52] INFO  [CLASSES ] Registering class: Watchman [vocations:watchman] -> runtime id 1003
+[20:36:52] INFO  [CLASSES ] Registering class: Brawler [vocations:brawler] -> runtime id 1004
+[20:36:52] INFO  [CLASSES ] Registering class: Man-at-Arms [vocations:man_at_arms] -> runtime id 1005
+[20:36:52] INFO  [CLASSES ] Registering class: Squire [vocations:squire] -> runtime id 1006
+[20:36:52] INFO  [CLASSES ] Registering class: Acolyte [vocations:acolyte] -> runtime id 1007
+[20:36:52] INFO  [CLASSES ] Registering class: Astrologer [vocations:astrologer] -> runtime id 1008
+[20:36:52] INFO  [CLASSES ] Registering class: Hexer [vocations:hexer] -> runtime id 1009
+[20:36:52] INFO  [CLASSES ] Registering class: Augur [vocations:augur] -> runtime id 1010
+[20:36:52] INFO  [CLASSES ] Registering class: Herbalist [vocations:herbalist] -> runtime id 1011
+[20:36:52] INFO  [CLASSES ] Registering class: Inquisitor [vocations:inquisitor] -> runtime id 1012
+[20:36:52] INFO  [CLASSES ] Registering class: Cutthroat [vocations:cutthroat] -> runtime id 1013
+[20:36:52] INFO  [CLASSES ] Registering class: Locksmith [vocations:locksmith] -> runtime id 1014
+[20:36:52] INFO  [CLASSES ] Registering class: Fletcher [vocations:fletcher] -> runtime id 1015
+[20:36:52] INFO  [CLASSES ] Registering class: Ratcatcher [vocations:ratcatcher] -> runtime id 1016
+[20:36:52] INFO  [CLASSES ] Registering class: Butcher [vocations:butcher] -> runtime id 1017
+[20:36:52] INFO  [CLASSES ] Registering class: Dowser [vocations:dowser] -> runtime id 1018
+[20:36:52] INFO  [CLASSES ] Registering class: Smuggler [vocations:smuggler] -> runtime id 1019
+[20:36:52] INFO  [LUA     ] Loaded script './/mods/3766300216/classes/pikeman.lua' (on_event registered).
+[20:36:52] INFO  [LUA     ] Loaded script: pikeman.lua (Lua) for class [vocations:pikeman]
+[20:36:52] INFO  [LUA     ] Loaded script './/mods/3766300216/classes/duelist.lua' (on_event + on_tick registered).
+[20:36:52] INFO  [LUA     ] Loaded script: duelist.lua (Lua) for class [vocations:duelist]
+[20:36:52] INFO  [LUA     ] Loaded script './/mods/3766300216/classes/arbalist.lua' (on_event registered).
+[20:36:52] INFO  [LUA     ] Loaded script: arbalist.lua (Lua) for class [vocations:arbalist]
+[20:36:52] INFO  [LUA     ] Loaded script './/mods/3766300216/classes/watchman.lua' (on_event registered).
+[20:36:52] INFO  [LUA     ] Loaded script: watchman.lua (Lua) for class [vocations:watchman]
+[20:36:52] INFO  [LUA     ] Loaded script './/mods/3766300216/classes/brawler.lua' (on_event + on_tick registered).
+[20:36:52] INFO  [LUA     ] Loaded script: brawler.lua (Lua) for class [vocations:brawler]
+[20:36:52] INFO  [LUA     ] Loaded script './/mods/3766300216/classes/man_at_arms.lua' (on_event registered).
+[20:36:52] INFO  [LUA     ] Loaded script: man_at_arms.lua (Lua) for class [vocations:man_at_arms]
+[20:36:52] INFO  [LUA     ] Loaded script './/mods/3766300216/classes/squire.lua' (on_event registered).
+[20:36:52] INFO  [LUA     ] Loaded script: squire.lua (Lua) for class [vocations:squire]
+[20:36:52] INFO  [LUA     ] Loaded script './/mods/3766300216/classes/acolyte.lua' (on_tick registered).
+[20:36:52] INFO  [LUA     ] Loaded script: acolyte.lua (Lua) for class [vocations:acolyte]
+[20:36:52] INFO  [LUA     ] Loaded script './/mods/3766300216/classes/astrologer.lua' (on_event registered).
+[20:36:52] INFO  [LUA     ] Loaded script: astrologer.lua (Lua) for class [vocations:astrologer]
+[20:36:52] INFO  [LUA     ] Loaded script './/mods/3766300216/classes/hexer.lua' (on_event + on_tick registered).
+[20:36:52] INFO  [LUA     ] Loaded script: hexer.lua (Lua) for class [vocations:hexer]
+[20:36:52] INFO  [LUA     ] Loaded script './/mods/3766300216/classes/augur.lua' (on_event registered).
+[20:36:52] INFO  [LUA     ] Loaded script: augur.lua (Lua) for class [vocations:augur]
+[20:36:52] INFO  [LUA     ] Loaded script './/mods/3766300216/classes/herbalist.lua' (on_event registered).
+[20:36:52] INFO  [LUA     ] Loaded script: herbalist.lua (Lua) for class [vocations:herbalist]
+[20:36:52] INFO  [LUA     ] Loaded script './/mods/3766300216/classes/inquisitor.lua' (on_event registered).
+[20:36:52] INFO  [LUA     ] Loaded script: inquisitor.lua (Lua) for class [vocations:inquisitor]
+[20:36:52] INFO  [LUA     ] Loaded script './/mods/3766300216/classes/cutthroat.lua' (on_event registered).
+[20:36:52] INFO  [LUA     ] Loaded script: cutthroat.lua (Lua) for class [vocations:cutthroat]
+[20:36:52] INFO  [LUA     ] Loaded script './/mods/3766300216/classes/locksmith.lua' (on_event registered).
+[20:36:52] INFO  [LUA     ] Loaded script: locksmith.lua (Lua) for class [vocations:locksmith]
+[20:36:52] INFO  [LUA     ] Loaded script './/mods/3766300216/classes/fletcher.lua' (on_tick registered).
+[20:36:52] INFO  [LUA     ] Loaded script: fletcher.lua (Lua) for class [vocations:fletcher]
+[20:36:52] INFO  [LUA     ] Loaded script './/mods/3766300216/classes/ratcatcher.lua' (on_event registered).
+[20:36:52] INFO  [LUA     ] Loaded script: ratcatcher.lua (Lua) for class [vocations:ratcatcher]
+[20:36:52] INFO  [LUA     ] Loaded script './/mods/3766300216/classes/butcher.lua' (on_event registered).
+[20:36:52] INFO  [LUA     ] Loaded script: butcher.lua (Lua) for class [vocations:butcher]
+[20:36:52] INFO  [LUA     ] Loaded script './/mods/3766300216/classes/dowser.lua' (on_event registered).
+[20:36:52] INFO  [LUA     ] Loaded script: dowser.lua (Lua) for class [vocations:dowser]
+[20:36:52] INFO  [LUA     ] Loaded script './/mods/3766300216/classes/smuggler.lua' (on_event registered).
+[20:36:52] INFO  [LUA     ] Loaded script: smuggler.lua (Lua) for class [vocations:smuggler]
+
+── LOAD SUMMARY ────────────────────────────────────────
+  Mods loaded:    1
+  Classes:        20 registered (20 declared)
+  Items:          1 registered (0 declared)
+  Monsters:       0
+  Scripts:        20 (20 Lua, 0 JS/TS)
+  Patch ops:      0 applied across 0 file(s)
+  Plugins:        0 declared
+  Warnings:       0
+  Errors:         0
+  Load time:      1518ms
+[20:36:52] INFO  [CORE    ] Item declarations registered: 1
+[20:36:52] INFO  [ITEMS   ] Public item catalog API ready: 1 registered, range [5000, 24999], capacity 20000
+[20:36:52] INFO  [CORE    ] S.A.M 3.7.0 runtime registries and sandbox lifecycle active
+
+── LOAD SUMMARY ────────────────────────────────────────
+  Mods loaded:    1
+  Classes:        20 registered (20 declared)
+  Items:          1 registered (0 declared)
+  Monsters:       0
+  Scripts:        0 (0 Lua, 0 JS/TS)
+  Patch ops:      0 applied across 0 file(s)
+  Plugins:        0 declared
+  Warnings:       0
+  Errors:         0
+  Load time:      1519ms
+[20:37:19] INFO  [ITEMS   ] Re-applied 1 custom item(s) after a vanilla data reload (tooltips restored).
+[20:37:20] INFO  [MODELS  ]   model [sam_builtin/workbench/Hunters_Toolkit.vox] -> index 2411  (sam_builtin/workbench/Hunters_Toolkit.vox)
+[20:37:20] INFO  [MODELS  ]   model [sam_builtin/workbench/Hunters_Toolkit_FP.vox] -> index 2412  (sam_builtin/workbench/Hunters_Toolkit_FP.vox)
+[20:37:20] INFO  [MODELS  ] Registered 2 custom model(s); model table 2411 -> 2413.
+[20:37:20] INFO  [ITEMS   ] Item [sam:hunters_workbench] model 'sam_builtin/workbench/Hunters_Toolkit.vox' -> model index 2411
+[20:37:20] INFO  [ITEMS   ] Item [sam:hunters_workbench] model_fp 'sam_builtin/workbench/Hunters_Toolkit_FP.vox' -> model index 2412
+[20:37:24] INFO  [CLASSES ] Applied stats for [vocations:pikeman] (STR 1 DEX -1 CON 2 INT -2 PER 0 CHR 0 HP 8 MP -8 GOLD 10), 3 skill(s).
+[20:37:24] INFO  [CLASSES ] Applied loadout for [vocations:pikeman]: 7 item stack(s).
+[20:37:24] INFO  [CLASSES ] Applied stats for [vocations:pikeman] (STR 1 DEX -1 CON 2 INT -2 PER 0 CHR 0 HP 8 MP -8 GOLD 10), 3 skill(s).
+[20:37:24] INFO  [CLASSES ] Applied loadout for [vocations:pikeman]: 7 item stack(s).
+
+── SESSION SUMMARY ─────────────────────────────────────
+  Duration:       0m 34s
+  Hooks fired:    0 (Lua+JS dispatches, 0 script deliveries)
+  API calls:      170
+  Script errors:  0
+  Warnings:       0 (gameplay)
+  Errors:         0 (gameplay)
+╚══════════════════════════════════════════════════════╝

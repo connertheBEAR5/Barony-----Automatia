@@ -13,11 +13,24 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <array>
 
 static uint8_t marker[256];
 
 class BaronyRNG {
 public:
+    // Application-level state used by Bug Capsules. This is a named,
+    // versioned description of the generator state, not a raw memory image.
+    struct State {
+        bool seeded = false;
+        uint8_t seed_size = 0;
+        uint8_t i1 = 0;
+        uint8_t i2 = 0;
+        std::array<uint8_t, 256> seed{};
+        std::array<uint8_t, 256> buffer{};
+        uint64_t bytes_read = 0;
+    };
+
     BaronyRNG() = default;
     BaronyRNG(const BaronyRNG&) = default;
     BaronyRNG(BaronyRNG&&) = default;
@@ -42,6 +55,9 @@ public:
 
     // report number of bytes read since seeding
     size_t bytesRead() const;
+
+    State snapshot() const;
+    bool restore(const State& state) noexcept;
 
     bool isSeeded() const { return seeded; };
 

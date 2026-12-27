@@ -22,6 +22,9 @@
 #include "illusion_magic.hpp"
 #include "../mod_tools.hpp"
 #include "../ui/GameUI.hpp"
+#ifdef SAM_FRAMEWORK_ENABLED
+#include "../sam/framework/sam_spells.hpp"
+#endif
 
 list_t channeledSpells[MAXPLAYERS];
 
@@ -1678,7 +1681,7 @@ int getSpellbookFromSpellID(int spellID)
 
 int getSpellIDFromFoci(int fociType)
 {
-	if ( fociType >= 0 && fociType < NUMITEMS )
+	if ( fociType >= 0 && fociType < NUM_ITEM_SLOTS )
 	{
 		if ( items[fociType].hasAttribute("foci_spell") )
 		{
@@ -1687,6 +1690,12 @@ int getSpellIDFromFoci(int fociType)
 			{
 				return spellID;
 			}
+#ifdef SAM_FRAMEWORK_ENABLED
+			if ( SAMSpells::getSpell(spellID) && allGameSpells.find(spellID) != allGameSpells.end() )
+			{
+				return spellID;
+			}
+#endif
 		}
 	}
 	return SPELL_NONE;
@@ -1694,7 +1703,7 @@ int getSpellIDFromFoci(int fociType)
 
 int getSpellIDFromSpellbook(int spellbookType)
 {
-	if ( spellbookType >= 0 && spellbookType < NUMITEMS )
+	if ( spellbookType >= 0 && spellbookType < NUM_ITEM_SLOTS )
 	{
 		if ( items[spellbookType].hasAttribute("spellbook_spell") )
 		{
@@ -1703,6 +1712,12 @@ int getSpellIDFromSpellbook(int spellbookType)
 			{
 				return spellID;
 			}
+#ifdef SAM_FRAMEWORK_ENABLED
+			if ( SAMSpells::getSpell(spellID) && allGameSpells.find(spellID) != allGameSpells.end() )
+			{
+				return spellID;
+			}
+#endif
 		}
 	}
 

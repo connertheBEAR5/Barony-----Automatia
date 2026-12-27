@@ -15,6 +15,9 @@
 #include "magic.hpp"
 #include "illusion_magic_model.hpp"
 #include "../mod_tools.hpp"
+#ifdef SAM_FRAMEWORK_ENABLED
+#include "../sam/framework/sam_spells.hpp"
+#endif
 
 std::map<int, spell_t*> allGameSpells;
 std::map<int, std::map<int, int>> spellTomeAppearanceToID;
@@ -3580,6 +3583,14 @@ void setupSpells()   ///TODO: Verify this function.
 			}
 		}
 	}
+
+#ifdef SAM_FRAMEWORK_ENABLED
+	// setupSpells() rebuilds the vanilla registry and frees every prior spell_t.
+	// Mods may already have registered custom spells (notably when a new game is
+	// started after loading mods), so restore their engine entries after the
+	// vanilla spell elements and IDs are ready.
+	SAMSpells::buildAllEngineSpells();
+#endif
 }
 
 spell_t* createSimpleSpell(int spellID, int difficulty, int mana, int base_mana, int overload_mult, int damage, 

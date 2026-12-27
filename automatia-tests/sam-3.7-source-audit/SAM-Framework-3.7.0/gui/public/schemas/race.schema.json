@@ -1,0 +1,716 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://spider12223.github.io/SAM-Framework/schemas/race.schema.json",
+  "title": "S.A.M Custom Playable Race",
+  "description": "A mod-defined playable race that rides an existing monster body. Registered into a reserved race id (200-255); appears in the character-select race picker, renders as its host body in both third- and first-person, and applies flat attribute/HP/MP bonuses at character creation. A vanilla or mod-less client that loads such a character plays it as Human (graceful degrade).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "host_body"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9_]+:[a-z0-9_]+$",
+      "description": "Unique id in \"namespace:race\" form, e.g. \"mymod:frostborn\"."
+    },
+    "name": {
+      "type": "string",
+      "description": "Display name shown in the character-select race picker, e.g. \"Frostborn\"."
+    },
+    "host_body": {
+      "type": "string",
+      "enum": [
+        "human",
+        "skeleton",
+        "vampire",
+        "succubus",
+        "incubus",
+        "goblin",
+        "automaton",
+        "insectoid",
+        "goatman",
+        "gnome",
+        "gremlin",
+        "dryad",
+        "myconid",
+        "salamander",
+        "troll",
+        "spider",
+        "imp",
+        "rat"
+      ],
+      "description": "The existing monster body this race renders as. Only these 18 bodies have a proper first-person arm, so both views are correct."
+    },
+    "description": {
+      "type": "string",
+      "description": "Short flavour text for the race (shown in the picker's info panel)."
+    },
+    "stat_modifiers": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Flat attribute / HP / MP bonuses added at character creation (may be negative). Vanilla races give no attribute bonuses, so these are the race's whole stat identity.",
+      "properties": {
+        "STR": {
+          "type": "integer"
+        },
+        "DEX": {
+          "type": "integer"
+        },
+        "CON": {
+          "type": "integer"
+        },
+        "INT": {
+          "type": "integer"
+        },
+        "PER": {
+          "type": "integer"
+        },
+        "CHR": {
+          "type": "integer"
+        },
+        "HP": {
+          "type": "integer"
+        },
+        "MP": {
+          "type": "integer"
+        }
+      }
+    },
+    "blood_diet": {
+      "type": "boolean",
+      "default": false,
+      "description": "If true, this race sustains on blood instead of food (like a vampire)."
+    },
+    "vision": {
+      "type": "integer",
+      "minimum": -4,
+      "maximum": 6,
+      "default": 0,
+      "description": "How much further this race sees in the dark, in tiles of the player's own light radius, wherever Perception's light bonus goes (every light the player carries, sneaking or not). Added in full on top of Perception's own bonus; with VISION stat modifiers, S.A.M's whole part is capped at -4..6. Ignored when the player turns race abilities off at character creation."
+    },
+    "sneak_vision": {
+      "type": "integer",
+      "minimum": -6,
+      "maximum": 6,
+      "default": 0,
+      "description": "Extra light radius, in tiles, while sneaking without a light source: the Gremlin's Improved Sneak Vision is 2. A race on the gremlin body already gets that +2 from the engine, and this is added to it. With SNEAK_VISION stat modifiers, S.A.M's whole part is capped at -6..6. Ignored when the player turns race abilities off at character creation."
+    },
+    "recruits": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "human",
+          "rat",
+          "goblin",
+          "slime",
+          "troll",
+          "spider",
+          "ghoul",
+          "skeleton",
+          "scorpion",
+          "imp",
+          "crab",
+          "gnome",
+          "demon",
+          "succubus",
+          "kobold",
+          "scarab",
+          "crystalgolem",
+          "incubus",
+          "vampire",
+          "cockatrice",
+          "insectoid",
+          "goatman",
+          "automaton",
+          "bugbear",
+          "dryad",
+          "myconid",
+          "salamander",
+          "gremlin",
+          "revenant_skull",
+          "monster_adorcised_weapon",
+          "flame_elemental",
+          "moth",
+          "earth_elemental",
+          "duck_small"
+        ]
+      },
+      "uniqueItems": true,
+      "description": "(new in 3.7.0) Monster types this race can recruit as followers by pressing Use on them, such as [\"rat\", \"spider\"]. The game normally decides who you may recruit from your BODY: a human body recruits what is friendly, a spider body recruits spiders, scarabs and scorpions, and so on. This list adds types on top of that for any body, and it keeps working at Legendary Leadership (100), where the body table alone decides. A listed type is also your ally: the game counts it as a friend and not an enemy, unless the same type is under enemies or neutral: those win, and the type is dropped from this list with a warning. Your Leadership still limits how many followers you can have. Creatures that can never be made followers (bosses, shopkeepers, mimics, the tinkering bots, holograms, bats) are not in the list. Ignored while the player has monster abilities turned off. It does not look at shapeshifting."
+    },
+    "can_open_tins": {
+      "type": "boolean",
+      "default": false,
+      "description": "If true, this race eats a tin without a tin opener, as a Goatman or an Automaton does (a race on either of those bodies already can). Like theirs, it covers eating; the alchemy table still wants an opener. Ignored when the player turns race abilities off at character creation."
+    },
+    "starting_spells": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Innate spells this race knows from creation. Vanilla \"SPELL_X\" names or your own \"namespace:spell\". They are also put on the first free hotbar slots when the character is created."
+    },
+    "allies": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "human",
+          "rat",
+          "goblin",
+          "slime",
+          "troll",
+          "bat",
+          "spider",
+          "ghoul",
+          "skeleton",
+          "scorpion",
+          "imp",
+          "crab",
+          "gnome",
+          "demon",
+          "succubus",
+          "mimic",
+          "lich",
+          "minotaur",
+          "devil",
+          "shopkeeper",
+          "kobold",
+          "scarab",
+          "crystalgolem",
+          "incubus",
+          "vampire",
+          "shadow",
+          "cockatrice",
+          "insectoid",
+          "goatman",
+          "automaton",
+          "lichice",
+          "lichfire",
+          "sentrybot",
+          "spellbot",
+          "gyrobot",
+          "dummybot",
+          "bugbear",
+          "dryad",
+          "myconid",
+          "salamander",
+          "gremlin",
+          "revenant_skull",
+          "minimimic",
+          "monster_adorcised_weapon",
+          "flame_elemental",
+          "hologram",
+          "moth",
+          "earth_elemental",
+          "duck_small"
+        ]
+      },
+      "uniqueItems": true,
+      "description": "Monster types that will not attack this race, and that this race will not attack, on top of whatever the host body already gets along with. A goatman-bodied race is already left alone by goatmen; this is for relations the host body does NOT have, e.g. [\"gnome\", \"troll\"]. Leave it out to inherit the host body's relations unchanged."
+    },
+    "enemies": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "human",
+          "rat",
+          "goblin",
+          "slime",
+          "troll",
+          "bat",
+          "spider",
+          "ghoul",
+          "skeleton",
+          "scorpion",
+          "imp",
+          "crab",
+          "gnome",
+          "demon",
+          "succubus",
+          "mimic",
+          "lich",
+          "minotaur",
+          "devil",
+          "shopkeeper",
+          "kobold",
+          "scarab",
+          "crystalgolem",
+          "incubus",
+          "vampire",
+          "shadow",
+          "cockatrice",
+          "insectoid",
+          "goatman",
+          "automaton",
+          "lichice",
+          "lichfire",
+          "sentrybot",
+          "spellbot",
+          "gyrobot",
+          "dummybot",
+          "bugbear",
+          "dryad",
+          "myconid",
+          "salamander",
+          "gremlin",
+          "revenant_skull",
+          "minimimic",
+          "monster_adorcised_weapon",
+          "flame_elemental",
+          "hologram",
+          "moth",
+          "earth_elemental",
+          "duck_small"
+        ]
+      },
+      "uniqueItems": true,
+      "description": "Monster types that are always hostile to this race, even ones the host body gets along with. Listing a type in both allies and enemies makes it an enemy, and the game log says so."
+    },
+    "neutral": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "human",
+          "rat",
+          "goblin",
+          "slime",
+          "troll",
+          "bat",
+          "spider",
+          "ghoul",
+          "skeleton",
+          "scorpion",
+          "imp",
+          "crab",
+          "gnome",
+          "demon",
+          "succubus",
+          "mimic",
+          "lich",
+          "minotaur",
+          "devil",
+          "shopkeeper",
+          "kobold",
+          "scarab",
+          "crystalgolem",
+          "incubus",
+          "vampire",
+          "shadow",
+          "cockatrice",
+          "insectoid",
+          "goatman",
+          "automaton",
+          "lichice",
+          "lichfire",
+          "sentrybot",
+          "spellbot",
+          "gyrobot",
+          "dummybot",
+          "bugbear",
+          "dryad",
+          "myconid",
+          "salamander",
+          "gremlin",
+          "revenant_skull",
+          "minimimic",
+          "monster_adorcised_weapon",
+          "flame_elemental",
+          "hologram",
+          "moth",
+          "earth_elemental",
+          "duck_small"
+        ]
+      },
+      "uniqueItems": true,
+      "description": "Monster types that are NEUTRAL to this race: they will not attack it on sight and it is not their ally, the relation a Gremlin has with Goblins. Use it to take a type out of the host body's allies without making it hostile, for example a human-bodied race that humans leave alone and cannot recruit. A neutral creature that is attacked still fights back. At Legendary Leadership (100) the game recruits by body type and ignores every allegiance list, so from then on a neutral type can be recruited, as a Gremlin can recruit Goblins. A shopkeeper listed here will trade, except while you are shapeshifted (as in vanilla). A type in more than one list gets the least friendly: enemies, then neutral, then allies."
+    },
+    "limb_models": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "This race's own body, one model per limb, instead of the host body's. host_body still decides the skeleton: the limb offsets, the animation, and which slots exist. These decide what is drawn in each slot. Omit a limb and it keeps the host body's model, so you can replace just a head or the whole body. Every limb except the head is only visible when that armour slot is empty, which is how every race in the game already works.",
+      "properties": {
+        "head": {
+          "description": "The head. This is the one limb no armour ever replaces, so it always shows. Four forms are accepted, in the order they are tried: a path to a model the game already has (\"gharbad_head.vox\", or the full \"models/creatures/...\" form if that filename is used by more than one creature); an id you declared in mod.json \"models\" (\"<ns>:name\"); a mod-relative path to your own .vox; or a raw model index. Prefer a path: an index says nothing about what it is, and models.txt line N is index N-1, which is easy to get wrong by one. You may also give an object with a \"model\" key, for consistency with the other slots, but the head has no transform: the engine sets it outside the limb path, so scale/offset/pitch/roll on head are reported and ignored.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "model"
+              ],
+              "properties": {
+                "model": {
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        },
+        "torso": {
+          "description": "The chest. Shown bare; a breastplate covers it, exactly as it does for any other race. Four forms are accepted, in the order they are tried: a path to a model the game already has (\"gharbad_head.vox\", or the full \"models/creatures/...\" form if that filename is used by more than one creature); an id you declared in mod.json \"models\" (\"<ns>:name\"); a mod-relative path to your own .vox; or a raw model index. Prefer a path: an index says nothing about what it is, and models.txt line N is index N-1, which is easy to get wrong by one. Instead of a bare string you may give an object: { \"model\": \"...\", \"scale\": 1.2, \"offset\": { \"x\": 0, \"y\": 0, \"z\": -1 }, \"pitch\": 0, \"roll\": 0 }. Use that when your race's proportions differ from the host body's and the limb clips or floats; a bare string keeps the host body's proportions.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "model"
+              ],
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "description": "The .vox for this limb. Same four forms a bare string accepts."
+                },
+                "scale": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "description": "Uniform scale for this limb. 1.0 = the model's own size."
+                },
+                "offset": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Shift the limb in its OWN frame, so it stays correct as the limb swings.",
+                  "properties": {
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    },
+                    "z": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "pitch": {
+                  "type": "number",
+                  "description": "Extra pitch in radians, added to whatever the animation set."
+                },
+                "roll": {
+                  "type": "number",
+                  "description": "Extra roll in radians, added to whatever the animation set."
+                }
+              }
+            }
+          ]
+        },
+        "arm_right": {
+          "description": "The right arm. Shown bare; sleeves and gloves cover it. Four forms are accepted, in the order they are tried: a path to a model the game already has (\"gharbad_head.vox\", or the full \"models/creatures/...\" form if that filename is used by more than one creature); an id you declared in mod.json \"models\" (\"<ns>:name\"); a mod-relative path to your own .vox; or a raw model index. Prefer a path: an index says nothing about what it is, and models.txt line N is index N-1, which is easy to get wrong by one. Instead of a bare string you may give an object: { \"model\": \"...\", \"scale\": 1.2, \"offset\": { \"x\": 0, \"y\": 0, \"z\": -1 }, \"pitch\": 0, \"roll\": 0 }. Use that when your race's proportions differ from the host body's and the limb clips or floats; a bare string keeps the host body's proportions. To make the arm bend when it holds something, use the object form and give it a \"bent\" key beside \"model\": { \"model\": \"mymod:arm_right\", \"bent\": \"mymod:arm_right_bent\" }. \"bent\" is a plain string like \"model\" is, the model of the arm drawn while that hand is full.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "model"
+              ],
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "description": "The .vox for this limb. Same four forms a bare string accepts."
+                },
+                "scale": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "description": "Uniform scale for this limb. 1.0 = the model's own size."
+                },
+                "offset": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Shift the limb in its OWN frame, so it stays correct as the limb swings.",
+                  "properties": {
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    },
+                    "z": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "pitch": {
+                  "type": "number",
+                  "description": "Extra pitch in radians, added to whatever the animation set."
+                },
+                "roll": {
+                  "type": "number",
+                  "description": "Extra roll in radians, added to whatever the animation set."
+                },
+                "bent": {
+                  "type": "string",
+                  "description": "The same arm, drawn while that hand is holding something: a weapon in the right hand, a shield or lantern in the left, and during a spell windup. Same four forms as \"model\". Without it your arm keeps one pose forever, because the base game reaches a bent arm by stepping two entries forward in its own model list (ArmRight, ArmLeft, ArmBentRight, ArmBentLeft) and your arm is a single added model with nothing reserved after it. Leave the arms out of limb_models entirely and you get the host body's arms, which bend on their own."
+                }
+              }
+            }
+          ]
+        },
+        "arm_left": {
+          "description": "The left arm. Shown bare; sleeves and gloves cover it. Four forms are accepted, in the order they are tried: a path to a model the game already has (\"gharbad_head.vox\", or the full \"models/creatures/...\" form if that filename is used by more than one creature); an id you declared in mod.json \"models\" (\"<ns>:name\"); a mod-relative path to your own .vox; or a raw model index. Prefer a path: an index says nothing about what it is, and models.txt line N is index N-1, which is easy to get wrong by one. Instead of a bare string you may give an object: { \"model\": \"...\", \"scale\": 1.2, \"offset\": { \"x\": 0, \"y\": 0, \"z\": -1 }, \"pitch\": 0, \"roll\": 0 }. Use that when your race's proportions differ from the host body's and the limb clips or floats; a bare string keeps the host body's proportions. To make the arm bend when it holds something, use the object form and give it a \"bent\" key beside \"model\": { \"model\": \"mymod:arm_left\", \"bent\": \"mymod:arm_left_bent\" }. \"bent\" is a plain string like \"model\" is, the model of the arm drawn while that hand is full.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "model"
+              ],
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "description": "The .vox for this limb. Same four forms a bare string accepts."
+                },
+                "scale": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "description": "Uniform scale for this limb. 1.0 = the model's own size."
+                },
+                "offset": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Shift the limb in its OWN frame, so it stays correct as the limb swings.",
+                  "properties": {
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    },
+                    "z": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "pitch": {
+                  "type": "number",
+                  "description": "Extra pitch in radians, added to whatever the animation set."
+                },
+                "roll": {
+                  "type": "number",
+                  "description": "Extra roll in radians, added to whatever the animation set."
+                },
+                "bent": {
+                  "type": "string",
+                  "description": "The same arm, drawn while that hand is holding something: a weapon in the right hand, a shield or lantern in the left, and during a spell windup. Same four forms as \"model\". Without it your arm keeps one pose forever, because the base game reaches a bent arm by stepping two entries forward in its own model list (ArmRight, ArmLeft, ArmBentRight, ArmBentLeft) and your arm is a single added model with nothing reserved after it. Leave the arms out of limb_models entirely and you get the host body's arms, which bend on their own."
+                }
+              }
+            }
+          ]
+        },
+        "leg_right": {
+          "description": "The right leg. Shown bare; boots and greaves cover it. Four forms are accepted, in the order they are tried: a path to a model the game already has (\"gharbad_head.vox\", or the full \"models/creatures/...\" form if that filename is used by more than one creature); an id you declared in mod.json \"models\" (\"<ns>:name\"); a mod-relative path to your own .vox; or a raw model index. Prefer a path: an index says nothing about what it is, and models.txt line N is index N-1, which is easy to get wrong by one. Instead of a bare string you may give an object: { \"model\": \"...\", \"scale\": 1.2, \"offset\": { \"x\": 0, \"y\": 0, \"z\": -1 }, \"pitch\": 0, \"roll\": 0 }. Use that when your race's proportions differ from the host body's and the limb clips or floats; a bare string keeps the host body's proportions.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "model"
+              ],
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "description": "The .vox for this limb. Same four forms a bare string accepts."
+                },
+                "scale": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "description": "Uniform scale for this limb. 1.0 = the model's own size."
+                },
+                "offset": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Shift the limb in its OWN frame, so it stays correct as the limb swings.",
+                  "properties": {
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    },
+                    "z": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "pitch": {
+                  "type": "number",
+                  "description": "Extra pitch in radians, added to whatever the animation set."
+                },
+                "roll": {
+                  "type": "number",
+                  "description": "Extra roll in radians, added to whatever the animation set."
+                }
+              }
+            }
+          ]
+        },
+        "leg_left": {
+          "description": "The left leg. Shown bare; boots and greaves cover it. Four forms are accepted, in the order they are tried: a path to a model the game already has (\"gharbad_head.vox\", or the full \"models/creatures/...\" form if that filename is used by more than one creature); an id you declared in mod.json \"models\" (\"<ns>:name\"); a mod-relative path to your own .vox; or a raw model index. Prefer a path: an index says nothing about what it is, and models.txt line N is index N-1, which is easy to get wrong by one. Instead of a bare string you may give an object: { \"model\": \"...\", \"scale\": 1.2, \"offset\": { \"x\": 0, \"y\": 0, \"z\": -1 }, \"pitch\": 0, \"roll\": 0 }. Use that when your race's proportions differ from the host body's and the limb clips or floats; a bare string keeps the host body's proportions.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "model"
+              ],
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "description": "The .vox for this limb. Same four forms a bare string accepts."
+                },
+                "scale": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "description": "Uniform scale for this limb. 1.0 = the model's own size."
+                },
+                "offset": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Shift the limb in its OWN frame, so it stays correct as the limb swings.",
+                  "properties": {
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    },
+                    "z": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "pitch": {
+                  "type": "number",
+                  "description": "Extra pitch in radians, added to whatever the animation set."
+                },
+                "roll": {
+                  "type": "number",
+                  "description": "Extra roll in radians, added to whatever the animation set."
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "first_person": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What YOU see of your own body. Everyone else sees the limb_models above; without this you would see the host body's arms, which is the first thing a player of a custom race notices. Never networked: these are drawn only on your own machine.",
+      "properties": {
+        "arm": {
+          "type": "string",
+          "description": "The forearm/hand that holds your weapon. Also used for the right casting hand, which vanilla draws with the same model."
+        },
+        "hand_left": {
+          "type": "string",
+          "description": "The left casting hand, a different model from the arm in every vanilla race too."
+        }
+      }
+    },
+    "extra_limbs": {
+      "type": "array",
+      "maxItems": 13,
+      "description": "Limbs the host body does not have: a tail, wings, horns, extra arms. Barony allocates 29 limb slots per player and uses 16, so there are exactly 13 spare. Drawn on every machine, so all players see them.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "model"
+        ],
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "The .vox for this limb."
+          },
+          "attach": {
+            "type": "string",
+            "enum": [
+              "body",
+              "head",
+              "torso"
+            ],
+            "default": "body",
+            "description": "What it hangs off. body = the player's centre, offset in the direction they face (how the salamander tail works). head = follows the head, like a mask. torso = follows the chest limb."
+          },
+          "offset": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Where to put it, in the direction the player faces.",
+            "properties": {
+              "forward": {
+                "type": "number"
+              },
+              "side": {
+                "type": "number"
+              },
+              "up": {
+                "type": "number"
+              }
+            }
+          },
+          "focal": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "The point the limb rotates around, in its own frame.",
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "z": {
+                "type": "number"
+              }
+            }
+          },
+          "pitch": {
+            "type": "number"
+          },
+          "roll": {
+            "type": "number"
+          },
+          "yaw_offset": {
+            "type": "number",
+            "description": "Degrees, if the .vox was authored facing a different way."
+          },
+          "scale": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "sway": {
+            "type": "boolean",
+            "description": "Swing it as the player moves, the way the salamander's tail does. Good for tails, wrong for horns."
+          }
+        }
+      }
+    }
+  }
+}

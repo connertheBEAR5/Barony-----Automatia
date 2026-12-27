@@ -498,6 +498,10 @@ Entity::~Entity()
 
 Stat* Entity::getStats() const
 {
+	if (hasDetachedCandidateStatsBinding())
+	{
+		return getDetachedCandidateStats();
+	}
 
 	if ( this->children.first != nullptr )
 	{

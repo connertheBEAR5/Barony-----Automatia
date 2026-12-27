@@ -1,0 +1,88 @@
+
+╔══════════════════════════════════════════════════════╗
+║  S.A.M Framework v3.7.0                              ║
+║  Session #1 - 2026-10-27 22:33:01                    ║
+║  Barony v5.0.2 - PID 22136                           ║
+╚══════════════════════════════════════════════════════╝
+  Every function and event, with arguments and return values:
+  https://github.com/spider12223/SAM-Framework/blob/main/docs/function-reference.md
+
+
+── INIT ────────────────────────────────────────────────
+[22:33:01] INFO  [CORE    ] S.A.M logger ready - v3.7.0, session #1
+
+── MOD LOAD ────────────────────────────────────────────
+[22:33:01] INFO  [CORE    ] Automatia S.A.M manifest loader active
+[22:33:01] INFO  [CORE    ] S.A.M framework version 3.7.0
+[22:33:01] INFO  [CORE    ] Barony version v5.0.2
+[22:33:01] INFO  [CORE    ] Scanning mounted mod paths: 1
+[22:33:01] INFO  [ITEMS   ] Reserved framework item [sam:hunters_workbench] as runtime id 6000
+[22:33:01] INFO  [ITEMS   ] Runtime item boundary verified: vanilla [0, 539], total slots 25000, S.A.M [5000, 24999], capacity 20000
+[22:33:01] INFO  [CORE    ] Load order 1: [greater_imp] Greater Imp v1.0.0
+[22:33:01] INFO  [CORE    ] Valid S.A.M manifests ready: 1
+[22:33:01] INFO  [CORE    ] Class declarations registered: 0
+[22:33:03] INFO  [CATALOG ] Stable content entries: 2
+[22:33:03] INFO  [CATALOG ]   item:sam:hunters_workbench
+[22:33:03] INFO  [CATALOG ]   mod:greater_imp@1.0.0#daf334af1f64b393
+[22:33:03] INFO  [CATALOG ] Content fingerprint: 4f493c6a7462b253
+[22:33:03] INFO  [ITEMS   ] Installed live item definition [sam:hunters_workbench] into items[6000] using visual template 125
+[22:33:03] INFO  [ITEMS   ] Live S.A.M item definitions installed: 1
+[22:33:03] INFO  [ITEMS   ] Controlled construction passed [sam:hunters_workbench] runtime id 6000 name 'hunter's workbench'
+[22:33:03] INFO  [ITEMS   ] Controlled S.A.M item constructions passed: 1/1
+[22:33:03] INFO  [CATALOG ] Exported item catalog schema 1 with 1 item(s) to ./sam_item_catalog.json
+[22:33:03] INFO  [CORE    ] S.A.M initializing... (Barony v5.0.2)
+[22:33:03] INFO  [JS      ] runtime shut down.
+[22:33:03] INFO  [LUA     ] Lua 5.4 runtime initialized (mem cap 10MB, instr budget 500000, watchdog every 1000 instr).
+[22:33:03] INFO  [JS      ] QuickJS runtime initialized (mem cap 10MB, callback budget 250ms, watchdog on).
+[22:33:03] INFO  [WORKBENCH] Hunter's Workbench assets ready (35/35).
+[22:33:03] INFO  [ITEMS   ] Item [sam:hunters_workbench] custom inventory icon -> ./sam_builtin/workbench/Hunters_Toolkit.png
+[22:33:03] INFO  [ITEMS   ] Registering item: hunter's workbench [sam:hunters_workbench] -> slot 6000 (TOOL)
+[22:33:03] INFO  [WORKBENCH] Hunter's Workbench registered as item id 6000 [sam:hunters_workbench].
+[22:33:03] INFO  [WORKSHOP] Content id order: greater_imp
+[22:33:03] INFO  [WORKSHOP] Found mod: Greater Imp [greater_imp] v1.0.0 (0 classes, 0 items, 0 monsters, 0 plugins)
+[22:33:03] INFO  [RACES   ] Registered race: Lesser Imp [greater_imp:lesser_imp] -> id 200 on body imp (STR -2 DEX 0 CON -2 INT 2 PER 0 CHR 2 HP -5 MP 10)
+[22:33:03] INFO  [LUA     ] Loaded script './/mods/3788255639/races/lesser_imp.lua' (on_event registered).
+[22:33:03] INFO  [LUA     ] Loaded script: lesser_imp.lua (Lua) for race [greater_imp:lesser_imp]
+
+── LOAD SUMMARY ────────────────────────────────────────
+  Mods loaded:    1
+  Classes:        0 registered (0 declared)
+  Items:          1 registered (0 declared)
+  Monsters:       0
+  Scripts:        1 (1 Lua, 0 JS/TS)
+  Patch ops:      0 applied across 0 file(s)
+  Plugins:        0 declared
+  Warnings:       0
+  Errors:         0
+  Load time:      2136ms
+[22:33:03] INFO  [CORE    ] Item declarations registered: 1
+[22:33:03] INFO  [ITEMS   ] Public item catalog API ready: 1 registered, range [5000, 24999], capacity 20000
+[22:33:03] INFO  [CORE    ] S.A.M 3.7.0 runtime registries and sandbox lifecycle active
+
+── LOAD SUMMARY ────────────────────────────────────────
+  Mods loaded:    1
+  Classes:        0 registered (0 declared)
+  Items:          1 registered (0 declared)
+  Monsters:       0
+  Scripts:        0 (0 Lua, 0 JS/TS)
+  Patch ops:      0 applied across 0 file(s)
+  Plugins:        0 declared
+  Warnings:       0
+  Errors:         0
+  Load time:      2137ms
+[22:33:09] INFO  [ITEMS   ] Re-applied 1 custom item(s) after a vanilla data reload (tooltips restored).
+[22:33:09] INFO  [MODELS  ]   model [sam_builtin/workbench/Hunters_Toolkit.vox] -> index 2411  (sam_builtin/workbench/Hunters_Toolkit.vox)
+[22:33:09] INFO  [MODELS  ]   model [sam_builtin/workbench/Hunters_Toolkit_FP.vox] -> index 2412  (sam_builtin/workbench/Hunters_Toolkit_FP.vox)
+[22:33:09] INFO  [MODELS  ] Registered 2 custom model(s); model table 2411 -> 2413.
+[22:33:09] INFO  [ITEMS   ] Item [sam:hunters_workbench] model 'sam_builtin/workbench/Hunters_Toolkit.vox' -> model index 2411
+[22:33:09] INFO  [ITEMS   ] Item [sam:hunters_workbench] model_fp 'sam_builtin/workbench/Hunters_Toolkit_FP.vox' -> model index 2412
+[22:33:17] INFO  [TEST    ] Playing as race greater_imp:lesser_imp (id 200).
+
+── SESSION SUMMARY ─────────────────────────────────────
+  Duration:       0m 18s
+  Hooks fired:    0 (Lua+JS dispatches, 0 script deliveries)
+  API calls:      0
+  Script errors:  0
+  Warnings:       0 (gameplay)
+  Errors:         0 (gameplay)
+╚══════════════════════════════════════════════════════╝

@@ -15,6 +15,7 @@
 #include "../stat.hpp"
 #include "../net.hpp"
 #include "../files.hpp"
+#include "../automatia_performance.hpp"
 #include "interface.hpp"
 
 #ifdef NINTENDO
@@ -47,9 +48,15 @@ void takeScreenshot(const char* output_path)
 	}
 
 	temp = SDL_CreateRGBSurface(0, xres, yres, 32, 0, 0, 0, 0);
-	SDL_LockSurface(temp);
-    GL_CHECK_ERR(glReadPixels(0, 0, xres, yres, GL_BGRA, GL_UNSIGNED_BYTE, temp->pixels));
-	SDL_UnlockSurface(temp);
+	{
+		AutomatiaPerformance::ScopedMeasurement measurement(
+			AutomatiaPerformance::Metric::SCREENSHOT_READBACK);
+		SDL_LockSurface(temp);
+		GL_CHECK_ERR(glReadPixels(0, 0, xres, yres, GL_BGRA, GL_UNSIGNED_BYTE, temp->pixels));
+		SDL_UnlockSurface(temp);
+	}
+	AutomatiaPerformance::ScopedMeasurement encodeMeasurement(
+		AutomatiaPerformance::Metric::SCREENSHOT_ENCODE_AND_WRITE);
 	temp2 = flipSurface( temp, FLIP_VERTICAL );
 	SDL_FreeSurface( temp );
 	temp = SDL_CreateRGBSurface(0, xres, yres, 24, 0, 0, 0, 0);
@@ -58,6 +65,7 @@ void takeScreenshot(const char* output_path)
 	SDL_FreeSurface( temp2 );
 	SDL_SavePNG( temp, filename );
 	SDL_FreeSurface( temp );
+	encodeMeasurement.finish();
 	if ( !intro && !output_path )
 	{
 		messagePlayer(clientnum, MESSAGE_MISC, "%s", filename);

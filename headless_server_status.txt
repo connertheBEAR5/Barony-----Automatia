@@ -1,0 +1,12 @@
+Barony Automatia Headless Server Status
+State: startup configuration loaded; listener opens only for supported explicit hosting modes
+Server name: Barony Dedicated Server
+Visibility: loopback-only
+Bind endpoint: 127.0.0.1:57165
+Password requested: no
+Late joining requested: no
+Autosave interval: 0 seconds
+Character save mode: disabled
+Character save request interval: 60 seconds
+Save slot: 0
+Important: --LAN opens the direct-connect UDP listener; plain --headless stays idle.

@@ -15,14 +15,26 @@
 #include "sam_effects.hpp"
 #include "sam_races.hpp"
 #include "sam_sounds.hpp"
+#include "sam_music.hpp"   // mod music: tracks, vanilla replacements, floor rules
 #include "sam_recipes.hpp"
 #include "sam_workbench.hpp"
 #include "sam_rooms.hpp"
-#include "sam_combat.hpp"     // prefab rooms injected into vanilla levelsets
+#include "sam_combat.hpp"
+#include "sam_camera.hpp"
+#include "sam_rules.hpp"     // prefab rooms injected into vanilla levelsets
 #ifndef EDITOR
+#include "sam_loot.hpp"
+#include "sam_settings.hpp"
+#include "sam_music.hpp"
+#include "sam_camera.hpp"
+#include "sam_speed.hpp"
+#include "sam_rules.hpp"
+#include "sam_net.hpp"
 #include "sam_hud.hpp"   // script HUD, cleared on unload
 #include "sam_images.hpp" // mod-supplied pictures (overlay + HUD art)
 #include "sam_ui.hpp"     // interactive mod panels, closed on (un)load
+#include "sam_settings.hpp" // mod actions and mod settings, cleared on (un)load
+#include "sam_lobby.hpp"    // mod slot actions and lobby cards, cleared on (un)load
 #endif   // the framework's built-in Hunter's Workbench
 #include "sam_monster_patches.hpp" // v0.7.0 F5 monster stat overrides — both builds
 #ifndef EDITOR
@@ -47,15 +59,24 @@
 #include <system_error>
 #endif
 
+// How many scripts failed in the most recent load(): a parse error, or an error while running
+// the top level, either of which leaves the mod with no handlers. Mods::loadMods() is void and
+// the runtimes only log, so nothing above this file could tell a mod that did not load from one
+// that loaded and is quiet. An unattended test run (sam_test.cpp) reads it to answer with exit
+// code 3, "the mods could not be loaded", instead of waiting for the watchdog and calling the run
+// HUNG with advice about --floor 1. A plain function declared beside its one caller, so the
+// loader's header stays as it is.
 bool SAMLoader::loaded = false;
 
+static int s_scriptLoadFailures = 0;
+int samScriptLoadFailures() { return s_scriptLoadFailures; }
+
 void SAMLoader::load(const std::vector<std::pair<std::string, std::string>>& mountedPaths,
-	const std::string& baronyVersion, bool beginLogSection)
+	const std::string& baronyVersion)
 {
-	if ( beginLogSection )
-	{
-		SAMLogger::beginModLoad(); // opens the MOD LOAD section + starts the load-time clock
-	}
+	SAMLogger::beginModLoad(); // opens the MOD LOAD section + starts the load-time clock
+	s_scriptLoadFailures = 0;
+	SAM_INFO("CORE", "S.A.M initializing..." + (baronyVersion.empty() ? std::string() : (" (Barony " + baronyVersion + ")")));
 	SAM_INFO("CORE", "Scanning " + std::to_string(mountedPaths.size()) + " mounted mod path(s) for mod.json...");
 
 	const std::vector<SAMModManifest> manifests = SAMWorkshop::scan(mountedPaths, baronyVersion);
@@ -65,6 +86,7 @@ void SAMLoader::load(const std::vector<std::pair<std::string, std::string>>& mou
 void SAMLoader::loadResolvedManifests(const std::vector<SAMModManifest>& mods,
 	const std::string& baronyVersion, bool beginLogSection)
 {
+	s_scriptLoadFailures = 0;
 	if ( beginLogSection )
 	{
 		SAMLogger::beginModLoad();
@@ -84,10 +106,20 @@ void SAMLoader::loadResolvedManifests(const std::vector<SAMModManifest>& mods,
 	// runs on a mods-on -> mods-on reload.
 	SAMBodies::clear();
 	SAMSounds::clear(); // drop staged custom sounds (engine table reset on next append)
+	SAMLoot::clear();
+	SAMSettings::clear();
+	SAMMusic::clear();
+	SAMCamera::clear();
+	SAMRules::clear();
+	SAMNet::clear();
 	SAMRecipes::clear(); // drop tinkering recipes -> vanilla craftable grid
 	SAMWorkbench::clear(); // and the built-in bench, so it re-installs this cycle
 	SAMRooms::clear(); // drop injected rooms -> vanilla room pools
 	SAMCombat::clear(); // drop species damage-resistance overrides -> vanilla damagetables
+	SAMCamera::clear(); // hand every camera back to the engine
+	SAMRules::clear();  // drop stat modifiers, effect immunities and the XP curve
+	SAMSettings::clear(); // drop mod actions and mod settings; the player's keys stay in config.json and the values stay in each mod's file
+	SAMLobby::clear();    // give every lobby slot back and forget the slot actions; the mods re-register theirs
 	SAMHud::clearAll(); // a mod's HUD must never outlive the mod that drew it
 	SAMImages::clear(); // drop the image registry + every live overlay
 	SAMUi::closeAll();  // a panel must never outlive the mod that opened it
@@ -100,10 +132,11 @@ void SAMLoader::loadResolvedManifests(const std::vector<SAMModManifest>& mods,
 	// Fresh sandboxed Lua VM for this load cycle — drops any behavior scripts
 	// registered on a previous Play, mirroring the class/item registry rebuild.
 	SAMLua::shutdown();
-	SAMLua::init();
 
 	// Fresh sandboxed JavaScript/TypeScript runtime for this load cycle too.
 	SAMJs::shutdown();
+	SAMSpeed::reset(); // reset only after the previous scripts can no longer receive the event
+	SAMLua::init();
 	SAMJs::init();
 
 	// TypeScript transpile cache + the vendored compiler live next to the game
@@ -157,6 +190,15 @@ void SAMLoader::loadResolvedManifests(const std::vector<SAMModManifest>& mods,
 		if ( !order.empty() ) { SAM_INFO("WORKSHOP", "Content id order: " + order); }
 	}
 
+	// Register every custom item before loading any class. Class starting loadouts
+	// are semantically validated as their class is parsed, and may refer to custom
+	// items declared by the same manifest (or by a dependency loaded earlier).
+	// Interleaving classes and items per mod incorrectly rejects same-mod items.
+	for ( const auto& m : mods )
+	{
+		SAMItems::loadFromManifest(m);
+	}
+
 	for ( const auto& m : mods )
 	{
 		totalClasses += static_cast<int>(m.classes.size());
@@ -178,13 +220,14 @@ void SAMLoader::loadResolvedManifests(const std::vector<SAMModManifest>& mods,
 			SAM_DEBUG("WORKSHOP", "  " + m.description);
 		}
 
-		// Register the mod's classes and items into the runtime registries.
+		// All custom items are registered above so class loadout references can be
+		// validated regardless of whether they belong to this mod or a dependency.
 		SAMClasses::loadFromManifest(m);
-		SAMItems::loadFromManifest(m);
 #ifndef EDITOR   // these subsystems are GAME_SOURCES only; the editor links neither
 		SAMEffects::loadFromManifest(m); // custom status effects into slots 135..159
 		SAMRaces::loadFromManifest(m); // custom playable races into ids 200..255
 		SAMSounds::loadFromManifest(m); // stage custom sounds (appended after vanilla reload)
+		SAMMusic::loadFromManifest(m);  // stage music (opened after the vanilla music reload)
 		SAMRecipes::loadFromManifest(m); // tinkering recipes (item ids resolved lazily at kit-open)
 #endif
 
@@ -217,25 +260,36 @@ void SAMLoader::loadResolvedManifests(const std::vector<SAMModManifest>& mods,
 		auto loadCompanionScripts = [&](const std::string& base, const std::string& readableId, const char* kind)
 		{
 			// TypeScript (transpiled to JS, cached under <outputdir>/sam_ts_cache).
+			// A script that exists and will not load is counted (the runtime has already said why);
+			// a test run turns the count into its exit code, see s_scriptLoadFailures.
 			const std::string tsPath = m.modPath + "/" + base + ".ts";
-			if ( samExists(tsPath) && loadedScriptPaths.insert(tsPath).second
-				&& SAMJs::loadScriptTS(tsPath, tsCacheDir, tsCompilerPath, m.ns) )
+			if ( samExists(tsPath) && loadedScriptPaths.insert(tsPath).second )
 			{
-				SAM_INFO("JS", std::string("Loaded script: ") + samFileName(tsPath) + " (TypeScript) for " + kind + " [" + readableId + "]");
+				if ( SAMJs::loadScriptTS(tsPath, tsCacheDir, tsCompilerPath, m.ns) )
+				{
+					SAM_INFO("JS", std::string("Loaded script: ") + samFileName(tsPath) + " (TypeScript) for " + kind + " [" + readableId + "]");
+				}
+				else { ++s_scriptLoadFailures; }
 			}
 			// JavaScript.
 			const std::string jsPath = m.modPath + "/" + base + ".js";
-			if ( samExists(jsPath) && loadedScriptPaths.insert(jsPath).second
-				&& SAMJs::loadScriptJS(jsPath, m.ns) )
+			if ( samExists(jsPath) && loadedScriptPaths.insert(jsPath).second )
 			{
-				SAM_INFO("JS", std::string("Loaded script: ") + samFileName(jsPath) + " (JavaScript) for " + kind + " [" + readableId + "]");
+				if ( SAMJs::loadScriptJS(jsPath, m.ns) )
+				{
+					SAM_INFO("JS", std::string("Loaded script: ") + samFileName(jsPath) + " (JavaScript) for " + kind + " [" + readableId + "]");
+				}
+				else { ++s_scriptLoadFailures; }
 			}
 			// Lua.
 			const std::string luaPath = m.modPath + "/" + base + ".lua";
-			if ( samExists(luaPath) && loadedScriptPaths.insert(luaPath).second
-				&& SAMLua::loadScript(luaPath, m.ns) )
+			if ( samExists(luaPath) && loadedScriptPaths.insert(luaPath).second )
 			{
-				SAM_INFO("LUA", std::string("Loaded script: ") + samFileName(luaPath) + " (Lua) for " + kind + " [" + readableId + "]");
+				if ( SAMLua::loadScript(luaPath, m.ns) )
+				{
+					SAM_INFO("LUA", std::string("Loaded script: ") + samFileName(luaPath) + " (Lua) for " + kind + " [" + readableId + "]");
+				}
+				else { ++s_scriptLoadFailures; }
 			}
 		};
 
@@ -283,6 +337,8 @@ void SAMLoader::loadResolvedManifests(const std::vector<SAMModManifest>& mods,
 	// a numeric id. Must run here, after the loop: custom spells load per-mod inside it, so
 	// this is the first point at which a cross-mod "ns:spell" reference is guaranteed present.
 	SAMItems::resolveSpellAttributes();
+	// Same moment, same reason: an item's on_hit_effect may name an effect a later mod declares.
+	SAMItems::resolveOnHitEffects();
 
 	// All scripts loaded — free the ~9MB TypeScript compiler + its runtime so it
 	// is not resident during gameplay (lazily recreated if a later load needs it).
@@ -336,9 +392,19 @@ void SAMLoader::unload()
 	SAMEffects::clear();       // drop custom status effects
 	SAMRaces::clear();         // drop custom playable races
 	SAMSounds::clear();        // drop staged custom sounds
+	SAMLoot::clear();
+	SAMSettings::clear();
+	SAMMusic::clear();
+	SAMCamera::clear();
+	SAMRules::clear();
+	SAMNet::clear();
 	SAMRecipes::clear();       // drop tinkering recipes
 	SAMWorkbench::clear();     // drop the built-in bench registration
 	SAMCombat::clear();        // drop species damage-resistance overrides
+	SAMCamera::clear();        // hand every camera back to the engine
+	SAMRules::clear();         // drop stat modifiers, effect immunities and the XP curve
+	SAMSettings::clear();      // drop mod actions and mod settings (files and config.json untouched)
+	SAMLobby::clear();         // give every lobby slot back and forget the slot actions
 #endif
 	SAMMonsterPatch::clear();  // reverts sam_patch_monster overrides (F5)
 	// Rooms are NOT optional to clear. The registry holds ABSOLUTE paths, so unmounting the
@@ -371,6 +437,7 @@ void SAMLoader::unload()
 	SAMMonsters::clear(); // unmount + wipe the generated monster overlay
 	SAMLua::shutdown();   // drop the Lua behavior VM
 	SAMJs::shutdown();    // drop the JS/TS behavior VM (+ any transpile runtime)
+	SAMSpeed::reset();    // no stale speed_changed callback can reach unloaded scripts
 #endif
 	SAMLogger::logSessionSummary(); // SESSION SUMMARY block + closing box
 	loaded = false;
@@ -389,6 +456,7 @@ bool SAMLoader::isModLoaded(const std::string& namespaceId)
 	}
 	return false;
 }
+
 
 const SAMModManifest* SAMLoader::getManifest(const std::string& namespaceId)
 {

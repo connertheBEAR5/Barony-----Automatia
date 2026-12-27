@@ -24,6 +24,9 @@
 #include "scores.hpp"
 #include "prng.hpp"
 #include "mod_tools.hpp"
+#ifdef SAM_FRAMEWORK_ENABLED
+#include "sam/framework/sam_loot.hpp"
+#endif
 
 //Fountain functions.
 const std::vector<unsigned int> fountainPotionDropChances =
@@ -241,9 +244,17 @@ void actFountain(Entity* my)
 						for ( int j = 0; j < potionDropQuantity; ++j )
 						{
 							std::pair<int, int> generatedPotion = fountainGeneratePotionDrop(rng);
-							ItemType type = static_cast<ItemType>(generatedPotion.first);
+							int type = generatedPotion.first;
 							int appearance = generatedPotion.second;
-							Item* item = newItem(type, EXCELLENT, 0, 1, appearance, false, NULL);
+							int status = EXCELLENT;
+							int beatitude = 0;
+							int count = 1;
+							#ifdef SAM_FRAMEWORK_ENABLED
+							if ( !SAMLoot::fixtureLoot("fountain", i,
+								(int)(my->x / 16), (int)(my->y / 16),
+								type, status, beatitude, count) ) { continue; }
+							#endif
+							Item* item = newItem(static_cast<ItemType>(type), static_cast<Status>(status), beatitude, count, appearance, false, NULL);
 							if ( Entity* dropped = dropItemMonster(item, my, NULL) )
 							{
 								dropped->yaw = ((0 + local_rng.rand() % 360) / 180.f) * PI;

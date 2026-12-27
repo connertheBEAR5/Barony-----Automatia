@@ -1,0 +1,77 @@
+{
+  "entities": [],
+  "entity_count": 0,
+  "format": "barony-automatia-state-snapshot",
+  "gameplay_timers": [
+    [
+      "simulation_tick",
+      62
+    ],
+    [
+      "completion_time",
+      0
+    ],
+    [
+      "current_level",
+      0
+    ],
+    [
+      "secret_level",
+      0
+    ]
+  ],
+  "hash_version": 1,
+  "hashes": {
+    "categories": {
+      "ENTITIES": "0xb3ac87724249d9a2",
+      "GAMEPLAY_TIMERS": "0x1fa30f12f86418d4",
+      "INVENTORY": "0x4b21f7814066b893",
+      "MAP": "0x7f1db1bfe06f4e21",
+      "PLAYABLE_Z": "0xc2c1eac393ecec94",
+      "PLAYER": "0xf70278c97a1aa650",
+      "RNG": "0x1a11310fee828e47",
+      "WORLD": "0xd3be2b1647059664"
+    },
+    "diagnostic_categories": {
+      "ENTITIES": "0xb3ac87724249d9a2",
+      "GAMEPLAY_TIMERS": "0x1fa30f12f86418d4",
+      "INVENTORY": "0x4b21f7814066b893",
+      "MAP": "0x7f1db1bfe06f4e21",
+      "PLAYABLE_Z": "0xc2c1eac393ecec94",
+      "PLAYER": "0xf70278c97a1aa650",
+      "RNG": "0x1a11310fee828e47",
+      "WORLD": "0xd3be2b1647059664"
+    },
+    "diagnostic_root": "0xbf77990c452cbc90",
+    "root": "0xbf77990c452cbc90"
+  },
+  "level": 0,
+  "map": "",
+  "map_instance": "",
+  "map_seed": 0,
+  "player": {
+    "authored_map_layer": 0,
+    "hp": 40,
+    "mp": 20,
+    "playable_floor": 0,
+    "position": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "rotation": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "selected_hotbar": -1,
+    "slot": 0,
+    "velocity": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "rng_stream_count": 5,
+  "tick": 62
+}

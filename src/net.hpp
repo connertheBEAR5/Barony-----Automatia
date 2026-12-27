@@ -18,6 +18,7 @@
 
 #include "game.hpp"
 #include <cstddef>
+#include <functional>
 #include <queue>
 
 #define DEFAULT_PORT 57165
@@ -28,6 +29,12 @@
 
 extern char lobbyChatbox[LOBBY_CHATBOX_LENGTH];
 extern list_t lobbyChatboxMessages;
+
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+// Receives the fully framed SAFE packet and mapped recipient slot after
+// production serialization, before any socket or P2P transport call.
+extern std::function<int(const UDPpacket*, int)> automatiaTestSafePacketCapture;
+#endif
 
 // function prototypes for net.c:
 int power(int a, int b);
@@ -84,7 +91,13 @@ Entity* receiveEntity(Entity* entity);
 void clientActions(Entity* entity);
 void clientHandleMessages(Uint32 framerateBreakInterval);
 void clientHandlePacket();
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+// Dispatches an ENTD application packet through the production client handler
+// without running SAFE acknowledgement or transport code.
+bool automatiaTestApplyClientEntityDeletePacket();
+#endif
 void serverHandleMessages(Uint32 framerateBreakInterval);
+void serverHandlePacket();
 bool handleSafePacket();
 bool applyPendingTunnelSpawn();
 void pollNetworkForShutdown();
@@ -211,6 +224,8 @@ const Uint32 SV_FLAG_OMNIDIRECTIONAL_MOVEMENT = 1 << 12;
 // Retired after settings version 29. Keep the bit named so loading old
 // settings can normalize it away without changing the packet layout.
 const Uint32 SV_FLAG_LEGACY_SKILL_BOOKS = 1 << 13;
+// Opt-in traversal animation for authored Playable-Z stair transitions.
+const Uint32 SV_FLAG_SMOOTH_STAIR_TRANSITIONS = 1 << 14;
 // Legacy menu loops cover only the original flag rows. Modern Game Settings and
 // the lobby custom-game menu expose newer flags, including Automatian Mode and
 // omnidirectional movement, while the full 32-bit value remains synchronized.

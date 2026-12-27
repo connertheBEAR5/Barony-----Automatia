@@ -1,0 +1,96 @@
+
+╔══════════════════════════════════════════════════════╗
+║  S.A.M Framework v3.7.0                              ║
+║  Session #6 - 2026-10-27 20:38:05                    ║
+║  Barony v5.0.2 - PID 19900                           ║
+╚══════════════════════════════════════════════════════╝
+  Every function and event, with arguments and return values:
+  https://github.com/spider12223/SAM-Framework/blob/main/docs/function-reference.md
+
+
+── INIT ────────────────────────────────────────────────
+[20:38:05] INFO  [CORE    ] S.A.M logger ready - v3.7.0, session #6
+
+── MOD LOAD ────────────────────────────────────────────
+[20:38:05] INFO  [CORE    ] Automatia S.A.M manifest loader active
+[20:38:05] INFO  [CORE    ] S.A.M framework version 3.7.0
+[20:38:05] INFO  [CORE    ] Barony version v5.0.2
+[20:38:05] INFO  [CORE    ] Scanning mounted mod paths: 1
+[20:38:05] INFO  [ITEMS   ] Reserved framework item [sam:hunters_workbench] as runtime id 6000
+[20:38:05] INFO  [ITEMS   ] Runtime item boundary verified: vanilla [0, 539], total slots 25000, S.A.M [5000, 24999], capacity 20000
+[20:38:05] INFO  [CORE    ] Load order 1: [summoner] Summoner mod v1.0.0
+[20:38:05] INFO  [CLASSES ] Registered class [summoner:summoner] as runtime id 1000 (Summoner)
+[20:38:05] INFO  [CORE    ] Valid S.A.M manifests ready: 1
+[20:38:05] INFO  [CORE    ] Class declarations registered: 1
+[20:38:06] INFO  [CATALOG ] Stable content entries: 3
+[20:38:06] INFO  [CATALOG ]   class:summoner:summoner
+[20:38:06] INFO  [CATALOG ]   item:sam:hunters_workbench
+[20:38:06] INFO  [CATALOG ]   mod:summoner@1.0.0#d49c695b82e19e44
+[20:38:06] INFO  [CATALOG ] Content fingerprint: 22cc9fa99ac5c194
+[20:38:06] INFO  [ITEMS   ] Installed live item definition [sam:hunters_workbench] into items[6000] using visual template 125
+[20:38:06] INFO  [ITEMS   ] Live S.A.M item definitions installed: 1
+[20:38:06] INFO  [ITEMS   ] Controlled construction passed [sam:hunters_workbench] runtime id 6000 name 'hunter's workbench'
+[20:38:06] INFO  [ITEMS   ] Controlled S.A.M item constructions passed: 1/1
+[20:38:06] INFO  [CATALOG ] Exported item catalog schema 1 with 1 item(s) to ./sam_item_catalog.json
+[20:38:06] INFO  [CORE    ] S.A.M initializing... (Barony v5.0.2)
+[20:38:06] INFO  [JS      ] runtime shut down.
+[20:38:06] INFO  [LUA     ] Lua 5.4 runtime initialized (mem cap 10MB, instr budget 500000, watchdog every 1000 instr).
+[20:38:06] INFO  [JS      ] QuickJS runtime initialized (mem cap 10MB, callback budget 250ms, watchdog on).
+[20:38:06] INFO  [WORKBENCH] Hunter's Workbench assets ready (35/35).
+[20:38:06] INFO  [ITEMS   ] Item [sam:hunters_workbench] custom inventory icon -> ./sam_builtin/workbench/Hunters_Toolkit.png
+[20:38:06] INFO  [ITEMS   ] Registering item: hunter's workbench [sam:hunters_workbench] -> slot 6000 (TOOL)
+[20:38:06] INFO  [WORKBENCH] Hunter's Workbench registered as item id 6000 [sam:hunters_workbench].
+[20:38:06] INFO  [WORKSHOP] Content id order: summoner
+[20:38:06] INFO  [WORKSHOP] Found mod: Summoner mod [summoner] v1.0.0 (1 classes, 0 items, 0 monsters, 0 plugins)
+[20:38:06] INFO  [CLASSES ] Class [summoner:summoner] portrait -> .//mods/3766437772/portraits/summoner.png
+[20:38:06] INFO  [CLASSES ] Registering class: Summoner [summoner:summoner] -> runtime id 1000
+[20:38:06] INFO  [LUA     ] Loaded script './/mods/3766437772/classes/summoner.lua' (on_event registered).
+[20:38:06] INFO  [LUA     ] Loaded script: summoner.lua (Lua) for class [summoner:summoner]
+
+── LOAD SUMMARY ────────────────────────────────────────
+  Mods loaded:    1
+  Classes:        1 registered (1 declared)
+  Items:          1 registered (0 declared)
+  Monsters:       0
+  Scripts:        1 (1 Lua, 0 JS/TS)
+  Patch ops:      0 applied across 0 file(s)
+  Plugins:        0 declared
+  Warnings:       0
+  Errors:         0
+  Load time:      1078ms
+[20:38:06] INFO  [CORE    ] Item declarations registered: 1
+[20:38:06] INFO  [ITEMS   ] Public item catalog API ready: 1 registered, range [5000, 24999], capacity 20000
+[20:38:06] INFO  [CORE    ] S.A.M 3.7.0 runtime registries and sandbox lifecycle active
+
+── LOAD SUMMARY ────────────────────────────────────────
+  Mods loaded:    1
+  Classes:        1 registered (1 declared)
+  Items:          1 registered (0 declared)
+  Monsters:       0
+  Scripts:        0 (0 Lua, 0 JS/TS)
+  Patch ops:      0 applied across 0 file(s)
+  Plugins:        0 declared
+  Warnings:       0
+  Errors:         0
+  Load time:      1079ms
+[20:38:31] INFO  [ITEMS   ] Re-applied 1 custom item(s) after a vanilla data reload (tooltips restored).
+[20:38:31] INFO  [MODELS  ]   model [sam_builtin/workbench/Hunters_Toolkit.vox] -> index 2411  (sam_builtin/workbench/Hunters_Toolkit.vox)
+[20:38:31] INFO  [MODELS  ]   model [sam_builtin/workbench/Hunters_Toolkit_FP.vox] -> index 2412  (sam_builtin/workbench/Hunters_Toolkit_FP.vox)
+[20:38:31] INFO  [MODELS  ] Registered 2 custom model(s); model table 2411 -> 2413.
+[20:38:31] INFO  [ITEMS   ] Item [sam:hunters_workbench] model 'sam_builtin/workbench/Hunters_Toolkit.vox' -> model index 2411
+[20:38:31] INFO  [ITEMS   ] Item [sam:hunters_workbench] model_fp 'sam_builtin/workbench/Hunters_Toolkit_FP.vox' -> model index 2412
+[20:38:35] INFO  [CLASSES ] Applied stats for [summoner:summoner] (STR -3 DEX -2 CON -4 INT 1 PER -3 CHR 6 HP -20 MP 20 GOLD 0), 4 skill(s).
+[20:38:35] INFO  [CLASSES ] Applied loadout for [summoner:summoner]: 8 item stack(s).
+[20:38:35] INFO  [CLASSES ] Applied 3 starting spell(s) for [summoner:summoner].
+[20:38:35] INFO  [CLASSES ] Applied stats for [summoner:summoner] (STR -3 DEX -2 CON -4 INT 1 PER -3 CHR 6 HP -20 MP 20 GOLD 0), 4 skill(s).
+[20:38:35] INFO  [CLASSES ] Applied loadout for [summoner:summoner]: 8 item stack(s).
+[20:38:35] INFO  [CLASSES ] Applied 3 starting spell(s) for [summoner:summoner].
+
+── SESSION SUMMARY ─────────────────────────────────────
+  Duration:       0m 31s
+  Hooks fired:    0 (Lua+JS dispatches, 0 script deliveries)
+  API calls:      0
+  Script errors:  0
+  Warnings:       0 (gameplay)
+  Errors:         0 (gameplay)
+╚══════════════════════════════════════════════════════╝

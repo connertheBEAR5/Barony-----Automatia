@@ -1,0 +1,8 @@
+{
+  "automatia_suite_version": 1,
+  "name": "evidence",
+  "description": "Milestone 3 evidence and state hashing checks.",
+  "tests": [
+    "evidence_hashing"
+  ]
+}

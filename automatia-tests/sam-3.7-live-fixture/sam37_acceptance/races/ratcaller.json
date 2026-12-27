@@ -1,0 +1,10 @@
+{
+  "$schema": "https://spider12223.github.io/SAM-Framework/schemas/race.schema.json",
+  "id": "automatia_acceptance:ratcaller",
+  "name": "Ratcaller",
+  "host_body": "human",
+  "description": "Acceptance fixture for race recruiting and innate custom spells.",
+  "stat_modifiers": {"CHR": 0},
+  "recruits": ["rat"],
+  "starting_spells": ["automatia_acceptance:mystic_spark"]
+}

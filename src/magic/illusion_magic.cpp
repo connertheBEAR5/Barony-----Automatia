@@ -1363,6 +1363,24 @@ bool hidesFloorAt(const int playableFloor, const int tileX, const int tileY)
 		scopeForFloor(playableFloor), tileX, tileY);
 }
 
+bool hidesWallAtForInstance(const std::string& mapInstance,
+	const int playableFloor, const int tileX, const int tileY)
+{
+	SpatialScope scope;
+	scope.mapInstance = mapInstance;
+	scope.playableFloor = playableFloor;
+	return enabled() && state.overlays.hidesWall(scope, tileX, tileY);
+}
+
+bool hidesFloorAtForInstance(const std::string& mapInstance,
+	const int playableFloor, const int tileX, const int tileY)
+{
+	SpatialScope scope;
+	scope.mapInstance = mapInstance;
+	scope.playableFloor = playableFloor;
+	return enabled() && state.overlays.hidesFloor(scope, tileX, tileY);
+}
+
 std::uint64_t visualRevision() { return state.visualRevision; }
 
 bool receiveOverlaySnapshot(const std::uint64_t id, const OverlayKind kind,

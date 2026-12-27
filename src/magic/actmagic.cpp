@@ -28,6 +28,15 @@
 #include "../mod_tools.hpp"
 #include "../status_effect_owner_encoding.hpp"
 
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+AutomatiaMagicLightballCallbackProbe automatiaMagicLightballCallbackProbe;
+
+void automatiaResetMagicLightballCallbackProbe()
+{
+	automatiaMagicLightballCallbackProbe = {};
+}
+#endif
+
 static ConsoleVariable<float> cvar_magic_fx_light_bonus("/magic_fx_light_bonus", 0.25f);
 static ConsoleVariable<bool> cvar_magic_fx_use_vismap("/magic_fx_use_vismap", true);
 
@@ -554,6 +563,7 @@ void actMagiclightBall(Entity* my)
 	}*/
 	if (!my->children.first)
 	{
+		my->removeLightField();
 		list_RemoveNode(my->mynode); //Delete the light spell.C
 		return;
 	}
@@ -564,6 +574,7 @@ void actMagiclightBall(Entity* my)
 	spell = (spell_t*)node->element;
 	if (!spell)
 	{
+		my->removeLightField();
 		list_RemoveNode(my->mynode);
 		return; //We need the source spell!
 	}
@@ -597,12 +608,13 @@ void actMagiclightBall(Entity* my)
             int player = -1;
             for (int i = 0; i < MAXPLAYERS; ++i)
             {
-                if (players[i]->entity == caster)
+                if (players[i] && players[i]->entity == caster)
                 {
                     player = i;
                 }
             }
-            if (player > 0 && multiplayer == SERVER)
+            if (player > 0 && multiplayer == SERVER
+                && !client_disconnected[player])
             {
                 strcpy( (char*)net_packet->data, "UNCH");
                 net_packet->data[4] = player;
@@ -653,15 +665,16 @@ void actMagiclightBall(Entity* my)
 					else
 					{
 						int i = 0;
-						int player = -1;
-						for (i = 0; i < MAXPLAYERS; ++i)
-						{
-							if (players[i]->entity == caster)
-							{
-								player = i;
-							}
-						}
-						if (player > 0 && multiplayer == SERVER)
+                            int player = -1;
+                            for (i = 0; i < MAXPLAYERS; ++i)
+                            {
+                                if (players[i] && players[i]->entity == caster)
+                                {
+                                    player = i;
+                                }
+                            }
+                            if (player > 0 && multiplayer == SERVER
+                                && !client_disconnected[player])
 						{
 							strcpy( (char*)net_packet->data, "UNCH");
 							net_packet->data[4] = player;
@@ -714,6 +727,23 @@ void actMagiclightBall(Entity* my)
 
 			real_t follow_x = parent->x;
 			real_t follow_y = parent->y;
+			auto tileIsObstacle = [&](const int mapx, const int mapy)
+			{
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+				++automatiaMagicLightballCallbackProbe.tileQueries;
+#endif
+				const bool obstacle = map.tileAt(
+					mapx, mapy, OBSTACLELAYER, my->playableFloor) != 0;
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+				automatiaMagicLightballCallbackProbe.tileSamples.push_back({
+					mapx, mapy, obstacle ? 1 : 0});
+				if (obstacle)
+				{
+					++automatiaMagicLightballCallbackProbe.obstacleTiles;
+				}
+#endif
+				return obstacle;
+			};
 			if ( spell && (spell->ID == SPELL_LIGHT || spell->ID == SPELL_DEEP_SHADE) && spell->caster == my->parent )
 			{
 				//if ( abs(vel) > 0.1 )
@@ -744,7 +774,18 @@ void actMagiclightBall(Entity* my)
 								return checkedTiles[i].second;
 							}
 						}
-						const bool foundObstacle = checkObstacle((mapx << 4) + 8, (mapy << 4) + 8, my, nullptr, true, true, false, false);
+			#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+			++automatiaMagicLightballCallbackProbe.checkObstacleQueries;
+			#endif
+			const bool foundObstacle = checkObstacle((mapx << 4) + 8, (mapy << 4) + 8, my, nullptr, true, true, false, false);
+			#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+			automatiaMagicLightballCallbackProbe.collisionSamples.push_back({
+				(mapx << 4) + 8, (mapy << 4) + 8, foundObstacle ? 1 : 0});
+			if (foundObstacle)
+			{
+				++automatiaMagicLightballCallbackProbe.checkObstacleHits;
+						}
+						#endif
 						checkedTiles[checkedTileCount++] = std::make_pair(key, foundObstacle);
 						return foundObstacle;
 					};
@@ -765,7 +806,7 @@ void actMagiclightBall(Entity* my)
 						{
 							continue;
 						}
-						if ( !map.tileAt(mapx, mapy, OBSTACLELAYER, my->playableFloor) )
+						if ( !tileIsObstacle(mapx, mapy) )
 						{
 							if ( checkedObstacle(mapx, mapy) )
 							{
@@ -811,7 +852,7 @@ void actMagiclightBall(Entity* my)
 						{
 							continue;
 						}
-						if ( !map.tileAt(mapx, mapy, OBSTACLELAYER, my->playableFloor) )
+						if ( !tileIsObstacle(mapx, mapy) )
 						{
 							if ( checkedObstacle(mapx, mapy) )
 							{
@@ -926,7 +967,7 @@ void actMagiclightBall(Entity* my)
 							}
 						}
 						
-						if ( map.tileAt(static_cast<int>(my->x / 16), static_cast<int>(my->y / 16), OBSTACLELAYER, my->playableFloor) )   //If the ball has come to rest in a wall, move its butt.
+						if ( tileIsObstacle(static_cast<int>(my->x / 16), static_cast<int>(my->y / 16)) )   //If the ball has come to rest in a wall, move its butt.
 						{
 							double tangent = atan2(parent->y - my->y, parent->x - my->x);
 							const double tangentCos = cos(tangent);
@@ -942,7 +983,7 @@ void actMagiclightBall(Entity* my)
 			else
 			{
 				lightball_movement_timer = 0;// LIGHTBALL_MOVE_DELAY;
-				if ( map.tileAt(static_cast<int>(my->x / 16), static_cast<int>(my->y / 16), OBSTACLELAYER, my->playableFloor) )   //If the ball has come to rest in a wall, move its butt.
+				if ( tileIsObstacle(static_cast<int>(my->x / 16), static_cast<int>(my->y / 16)) )   //If the ball has come to rest in a wall, move its butt.
 				{
 					const double distance = sqrt(distanceSquared);
 					double tangent = atan2(parent->y - my->y, parent->x - my->x);

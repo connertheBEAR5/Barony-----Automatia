@@ -57,6 +57,7 @@ public:
         const std::vector<VerticalNavigationEdge>& candidateEdges,
         std::size_t rejectedMetadata = 0);
     void clear(const std::string& mapInstanceKey = {});
+    void swap(VerticalNavigationGraph& other) noexcept;
 
     const std::string& instanceKey() const;
     const std::vector<VerticalNavigationEdge>& edges() const;

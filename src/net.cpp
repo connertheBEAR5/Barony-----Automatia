@@ -25,6 +25,7 @@
 #include "items.hpp"
 #ifdef SAM_FRAMEWORK_ENABLED
 #include "sam/sam_item_registry_foundation.hpp"
+#include "sam/framework/sam_net.hpp"
 #include "sam/framework/sam_sync.hpp"
 #endif
 #include "shops.hpp"
@@ -48,6 +49,7 @@
 #include "colors.hpp"
 #include "mod_tools.hpp"
 #include "lobbies.hpp"
+#include "automatia_network_session.hpp"
 #include "ui/MainMenu.hpp"
 #include "ui/LoadingScreen.hpp"
 #include "ui/GameUI.hpp"
@@ -3518,7 +3520,12 @@ int sendPacket(UDPsocket sock, int channel, UDPpacket* packet, int hostnum, bool
     }
 	if ( directConnect )
 	{
-		return SDLNet_UDP_Send(sock, channel, packet);
+		const int result = AutomatiaNetworkSession::ownsSocket(sock)
+            ? AutomatiaNetworkSession::send(sock, packet)
+            : SDLNet_UDP_Send(sock, channel, packet);
+        if (result && AutomatiaNetworkSession::ownsSocket(sock))
+            AutomatiaNetworkSession::captureOutgoingApplication(packet, false);
+        return result;
 	}
 	else
 	{
@@ -3565,6 +3572,9 @@ int sendPacket(UDPsocket sock, int channel, UDPpacket* packet, int hostnum, bool
 -------------------------------------------------------------------------------*/
 
 Uint32 packetnum = 0;
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+std::function<int(const UDPpacket*, int)> automatiaTestSafePacketCapture;
+#endif
 int sendPacketSafe(UDPsocket sock, int channel, UDPpacket* packet, int hostnum)
 {
 	if ( hostnum < 0 || hostnum >= MAXPLAYERS )
@@ -3661,9 +3671,24 @@ int sendPacketSafe(UDPsocket sock, int channel, UDPpacket* packet, int hostnum)
 	node->element = packetsend;
 	node->deconstructor = &packetDeconstructor;
 
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+	if (automatiaTestSafePacketCapture)
+	{
+		return automatiaTestSafePacketCapture(packetsend->packet, hostnum);
+	}
+#endif
+
 	if ( directConnect )
 	{
-		return SDLNet_UDP_Send(sock, channel, packetsend->packet);
+		const int result = AutomatiaNetworkSession::ownsSocket(sock)
+            ? AutomatiaNetworkSession::send(sock, packetsend->packet)
+            : SDLNet_UDP_Send(sock, channel, packetsend->packet);
+		if (result && AutomatiaNetworkSession::enabled())
+		{
+			AutomatiaNetworkSession::captureOutgoingApplication(
+				packet, true, true, packetsend->num);
+		}
+		return result;
 	}
 	else
 	{
@@ -8266,6 +8291,16 @@ static void changeLevel()
 }
 
 static std::unordered_map<Uint32, void(*)()> clientPacketHandlers = {
+#ifdef SAM_FRAMEWORK_ENABLED
+	{'SAMC', [](){
+		if (!currentClientPacketSenderMatchesServer())
+		{
+			printlog("[S.A.M NET] Client rejected SAMC without an authenticated server sender.");
+			return;
+		}
+		SAMNet::receiveOnClient();
+	}},
+#endif
 #ifdef AUTOMATIA_OPENXR
 	{'VRHP', [](){
 		if (!AutomatiaVR::NetworkHands::receive(
@@ -10759,7 +10794,7 @@ static std::unordered_map<Uint32, void(*)()> clientPacketHandlers = {
 				entity2->setUID(entity->getUID());
 				for ( int j = 0; j < MAXPLAYERS; ++j )
 				{
-					if (entity == players[j]->entity )
+					if (players[j] && entity == players[j]->entity )
 					{
 						if ( stats[j] )
 						{
@@ -10775,7 +10810,7 @@ static std::unordered_map<Uint32, void(*)()> clientPacketHandlers = {
 						players[j]->entity = nullptr;
 						players[j]->cleanUpOnEntityRemoval();
 					}
-					else if ( entity == players[j]->ghost.my )
+					else if (players[j] && entity == players[j]->ghost.my )
 					{
 						players[j]->ghost.my = nullptr;
 						players[j]->ghost.reset();
@@ -15440,6 +15475,24 @@ static std::unordered_map<Uint32, void(*)()> clientPacketHandlers = {
 	} },
 };
 
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+bool automatiaTestApplyClientEntityDeletePacket()
+{
+	if (!net_packet || !net_packet->data || net_packet->len != 8
+		|| SDLNet_Read32(net_packet->data) != 'ENTD')
+	{
+		return false;
+	}
+	const auto handler = clientPacketHandlers.find('ENTD');
+	if (handler == clientPacketHandlers.end() || !handler->second)
+	{
+		return false;
+	}
+	(*handler->second)();
+	return true;
+}
+#endif
+
 void clientHandlePacket()
 {
     if ( !net_packet || !net_packet->data || net_packet->len < 4 )
@@ -15786,7 +15839,7 @@ void clientHandleMessages(Uint32 framerateBreakInterval)
 		//Direct-connect goes here.
 
 		// receive packets from server
-		while (SDLNet_UDP_Recv(net_sock, net_packet))
+		while (AutomatiaNetworkSession::receive(net_sock, net_packet))
 		{
 			// filter out broken packets
 			if ( !net_packet->data[0] )
@@ -15794,6 +15847,7 @@ void clientHandleMessages(Uint32 framerateBreakInterval)
 				continue;
 			}
 
+			AutomatiaNetworkSession::beginIncomingApplication(net_packet);
 			clientHandlePacket();
 		}
 	}
@@ -15808,6 +15862,22 @@ void clientHandleMessages(Uint32 framerateBreakInterval)
 -------------------------------------------------------------------------------*/
 
 static std::unordered_map<Uint32, void(*)()> serverPacketHandlers = {
+#ifdef SAM_FRAMEWORK_ENABLED
+	{'SAMQ', [](){
+		const int authenticatedPlayer = currentPacketAuthenticatedRemotePlayer();
+		if (authenticatedPlayer <= 0 || authenticatedPlayer >= MAXPLAYERS
+			|| client_disconnected[authenticatedPlayer] || !net_packet
+			|| net_packet->len < 5)
+		{
+			printlog("[S.A.M NET] Server rejected SAMQ without an authenticated remote sender.");
+			return;
+		}
+		// The SAFE envelope and transport identify the sender; never let the
+		// frame's player byte choose which client's channel is updated.
+		net_packet->data[4] = static_cast<Uint8>(authenticatedPlayer);
+		SAMNet::receiveOnHost();
+	}},
+#endif
 #ifdef AUTOMATIA_OPENXR
 	{'VRHP', [](){
 		if (!net_packet || net_packet->len != AutomatiaVR::NetworkHands::kPacketBytes)
@@ -15848,7 +15918,7 @@ static std::unordered_map<Uint32, void(*)()> serverPacketHandlers = {
 			printlog("[S.A.M SYNC] Server rejected an unauthenticated SAMF request.");
 			return;
 		}
-		SAMSync::sendFingerprint(player);
+		SAMSync::sendFingerprint(player, true);
 	}},
 #endif
 	{'PCHT', [](){
@@ -20766,7 +20836,7 @@ void serverHandleMessages(Uint32 framerateBreakInterval)
 	{
 		//Direct-connect goes here.
 
-		while (SDLNet_UDP_Recv(net_sock, net_packet))
+		while (AutomatiaNetworkSession::receive(net_sock, net_packet))
 		{
 			// filter out broken packets
 			if ( !net_packet->data[0] )
@@ -20774,6 +20844,7 @@ void serverHandleMessages(Uint32 framerateBreakInterval)
 				continue;
 			}
 
+			AutomatiaNetworkSession::beginIncomingApplication(net_packet);
 			serverHandlePacket(); //Uses net_packet.
 		}
 	}
@@ -20836,6 +20907,16 @@ void serverHandleMessages(Uint32 framerateBreakInterval)
 
 bool handleSafePacket()
 {
+	if (AutomatiaNetworkSession::enabled()) AutomatiaNetworkSession::beginIncomingApplication(net_packet);
+	#ifdef SAM_FRAMEWORK_ENABLED
+	if (net_packet)
+	{
+		SAMNet::noteDatagramSource(
+			directConnect,
+			directConnect ? net_packet->address.host : 0,
+			directConnect ? net_packet->address.port : 0);
+	}
+	#endif
 	node_t* node;
 	int c, j;
 
@@ -21009,6 +21090,7 @@ bool handleSafePacket()
 		return true;
 	}
 
+	AutomatiaNetworkSession::captureIncomingApplication(net_packet);
 	return false;
 }
 
@@ -21074,7 +21156,8 @@ void closeNetworkInterfaces()
 	}
 	if (net_sock != nullptr)
 	{
-		SDLNet_UDP_Close(net_sock);
+		if (AutomatiaNetworkSession::ownsSocket(net_sock)) AutomatiaNetworkSession::close(net_sock);
+        else SDLNet_UDP_Close(net_sock);
 		net_sock = nullptr;
 	}
 	if (net_tcpclients != nullptr)

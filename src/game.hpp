@@ -59,6 +59,7 @@ bool persistentStoryNPCNodeWasSeen(const int player, const std::string& mapName,
 #define GAME_CODE
 
 class Entity;
+struct SaveGameInfo;
 
 #define DEBUG 1
 #define ENTITY_PACKET_LENGTH 58
@@ -71,6 +72,20 @@ extern Uint32 joyimpulses[NUM_JOY_IMPULSES]; //Joystick/gamepad only impulses.
 bool handleEvents(void);
 void startMessages();
 void resetPersistentWorldSession();
+void automatiaSetBugCapsuleRestorePath(const std::string& path);
+bool automatiaBugCapsuleRestoreRequested();
+const std::string& automatiaBugCapsuleRestorePath();
+bool automatiaPrepareBugCapsuleRestore(const std::string& path, std::string& error);
+bool automatiaFinishBugCapsuleRestore(std::string& error);
+bool automatiaArmBugCapsuleCheckpoint(const std::string& name, std::string& error);
+bool automatiaCaptureBugCapsule(const std::string& name, std::string& error);
+const std::string& automatiaLastBugCapsulePath();
+void automatiaStartLogicalReplayRecording();
+void automatiaStopLogicalReplayRecording();
+bool automatiaBugCapsuleTakePendingSaveGameInfo(SaveGameInfo& info);
+bool automatiaBugCapsuleRestoreIsActive();
+bool automatiaBugCapsuleDebugEnabled();
+void automatiaEnableBugCapsuleDebug(bool enabled);
 bool automatiaMagicGrimoireHasGenerated();
 void automatiaMarkMagicGrimoireGenerated();
 bool automatiaMagicGrimoireMerchantIsUnlocked();
@@ -760,6 +775,8 @@ bool applyAutomatiaPlayableFloorPlacement(
 // context. This is used on both the authority and clients after an ENTU floor
 // revision is applied.
 void syncAutomatiaNonPlayerEntitySpatialAttachments(Entity& entity);
+void translateAutomatiaWorldAttachments(
+	Entity& owner, real_t deltaX, real_t deltaY);
 
 // Generic authoritative same-MapInstance floor transaction for a non-player
 // actor. It preserves local model Z, identity and monster/follower state while
@@ -836,6 +853,7 @@ bool stageAutomatiaCharacterSavedPlacement(
     real_t pitch,
     real_t roll);
 bool prepareAutomatiaSavedPlayerSpawnMask(bool playerSpawnMask[MAXPLAYERS]);
+void beginAutomatiaBugCapsuleBootstrapMapSetup();
 bool restoreAutomatiaSavedPlayerInstances();
 bool prepareAutomatiaLateJoinPlayer(
     int playerIndex,
@@ -1244,16 +1262,25 @@ private:
 public:
 	// Legacy public grid remains the Z0 compatibility grid. Nonzero playable
 	// floors are stored in additionalFloorGrids and must be accessed through
-	// the floor-aware helpers below.
-	list_t gridEntities[kMaxMapDimension][kMaxMapDimension];
+	// the floor-aware helpers below. Keep its large fixed-size backing grid on
+	// the heap so temporary handlers cannot exhaust ordinary thread stacks.
+	std::unique_ptr<list_t[][kMaxMapDimension]> gridEntities;
 
 	void clearTile(int x, int y);
 	void clearTile(int x, int y, PlayableFloorId playableFloor);
 	void emptyGridEntities();
+	bool isEmpty() const noexcept;
+	// Exchanges all bucket ownership with a prepared handler without allocating.
+	// Caller must be at a quiescent boundary and must have detached Entity
+	// back-pointers from the old handler before exchanging active indexes.
+	void swapContents(TileEntityListHandler& other) noexcept;
 	list_t* getTileList(int x, int y);
 	list_t* getTileList(int x, int y, PlayableFloorId playableFloor);
+	// True only for finite int-range world coordinates outside this handler's grid.
+	static bool hasFiniteOutOfGridTileCoordinates(double x, double y) noexcept;
 	node_t* addEntity(Entity& entity);
 	node_t* updateEntity(Entity& entity);
+	bool validateEntityIndex(const list_t& entities) const noexcept;
 	std::vector<list_t*> getEntitiesWithinRadius(int u, int v, int radius);
 	std::vector<list_t*> getEntitiesWithinRadius(int u, int v, int radius, PlayableFloorId playableFloor);
 	std::vector<list_t*> getEntitiesWithinRadiusAroundEntity(Entity* entity, int radius);
@@ -1262,16 +1289,8 @@ public:
 	void getEntitiesWithinRadiusAroundEntity(Entity* entity, int radius, std::vector<list_t*>& result);
 
 	TileEntityListHandler()
-	{
-		for ( int i = 0; i < kMaxMapDimension; ++i )
-		{
-			for ( int j = 0; j < kMaxMapDimension; ++j )
-			{
-				gridEntities[i][j].first = nullptr;
-				gridEntities[i][j].last = nullptr;
-			}
-		}
-	};
+		: gridEntities(new list_t[kMaxMapDimension][kMaxMapDimension]{})
+	{}
 
 	~TileEntityListHandler()
 	{

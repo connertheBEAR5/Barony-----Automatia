@@ -1,5 +1,6 @@
 #include "../src/main.hpp"
 #include "../src/game.hpp"
+#include "../src/net.hpp"
 #include "../src/stat.hpp"
 #include "../src/entity.hpp"
 #include "../src/engine/audio/sound.hpp"
@@ -19,6 +20,8 @@
 #include "../src/hostile_vertical_navigation.hpp"
 #ifdef SAM_FRAMEWORK_ENABLED
 #include "../src/sam/sam_item_registry_foundation.hpp"
+#include "../src/sam/framework/sam_world.hpp"
+#include "../src/sam/framework/sam_lua_runtime.hpp"
 #endif
 
 #include <array>
@@ -560,7 +563,7 @@ bool testLmpCompatibilityAndRoundTrip(TemporaryDataDirectory& temporary)
     // must survive save/load without requiring any editor-side pairing pass.
     lowerTransition->verticalLayerTransitionDelta = 1;
     lowerTransition->verticalLayerTransitionModel = 0;
-    lowerTransition->verticalLayerTransitionRotation = 6;
+    lowerTransition->verticalLayerTransitionRotation = 2; // South, into map tile (0,1).
     lowerTransition->floorDecorationHeightOffset = 12;
     lowerTransition->floorDecorationXOffset = 4;
     lowerTransition->floorDecorationYOffset = -8;
@@ -650,6 +653,9 @@ bool testLmpCompatibilityAndRoundTrip(TemporaryDataDirectory& temporary)
 		savedUpperGeometry->tiles[changedIndex] =
 			map.tiles[changedIndex] + 5000;
 	}
+    // Derived floors must retain their shared-world classification across LMP save/load.
+    EXPECT(map.ensurePlayableFloorGeometry(6, false));
+    EXPECT(map.playableFloors.find(6)->derivedFromMapLayers);
     EXPECT(saveMap("stage4b_roundtrip") == 0);
 
     std::ifstream output(
@@ -678,6 +684,17 @@ bool testLmpCompatibilityAndRoundTrip(TemporaryDataDirectory& temporary)
         &creatures,
 		nullptr) == 5);
 	EXPECT(loaded.numLayers == MAPLAYERS);
+    EXPECT(loaded.playableFloors.find(6) != nullptr);
+    EXPECT(loaded.playableFloors.find(6)->derivedFromMapLayers);
+    EXPECT(!loaded.playableFloors.find(2)->derivedFromMapLayers);
+    EXPECT(loaded.tilesForPlayableFloorRendering(6) == loaded.tiles);
+    const auto derivedSourceIndex = tileIndex(0, 0, 6, loaded.height);
+    const Sint32 derivedSourceTile = loaded.tiles[derivedSourceIndex];
+    loaded.tiles[derivedSourceIndex] = derivedSourceTile + 1;
+    EXPECT(loaded.ensurePlayableFloorGeometryForEntity(6));
+    EXPECT(loaded.tileAt(0, 0, 0, 6) == derivedSourceTile + 1);
+    loaded.tiles[derivedSourceIndex] = derivedSourceTile;
+    EXPECT(loaded.ensurePlayableFloorGeometryForEntity(6));
 	EXPECT(list_Size(&entities) == 5);
     Entity* restored = nullptr;
     Entity* restoredLowerTransition = nullptr;
@@ -739,7 +756,7 @@ bool testLmpCompatibilityAndRoundTrip(TemporaryDataDirectory& temporary)
     EXPECT(restoredLowerTransition->playableFloorTransitionTargetPersistentID == 77);
     EXPECT(restoredLowerTransition->verticalLayerTransitionDelta == 1);
     EXPECT(restoredLowerTransition->verticalLayerTransitionModel == 161);
-    EXPECT(restoredLowerTransition->verticalLayerTransitionRotation == 6);
+    EXPECT(restoredLowerTransition->verticalLayerTransitionRotation == 2);
     EXPECT(restoredLowerTransition->floorDecorationHeightOffset == 12);
     EXPECT(restoredLowerTransition->floorDecorationXOffset == 4);
     EXPECT(restoredLowerTransition->floorDecorationYOffset == -8);
@@ -829,7 +846,7 @@ bool testLmpCompatibilityAndRoundTrip(TemporaryDataDirectory& temporary)
 	EXPECT(!restoredVerticalGraph.canReachFloor(
 		"stage4b_roundtrip.lmp#world", 1,
 		"stage4b_roundtrip.lmp#world", 2));
-    EXPECT(loaded.playableFloors.floors.size() == 5);
+    EXPECT(loaded.playableFloors.floors.size() == 6);
     EXPECT(loaded.playableFloors.hasFloor(DEFAULT_PLAYABLE_FLOOR));
 	EXPECT(loaded.playableFloors.hasFloor(1));
 	EXPECT(loaded.playableFloors.hasFloor(5));
@@ -927,6 +944,62 @@ bool testLmpCompatibilityAndRoundTrip(TemporaryDataDirectory& temporary)
     EXPECT(migratedEntity->z == 7.5);
     EXPECT(migratedEntity->worldRenderZ() == -72.5);
     clearLoadedMap(migrated, migratedEntities, migratedCreatures);
+
+    // FDRV is optional for old maps, but malformed references/counts fail closed.
+    std::ifstream classificationInput(temporary.mapPath("stage4b_roundtrip.lmp"),
+        std::ios::binary);
+    const std::vector<char> classificationBytes{
+        std::istreambuf_iterator<char>(classificationInput),
+        std::istreambuf_iterator<char>()};
+    const std::array<char, 4> derivedTag{{'F', 'D', 'R', 'V'}};
+    const auto derivedMarker = std::search(classificationBytes.begin(),
+        classificationBytes.end(), derivedTag.begin(), derivedTag.end());
+    EXPECT(derivedMarker != classificationBytes.end());
+    const std::size_t derivedOffset = derivedMarker - classificationBytes.begin();
+    EXPECT(derivedOffset + 14 <= classificationBytes.size());
+    for (int variant = 0; variant < 5; ++variant)
+    {
+        auto bytes = classificationBytes;
+        if (variant == 0) // Unknown optional tag emulates an older map without FDRV.
+        {
+            bytes[derivedOffset] = 'X';
+        }
+        else if (variant == 1) // Nonexistent floor.
+        {
+            bytes[derivedOffset + 12] = 31;
+        }
+        else if (variant == 2) // Implicit Z0 cannot be classified as derived.
+        {
+            bytes[derivedOffset + 12] = 0;
+        }
+        else if (variant == 3) // Count/length mismatch.
+        {
+            bytes[derivedOffset + 8] = 2;
+        }
+        else // Invalid signed floor.
+        {
+            bytes[derivedOffset + 12] = static_cast<char>(0xff);
+            bytes[derivedOffset + 13] = static_cast<char>(0xff);
+        }
+        const std::string name = "floor_classification_" + std::to_string(variant) + ".lmp";
+        std::ofstream fixture(temporary.mapPath(name), std::ios::binary);
+        fixture.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        fixture.close();
+        EXPECT(fixture.good());
+        map_t checked{};
+        list_t checkedEntities{};
+        list_t checkedCreatures{};
+        checked.entities = &checkedEntities;
+        checked.creatures = &checkedCreatures;
+        EXPECT(loadMap(name.c_str(), &checked, &checkedEntities,
+            &checkedCreatures, nullptr) == (variant == 0 ? 5 : -1));
+        if (variant == 0)
+        {
+            EXPECT(!checked.playableFloors.find(6)->derivedFromMapLayers);
+            EXPECT(!checked.playableFloors.find(2)->derivedFromMapLayers);
+        }
+        clearLoadedMap(checked, checkedEntities, checkedCreatures);
+    }
 
     // V4.10 must reject truncated map metadata/PZLV data instead of flattening.
     const std::filesystem::path validPath =
@@ -1497,6 +1570,27 @@ bool testZ3TransitionPrimitive()
         DEFAULT_PLAYABLE_FLOOR, 24.0, 24.0, -2.0));
     EXPECT(traveler->playableFloor == DEFAULT_PLAYABLE_FLOOR);
     EXPECT(traveler->spatialRevision == 2);
+    // Reused ladder/portal endpoints have zeroed generic skill fields, not
+    // decoration attachment settings. Their behavior must not delete them
+    // merely because the neighboring tile has no wall.
+    Entity* endpoint = newEntity(161, 1, map.entities, nullptr);
+    EXPECT(endpoint != nullptr);
+    endpoint->x = endpoint->y = 24.0;
+    endpoint->ticks = 2; // Avoid tooltip/UI initialization in this engine fixture.
+    endpoint->behavior = &actPlayableFloorTransition;
+    endpoint->playableFloorTransitionEnabled = true;
+    EXPECT(endpoint->verticalLayerTransitionDelta == 0);
+    EXPECT(endpoint->floorDecorationDestroyIfNoWall == 0);
+    const Uint32 endpointUid = endpoint->getUID();
+    const auto previousFlags = svFlags;
+    svFlags &= ~SV_FLAG_SMOOTH_STAIR_TRANSITIONS;
+    actPlayableFloorTransition(endpoint);
+    svFlags = previousFlags;
+    EXPECT(uidToEntity(endpointUid) == endpoint);
+    // Actual authored stairs still obey their wall-attachment requirement.
+    endpoint->verticalLayerTransitionDelta = 1;
+    actPlayableFloorTransition(endpoint);
+    EXPECT(uidToEntity(endpointUid) == nullptr);
     EXPECT(list_Size(TileEntityList.getTileList(1, 1, DEFAULT_PLAYABLE_FLOOR)) == 1);
     EXPECT(list_Size(TileEntityList.getTileList(2, 1, 1)) == 0);
     return true;
@@ -1843,6 +1937,25 @@ bool testZ34CStructuralLayersAndFalling()
     EXPECT(stair->structuralMapLayer() == 2);
     EXPECT(stair->worldRenderZ() == -24.5);
 
+    // Mod light queries must use the active floor buffer and structural slice.
+#ifdef SAM_FRAMEWORK_ENABLED
+    EXPECT(map.ensurePlayableFloorGeometry(2, true));
+    const auto lightCell = lightmapIndex3D(1, 1, 0, map.width, map.height);
+    lightmapForPlayableFloor(0, 0, map.width, map.height)[lightCell] = vec4_t{20.f, 20.f, 20.f, 0.f};
+    lightmapForPlayableFloor(0, 2, map.width, map.height)[lightCell] = vec4_t{70.f, 70.f, 70.f, 0.f};
+    {
+        ScopedPlayableFloorRuntimeContext scope(SpatialSpawnContext{2, 55, 0});
+        EXPECT(SAMWorld::lightAt(1, 1) == 70);
+    }
+    EXPECT(map.ensurePlayableFloorGeometry(2, false));
+    const auto upperLightCell = lightmapIndex3D(1, 1, 2, map.width, map.height);
+    lightmapForPlayableFloor(0, 2, map.width, map.height)[upperLightCell] = vec4_t{90.f, 90.f, 90.f, 0.f};
+    {
+        ScopedPlayableFloorRuntimeContext scope(SpatialSpawnContext{2, 55, 2});
+        EXPECT(SAMWorld::lightAt(1, 1) == 90);
+    }
+#endif
+
     // Default runtime lights inherit the same structural spawn layer. This is
     // the path campfires and other behavior-created lights use upstairs.
     EXPECT(map.ensurePlayableFloorGeometry(2, false));
@@ -1900,6 +2013,14 @@ bool testZ34CStructuralLayersAndFalling()
         fallingEntity->authoredMapLayer = 1;
         fallingPlayer.entity = fallingEntity;
         players[0] = &fallingPlayer;
+#ifdef SAM_FRAMEWORK_ENABLED
+        // A camera query follows the viewer even outside an entity callback.
+        auto& cameraLightmap = lightmapForPlayableFloor(1, 1, map.width, map.height);
+        cameraLightmap[lightmapIndex3D(1, 1, 1, map.width, map.height)] =
+            vec4_t{130.f, 130.f, 130.f, 0.f};
+        EXPECT(SAMWorld::lightAt(1, 1, 0) == 130);
+        EXPECT(SAMWorld::lightAt(-1, 1, 0) == 0);
+#endif
         clientnum = 1;
         intro = false;
 
@@ -2276,6 +2397,12 @@ bool testZ2CRuntimeFloorIsolation()
     EXPECT(derivedFloor != nullptr);
     EXPECT(derivedFloor->derivedFromMapLayers);
     EXPECT(map.hasAuthoredPlayableFloorStack());
+    EXPECT(map.setTileAt(1, 1, 1, 73, DEFAULT_PLAYABLE_FLOOR));
+    EXPECT(map.ensurePlayableFloorGeometryForEntity(1));
+    EXPECT(map.tileAt(1, 1, FLOORLAYER, 1) == 73);
+    EXPECT(map.setTileAt(1, 1, 1, 71, DEFAULT_PLAYABLE_FLOOR));
+    EXPECT(map.ensurePlayableFloorGeometryForEntity(1));
+    EXPECT(map.tileAt(1, 1, FLOORLAYER, 1) == 71);
     EXPECT(map.playableFloorsShareRenderedWorld(0, 1));
     EXPECT(map.playableFloorsShareRenderedWorld(1, 0));
     EXPECT(playableFloorsShareRuntimeScope(1, 1));
@@ -2284,15 +2411,25 @@ bool testZ2CRuntimeFloorIsolation()
     // The older explicit-copy compatibility path remains available, but the
     // layer-authored stair path returns to the derived shared-world view.
     EXPECT(map.ensurePlayableFloorGeometry(1, true));
+    EXPECT(map.setTileAt(1, 1, FLOORLAYER, 93, 1));
+    EXPECT(map.ensurePlayableFloorGeometryForEntity(1));
     const PlayableFloorData* explicitFloor = map.playableFloors.find(1);
     EXPECT(explicitFloor != nullptr);
     EXPECT(!explicitFloor->derivedFromMapLayers);
+    EXPECT(map.tileAt(1, 1, FLOORLAYER, 1) == 93);
     EXPECT(!map.hasAuthoredPlayableFloorStack());
     EXPECT(!map.playableFloorsShareRenderedWorld(0, 1));
     EXPECT(map.ensurePlayableFloorGeometry(1, false));
     derivedFloor = map.playableFloors.find(1);
     EXPECT(derivedFloor != nullptr);
     EXPECT(derivedFloor->derivedFromMapLayers);
+    EXPECT(map.hasAuthoredPlayableFloorStack());
+    EXPECT(map.setTileAt(2, 1, 2, 72, DEFAULT_PLAYABLE_FLOOR));
+    EXPECT(map.ensurePlayableFloorGeometryForEntity(2));
+    const PlayableFloorData* newDerivedFloor = map.playableFloors.find(2);
+    EXPECT(newDerivedFloor != nullptr);
+    EXPECT(newDerivedFloor->derivedFromMapLayers);
+    EXPECT(map.tileAt(2, 1, FLOORLAYER, 2) == 72);
 
     // Bare runtime spawns now inherit the scoped entity simulation context.
     Entity* scopedEntity = nullptr;
@@ -2907,6 +3044,33 @@ bool testZ4CFollowerVerticalNavigation()
 	return true;
 }
 
+bool testFullFloorTableRejectsLayerDerivedFloorWithoutMutation()
+{
+	// PZ-03: with every floor-table slot used by explicit floors, a layer-derived
+	// floor for an absent id cannot be created. Preparation must report failure and
+	// leave the existing explicit floors and the absent floor untouched.
+	EXPECT(resetGlobalMapHarness(4, 4, 0));
+	const PlayableFloorId firstExplicitId = static_cast<PlayableFloorId>(
+		100 + map.playableFloors.floors.size());
+	while (map.playableFloors.floors.size() < MAX_PLAYABLE_FLOORS_PER_MAP)
+	{
+		PlayableFloorData explicitFloor;
+		explicitFloor.id = static_cast<PlayableFloorId>(
+			100 + map.playableFloors.floors.size());
+		explicitFloor.derivedFromMapLayers = false;
+		EXPECT(map.playableFloors.addFloor(std::move(explicitFloor)));
+	}
+	const std::size_t floorCountBefore = map.playableFloors.floors.size();
+	EXPECT(!map.ensurePlayableFloorGeometryForEntity(5));
+	EXPECT(map.playableFloors.floors.size() == floorCountBefore);
+	EXPECT(map.playableFloors.find(5) == nullptr);
+	EXPECT(map.tilesForPlayableFloor(5) == nullptr);
+	const PlayableFloorData* existingExplicit = map.playableFloors.find(firstExplicitId);
+	EXPECT(existingExplicit != nullptr);
+	EXPECT(!existingExplicit->derivedFromMapLayers);
+	clearGlobalMapHarness();
+	return true;
+}
 bool testZ4DHostileVerticalNavigation()
 {
 	const int previousMultiplayer = multiplayer;
@@ -3448,6 +3612,68 @@ bool testPersistentMinimapAndPlacement()
 }
 }
 
+#ifdef SAM_FRAMEWORK_ENABLED
+// A shot fired by a script from an upper floor must be a floor-1 projectile.
+// Before the spawnProjectile fix it was created on floor 0 and was hidden from
+// the active-floor scripting queries. This drives the real production spawner.
+bool testScriptProjectileFloor()
+{
+    // The checks below record a result instead of returning early, so that the
+    // teardown always runs. A stack Player or an early return here would leave
+    // the owner registered with the harness and corrupt the following tests.
+    bool ok = true;
+    Player* const previousPlayer = players[0];
+    Stat* const previousStats = stats[0];
+    Stat* const ownedStats = new Stat(0);
+    Player* const shooterOwner = new Player(0, true);
+    stats[0] = ownedStats;
+    players[0] = shooterOwner;
+
+    Entity* owner = newEntity(0, 1, map.entities, nullptr);
+    ok = ok && expect(owner != nullptr, "owner != nullptr");
+    if (owner)
+    {
+        owner->behavior = &actPlayer;
+        owner->skill[2] = 0;
+        owner->x = 104.0;
+        owner->y = 56.0;
+        owner->z = 7.5;
+        owner->playableFloor = 1;
+        owner->authoredMapLayer = 1;
+        shooterOwner->entity = owner;
+        std::snprintf(map.filename, sizeof(map.filename), "%s", "script_projectile_floor.lmp");
+        ok = ok && expect(worldState.bindMap(map, map.filename, "instance_a"), "bindMap");
+        worldState.refreshActiveContext();
+        ok = ok && expect(worldState.placePlayer(0, map), "placePlayer");
+        ok = ok && expect(TileEntityList.addEntity(*owner) != nullptr, "addEntity(owner)");
+
+        // Tile coordinates, angle 0, speed 2, damage 1, lifetime 200, no model, owner 0.
+        const unsigned long long shot =
+            SAMLua::spawnProjectile(0, 104.0 / 16.0, 56.0 / 16.0, 0.0, 2.0, 1, 200, "");
+        ok = ok && expect(shot != 0, "shot != 0");
+        Entity* projectile = uidToEntity(static_cast<Sint32>(shot));
+        ok = ok && expect(projectile != nullptr, "projectile != nullptr");
+        if (projectile)
+        {
+            ok = ok && expect(projectile->playableFloor == 1, "projectile->playableFloor == 1");
+            ok = ok && expect(projectile->authoredMapLayer == 1, "projectile->authoredMapLayer == 1");
+        }
+    }
+
+    // Teardown mirrors the neighbouring cases: release the world and player
+    // registrations first, then restore globals, then clear the harness.
+    worldState.removePlayer(0);
+    shooterOwner->entity = nullptr;
+    delete shooterOwner;
+    players[0] = previousPlayer;
+    stats[0] = previousStats;
+    delete ownedStats;
+    resetPersistentWorldSession();
+    clearGlobalMapHarness();
+    return ok;
+}
+#endif
+
 int runPlayableZRuntimeCharacterization()
 {
     const int previousMultiplayer = multiplayer;
@@ -3483,8 +3709,12 @@ int runPlayableZRuntimeCharacterization()
 		&& testUpperFloorMonsterPathing()
 		&& testZ4BCrossFloorPathQuery()
 		&& testZ4CFollowerVerticalNavigation()
+		&& testFullFloorTableRejectsLayerDerivedFloorWithoutMutation()
 		&& testZ4DHostileVerticalNavigation()
 		&& testAdjacentVerticalCircuitNeighbors()
+#ifdef SAM_FRAMEWORK_ENABLED
+		&& testScriptProjectileFloor()
+#endif
         && testPersistentMinimapAndPlacement()
 #ifdef SAM_FRAMEWORK_ENABLED
 		&& testSAMPersistentContainersAndMonsterEquipment(temporary)

@@ -1,0 +1,336 @@
+
+╔══════════════════════════════════════════════════════╗
+║  S.A.M Framework v3.7.0                              ║
+║  Session #15 - 2026-10-27 20:47:29                   ║
+║  Barony v5.0.2 - PID 5216                            ║
+╚══════════════════════════════════════════════════════╝
+  Every function and event, with arguments and return values:
+  https://github.com/spider12223/SAM-Framework/blob/main/docs/function-reference.md
+
+
+── INIT ────────────────────────────────────────────────
+[20:47:29] INFO  [CORE    ] S.A.M logger ready - v3.7.0, session #15
+
+── MOD LOAD ────────────────────────────────────────────
+[20:47:29] INFO  [CORE    ] Automatia S.A.M manifest loader active
+[20:47:29] INFO  [CORE    ] S.A.M framework version 3.7.0
+[20:47:29] INFO  [CORE    ] Barony version v5.0.2
+[20:47:29] INFO  [CORE    ] Scanning mounted mod paths: 1
+[20:47:30] INFO  [ITEMS   ] Reserved framework item [sam:hunters_workbench] as runtime id 6000
+[20:47:30] INFO  [ITEMS   ] Runtime item boundary verified: vanilla [0, 539], total slots 25000, S.A.M [5000, 24999], capacity 20000
+[20:47:30] INFO  [CORE    ] Load order 1: [mhclass] Monster Hunter Class v1.0.0
+[20:47:30] INFO  [CLASSES ] Registered class [mhclass:monster_hunter] as runtime id 1000 (Monster Hunter)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:poison_bulwark] as runtime id 5000 (Poison Bulwark, WEAPON)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:eisenleib] as runtime id 5001 (Eisenleib, WEAPON)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:wuchtblick] as runtime id 5002 (Wuchtblick, WEAPON)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:eiferschild] as runtime id 5003 (Eiferschild, WEAPON)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:leumundslist] as runtime id 5004 (Leumundslist, WEAPON)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:sucher_ankh] as runtime id 5005 (Sucher-Ankh, WEAPON)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:poison_axe] as runtime id 5006 (Poison Axe, WEAPON)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:venom_monster] as runtime id 5007 (Venom Monster, WEAPON)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:dual_sided_blade] as runtime id 5008 (Dual Sided Blade, WEAPON)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:arcane_strike] as runtime id 5009 (Arcane Strike, WEAPON)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:wyvern_axe] as runtime id 5010 (Wyvern Axe, WEAPON)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:djinn] as runtime id 5011 (Djinn, WEAPON)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:red_bludgeon] as runtime id 5012 (Red Bludgeon, WEAPON)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:red_hook] as runtime id 5013 (Red Hook, WEAPON)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:rathmaul] as runtime id 5014 (Rathmaul, WEAPON)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:hidden_axe] as runtime id 5015 (Hidden Axe, WEAPON)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:hidden_breaker] as runtime id 5016 (Hidden Breaker, WEAPON)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:hidden_bulwark] as runtime id 5017 (Hidden Bulwark, WEAPON)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:hidden_scythe] as runtime id 5018 (Hidden Scythe, WEAPON)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:hidden_gemini] as runtime id 5019 (Hidden Gemini, WEAPON)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:pelt] as runtime id 5020 (Pelt, TOOL)
+[20:47:30] INFO  [ITEMS   ] Registered item [mhclass:monster_bone] as runtime id 5021 (Monster Bone, TOOL)
+[20:47:30] INFO  [CORE    ] Valid S.A.M manifests ready: 1
+[20:47:30] INFO  [CORE    ] Class declarations registered: 1
+[20:47:31] INFO  [CATALOG ] Stable content entries: 25
+[20:47:31] INFO  [CATALOG ]   class:mhclass:monster_hunter
+[20:47:31] INFO  [CATALOG ]   item:mhclass:arcane_strike
+[20:47:31] INFO  [CATALOG ]   item:mhclass:djinn
+[20:47:31] INFO  [CATALOG ]   item:mhclass:dual_sided_blade
+[20:47:31] INFO  [CATALOG ]   item:mhclass:eiferschild
+[20:47:31] INFO  [CATALOG ]   item:mhclass:eisenleib
+[20:47:31] INFO  [CATALOG ]   item:mhclass:hidden_axe
+[20:47:31] INFO  [CATALOG ]   item:mhclass:hidden_breaker
+[20:47:31] INFO  [CATALOG ]   item:mhclass:hidden_bulwark
+[20:47:31] INFO  [CATALOG ]   item:mhclass:hidden_gemini
+[20:47:31] INFO  [CATALOG ]   item:mhclass:hidden_scythe
+[20:47:31] INFO  [CATALOG ]   item:mhclass:leumundslist
+[20:47:31] INFO  [CATALOG ]   item:mhclass:monster_bone
+[20:47:31] INFO  [CATALOG ]   item:mhclass:pelt
+[20:47:31] INFO  [CATALOG ]   item:mhclass:poison_axe
+[20:47:31] INFO  [CATALOG ]   item:mhclass:poison_bulwark
+[20:47:31] INFO  [CATALOG ]   item:mhclass:rathmaul
+[20:47:31] INFO  [CATALOG ]   item:mhclass:red_bludgeon
+[20:47:31] INFO  [CATALOG ]   item:mhclass:red_hook
+[20:47:31] INFO  [CATALOG ]   item:mhclass:sucher_ankh
+[20:47:31] INFO  [CATALOG ]   item:mhclass:venom_monster
+[20:47:31] INFO  [CATALOG ]   item:mhclass:wuchtblick
+[20:47:31] INFO  [CATALOG ]   item:mhclass:wyvern_axe
+[20:47:31] INFO  [CATALOG ]   item:sam:hunters_workbench
+[20:47:31] INFO  [CATALOG ]   mod:mhclass@1.0.0#954f345a4e02f69e
+[20:47:31] INFO  [CATALOG ] Content fingerprint: 7492a753e6ef0535
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [sam:hunters_workbench] into items[6000] using visual template 125
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:poison_bulwark] into items[5000] using visual template 2
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:eisenleib] into items[5001] using visual template 2
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:wuchtblick] into items[5002] using visual template 2
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:eiferschild] into items[5003] using visual template 2
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:leumundslist] into items[5004] using visual template 2
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:sucher_ankh] into items[5005] using visual template 2
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:poison_axe] into items[5006] using visual template 2
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:venom_monster] into items[5007] using visual template 2
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:dual_sided_blade] into items[5008] using visual template 2
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:arcane_strike] into items[5009] using visual template 2
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:wyvern_axe] into items[5010] using visual template 2
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:djinn] into items[5011] using visual template 2
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:red_bludgeon] into items[5012] using visual template 2
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:red_hook] into items[5013] using visual template 2
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:rathmaul] into items[5014] using visual template 2
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:hidden_axe] into items[5015] using visual template 2
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:hidden_breaker] into items[5016] using visual template 2
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:hidden_bulwark] into items[5017] using visual template 2
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:hidden_scythe] into items[5018] using visual template 2
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:hidden_gemini] into items[5019] using visual template 2
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:pelt] into items[5020] using visual template 125
+[20:47:31] INFO  [ITEMS   ] Installed live item definition [mhclass:monster_bone] into items[5021] using visual template 125
+[20:47:31] INFO  [ITEMS   ] Live S.A.M item definitions installed: 23
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [sam:hunters_workbench] runtime id 6000 name 'hunter's workbench'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:poison_bulwark] runtime id 5000 name 'Poison Bulwark'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:eisenleib] runtime id 5001 name 'Eisenleib'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:wuchtblick] runtime id 5002 name 'Wuchtblick'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:eiferschild] runtime id 5003 name 'Eiferschild'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:leumundslist] runtime id 5004 name 'Leumundslist'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:sucher_ankh] runtime id 5005 name 'Sucher-Ankh'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:poison_axe] runtime id 5006 name 'Poison Axe'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:venom_monster] runtime id 5007 name 'Venom Monster'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:dual_sided_blade] runtime id 5008 name 'Dual Sided Blade'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:arcane_strike] runtime id 5009 name 'Arcane Strike'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:wyvern_axe] runtime id 5010 name 'Wyvern Axe'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:djinn] runtime id 5011 name 'Djinn'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:red_bludgeon] runtime id 5012 name 'Red Bludgeon'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:red_hook] runtime id 5013 name 'Red Hook'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:rathmaul] runtime id 5014 name 'Rathmaul'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:hidden_axe] runtime id 5015 name 'Hidden Axe'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:hidden_breaker] runtime id 5016 name 'Hidden Breaker'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:hidden_bulwark] runtime id 5017 name 'Hidden Bulwark'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:hidden_scythe] runtime id 5018 name 'Hidden Scythe'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:hidden_gemini] runtime id 5019 name 'Hidden Gemini'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:pelt] runtime id 5020 name 'Pelt'
+[20:47:31] INFO  [ITEMS   ] Controlled construction passed [mhclass:monster_bone] runtime id 5021 name 'Monster Bone'
+[20:47:31] INFO  [ITEMS   ] Controlled S.A.M item constructions passed: 23/23
+[20:47:31] INFO  [CATALOG ] Exported item catalog schema 1 with 23 item(s) to ./sam_item_catalog.json
+[20:47:31] INFO  [CORE    ] S.A.M initializing... (Barony v5.0.2)
+[20:47:31] INFO  [JS      ] runtime shut down.
+[20:47:31] INFO  [LUA     ] Lua 5.4 runtime initialized (mem cap 10MB, instr budget 500000, watchdog every 1000 instr).
+[20:47:31] INFO  [JS      ] QuickJS runtime initialized (mem cap 10MB, callback budget 250ms, watchdog on).
+[20:47:31] INFO  [WORKBENCH] Hunter's Workbench assets ready (35/35).
+[20:47:31] INFO  [ITEMS   ] Item [sam:hunters_workbench] custom inventory icon -> ./sam_builtin/workbench/Hunters_Toolkit.png
+[20:47:31] INFO  [ITEMS   ] Registering item: hunter's workbench [sam:hunters_workbench] -> slot 6000 (TOOL)
+[20:47:31] INFO  [WORKBENCH] Hunter's Workbench registered as item id 6000 [sam:hunters_workbench].
+[20:47:31] INFO  [WORKSHOP] Content id order: mhclass
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:poison_bulwark] custom inventory icon -> ./mods/3769936774/items/GypShield.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Poison Bulwark [mhclass:poison_bulwark] -> slot 5000 (WEAPON)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:eisenleib] custom inventory icon -> ./mods/3769936774/items/GoreAxe.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Eisenleib [mhclass:eisenleib] -> slot 5001 (WEAPON)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:wuchtblick] custom inventory icon -> ./mods/3769936774/items/GoreHammer.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Wuchtblick [mhclass:wuchtblick] -> slot 5002 (WEAPON)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:eiferschild] custom inventory icon -> ./mods/3769936774/items/GoreShield.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Eiferschild [mhclass:eiferschild] -> slot 5003 (WEAPON)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:leumundslist] custom inventory icon -> ./mods/3769936774/items/GoreSpear.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Leumundslist [mhclass:leumundslist] -> slot 5004 (WEAPON)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:sucher_ankh] custom inventory icon -> ./mods/3769936774/items/GoreSword.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Sucher-Ankh [mhclass:sucher_ankh] -> slot 5005 (WEAPON)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:poison_axe] custom inventory icon -> ./mods/3769936774/items/GypAxe.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Poison Axe [mhclass:poison_axe] -> slot 5006 (WEAPON)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:venom_monster] custom inventory icon -> ./mods/3769936774/items/GypHammer.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Venom Monster [mhclass:venom_monster] -> slot 5007 (WEAPON)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:dual_sided_blade] custom inventory icon -> ./mods/3769936774/items/GypSword.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Dual Sided Blade [mhclass:dual_sided_blade] -> slot 5008 (WEAPON)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:arcane_strike] custom inventory icon -> ./mods/3769936774/items/GypSpear.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Arcane Strike [mhclass:arcane_strike] -> slot 5009 (WEAPON)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:wyvern_axe] custom inventory icon -> ./mods/3769936774/items/RathaAxe.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Wyvern Axe [mhclass:wyvern_axe] -> slot 5010 (WEAPON)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:djinn] custom inventory icon -> ./mods/3769936774/items/Rathasword.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Djinn [mhclass:djinn] -> slot 5011 (WEAPON)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:red_bludgeon] custom inventory icon -> ./mods/3769936774/items/RathaHammer.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Red Bludgeon [mhclass:red_bludgeon] -> slot 5012 (WEAPON)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:red_hook] custom inventory icon -> ./mods/3769936774/items/RathaShield.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Red Hook [mhclass:red_hook] -> slot 5013 (WEAPON)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:rathmaul] custom inventory icon -> ./mods/3769936774/items/RathaSpear.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Rathmaul [mhclass:rathmaul] -> slot 5014 (WEAPON)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:hidden_axe] custom inventory icon -> ./mods/3769936774/items/NargaAxe.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Hidden Axe [mhclass:hidden_axe] -> slot 5015 (WEAPON)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:hidden_breaker] custom inventory icon -> ./mods/3769936774/items/NargaHammer.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Hidden Breaker [mhclass:hidden_breaker] -> slot 5016 (WEAPON)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:hidden_bulwark] custom inventory icon -> ./mods/3769936774/items/NargaShield.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Hidden Bulwark [mhclass:hidden_bulwark] -> slot 5017 (WEAPON)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:hidden_scythe] custom inventory icon -> ./mods/3769936774/items/NargaSpear.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Hidden Scythe [mhclass:hidden_scythe] -> slot 5018 (WEAPON)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:hidden_gemini] custom inventory icon -> ./mods/3769936774/items/NargaSword.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Hidden Gemini [mhclass:hidden_gemini] -> slot 5019 (WEAPON)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:pelt] custom inventory icon -> ./mods/3769936774/items/Pelt.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Pelt [mhclass:pelt] -> slot 5020 (TOOL)
+[20:47:31] INFO  [ITEMS   ] Item [mhclass:monster_bone] custom inventory icon -> ./mods/3769936774/items/MonsterBone.png
+[20:47:31] INFO  [ITEMS   ] Registering item: Monster Bone [mhclass:monster_bone] -> slot 5021 (TOOL)
+[20:47:31] INFO  [WORKSHOP] Found mod: Monster Hunter Class [mhclass] v1.0.0 (1 classes, 22 items, 0 monsters, 0 plugins)
+[20:47:31] INFO  [CLASSES ] Class [mhclass:monster_hunter] portrait -> .//mods/3769936774/portraits/MHweaponsclass.png
+[20:47:31] INFO  [CLASSES ] Registering class: Monster Hunter [mhclass:monster_hunter] -> runtime id 1000
+[20:47:31] INFO  [RECIPES ] [mhclass] recipe: 'mhclass:poison_bulwark' for 8x mhclass:pelt + 4x mhclass:monster_bone (tier 0).
+[20:47:31] INFO  [RECIPES ] [mhclass] recipe: 'mhclass:poison_axe' for 8x mhclass:pelt + 4x mhclass:monster_bone (tier 0).
+[20:47:31] INFO  [RECIPES ] [mhclass] recipe: 'mhclass:venom_monster' for 8x mhclass:pelt + 4x mhclass:monster_bone (tier 0).
+[20:47:31] INFO  [RECIPES ] [mhclass] recipe: 'mhclass:dual_sided_blade' for 8x mhclass:pelt + 4x mhclass:monster_bone (tier 0).
+[20:47:31] INFO  [RECIPES ] [mhclass] recipe: 'mhclass:arcane_strike' for 8x mhclass:pelt + 4x mhclass:monster_bone (tier 0).
+[20:47:31] INFO  [RECIPES ] [mhclass] recipe: 'mhclass:red_hook' for 12x mhclass:pelt + 6x mhclass:monster_bone (tier 1).
+[20:47:31] INFO  [RECIPES ] [mhclass] recipe: 'mhclass:wyvern_axe' for 12x mhclass:pelt + 6x mhclass:monster_bone (tier 1).
+[20:47:31] INFO  [RECIPES ] [mhclass] recipe: 'mhclass:red_bludgeon' for 12x mhclass:pelt + 6x mhclass:monster_bone (tier 1).
+[20:47:31] INFO  [RECIPES ] [mhclass] recipe: 'mhclass:djinn' for 12x mhclass:pelt + 6x mhclass:monster_bone (tier 1).
+[20:47:31] INFO  [RECIPES ] [mhclass] recipe: 'mhclass:rathmaul' for 12x mhclass:pelt + 6x mhclass:monster_bone (tier 1).
+[20:47:31] INFO  [RECIPES ] [mhclass] recipe: 'mhclass:hidden_bulwark' for 16x mhclass:pelt + 8x mhclass:monster_bone (tier 2).
+[20:47:31] INFO  [RECIPES ] [mhclass] recipe: 'mhclass:hidden_axe' for 16x mhclass:pelt + 8x mhclass:monster_bone (tier 2).
+[20:47:31] INFO  [RECIPES ] [mhclass] recipe: 'mhclass:hidden_breaker' for 16x mhclass:pelt + 8x mhclass:monster_bone (tier 2).
+[20:47:31] INFO  [RECIPES ] [mhclass] recipe: 'mhclass:hidden_gemini' for 16x mhclass:pelt + 8x mhclass:monster_bone (tier 2).
+[20:47:31] INFO  [RECIPES ] [mhclass] recipe: 'mhclass:hidden_scythe' for 16x mhclass:pelt + 8x mhclass:monster_bone (tier 2).
+[20:47:31] INFO  [RECIPES ] [mhclass] recipe: 'mhclass:eiferschild' for 22x mhclass:pelt + 11x mhclass:monster_bone (tier 4).
+[20:47:31] INFO  [RECIPES ] [mhclass] recipe: 'mhclass:eisenleib' for 22x mhclass:pelt + 11x mhclass:monster_bone (tier 4).
+[20:47:31] INFO  [RECIPES ] [mhclass] recipe: 'mhclass:wuchtblick' for 22x mhclass:pelt + 11x mhclass:monster_bone (tier 4).
+[20:47:31] INFO  [RECIPES ] [mhclass] recipe: 'mhclass:sucher_ankh' for 22x mhclass:pelt + 11x mhclass:monster_bone (tier 4).
+[20:47:31] INFO  [RECIPES ] [mhclass] recipe: 'mhclass:leumundslist' for 22x mhclass:pelt + 11x mhclass:monster_bone (tier 4).
+[20:47:31] INFO  [LUA     ] Loaded script './/mods/3769936774/classes/monster_hunter.lua' (on_event registered).
+[20:47:31] INFO  [LUA     ] Loaded script: monster_hunter.lua (Lua) for class [mhclass:monster_hunter]
+
+── LOAD SUMMARY ────────────────────────────────────────
+  Mods loaded:    1
+  Classes:        1 registered (1 declared)
+  Items:          23 registered (22 declared)
+  Monsters:       0
+  Scripts:        1 (1 Lua, 0 JS/TS)
+  Patch ops:      0 applied across 0 file(s)
+  Plugins:        0 declared
+  Warnings:       0
+  Errors:         0
+  Load time:      1366ms
+[20:47:31] INFO  [CORE    ] Item declarations registered: 23
+[20:47:31] INFO  [ITEMS   ] Public item catalog API ready: 23 registered, range [5000, 24999], capacity 20000
+[20:47:31] INFO  [CORE    ] S.A.M 3.7.0 runtime registries and sandbox lifecycle active
+
+── LOAD SUMMARY ────────────────────────────────────────
+  Mods loaded:    1
+  Classes:        1 registered (1 declared)
+  Items:          23 registered (22 declared)
+  Monsters:       0
+  Scripts:        0 (0 Lua, 0 JS/TS)
+  Patch ops:      0 applied across 0 file(s)
+  Plugins:        0 declared
+  Warnings:       0
+  Errors:         0
+  Load time:      1367ms
+[20:47:49] INFO  [ITEMS   ] Re-applied 23 custom item(s) after a vanilla data reload (tooltips restored).
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/GypShield.vox] -> index 2411  (models/mymod/GypShield.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/GypShield_FP.vox] -> index 2412  (models/mymod/GypShield_FP.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/GoreBattleAxe.vox] -> index 2413  (models/mymod/GoreBattleAxe.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/GoreBattleAxe_FP.vox] -> index 2414  (models/mymod/GoreBattleAxe_FP.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/GoreMace.vox] -> index 2415  (models/mymod/GoreMace.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/GoreMace_FP.vox] -> index 2416  (models/mymod/GoreMace_FP.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/GoreShield.vox] -> index 2417  (models/mymod/GoreShield.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/GoreShield_FP.vox] -> index 2418  (models/mymod/GoreShield_FP.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/GoreSpear.vox] -> index 2419  (models/mymod/GoreSpear.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/GoreSpear_FP.vox] -> index 2420  (models/mymod/GoreSpear_FP.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/GoreSword.vox] -> index 2421  (models/mymod/GoreSword.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/GoreSword_FP.vox] -> index 2422  (models/mymod/GoreSword_FP.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/GypBattleAxe.vox] -> index 2423  (models/mymod/GypBattleAxe.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/GypBattleAxe_FP.vox] -> index 2424  (models/mymod/GypBattleAxe_FP.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/GypMace.vox] -> index 2425  (models/mymod/GypMace.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/GypMace_FP.vox] -> index 2426  (models/mymod/GypMace_FP.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/GypSword.vox] -> index 2427  (models/mymod/GypSword.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/GypSword_FP.vox] -> index 2428  (models/mymod/GypSword_FP.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/GypSpear.vox] -> index 2429  (models/mymod/GypSpear.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/GypSpear_FP.vox] -> index 2430  (models/mymod/GypSpear_FP.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/RathaBattleAxe.vox] -> index 2431  (models/mymod/RathaBattleAxe.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/RathaBattleAxe_FP.vox] -> index 2432  (models/mymod/RathaBattleAxe_FP.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/Rathasword.vox] -> index 2433  (models/mymod/Rathasword.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/Rathasword_FP.vox] -> index 2434  (models/mymod/Rathasword_FP.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/RathaMace.vox] -> index 2435  (models/mymod/RathaMace.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/RathaMace_FP.vox] -> index 2436  (models/mymod/RathaMace_FP.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/RathaShield.vox] -> index 2437  (models/mymod/RathaShield.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/RathaShield_FP.vox] -> index 2438  (models/mymod/RathaShield_FP.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/RathaSpear.vox] -> index 2439  (models/mymod/RathaSpear.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/RathaSpear_FP.vox] -> index 2440  (models/mymod/RathaSpear_FP.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/NargaBattleAxe.vox] -> index 2441  (models/mymod/NargaBattleAxe.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/NargaBattleAxe_FP.vox] -> index 2442  (models/mymod/NargaBattleAxe_FP.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/NargaMace.vox] -> index 2443  (models/mymod/NargaMace.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/NargaMace_FP.vox] -> index 2444  (models/mymod/NargaMace_FP.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/NargaShield.vox] -> index 2445  (models/mymod/NargaShield.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/NargaShield_FP.vox] -> index 2446  (models/mymod/NargaShield_FP.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/NargaSpear.vox] -> index 2447  (models/mymod/NargaSpear.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/NargaSpear_FP.vox] -> index 2448  (models/mymod/NargaSpear_FP.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/NargaSword.vox] -> index 2449  (models/mymod/NargaSword.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/NargaSword_FP.vox] -> index 2450  (models/mymod/NargaSword_FP.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/Pelt.vox] -> index 2451  (models/mymod/Pelt.vox)
+[20:47:50] INFO  [MODELS  ]   model [models/mymod/MonsterBone.vox] -> index 2452  (models/mymod/MonsterBone.vox)
+[20:47:50] INFO  [MODELS  ]   model [sam_builtin/workbench/Hunters_Toolkit.vox] -> index 2453  (sam_builtin/workbench/Hunters_Toolkit.vox)
+[20:47:50] INFO  [MODELS  ]   model [sam_builtin/workbench/Hunters_Toolkit_FP.vox] -> index 2454  (sam_builtin/workbench/Hunters_Toolkit_FP.vox)
+[20:47:50] INFO  [MODELS  ] Registered 44 custom model(s); model table 2411 -> 2455.
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:poison_bulwark] model 'models/mymod/GypShield.vox' -> model index 2411
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:poison_bulwark] model_fp 'models/mymod/GypShield_FP.vox' -> model index 2412
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:eisenleib] model 'models/mymod/GoreBattleAxe.vox' -> model index 2413
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:eisenleib] model_fp 'models/mymod/GoreBattleAxe_FP.vox' -> model index 2414
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:wuchtblick] model 'models/mymod/GoreMace.vox' -> model index 2415
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:wuchtblick] model_fp 'models/mymod/GoreMace_FP.vox' -> model index 2416
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:eiferschild] model 'models/mymod/GoreShield.vox' -> model index 2417
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:eiferschild] model_fp 'models/mymod/GoreShield_FP.vox' -> model index 2418
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:leumundslist] model 'models/mymod/GoreSpear.vox' -> model index 2419
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:leumundslist] model_fp 'models/mymod/GoreSpear_FP.vox' -> model index 2420
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:sucher_ankh] model 'models/mymod/GoreSword.vox' -> model index 2421
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:sucher_ankh] model_fp 'models/mymod/GoreSword_FP.vox' -> model index 2422
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:poison_axe] model 'models/mymod/GypBattleAxe.vox' -> model index 2423
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:poison_axe] model_fp 'models/mymod/GypBattleAxe_FP.vox' -> model index 2424
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:venom_monster] model 'models/mymod/GypMace.vox' -> model index 2425
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:venom_monster] model_fp 'models/mymod/GypMace_FP.vox' -> model index 2426
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:dual_sided_blade] model 'models/mymod/GypSword.vox' -> model index 2427
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:dual_sided_blade] model_fp 'models/mymod/GypSword_FP.vox' -> model index 2428
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:arcane_strike] model 'models/mymod/GypSpear.vox' -> model index 2429
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:arcane_strike] model_fp 'models/mymod/GypSpear_FP.vox' -> model index 2430
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:wyvern_axe] model 'models/mymod/RathaBattleAxe.vox' -> model index 2431
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:wyvern_axe] model_fp 'models/mymod/RathaBattleAxe_FP.vox' -> model index 2432
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:djinn] model 'models/mymod/Rathasword.vox' -> model index 2433
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:djinn] model_fp 'models/mymod/Rathasword_FP.vox' -> model index 2434
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:red_bludgeon] model 'models/mymod/RathaMace.vox' -> model index 2435
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:red_bludgeon] model_fp 'models/mymod/RathaMace_FP.vox' -> model index 2436
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:red_hook] model 'models/mymod/RathaShield.vox' -> model index 2437
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:red_hook] model_fp 'models/mymod/RathaShield_FP.vox' -> model index 2438
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:rathmaul] model 'models/mymod/RathaSpear.vox' -> model index 2439
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:rathmaul] model_fp 'models/mymod/RathaSpear_FP.vox' -> model index 2440
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:hidden_axe] model 'models/mymod/NargaBattleAxe.vox' -> model index 2441
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:hidden_axe] model_fp 'models/mymod/NargaBattleAxe_FP.vox' -> model index 2442
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:hidden_breaker] model 'models/mymod/NargaMace.vox' -> model index 2443
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:hidden_breaker] model_fp 'models/mymod/NargaMace_FP.vox' -> model index 2444
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:hidden_bulwark] model 'models/mymod/NargaShield.vox' -> model index 2445
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:hidden_bulwark] model_fp 'models/mymod/NargaShield_FP.vox' -> model index 2446
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:hidden_scythe] model 'models/mymod/NargaSpear.vox' -> model index 2447
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:hidden_scythe] model_fp 'models/mymod/NargaSpear_FP.vox' -> model index 2448
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:hidden_gemini] model 'models/mymod/NargaSword.vox' -> model index 2449
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:hidden_gemini] model_fp 'models/mymod/NargaSword_FP.vox' -> model index 2450
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:pelt] model 'models/mymod/Pelt.vox' -> model index 2451
+[20:47:50] INFO  [ITEMS   ] Item [mhclass:monster_bone] model 'models/mymod/MonsterBone.vox' -> model index 2452
+[20:47:50] INFO  [ITEMS   ] Item [sam:hunters_workbench] model 'sam_builtin/workbench/Hunters_Toolkit.vox' -> model index 2453
+[20:47:50] INFO  [ITEMS   ] Item [sam:hunters_workbench] model_fp 'sam_builtin/workbench/Hunters_Toolkit_FP.vox' -> model index 2454
+[20:47:54] INFO  [CLASSES ] Applied stats for [mhclass:monster_hunter] (STR 2 DEX 0 CON 2 INT -4 PER 2 CHR -2 HP 10 MP 0 GOLD 0), 8 skill(s).
+[20:47:54] INFO  [CLASSES ] class [mhclass:monster_hunter] granted CUSTOM starting item 'mhclass:djinn' (runtime slot 5011).
+[20:47:54] INFO  [CLASSES ] class [mhclass:monster_hunter] granted CUSTOM starting item 'mhclass:poison_bulwark' (runtime slot 5000).
+[20:47:54] INFO  [CLASSES ] class [mhclass:monster_hunter] granted CUSTOM starting item 'sam:hunters_workbench' (runtime slot 6000).
+[20:47:54] INFO  [CLASSES ] Applied loadout for [mhclass:monster_hunter]: 9 item stack(s).
+[20:47:54] INFO  [CLASSES ] Applied stats for [mhclass:monster_hunter] (STR 2 DEX 0 CON 2 INT -4 PER 2 CHR -2 HP 10 MP 0 GOLD 0), 8 skill(s).
+[20:47:54] INFO  [CLASSES ] class [mhclass:monster_hunter] granted CUSTOM starting item 'mhclass:djinn' (runtime slot 5011).
+[20:47:54] INFO  [CLASSES ] class [mhclass:monster_hunter] granted CUSTOM starting item 'mhclass:poison_bulwark' (runtime slot 5000).
+[20:47:54] INFO  [CLASSES ] class [mhclass:monster_hunter] granted CUSTOM starting item 'sam:hunters_workbench' (runtime slot 6000).
+[20:47:54] INFO  [CLASSES ] Applied loadout for [mhclass:monster_hunter]: 9 item stack(s).
+
+── SESSION SUMMARY ─────────────────────────────────────
+  Duration:       0m 25s
+  Hooks fired:    0 (Lua+JS dispatches, 0 script deliveries)
+  API calls:      0
+  Script errors:  0
+  Warnings:       0 (gameplay)
+  Errors:         0 (gameplay)
+╚══════════════════════════════════════════════════════╝

@@ -4,8 +4,10 @@
 
 #include "main.hpp"
 
+#include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <unordered_map>
 #include <vector>
 
@@ -77,6 +79,50 @@ public:
 		//! checks type is a gamepad-adjacent input (i.e not keyboard or mouse)
 		bool isBindingUsingGamepad() const { return (type != KEYBOARD && type != MOUSE_BUTTON && type != INVALID); }
 		bool isBindingUsingKeyboard() const { return (type == KEYBOARD || type == MOUSE_BUTTON); }
+	};
+
+	//! Pointer-free action state used by deterministic logical replay. Physical
+	//! binding configuration remains local and is not changed by applying it.
+	struct replay_action_state_t
+	{
+		std::string action;
+		float analog = 0.f;
+		bool binary = false;
+		bool consumed = false;
+		Uint32 heldTicks = 0;
+	};
+
+	//! A validated logical-action snapshot staged without changing the live Input.
+	//! Prepare it before an irreversible world publication, then publish on the
+	//! same Input instance while its configured action set remains unchanged.
+	class PreparedReplaySnapshot
+	{
+	public:
+		PreparedReplaySnapshot() = default;
+		PreparedReplaySnapshot(const PreparedReplaySnapshot&) = delete;
+		PreparedReplaySnapshot& operator=(const PreparedReplaySnapshot&) = delete;
+		PreparedReplaySnapshot(PreparedReplaySnapshot&& other) noexcept;
+		PreparedReplaySnapshot& operator=(PreparedReplaySnapshot&& other) noexcept;
+
+		bool readyForPublication() const noexcept;
+		bool publish() noexcept;
+
+	private:
+		friend class Input;
+		struct staged_action_state_t
+		{
+			binding_t* binding = nullptr;
+			float analog = 0.f;
+			bool binary = false;
+			bool consumed = false;
+			Uint32 heldTicks = 0;
+		};
+
+		Input* owner_ = nullptr;
+		std::uint64_t actionSetRevision_ = 0;
+		bool disabled_ = false;
+		bool prepared_ = false;
+		std::vector<staged_action_state_t> actions_;
 	};
 
 	//! useful way to get direct access to bindings
@@ -200,7 +246,24 @@ public:
 	//! same local player.
 	void setSemanticInput(const char* action, float analog, bool binary);
 	void setSemanticInput(const std::string& action, float analog, bool binary);
+	void clearSemanticInput(const char* action);
+	void clearSemanticInput(const std::string& action);
 	void clearSemanticInputs();
+
+	//! Atomically replace the callback-visible action state for an exact logical
+	//! replay tick. The snapshot must contain each configured action exactly once.
+	bool applyReplaySnapshot(
+		const std::vector<replay_action_state_t>& snapshot,
+		bool snapshotDisabled,
+		std::string& error);
+
+	//! Validate and allocate a logical snapshot token without changing this Input.
+	//! The token is invalidated if the configured action set is structurally changed.
+	bool prepareReplaySnapshot(
+		const std::vector<replay_action_state_t>& snapshot,
+		bool snapshotDisabled,
+		PreparedReplaySnapshot& prepared,
+		std::string& error);
 
 	//! updates the state of release consumed variable on bindings (needs to happen exactly once per game tick)
 	void updateReleaseConsumed();
@@ -304,6 +367,7 @@ private:
 		}
 	};
 	std::unordered_map<std::string, binding_t, BindingHash> bindings;
+	std::uint64_t actionSetRevision = 0;
 	struct semantic_input_t
 	{
 		float analog = 0.f;

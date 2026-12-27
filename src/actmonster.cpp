@@ -33,6 +33,10 @@
 #include "ui/MainMenu.hpp"
 #include "menu.hpp"
 #include "custom_dialogue_document.hpp"
+#ifdef SAM_FRAMEWORK_ENABLED
+#include "sam/framework/sam_loot.hpp"
+#include "sam/framework/sam_races.hpp"
+#endif
 #include "quest_ownership.hpp"
 #ifdef SAM_FRAMEWORK_ENABLED
 #include "sam/sam_item_registry_foundation.hpp"
@@ -399,6 +403,25 @@ struct PendingCustomDialogueChoiceState
 
 static PendingCustomDialogueChoiceState
 	pendingCustomDialogueChoices[MAXPLAYERS];
+
+bool customDialogueHasPendingChoiceForPlayer(const int player) noexcept
+{
+	return player >= 0 && player < MAXPLAYERS
+		&& pendingCustomDialogueChoices[player].active;
+}
+
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+void automatiaSetPendingCustomDialogueChoiceForTesting(
+	const int player,
+	const bool active
+) noexcept
+{
+	if (player >= 0 && player < MAXPLAYERS)
+	{
+		pendingCustomDialogueChoices[player].active = active;
+	}
+}
+#endif
 
 /*
  * Normalize an editor-authored dialogue ID before using it as a file
@@ -6393,6 +6416,14 @@ bool makeFollower(int monsterclicked, bool ringconflict, char namesays[64],
 			{
 				canAlly = true;
 			}
+#ifdef SAM_FRAMEWORK_ENABLED
+			if ( !my->isBossMonster() && my->monsterAllySummonRank == 0
+				&& !my->monsterIsTinkeringCreation() && !my->isInertMimic()
+				&& SAMRaces::canRecruit(stats[monsterclicked]->playerRace, race, stats[monsterclicked]->stat_appearance) )
+			{
+				canAlly = true;
+			}
+#endif
 			if ( stats[monsterclicked]->mask && stats[monsterclicked]->mask->type == MASK_MOUTH_ROSE
 				&& players[monsterclicked]->entity->effectShapeshift == NOTHING )
 			{
@@ -6435,6 +6466,14 @@ bool makeFollower(int monsterclicked, bool ringconflict, char namesays[64],
 				messagePlayer(monsterclicked, MESSAGE_INTERACTION, Language::get(3481), myStats->name);
 			}
 		}
+#ifdef SAM_FRAMEWORK_ENABLED
+		if ( !my->isBossMonster() && my->monsterAllySummonRank == 0
+			&& !my->monsterIsTinkeringCreation() && !my->isInertMimic()
+			&& SAMRaces::canRecruit(stats[monsterclicked]->playerRace, race, stats[monsterclicked]->stat_appearance) )
+		{
+			tryAlly = true;
+		}
+#endif
 		if ( tryAlly )
 		{
 			if ( myStats->leader_uid == 0 )
@@ -6664,6 +6703,7 @@ bool makeFollower(int monsterclicked, bool ringconflict, char namesays[64],
 
 	node_t* newNode = list_AddNodeLast(&stats[monsterclicked]->FOLLOWERS);
 	newNode->deconstructor = &defaultDeconstructor;
+	newNode->size = sizeof(Uint32);
 	Uint32* myuid = (Uint32*) (malloc(sizeof(Uint32)));
 	newNode->element = myuid;
 	*myuid = my->getUID();
@@ -7464,6 +7504,13 @@ void actMonster(Entity* my)
 	{
 		return;
 	}
+	if (my->playableZStairTraversalActive)
+	{
+		my->vel_x = 0.0;
+		my->vel_y = 0.0;
+		my->vel_z = 0.0;
+		return;
+	}
 
 	if (movie || MainMenu::isCutsceneActive())
 	{
@@ -7638,6 +7685,10 @@ void actMonster(Entity* my)
 		myStats = my->getStats();
 		if (myStats)
 		{
+
+#ifdef SAM_FRAMEWORK_ENABLED
+			SAMLoot::ContextScope lootContext(SAMLoot::Monster, my->getUID(), -1, -1, myStats->type);
+#endif
 			myStats->monster_sound = NULL;
 			switch ( myStats->type )
 			{
@@ -7725,6 +7776,9 @@ void actMonster(Entity* my)
 					{
 						automatiaApplyInfiniteDungeonMonsterScaling(my);
 					}
+#ifdef SAM_FRAMEWORK_ENABLED
+			SAMLoot::afterMonsterInit(my, myStats);
+#endif
 		}
 
 		for ( Entity* bodypart : my->bodyparts )
@@ -16596,6 +16650,7 @@ bool forceFollower(Entity& leader, Entity& follower)
 
 	node_t* newNode = list_AddNodeLast(&leaderStats->FOLLOWERS);
 	newNode->deconstructor = &defaultDeconstructor;
+	newNode->size = sizeof(Uint32);
 	newNode->element = myuid;
 
 	follower.monsterState = 0;

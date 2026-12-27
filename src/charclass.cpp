@@ -12,6 +12,8 @@
 #include "main.hpp"
 #ifdef SAM_FRAMEWORK_ENABLED
 #include "sam/sam_class_registry_foundation.hpp"
+#include "sam/framework/sam_classes.hpp"
+#include "sam/framework/sam_races.hpp"
 #endif
 #include "game.hpp"
 #include "stat.hpp"
@@ -636,10 +638,10 @@ void initClassStats(const int classnum, void* myStats)
 	}
 
 #ifdef SAM_FRAMEWORK_ENABLED
-	SAMClassRegistryFoundation::applyStats(
-		classnum,
-		stat
-	);
+	if ( SAMClasses::getClass(classnum) )	{ SAMClasses::applyStats(classnum, stat); }
+	else	{ SAMClassRegistryFoundation::applyStats(classnum, stat); }
+	SAMClasses::applyPassives(classnum, stat);
+	SAMRaces::applyStats(stat->playerRace, stat);
 #endif
 
 	if ( gameModeManager.currentSession.challengeRun.isActive() )
@@ -3361,6 +3363,15 @@ void initClass(const int player)
 			free(item);
 		}
 	}
+#ifdef SAM_FRAMEWORK_ENABLED
+	else if ( SAMClasses::getClass(client_classes[player]) )
+	{
+		initClassStats(client_classes[player], stats[player]);
+		if ( !isLocalPlayer && multiplayer == CLIENT && intro == false ) { return; }
+		SAMClasses::applyLoadout(player);
+		SAMClasses::applySpells(player);
+	}
+#endif
 
 	stats[player]->OLDHP = stats[player]->HP;
 
@@ -3628,6 +3639,9 @@ void initClass(const int player)
 		{
 			addSpell(SPELL_DIVINE_ZEAL, player, true);
 		}
+		// SAM race spells must be added after initClass clears the player's spell list,
+		// and before the shared pass below places starting spells on the hotbar.
+		SAMRaces::applySpells(player);
 
 		//printlog("spell size: %d", list_Size(&spellList));
 		// move default items to the right

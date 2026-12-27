@@ -17,7 +17,10 @@ See LICENSE for details.
 #ifdef SAM_FRAMEWORK_ENABLED
 #include "sam/sam_item_registry_foundation.hpp"
 #include "sam/framework/sam_combat.hpp"
+#include "sam/framework/sam_rules.hpp"
+#include "sam/framework/sam_lua_runtime.hpp"
 #include "sam/framework/sam_items.hpp"
+#include "sam/framework/sam_races.hpp"
 #endif
 #include "monster.hpp"
 #include "engine/audio/sound.hpp"
@@ -34,6 +37,10 @@ See LICENSE for details.
 #endif
 #include "player.hpp"
 #include "scores.hpp"
+
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+void automatiaTestRecordSentinelUid(Entity* entity);
+#endif
 #include "menu.hpp"
 #include "mod_tools.hpp"
 #include "interface/ui.hpp"
@@ -45,6 +52,29 @@ See LICENSE for details.
 #include "light.hpp"
 #include "status_effect_owner_encoding.hpp"
 #include "world_state.hpp"
+#include "automatia_entity_deletion_diagnostics.hpp"
+
+static int engineXpThreshold(int level)
+{
+#ifdef SAM_FRAMEWORK_ENABLED
+	return SAMRules::xpThreshold(level);
+#else
+	return 100;
+#endif
+}
+
+static Sint32 applySamStatModifier(const Stat* stat, const Entity* entity,
+	int kind, Sint32 value)
+{
+#ifdef SAM_FRAMEWORK_ENABLED
+	return static_cast<Sint32>(SAMRules::apply(stat, entity, kind, value));
+#else
+	(void)stat;
+	(void)entity;
+	(void)kind;
+	return value;
+#endif
+}
 /*-------------------------------------------------------------------------------
 
 Entity::Entity)
@@ -66,10 +96,21 @@ void Entity::setUID(Uint32 new_uid)
     }
     if (owner)
     {
-        owner->entities_map.erase(uid);
+        const auto registered = owner->entities_map.find(uid);
+        if (registered != owner->entities_map.end()
+            && registered->second == mynode)
+        {
+            owner->entities_map.erase(registered);
+        }
         owner->entities_map.insert({new_uid, mynode});
     }
     uid = new_uid;
+#if defined(AUTOMATIA_GAME_TEST_SEAMS)
+    if (static_cast<Sint32>(new_uid) == -3)
+    {
+        automatiaTestRecordSentinelUid(this);
+    }
+#endif
 }
 
 bool Entity::setPlayableFloor(const PlayableFloorId newPlayableFloor)
@@ -238,112 +279,6 @@ const std::vector<ClassBaseGrowths::ClassHPMPValues> ClassBaseGrowths::classBase
 	{3,		4,		3,		3}, //CLASS_HERMIT,
 	{3,		3,		3,		3}  //CLASS_PALADIN
 };
-
-Entity::~Entity()
-{
-	node_t* node;
-	//node_t *node2;
-	int i;
-	//deleteent_t *deleteent;
-
-	// remove any remaining "parent" references
-	/*if( entity->mynode != NULL ) {
-	if( entity->mynode->list != NULL ) {
-	for( node2=entity->mynode->list->first; node2!=NULL; node2=node2->next ) {
-	Entity *entity2 = (Entity *)node2->element;
-	if( entity2 != entity && entity2 != NULL )
-	if( entity2->parent == entity )
-	entity2->parent = NULL;
-	}
-	}
-	}*/
-
-	//Remove me from the
-	if ( myCreatureListNode )
-	{
-		list_RemoveNode(myCreatureListNode);
-		myCreatureListNode = nullptr;
-	}
-	if ( myWorldUIListNode )
-	{
-		list_RemoveNode(myWorldUIListNode);
-		myWorldUIListNode = nullptr;
-	}
-	if ( myTileListNode )
-	{
-		list_RemoveNode(myTileListNode);
-		myTileListNode = nullptr;
-	}
-	if ( string )
-	{
-		free(string);
-		string = nullptr;
-	}
-
-#ifdef USE_FMOD
-	if ( entity_sound )
-	{
-		entity_sound->stop();
-		entity_sound = nullptr;
-	}
-#endif
-
-	// alert clients of the entity's deletion
-	if ( multiplayer == SERVER && !loading )
-	{
-		if ( mynode && mynode->list == map.entities && uid != 0 && flags[NOUPDATE] == false )
-		{
-			for ( i = 1; i < MAXPLAYERS; ++i )
-			{
-				if ( client_disconnected[i] == true || players[i]->isLocalPlayer() )
-				{
-					continue;
-				}
-
-				// send the delete entity command to the client
-				strcpy((char*)net_packet->data, "ENTD");
-				SDLNet_Write32((Uint32)uid, &net_packet->data[4]);
-				net_packet->address.host = net_clients[i - 1].host;
-				net_packet->address.port = net_clients[i - 1].port;
-				net_packet->len = 8;
-				sendPacketSafe(net_sock, -1, net_packet, i - 1);
-			}
-		}
-	}
-
-	// set appropriate player pointer to NULL
-	for ( i = 0; i < MAXPLAYERS; ++i )
-	{
-		if ( players[i] )
-		{
-			if ( this == players[i]->entity )
-			{
-				players[i]->entity = nullptr;    //TODO: PLAYERSWAP VERIFY. Should this do anything to the player itself?
-				players[i]->cleanUpOnEntityRemoval();
-			}
-			if ( this == players[i]->ghost.my )
-			{
-				players[i]->ghost.my = nullptr;
-				players[i]->ghost.reset();
-			}
-		}
-	}
-	// destroy my children
-	list_FreeAll(&this->children);
-
-	node = list_AddNodeLast(&entitiesdeleted);
-	node->element = this;
-	node->deconstructor = &emptyDeconstructor;
-
-	if ( clientStats )
-	{
-		delete clientStats;
-	}
-	if ( entity_rng )
-	{
-		delete entity_rng;
-	}
-}
 
 /*-------------------------------------------------------------------------------
 
@@ -4301,7 +4236,7 @@ void Entity::handleEffects(Stat* myStats)
 		myStats->EXP = 0;
 	}
 
-	int expToLevel = 100/* + 10 * ((myStats->LVL) / 10)*/;
+	int expToLevel = engineXpThreshold(myStats->LVL);
 
 	// level ups
 	if ( myStats->EXP >= expToLevel )
@@ -8695,6 +8630,9 @@ Sint32 Entity::getAttack(Entity* my, Stat* myStats, bool isPlayer, int chargeMod
 		attack *= 1.0 - mult;
 	}
 
+#ifdef SAM_FRAMEWORK_ENABLED
+	attack = static_cast<Sint32>(SAMRules::apply(myStats, my, SAMRules::SAM_ST_ATTACK, attack));
+#endif
 	return attack;
 }
 
@@ -9091,6 +9029,9 @@ Sint32 statGetSTR(Stat* entitystats, Entity* my)
 		}
 	}
 
+#ifdef SAM_FRAMEWORK_ENABLED
+	STR = static_cast<Sint32>(SAMRules::apply(entitystats, my, SAMRules::SAM_ST_STR, STR));
+#endif
 	return STR;
 }
 
@@ -9125,11 +9066,19 @@ Sint32 statGetDEX(Stat* entitystats, Entity* my)
 	// paralyzed
 	if ( entitystats->getEffectActiveUnchecked(EFF_PARALYZED) )
 	{
+	#ifdef SAM_FRAMEWORK_ENABLED
+		return applySamStatModifier(entitystats, my, SAMRules::SAM_ST_DEX, -10);
+	#else
 		return -10;
+	#endif
 	}
 	if ( entitystats->getEffectActiveUnchecked(EFF_ASLEEP) )
 	{
+	#ifdef SAM_FRAMEWORK_ENABLED
+		return applySamStatModifier(entitystats, my, SAMRules::SAM_ST_DEX, -10);
+	#else
 		return -10;
+	#endif
 	}
 
 	const Uint8 vampiricAura = entitystats->getEffectActiveUnchecked(EFF_VAMPIRICAURA);
@@ -9409,6 +9358,9 @@ Sint32 statGetDEX(Stat* entitystats, Entity* my)
 			DEX += 3;
 		}
 	}
+#ifdef SAM_FRAMEWORK_ENABLED
+	DEX = applySamStatModifier(entitystats, my, SAMRules::SAM_ST_DEX, DEX);
+#endif
 	return DEX;
 }
 
@@ -9591,6 +9543,9 @@ Sint32 statGetCON(Stat* entitystats, Entity* my)
 		}
 	}
 
+#ifdef SAM_FRAMEWORK_ENABLED
+	CON = static_cast<Sint32>(SAMRules::apply(entitystats, my, SAMRules::SAM_ST_CON, CON));
+#endif
 	return CON;
 }
 
@@ -9715,6 +9670,9 @@ Sint32 statGetINT(Stat* entitystats, Entity* my)
 	{
 		INT -= std::max(8, static_cast<int>(INT * 0.25));
 	}
+#ifdef SAM_FRAMEWORK_ENABLED
+	INT = static_cast<Sint32>(SAMRules::apply(entitystats, my, SAMRules::SAM_ST_INT, INT));
+#endif
 	return INT;
 }
 
@@ -9896,6 +9854,9 @@ Sint32 statGetPER(Stat* entitystats, Entity* my)
 	{
 		PER = 0;
 	}
+#ifdef SAM_FRAMEWORK_ENABLED
+	PER = static_cast<Sint32>(SAMRules::apply(entitystats, my, SAMRules::SAM_ST_PER, PER));
+#endif
 	return PER;
 }
 
@@ -9995,6 +9956,9 @@ Sint32 statGetCHR(Stat* entitystats, Entity* my)
 	{
 		CHR += std::max(4, static_cast<int>(CHR * .25));
 	}
+#ifdef SAM_FRAMEWORK_ENABLED
+	CHR = static_cast<Sint32>(SAMRules::apply(entitystats, my, SAMRules::SAM_ST_CHR, CHR));
+#endif
 	return CHR;
 }
 
@@ -13536,6 +13500,19 @@ void Entity::attack(int pose, int charge, Entity* target)
 					if ( hitstats )
 					{
 						Sint32 damageTaken = oldHP - hitstats->HP;
+#ifdef SAM_FRAMEWORK_ENABLED
+						// Only an equipped melee weapon can inflict its SAM on-hit effect.
+						// This branch has already resolved the target's actual damage.
+						if ( damageTaken > 0 && hitstats->HP > 0
+							&& myStats->weapon && !shapeshifted
+							&& itemCategory(myStats->weapon) == WEAPON
+							&& pose != PLAYER_POSE_GOLEM_SMASH
+							&& pose != MONSTER_POSE_GOLEM_SMASH
+							&& pose != MONSTER_POSE_BUGBEAR_SHIELD )
+						{
+							SAMCombat::applyItemOnHit(myStats->weapon->type, this, hit.entity, hitstats);
+						}
+#endif
 						if ( damageTaken > 0 && hitstats->getEffectActiveUnchecked(EFF_DEFY_FLESH) )
 						{
 							hit.entity->defyFleshProc(this);
@@ -17480,7 +17457,11 @@ int AC(Stat* stat)
 		{
 			if ( stat == stats[i] ) // is a player stat pointer.
 			{
-				return armor; // shapeshifted players do not benefit from shield defense/proficiency.
+			#ifdef SAM_FRAMEWORK_ENABLED
+				return applySamStatModifier(stat, playerEntity, SAMRules::SAM_ST_AC, armor);
+			#else
+				return armor;
+			#endif
 			}
 		}
 	}
@@ -17528,7 +17509,11 @@ int AC(Stat* stat)
 		armor *= 2;
 	}
 
+	#ifdef SAM_FRAMEWORK_ENABLED
+	return applySamStatModifier(stat, playerEntity, SAMRules::SAM_ST_AC, armor);
+	#else
 	return armor;
+	#endif
 }
 
 /*-------------------------------------------------------------------------------
@@ -18571,7 +18556,8 @@ void Entity::awardXP(Entity* src, bool share, bool root)
 									{
 										int oldGain = gain;
 										gain *= inspirationMult;
-										if ( ((followerStats->EXP + gain) >= 100) && ((followerStats->EXP + (oldGain)) < 100) )
+						if ( ((followerStats->EXP + gain) >= engineXpThreshold(followerStats->LVL))
+							&& ((followerStats->EXP + oldGain) < engineXpThreshold(followerStats->LVL)) )
 										{
 											// inspiration caused us to level
 											steamAchievementEntity(this, "BARONY_ACH_BY_EXAMPLE");
@@ -18591,7 +18577,8 @@ void Entity::awardXP(Entity* src, bool share, bool root)
 									{
 										int oldGain = gain;
 										gain *= inspirationMult;
-										if ( ((followerStats->EXP + gain) >= 100) && ((followerStats->EXP + oldGain) < 100) )
+						if ( ((followerStats->EXP + gain) >= engineXpThreshold(followerStats->LVL))
+							&& ((followerStats->EXP + oldGain) < engineXpThreshold(followerStats->LVL)) )
 										{
 											// inspiration caused us to level
 											steamAchievementEntity(this, "BARONY_ACH_BY_EXAMPLE");
@@ -18634,7 +18621,8 @@ void Entity::awardXP(Entity* src, bool share, bool root)
 		{
 			int oldGain = gain;
 			gain *= inspirationMult;
-			if ( ((destStats->EXP + gain) >= 100) && ((destStats->EXP + xpGain) < 100) )
+			if ( ((destStats->EXP + gain) >= engineXpThreshold(destStats->LVL))
+				&& ((destStats->EXP + xpGain) < engineXpThreshold(destStats->LVL)) )
 			{
 				// inspiration caused us to level
 				if ( behavior == &actMonster )
@@ -19930,6 +19918,23 @@ bool Entity::checkEnemy(Entity* your, Stat* suppliedMyStats, Stat* suppliedYourS
 	}
 
 	// confused monsters mistake their allegiances
+	// Custom race allegiance is applied after the ordinary body table so it can
+	// express allies/enemies for any host body. Keep it before the confusion flip,
+	// and let player-led monsters inherit their leader's relationship above.
+#ifdef SAM_FRAMEWORK_ENABLED
+	if ( myIsPlayer && yourIsMonster && !yourHasPlayerLeader
+		&& myStats->stat_appearance == 0 )
+	{
+		const int relation = SAMRaces::declaredAllegiance(myStats->playerRace, yourStats->type);
+		if ( relation >= 0 ) { result = (relation == 0); }
+	}
+	else if ( yourIsPlayer && myIsMonster && !myHasPlayerLeader
+		&& yourStats->stat_appearance == 0 )
+	{
+		const int relation = SAMRaces::declaredAllegiance(yourStats->playerRace, myStats->type);
+		if ( relation >= 0 ) { result = (relation == 0); }
+	}
+#endif
 	if ( myStats->getEffectActiveUnchecked(EFF_CONFUSED) )
 	{
 		if ( myStats->type == AUTOMATON && yourStats->type == AUTOMATON 
@@ -20519,6 +20524,21 @@ bool Entity::checkFriend(Entity* your, Stat* suppliedMyStats, Stat* suppliedYour
 		}
 	}
 
+	// Match checkEnemy's race override after leader inheritance and body defaults.
+#ifdef SAM_FRAMEWORK_ENABLED
+	if ( myIsPlayer && yourIsMonster && !yourHasPlayerLeader
+		&& myStats->stat_appearance == 0 )
+	{
+		const int relation = SAMRaces::declaredAllegiance(myStats->playerRace, yourStats->type);
+		if ( relation >= 0 ) { result = (relation == 1); }
+	}
+	else if ( yourIsPlayer && myIsMonster && !myHasPlayerLeader
+		&& yourStats->stat_appearance == 0 )
+	{
+		const int relation = SAMRaces::declaredAllegiance(yourStats->playerRace, myStats->type);
+		if ( relation >= 0 ) { result = (relation == 1); }
+	}
+#endif
 	return result;
 }
 
@@ -24685,6 +24705,19 @@ bool Entity::setEffect(int effect, std::variant<bool, Uint8> value, int duration
 	}
 
 	Uint8 effectStrength = std::holds_alternative<bool>(value) ? (std::get<bool>(value) ? 1 : 0) : std::get<Uint8>(value);
+	int effectDuration = duration;
+#ifdef SAM_FRAMEWORK_ENABLED
+	int gatedStrength = effectStrength;
+	const std::string effectName = SAMLua::effectNameFromId(effect);
+	if ( !SAMRules::effectGate(this, effect, effectName.c_str(),
+		&gatedStrength, &effectDuration,
+		myStats->getEffectActiveUnchecked(effect) != 0) )
+	{
+		return false;
+	}
+	effectStrength = static_cast<Uint8>(gatedStrength);
+	duration = effectDuration;
+#endif
 	if ( effectStrength > 0 )
 	{
 		switch ( effect )
@@ -29262,105 +29295,6 @@ bool monsterNameIsGeneric(Stat& monsterStats)
 	return false;
 }
 
-TileEntityListHandler::AdditionalFloorGrid::~AdditionalFloorGrid()
-{
-    for (auto& tile : tiles)
-    {
-        if (tile.second)
-        {
-            list_FreeAll(tile.second.get());
-        }
-    }
-}
-
-list_t* TileEntityListHandler::getTileListForFloor(
-    const int x,
-    const int y,
-    const PlayableFloorId playableFloor,
-    const bool createFloor)
-{
-    if (x < 0 || x >= kMaxMapDimension || y < 0 || y >= kMaxMapDimension)
-    {
-        return nullptr;
-    }
-
-    if (playableFloor == DEFAULT_PLAYABLE_FLOOR)
-    {
-        return &gridEntities[x][y];
-    }
-
-    AdditionalFloorGrid* floorGrid = nullptr;
-    if (playableFloor >= 0
-        && playableFloor < static_cast<PlayableFloorId>(MAX_PLAYABLE_FLOORS_PER_MAP))
-    {
-        floorGrid = additionalFloorGridCache[static_cast<std::size_t>(playableFloor)];
-    }
-
-    auto floorIt = additionalFloorGrids.end();
-    if (!floorGrid)
-    {
-        floorIt = additionalFloorGrids.find(playableFloor);
-        if (floorIt == additionalFloorGrids.end())
-        {
-            if (!createFloor)
-            {
-                return nullptr;
-            }
-            floorIt = additionalFloorGrids.emplace(
-                playableFloor,
-                std::unique_ptr<AdditionalFloorGrid>(new AdditionalFloorGrid())).first;
-        }
-        floorGrid = floorIt->second.get();
-        if (playableFloor >= 0
-            && playableFloor < static_cast<PlayableFloorId>(MAX_PLAYABLE_FLOORS_PER_MAP))
-        {
-            additionalFloorGridCache[static_cast<std::size_t>(playableFloor)] = floorGrid;
-        }
-    }
-
-    const int index = y + x * kMaxMapDimension;
-    auto tileIt = floorGrid->tiles.find(index);
-    if (tileIt == floorGrid->tiles.end())
-    {
-        if (!createFloor)
-        {
-            return nullptr;
-        }
-        std::unique_ptr<list_t> tile(new list_t{});
-        tile->first = nullptr;
-        tile->last = nullptr;
-        tileIt = floorGrid->tiles.emplace(index, std::move(tile)).first;
-    }
-    return tileIt->second.get();
-}
-
-node_t* TileEntityListHandler::addEntity(Entity& entity)
-{
-    if (entity.myTileListNode)
-    {
-        return nullptr;
-    }
-
-    if (static_cast<Sint32>(entity.getUID()) <= -3)
-    {
-        return nullptr;
-    }
-
-    const int x = (static_cast<int>(entity.x) >> 4);
-    const int y = (static_cast<int>(entity.y) >> 4);
-    list_t* tileList = getTileListForFloor(x, y, entity.playableFloor, true);
-    if (!tileList)
-    {
-        return nullptr;
-    }
-
-    entity.myTileListNode = list_AddNodeLast(tileList);
-    entity.myTileListNode->element = &entity;
-    entity.myTileListNode->deconstructor = &emptyDeconstructor;
-    entity.myTileListNode->size = sizeof(Entity);
-    return entity.myTileListNode;
-}
-
 node_t* TileEntityListHandler::updateEntity(Entity& entity)
 {
     if (!entity.myTileListNode)
@@ -29421,32 +29355,6 @@ void TileEntityListHandler::clearTile(
     {
         list_FreeAll(tileList);
     }
-}
-
-void TileEntityListHandler::emptyGridEntities()
-{
-    for (int i = 0; i < kMaxMapDimension; ++i)
-    {
-        for (int j = 0; j < kMaxMapDimension; ++j)
-        {
-            list_FreeAll(&gridEntities[i][j]);
-        }
-    }
-    additionalFloorGridCache.fill(nullptr);
-    additionalFloorGrids.clear();
-}
-
-list_t* TileEntityListHandler::getTileList(const int x, const int y)
-{
-    return getTileListForFloor(x, y, DEFAULT_PLAYABLE_FLOOR, false);
-}
-
-list_t* TileEntityListHandler::getTileList(
-    const int x,
-    const int y,
-    const PlayableFloorId playableFloor)
-{
-    return getTileListForFloor(x, y, playableFloor, false);
 }
 
 /* returns list of entities within a radius, e.g 1 radius is a 3x3 area around given center. */

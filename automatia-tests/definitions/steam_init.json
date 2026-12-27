@@ -1,0 +1,10 @@
+{
+  "automatia_test_version": 1,
+  "name": "steam_init",
+  "type": "native",
+  "classification": "MULTIPLAYER_STEAM",
+  "steam_probe": "init",
+  "timeout_seconds": 30,
+  "result_mode": "process_exit",
+  "required": true
+}

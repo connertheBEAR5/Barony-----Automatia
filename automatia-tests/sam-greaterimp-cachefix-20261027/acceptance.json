@@ -1,0 +1,57 @@
+{
+  "tool": "sam_workshop_acceptance",
+  "workshop_root": "automatia-tests\\sam-single-greaterimp-root-20261027",
+  "barony_executable": "build-codex-master\\Release\\barony.exe",
+  "datadir": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Barony",
+  "watchdog_seconds": 180,
+  "mods_tested": 1,
+  "results": [
+    {
+      "workshop_id": "3788255639",
+      "name": "Greater Imp",
+      "namespace": "greater_imp",
+      "version": "1.0.0",
+      "framework_min_version": "0.1.0",
+      "custom_class_tested": "",
+      "custom_race_tested": "greater_imp:lesser_imp",
+      "status": "INTERACTIVE_CONTROLLED_EXIT",
+      "return_code": 2,
+      "mounted": true,
+      "elapsed_seconds": 105.8,
+      "process_log": "automatia-tests\\sam-greaterimp-cachefix-20261027\\3788255639.process.log",
+      "sam_log": "automatia-tests\\sam-greaterimp-cachefix-20261027\\3788255639.sam_log.txt",
+      "script_failure_lines": [],
+      "sam_declaration_errors": [],
+      "interactive_walk": {
+        "enabled": true,
+        "delay_seconds": 2,
+        "duration_seconds": 3,
+        "gameplay_state_reported_w_held": true,
+        "player_position_before": [
+          88.0,
+          136.0,
+          -1.0
+        ],
+        "player_position_during_walk": [
+          97.07762805049462,
+          136.0,
+          -1.0
+        ],
+        "player_position_after_release": [
+          104.61554096729307,
+          136.0,
+          -1.0
+        ],
+        "player_position_changed": true,
+        "controlled_quit_acknowledged": true,
+        "screenshot_count": 3,
+        "screenshots": [
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-greaterimp-cachefix-20261027\\profile\\automatia-evidence\\run-1793161296-1\\screenshots\\tick_000000000010_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-greaterimp-cachefix-20261027\\profile\\automatia-evidence\\run-1793161296-1\\screenshots\\tick_000000000025_computer_use.png",
+          "C:\\Users\\conne\\Barony-----Automatia\\automatia-tests\\sam-greaterimp-cachefix-20261027\\profile\\automatia-evidence\\run-1793161296-1\\screenshots\\tick_000000000040_computer_use.png"
+        ]
+      },
+      "error": ""
+    }
+  ]
+}

@@ -368,6 +368,7 @@ view_t cameras[MAXPLAYERS];
 view_t menucam;
 map_t map;
 voxel_t** models = nullptr;
+int automatiaStairVoxelModelIndex = -1;
 list_t button_l;
 list_t light_l;
 Uint32 mapseed;
@@ -646,16 +647,19 @@ void printlog(const char* str, ...)
     getTimeFormatted(getTime(), buffer, sizeof(buffer));
 
 	// print to the log
-	if ( newstr[strlen(newstr) - 1] != '\n' )
+	const size_t messageLength = strlen(newstr);
+	if ( messageLength > 0 && newstr[messageLength - 1] != '\n' )
 	{
-		int c = (int)strlen(newstr);
+		int c = static_cast<int>(messageLength);
 		newstr[c] = '\n';
 		newstr[c + 1] = 0;
 	}
 #ifndef NINTENDO
-	//fprintf( stderr, "%s", newstr );
-	fprintf( stderr, "[%s] %s", buffer, newstr );
-	fflush( stderr );
+	if ( logfile )
+	{
+		fprintf( logfile, "[%s] %s", buffer, newstr );
+		fflush( logfile );
+	}
 #endif
 	//fprintf( stdout, "%s", newstr );
 	fprintf( stdout, "[%s] %s", buffer, newstr );

@@ -152,6 +152,10 @@ struct SAMClassStatPatch
 class SAMClasses
 {
 public:
+	// "PRO_LEADERSHIP" -> the proficiency index (stat.hpp), or -1 for a name that is not one of the
+	// sixteen skills. A spell's learn_requirements use the same names a class's "skills" does.
+	static int skillIdFromName(const std::string& name);
+
 	// Read + register every class JSON declared in a mod manifest. Additive
 	// across manifests within one load cycle; call clear() first each cycle.
 	static void loadFromManifest(const SAMModManifest& manifest);
@@ -201,6 +205,14 @@ public:
 	static bool addClassPassive(int classnum, int effectId);
 	static bool removeClassPassive(int classnum, int effectId);
 
+	// The whole runtime overlay above -- every class patch and every class passive -- and a
+	// wholesale replace of it. For multiplayer: these tables are kept on every machine, and a
+	// joining client takes the host's copy whole (SAMRules does the wire), so a patch left
+	// over from an earlier singleplayer game on either machine cannot make the two disagree.
+	// Plain containers only, so this half stays free of the engine and builds into the editor.
+	static void overlaySnapshot(std::map<int, SAMClassStatPatch>& patches, std::map<int, std::vector<int>>& passives);
+	static void overlayReplace(const std::map<int, SAMClassStatPatch>& patches, const std::map<int, std::vector<int>>& passives);
+
 	// --- application into the running game (defined only in the game build) ---
 	// Apply attribute/skill deltas to a Stat (called from initClassStats). Does
 	// NOT clamp — the caller's unconditional clamp block still runs afterwards.
@@ -245,10 +257,15 @@ public:
 	static void applyPassives(int classnum, Stat* myStats);
 	// Grant starting items (called from initClass items chain).
 	static void applyLoadout(int player);
+	// (3.15.0) Grant a custom race's own starting_items, after the class's, for any class
+	// (called from initClass for a custom race with its abilities on, stat_appearance 0).
+	static void applyRaceLoadout(int player);
 
 	// Re-apply the class's hotbar pins after Barony's assignHotbarSlots() wipes the bar.
 	// Must be called at the END of ClassHotbarConfig_t::assignHotbarSlots.
 	static void reapplyHotbarPins(int player);
+	// The class item pins half of reapplyHotbarPins (the innate spells are placed after it).
+	static void reapplyClassItemPins(int player);
 	// Grant starting spells (called from initClass spells chain).
 	static void applySpells(int player);
 };

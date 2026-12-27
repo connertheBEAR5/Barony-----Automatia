@@ -3491,6 +3491,14 @@ Entity* spellEffectFlameSprite(Entity& caster, spellElement_t& element, real_t x
 bool Entity::spellEffectPreserveItem(Item* item)
 {
 	if ( !item ) { return false; }
+#ifdef SAM_FRAMEWORK_ENABLED
+	if ( static_cast<int>(item->type) >= 0
+		&& static_cast<int>(item->type) < NUM_ITEM_SLOTS
+		&& samItemIsUnbreakable(items[item->type].samTraits) )
+	{
+		return true;
+	}
+#endif
 	if ( Stat* myStats = getStats() )
 	{
 		if ( behavior != &actPlayer )

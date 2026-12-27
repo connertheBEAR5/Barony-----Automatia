@@ -22,6 +22,10 @@
 #include "magic/illusion_magic.hpp"
 #include "mod_tools.hpp"
 
+#include <exception>
+#include <limits>
+#include <cassert>
+
 int* pathMapFlying = NULL;
 int* pathMapGrounded = NULL;
 int pathMapZone = 1;
@@ -157,6 +161,7 @@ class GateGraph
 			| (static_cast<std::uint64_t>(second) << 32);
 	}
 public:
+	GateGraph() : mapSubzones(nullptr) {}
 	int* mapSubzones;
 	int numSubzones = 1;
 	static const int GATE_GRAPH_GROUNDED = 0;
@@ -208,11 +213,12 @@ public:
 	void buildGraph(const int parentMapType);
 	void fillPathMap(int x, int y);
 	bool generatePath(Entity* my, int x1, int y1, int x2, int y2);
-	void reset()
+	void reset() noexcept
 	{
 		if ( mapSubzones )
 		{
 			free(mapSubzones);
+			mapSubzones = nullptr;
 		}
 		gateNodes.clear();
 		gatesByZonePair.clear();
@@ -230,6 +236,56 @@ public:
 	{
 		edges[a].insert(b); // doubly linked
 		edges[b].insert(a);
+	}
+	void swapRuntimeState(GateGraph& other) noexcept
+	{
+		std::swap(mapSubzones, other.mapSubzones);
+		std::swap(numSubzones, other.numSubzones);
+		std::swap(parentMapType, other.parentMapType);
+		std::swap(bIsInit, other.bIsInit);
+		edges.swap(other.edges);
+		gateNodes.swap(other.gateNodes);
+		gatesByZonePair.swap(other.gatesByZonePair);
+		connectedZones.swap(other.connectedZones);
+	}
+	bool importCandidateGraph(const CandidateGateGraph& candidate,
+		const std::size_t cellCount, const int graphType)
+	{
+		if ( mapSubzones || candidate.subzones.size() != cellCount
+			|| candidate.numSubzones < 1
+			|| candidate.numSubzones > static_cast<int>(cellCount) + 1 )
+		{
+			return false;
+		}
+		mapSubzones = static_cast<int*>(calloc(cellCount, sizeof(int)));
+		if ( !mapSubzones )
+		{
+			return false;
+		}
+		try
+		{
+			std::copy(candidate.subzones.begin(), candidate.subzones.end(), mapSubzones);
+			numSubzones = candidate.numSubzones;
+			parentMapType = graphType;
+			for ( const CandidateGateNode& gate : candidate.gates )
+			{
+				addGate(gate.x, gate.y, gate.zone1, gate.zone2,
+					gate.uid, gate.direction);
+			}
+			for ( const auto& edge : candidate.edges )
+			{
+				addEdge(edge.first, edge.second);
+			}
+			// Leave connectedZones empty. isConnected() falls back to BFS over
+			// edges, avoiding the legacy all-pairs O(V^2) startup cache build.
+			bIsInit = true;
+		}
+		catch ( ... )
+		{
+			reset();
+			return false;
+		}
+		return true;
 	}
 	static GateNode_t defaultGate;
 	GateNode_t& getGate(int x, int y)
@@ -445,6 +501,309 @@ public:
 };
 GateGraph gateGraph[GateGraph::GATE_GRAPH_NUM_PATHMAPS];
 GateGraph::GateNode_t GateGraph::defaultGate(-1, -1, -1, -1, 0, GateGraph::DIR_EASTWEST);
+
+struct CandidatePathRuntimeBinding::Impl
+{
+	GateGraph candidateGraphs[GateGraph::GATE_GRAPH_NUM_PATHMAPS];
+	int* candidateGrounded = nullptr;
+	int* candidateFlying = nullptr;
+	int* displacedGrounded = nullptr;
+	int* displacedFlying = nullptr;
+	const Sint32* candidateTiles = nullptr;
+	list_t* candidateEntities = nullptr;
+	unsigned int candidateWidth = 0;
+	unsigned int candidateHeight = 0;
+	int candidatePathZone = 1;
+	int displacedPathZone = 1;
+	bool prepared = false;
+	bool isPublished = false;
+
+	~Impl()
+	{
+		detach();
+		free(candidateGrounded);
+		free(candidateFlying);
+	}
+
+	void clearPrepared() noexcept
+	{
+		for ( GateGraph& graph : candidateGraphs )
+		{
+			graph.reset();
+		}
+		free(candidateGrounded);
+		free(candidateFlying);
+		candidateGrounded = nullptr;
+		candidateFlying = nullptr;
+		candidateTiles = nullptr;
+		candidateEntities = nullptr;
+		candidateWidth = 0;
+		candidateHeight = 0;
+		candidatePathZone = 1;
+		prepared = false;
+	}
+
+	void detach() noexcept
+	{
+		if ( !isPublished )
+		{
+			return;
+		}
+		pathMapGrounded = displacedGrounded;
+		pathMapFlying = displacedFlying;
+		pathMapZone = displacedPathZone;
+		gateGraph[GateGraph::GATE_GRAPH_GROUNDED].swapRuntimeState(
+			candidateGraphs[GateGraph::GATE_GRAPH_GROUNDED]);
+		gateGraph[GateGraph::GATE_GRAPH_FLYING].swapRuntimeState(
+			candidateGraphs[GateGraph::GATE_GRAPH_FLYING]);
+		displacedGrounded = nullptr;
+		displacedFlying = nullptr;
+		isPublished = false;
+	}
+};
+
+CandidatePathRuntimeBinding::CandidatePathRuntimeBinding()
+	: impl(new (std::nothrow) Impl)
+{}
+
+CandidatePathRuntimeBinding::~CandidatePathRuntimeBinding() = default;
+CandidatePathRuntimeBinding::CandidatePathRuntimeBinding(
+	CandidatePathRuntimeBinding&&) noexcept = default;
+CandidatePathRuntimeBinding& CandidatePathRuntimeBinding::operator=(
+	CandidatePathRuntimeBinding&&) noexcept = default;
+
+bool CandidatePathRuntimeBinding::prepare(
+	const map_t& candidate, const CandidatePathMaps& pathMaps,
+	const CandidateGateGraphs& gateGraphs, std::string& error)
+{
+	error.clear();
+	if ( !impl )
+	{
+		error = "unable to allocate candidate path-runtime binding state";
+		return false;
+	}
+	if ( impl->isPublished )
+	{
+		error = "cannot replace candidate path runtime while it is published";
+		return false;
+	}
+	impl->clearPrepared();
+	if ( !candidate.tiles || !candidate.entities || candidate.width == 0
+		|| candidate.height == 0 || candidate.width > 256 || candidate.height > 256 )
+	{
+		error = "candidate path-runtime binding requires bounded map geometry";
+		return false;
+	}
+	const std::size_t cellCount = static_cast<std::size_t>(candidate.width)
+		* static_cast<std::size_t>(candidate.height);
+	if ( pathMaps.grounded.size() != cellCount
+		|| pathMaps.flying.size() != cellCount )
+	{
+		error = "candidate path-runtime binding requires complete grounded and flying maps";
+		return false;
+	}
+	try
+	{
+		impl->candidateGrounded = static_cast<int*>(calloc(cellCount, sizeof(int)));
+		impl->candidateFlying = static_cast<int*>(calloc(cellCount, sizeof(int)));
+		if ( !impl->candidateGrounded || !impl->candidateFlying )
+		{
+			error = "unable to allocate candidate path-zone publication buffers";
+			impl->clearPrepared();
+			return false;
+		}
+		std::copy(pathMaps.grounded.begin(), pathMaps.grounded.end(), impl->candidateGrounded);
+		std::copy(pathMaps.flying.begin(), pathMaps.flying.end(), impl->candidateFlying);
+		int maximumZone = 0;
+		for ( const int zone : pathMaps.grounded ) maximumZone = std::max(maximumZone, zone);
+		for ( const int zone : pathMaps.flying ) maximumZone = std::max(maximumZone, zone);
+		if ( maximumZone == std::numeric_limits<int>::max() )
+		{
+			error = "candidate path-zone counter overflows";
+			impl->clearPrepared();
+			return false;
+		}
+		impl->candidatePathZone = maximumZone + 1;
+		if ( !impl->candidateGraphs[GateGraph::GATE_GRAPH_GROUNDED].importCandidateGraph(
+			gateGraphs.grounded, cellCount, GateGraph::GATE_GRAPH_GROUNDED)
+			|| !impl->candidateGraphs[GateGraph::GATE_GRAPH_FLYING].importCandidateGraph(
+				gateGraphs.flying, cellCount, GateGraph::GATE_GRAPH_FLYING) )
+		{
+			error = "candidate GateGraph topology could not be staged";
+			impl->clearPrepared();
+			return false;
+		}
+	}
+	catch ( ... )
+	{
+		impl->clearPrepared();
+		error = "exception while staging candidate path runtime";
+		return false;
+	}
+	impl->candidateTiles = candidate.tiles;
+	impl->candidateEntities = candidate.entities;
+	impl->candidateWidth = candidate.width;
+	impl->candidateHeight = candidate.height;
+	impl->prepared = true;
+	return true;
+}
+
+bool CandidatePathRuntimeBinding::matchesCandidatePayload(
+	const map_t& candidate) const noexcept
+{
+	return ready() && candidate.tiles == impl->candidateTiles
+		&& candidate.entities == impl->candidateEntities
+		&& candidate.width == impl->candidateWidth
+		&& candidate.height == impl->candidateHeight;
+}
+
+bool CandidatePathRuntimeBinding::canReplaceDisplacedRuntime(
+	const CandidatePathRuntimeBinding& replacement,
+	const map_t& displacedMap) const noexcept
+{
+	return impl && impl->isPublished
+		&& replacement.matchesCandidatePayload(displacedMap)
+		&& replacement.impl && !replacement.impl->isPublished
+		&& replacement.impl->displacedGrounded == nullptr
+		&& replacement.impl->displacedFlying == nullptr;
+}
+
+bool CandidatePathRuntimeBinding::replaceDisplacedRuntime(
+	CandidatePathRuntimeBinding& replacement,
+	const map_t& displacedMap) noexcept
+{
+	if (!canReplaceDisplacedRuntime(replacement, displacedMap))
+	{
+		return false;
+	}
+
+	// The active candidate binding keeps its candidate path arrays and graph in
+	// place. Replace only the saved source runtime with the separately prepared
+	// destination resources, retiring the old saved graph after the swaps.
+	impl->displacedGrounded = replacement.impl->candidateGrounded;
+	impl->displacedFlying = replacement.impl->candidateFlying;
+	impl->displacedPathZone = replacement.impl->candidatePathZone;
+	replacement.impl->candidateGrounded = nullptr;
+	replacement.impl->candidateFlying = nullptr;
+	for (int graphIndex = 0;
+		graphIndex < GateGraph::GATE_GRAPH_NUM_PATHMAPS; ++graphIndex)
+	{
+		impl->candidateGraphs[graphIndex].swapRuntimeState(
+			replacement.impl->candidateGraphs[graphIndex]);
+		replacement.impl->candidateGraphs[graphIndex].reset();
+	}
+	replacement.impl->candidateTiles = nullptr;
+	replacement.impl->candidateEntities = nullptr;
+	replacement.impl->candidateWidth = 0;
+	replacement.impl->candidateHeight = 0;
+	replacement.impl->candidatePathZone = 1;
+	replacement.impl->prepared = false;
+	return true;
+}
+
+bool CandidatePathRuntimeBinding::takePublishedPathMaps(
+	int*& grounded, int*& flying, int& pathZone) noexcept
+{
+	grounded = nullptr;
+	flying = nullptr;
+	pathZone = 1;
+	if (!impl || !impl->isPublished
+		|| !impl->candidateGrounded || !impl->candidateFlying
+		|| pathMapGrounded != impl->candidateGrounded
+		|| pathMapFlying != impl->candidateFlying
+		|| pathMapZone != impl->candidatePathZone)
+	{
+		return false;
+	}
+	grounded = impl->candidateGrounded;
+	flying = impl->candidateFlying;
+	pathZone = impl->candidatePathZone;
+	impl->candidateGrounded = nullptr;
+	impl->candidateFlying = nullptr;
+	return true;
+}
+
+bool CandidatePathRuntimeBinding::canCommitPublishedOwnership() const noexcept
+{
+	return impl && impl->isPublished
+		&& impl->candidateGrounded && impl->candidateFlying
+		&& pathMapGrounded == impl->candidateGrounded
+		&& pathMapFlying == impl->candidateFlying
+		&& pathMapZone == impl->candidatePathZone;
+}
+
+void CandidatePathRuntimeBinding::commitPublishedOwnership(
+	int*& grounded, int*& flying, int& pathZone) noexcept
+{
+	assert(canCommitPublishedOwnership());
+	grounded = impl->candidateGrounded;
+	flying = impl->candidateFlying;
+	pathZone = impl->candidatePathZone;
+	impl->candidateGrounded = nullptr;
+	impl->candidateFlying = nullptr;
+	// The active GateGraphs remain installed globally. The binding now owns no
+	// path buffers, and the displaced buffers remain with their prior MapInstance.
+	for (GateGraph& graph : impl->candidateGraphs)
+	{
+		graph.reset();
+	}
+	impl->displacedGrounded = nullptr;
+	impl->displacedFlying = nullptr;
+	impl->candidateTiles = nullptr;
+	impl->candidateEntities = nullptr;
+	impl->candidateWidth = 0;
+	impl->candidateHeight = 0;
+	impl->candidatePathZone = 1;
+	impl->prepared = false;
+	impl->isPublished = false;
+}
+
+bool CandidatePathRuntimeBinding::publish(
+	const map_t& activeCandidate, std::string& error)
+{
+	error.clear();
+	if ( !ready() || impl->isPublished )
+	{
+		error = "candidate path runtime is not ready for publication";
+		return false;
+	}
+	if ( !matchesCandidatePayload(activeCandidate) )
+	{
+		error = "candidate path runtime does not match the active map payload";
+		return false;
+	}
+	impl->displacedGrounded = pathMapGrounded;
+	impl->displacedFlying = pathMapFlying;
+	impl->displacedPathZone = pathMapZone;
+	pathMapGrounded = impl->candidateGrounded;
+	pathMapFlying = impl->candidateFlying;
+	pathMapZone = impl->candidatePathZone;
+	gateGraph[GateGraph::GATE_GRAPH_GROUNDED].swapRuntimeState(
+		impl->candidateGraphs[GateGraph::GATE_GRAPH_GROUNDED]);
+	gateGraph[GateGraph::GATE_GRAPH_FLYING].swapRuntimeState(
+		impl->candidateGraphs[GateGraph::GATE_GRAPH_FLYING]);
+	impl->isPublished = true;
+	return true;
+}
+
+void CandidatePathRuntimeBinding::detach() noexcept
+{
+	if ( impl ) impl->detach();
+}
+
+bool CandidatePathRuntimeBinding::ready() const noexcept
+{
+	return impl && impl->prepared
+		&& impl->candidateGrounded && impl->candidateFlying
+		&& impl->candidateGraphs[GateGraph::GATE_GRAPH_GROUNDED].bIsInit
+		&& impl->candidateGraphs[GateGraph::GATE_GRAPH_FLYING].bIsInit;
+}
+
+bool CandidatePathRuntimeBinding::published() const noexcept
+{
+	return impl && impl->isPublished;
+}
+
 void updateGatePath(Entity& entity)
 {
 	return;
@@ -599,6 +958,128 @@ PathNodeKey pathNodeKey(const int x, const int y)
 {
 	return static_cast<PathNodeKey>(static_cast<std::uint32_t>(x))
 		| (static_cast<PathNodeKey>(static_cast<std::uint32_t>(y)) << 32);
+}
+
+struct AStarQueueEntry
+{
+	int x = 0;
+	int y = 0;
+	Uint32 priority = 0;
+	bool operator>(const AStarQueueEntry& rhs) const
+	{
+		return priority > rhs.priority;
+	}
+};
+
+struct AStarQueue : std::priority_queue<AStarQueueEntry,
+	std::vector<AStarQueueEntry>, std::greater<AStarQueueEntry>>
+{
+	void clear()
+	{
+		this->c.clear();
+	}
+	void reserve(const std::size_t capacity)
+	{
+		if ( this->c.capacity() < capacity )
+		{
+			this->c.reserve(capacity);
+		}
+	}
+};
+
+struct AStarSearchResult
+{
+	bool found = false;
+	int tries = 0;
+	std::vector<pathnode_t> path;
+};
+
+template <typename CanEnter, typename ShouldStop, typename OnDiscover>
+AStarSearchResult runAStarSearch(
+	const int x1, const int y1, const int x2, const int y2,
+	const int maxtries, CanEnter&& canEnter, ShouldStop&& shouldStop,
+	OnDiscover&& onDiscover,
+	std::unordered_map<PathNodeKey, pathnode_t>& openSet,
+	std::unordered_map<PathNodeKey, pathnode_t>& closedSet,
+	AStarQueue& queue)
+{
+	AStarSearchResult result;
+	queue.clear();
+	openSet.clear();
+	closedSet.clear();
+	const pathnode_t start{ x1, y1, 0, heuristic(x1, y1, x2, y2), -1, -1 };
+	openSet.emplace(pathNodeKey(x1, y1), start);
+	queue.push({ x1, y1, start.g + start.h });
+	static constexpr int dx[8] = { -1, 0, 1, -1, 1, -1, 0, 1 };
+	static constexpr int dy[8] = { -1, -1, -1, 0, 0, 1, 1, 1 };
+	while ( !queue.empty() && !shouldStop(result.tries, maxtries) )
+	{
+		const AStarQueueEntry queued = queue.top();
+		queue.pop();
+		const PathNodeKey currentKey = pathNodeKey(queued.x, queued.y);
+		auto openNode = openSet.find(currentKey);
+		if ( openNode == openSet.end()
+			|| openNode->second.g + openNode->second.h != queued.priority )
+		{
+			continue;
+		}
+		const pathnode_t current = openNode->second;
+		openSet.erase(openNode);
+		closedSet.insert({ currentKey, current });
+		if ( current.x == x2 && current.y == y2 )
+		{
+			result.found = true;
+			PathNodeKey traceKey = currentKey;
+			auto traceNode = closedSet.find(traceKey);
+			while ( traceNode != closedSet.end()
+				&& traceNode->second.px >= 0 && traceNode->second.py >= 0 )
+			{
+				result.path.push_back(traceNode->second);
+				traceKey = pathNodeKey(traceNode->second.px, traceNode->second.py);
+				traceNode = closedSet.find(traceKey);
+			}
+			std::reverse(result.path.begin(), result.path.end());
+			return result;
+		}
+
+		for ( int direction = 0; direction < 8; ++direction )
+		{
+			const int nextX = current.x + dx[direction];
+			const int nextY = current.y + dy[direction];
+			const bool diagonal = dx[direction] != 0 && dy[direction] != 0;
+			if ( !canEnter(current.x, current.y, nextX, nextY, diagonal) )
+			{
+				continue;
+			}
+			const PathNodeKey nextKey = pathNodeKey(nextX, nextY);
+			auto existing = openSet.find(nextKey);
+			const Uint32 nextG = current.g + static_cast<Uint32>(
+				diagonal ? DIAGONALCOST : STRAIGHTCOST);
+			if ( existing != openSet.end() )
+			{
+				if ( existing->second.g > nextG )
+				{
+					existing->second.px = current.x;
+					existing->second.py = current.y;
+					existing->second.g = nextG;
+					queue.push({ nextX, nextY,
+						existing->second.g + existing->second.h });
+				}
+				continue;
+			}
+			if ( closedSet.find(nextKey) != closedSet.end() )
+			{
+				continue;
+			}
+			onDiscover(current.x, current.y, dx[direction], dy[direction]);
+			const pathnode_t next{ nextX, nextY, nextG,
+				heuristic(nextX, nextY, x2, y2), current.x, current.y };
+			openSet.emplace(nextKey, next);
+			queue.push({ nextX, nextY, next.g + next.h });
+		}
+		++result.tries;
+	}
+	return result;
 }
 
 static std::chrono::high_resolution_clock::time_point pathtime;
@@ -1056,43 +1537,8 @@ static list_t* generatePathOnPlayableFloorInternal(
 	// here begins actual A* code:
 	static thread_local std::unordered_map<PathNodeKey, pathnode_t> openSet;
 	static thread_local std::unordered_map<PathNodeKey, pathnode_t> closedSet;
-	struct queue_type {
-        int x, y;
-        Uint32 priority;
-        bool operator>(const queue_type& rhs) const {
-            return priority > rhs.priority;
-        }
-		queue_type& operator=(const queue_type& rhs) {
-            x = rhs.x;
-            y = rhs.y;
-            priority = rhs.priority;
-            return *this;
-        }
-    };
-	struct path_queue_t : std::priority_queue<queue_type, std::vector<queue_type>, std::greater<queue_type>>
-	{
-		void clear()
-		{
-			this->c.clear();
-		}
-		void reserve(const std::size_t capacity)
-		{
-			if ( this->c.capacity() < capacity )
-			{
-				this->c.reserve(capacity);
-			}
-		}
-	};
-	static thread_local path_queue_t queue;
-	queue.clear();
-	openSet.clear();
-	closedSet.clear();
+	static thread_local AStarQueue queue;
 
-	// create starting node in list
-    const auto firstNode = pathnode_t{x1, y1, 0, heuristic(x1, y1, x2, y2), -1, -1};
-	openSet.insert({pathNodeKey(firstNode.x, firstNode.y), firstNode});
-	queue.push({x1, y1, firstNode.g + firstNode.h});
-	int tries = 0;
 	int maxtries = *cvar_pathlimit;
 	const int pathMapMaxIndex = static_cast<int>(map.width) * static_cast<int>(map.height) - 1;
 	static ConsoleVariable<int> cvar_pathlimit_idlewalk("/pathlimit_idlewalk", 40);
@@ -1155,6 +1601,88 @@ static list_t* generatePathOnPlayableFloorInternal(
 	}
 	const int mapHeight = static_cast<int>(map.height);
 	const int columnOffsets[3] = { -mapHeight, 0, mapHeight };
+	auto canEnter = [&](const int fromX, const int fromY,
+		const int toX, const int toY, const bool diagonal) {
+		const int xOffset = toX - fromX;
+		if ( !loading )
+		{
+			const int xColumnOffset = columnOffsets[xOffset + 1];
+			const int newXColumn = fromX * mapHeight + xColumnOffset;
+			int index = std::min(std::max(0, toY + newXColumn), pathMapMaxIndex);
+			if ( !pathMap[index] ) return false;
+			if ( diagonal )
+			{
+				index = std::min(std::max(0, fromY + newXColumn), pathMapMaxIndex);
+				if ( !pathMap[index] ) return false;
+				index = std::min(std::max(0, toY + xColumnOffset), pathMapMaxIndex);
+				if ( !pathMap[index] ) return false;
+			}
+			return true;
+		}
+		if ( pathCheckObstacle((toX << 4) + 8, (toY << 4) + 8, my, target) ) return false;
+		return !diagonal
+			|| (!pathCheckObstacle((fromX << 4) + 8, (toY << 4) + 8, my, target)
+				&& !pathCheckObstacle((toX << 4) + 8, (fromY << 4) + 8, my, target));
+	};
+	auto shouldStop = [&](const int tries, const int) {
+		return (tries >= maxtries && !playerCheckPathToExit && !loading)
+			|| (tries >= 10000 && (playerCheckPathToExit || loading));
+	};
+	auto onDiscover = [&](const int fromX, const int fromY, const int dx, const int dy) {
+		if ( enableDebugKeys && *cvar_pathing_debug && keystatus[SDLK_g] )
+		{
+			Entity* particle = spawnMagicParticle(my);
+			particle->sprite = 576;
+			particle->x = (fromX + dx) * 16.0 + 8.0;
+			particle->y = (fromY + dy) * 16.0 + 8.0;
+			particle->z = 0;
+			particle->scalex = 2.0;
+			particle->scaley = 2.0;
+			particle->scalez = 2.0;
+		}
+	};
+	const AStarSearchResult search = runAStarSearch(
+		x1, y1, x2, y2, maxtries, canEnter, shouldStop, onDiscover,
+		openSet, closedSet, queue);
+	if ( search.found )
+	{
+		list_t* path = nullptr;
+		if ( pathFound )
+		{
+			*pathFound = true;
+		}
+		else
+		{
+			path = static_cast<list_t*>(malloc(sizeof(list_t)));
+			path->first = nullptr;
+			path->last = nullptr;
+			path->size = 0;
+			for ( const pathnode_t& pathnode : search.path )
+			{
+				pathnode_t* data = static_cast<pathnode_t*>(malloc(sizeof(pathnode_t)));
+				*data = pathnode;
+				node_t* node = list_AddNodeLast(path);
+				node->size = sizeof(pathnode_t);
+				node->deconstructor = defaultDeconstructor;
+				node->element = data;
+			}
+		}
+		if ( *cvar_pathing_debug )
+		{
+			auto now = std::chrono::high_resolution_clock::now();
+			ms = std::chrono::duration_cast<std::chrono::microseconds>(now - pathtime);
+			DebugStats.gui2 = DebugStats.gui2 + ms;
+			messagePlayer(0, MESSAGE_DEBUG, "PASS (%d): path tries: %d",
+				static_cast<int>(pathingType), search.tries);
+		}
+		lastGeneratePathTries = search.tries;
+		if ( notifyMonsterPathState && myBehavior == &actMonster )
+		{
+			monsterAllyFormations.updateOnPathSucceed(myUid, my);
+		}
+		return path;
+	}
+#if 0 // Replaced by runAStarSearch above. Kept briefly to ease legacy comparison.
 	while (!openSet.empty()) {
         if ((tries >= maxtries && !playerCheckPathToExit && !loading) ||
 			(tries >= 10000 && (playerCheckPathToExit || loading))) {
@@ -1302,7 +1830,7 @@ static list_t* generatePathOnPlayableFloorInternal(
 		}
 		++tries;
 	}
- 
+#endif
 
     // path failed
 	if ( *cvar_pathing_debug ) {
@@ -1310,9 +1838,9 @@ static list_t* generatePathOnPlayableFloorInternal(
 		ms = std::chrono::duration_cast<std::chrono::microseconds>(now - pathtime);
 		DebugStats.gui2 = DebugStats.gui2 + ms;
 		messagePlayer(0, MESSAGE_DEBUG, "FAIL (%d) sprite: %d uid: %d : path tries: %d (%d, %d) to (%d, %d) ms: %.2f",
-            (int)pathingType, my->sprite, myUid, tries, x1, y1, x2, y2, ms);
+			(int)pathingType, my->sprite, myUid, search.tries, x1, y1, x2, y2, ms);
 	}
-	lastGeneratePathTries = tries;
+	lastGeneratePathTries = search.tries;
 	if (notifyMonsterPathState && myBehavior == &actMonster) {
 		if (pathingType == GENERATE_PATH_ALLY_FOLLOW ||
             pathingType == GENERATE_PATH_ALLY_FOLLOW2) {
@@ -1371,6 +1899,604 @@ void generatePathMaps()
 		graph.buildGraph(i);
 		graph.debugPaths();
 	}
+}
+
+bool prepareCandidatePathMaps(
+	const map_t& candidate, TileEntityListHandler& candidateTileIndex,
+	CandidatePathMaps& result, std::string& error)
+{
+	error.clear();
+	if ( !candidate.tiles || candidate.width <= 0 || candidate.height <= 0
+		|| candidate.width > 256 || candidate.height > 256 )
+	{
+		error = "candidate path maps require valid bounded map geometry";
+		return false;
+	}
+
+	const std::size_t width = static_cast<std::size_t>(candidate.width);
+	const std::size_t height = static_cast<std::size_t>(candidate.height);
+	if ( width > std::numeric_limits<std::size_t>::max() / height )
+	{
+		error = "candidate path-map dimensions overflow";
+		return false;
+	}
+	const std::size_t count = width * height;
+	const int mapHeight = candidate.height;
+	const int tileColumnStride = MAPLAYERS * mapHeight;
+	const auto build = [&](std::vector<int>& output, const bool flying,
+		int& zone) {
+		output.assign(count, 0);
+		std::vector<Uint8> walkable(count, 0);
+		for ( int y = 0; y < candidate.height; ++y )
+		{
+			for ( int x = 0; x < candidate.width; ++x )
+			{
+				const int tileIndex = y * MAPLAYERS + x * tileColumnStride;
+				const Sint32 floorTile = candidate.tiles[tileIndex + FLOORLAYER];
+				const bool noObstacleTile =
+					candidate.tiles[tileIndex + OBSTACLELAYER] == 0;
+				const bool validFloorTile = floorTile > 0
+					&& static_cast<Uint32>(floorTile) < numtiles;
+				bool walkableTile = noObstacleTile && validFloorTile
+					&& !swimmingtiles[floorTile] && !lavatiles[floorTile];
+				if ( flying && noObstacleTile )
+				{
+					walkableTile = true;
+				}
+				if ( walkableTile )
+				{
+					if ( list_t* entities = candidateTileIndex.getTileList(x, y) )
+					{
+						for ( node_t* node = entities->first; node; node = node->next )
+						{
+							const auto* entity = static_cast<const Entity*>(node->element);
+							if ( entity && isPathObstacle(const_cast<Entity*>(entity)) )
+							{
+								walkableTile = false;
+								break;
+							}
+						}
+					}
+				}
+				walkable[static_cast<std::size_t>(y + x * mapHeight)] =
+					walkableTile ? 1 : 0;
+			}
+		}
+
+		static constexpr int dx[4] = { 1, -1, 0, 0 };
+		static constexpr int dy[4] = { 0, 0, 1, -1 };
+		std::vector<std::pair<int, int>> pending;
+		pending.reserve(count);
+		for ( int y = 0; y < candidate.height; ++y )
+		{
+			for ( int x = 0; x < candidate.width; ++x )
+			{
+				const std::size_t start = static_cast<std::size_t>(y + x * mapHeight);
+				if ( output[start] || !walkable[start] )
+				{
+					continue;
+				}
+				pending.clear();
+				pending.emplace_back(x, y);
+				output[start] = zone;
+				for ( std::size_t index = 0; index < pending.size(); ++index )
+				{
+					const auto [currentX, currentY] = pending[index];
+					for ( int direction = 0; direction < 4; ++direction )
+					{
+						const int nextX = currentX + dx[direction];
+						const int nextY = currentY + dy[direction];
+						if ( nextX < 0 || nextY < 0
+							|| nextX >= candidate.width
+							|| nextY >= candidate.height )
+						{
+							continue;
+						}
+						const std::size_t next =
+							static_cast<std::size_t>(nextY + nextX * mapHeight);
+						if ( !output[next] && walkable[next] )
+						{
+							output[next] = zone;
+							pending.emplace_back(nextX, nextY);
+						}
+					}
+				}
+				++zone;
+			}
+		}
+	};
+
+	try
+	{
+		CandidatePathMaps prepared;
+		int zone = 1;
+		build(prepared.grounded, false, zone);
+		build(prepared.flying, true, zone);
+		result.grounded.swap(prepared.grounded);
+		result.flying.swap(prepared.flying);
+	}
+	catch ( const std::exception& exception )
+	{
+		error = "candidate path-map preparation failed: ";
+		error += exception.what();
+		return false;
+	}
+	catch ( ... )
+	{
+		error = "candidate path-map preparation failed";
+		return false;
+	}
+	return true;
+}
+
+bool prepareCandidateGateGraphs(
+	const map_t& candidate, TileEntityListHandler& candidateTileIndex,
+	const CandidatePathMaps& pathMaps, CandidateGateGraphs& result,
+	std::string& error)
+{
+	error.clear();
+	if ( !candidate.tiles || !candidate.entities
+		|| candidate.width <= 0 || candidate.height <= 0
+		|| candidate.width > 256 || candidate.height > 256 )
+	{
+		error = "candidate gate graphs require valid bounded map geometry";
+		return false;
+	}
+	const std::size_t width = static_cast<std::size_t>(candidate.width);
+	const std::size_t height = static_cast<std::size_t>(candidate.height);
+	if ( width > std::numeric_limits<std::size_t>::max() / height )
+	{
+		error = "candidate gate-graph dimensions overflow";
+		return false;
+	}
+	const std::size_t count = width * height;
+	if ( pathMaps.grounded.size() != count || pathMaps.flying.size() != count )
+	{
+		error = "candidate gate graphs require complete grounded and flying path maps";
+		return false;
+	}
+
+	try
+	{
+		CandidateGateGraphs prepared;
+		std::vector<Uint8> gateTiles(count, 0);
+		for ( int x = 0; x < candidate.width; ++x )
+		{
+			for ( int y = 0; y < candidate.height; ++y )
+			{
+				if ( list_t* entities = candidateTileIndex.getTileList(x, y) )
+				{
+					for ( node_t* node = entities->first; node; node = node->next )
+					{
+						const auto* entity = static_cast<const Entity*>(node->element);
+						if ( entity && entity->behavior == &actGate )
+						{
+							gateTiles[static_cast<std::size_t>(y + x * candidate.height)] = 1;
+							break;
+						}
+					}
+				}
+			}
+		}
+
+		const auto build = [&](CandidateGateGraph& graph,
+			const std::vector<int>& parentMap) -> bool {
+			graph.subzones.assign(count, 0);
+			int numSubzones = 1;
+			static constexpr int dx[4] = { 1, -1, 0, 0 };
+			static constexpr int dy[4] = { 0, 0, 1, -1 };
+			std::vector<std::pair<int, int>> pending;
+			pending.reserve(count);
+			for ( int y = 0; y < candidate.height; ++y )
+			{
+				for ( int x = 0; x < candidate.width; ++x )
+				{
+					const std::size_t start =
+						static_cast<std::size_t>(y + x * candidate.height);
+					if ( parentMap[start] <= 0 || graph.subzones[start]
+						|| gateTiles[start] )
+					{
+						continue;
+					}
+					pending.clear();
+					pending.emplace_back(x, y);
+					graph.subzones[start] = numSubzones;
+					for ( std::size_t index = 0; index < pending.size(); ++index )
+					{
+						const auto [currentX, currentY] = pending[index];
+						for ( int direction = 0; direction < 4; ++direction )
+						{
+							const int nextX = currentX + dx[direction];
+							const int nextY = currentY + dy[direction];
+							if ( nextX < 0 || nextY < 0
+								|| nextX >= candidate.width
+								|| nextY >= candidate.height )
+							{
+								continue;
+							}
+							const std::size_t next = static_cast<std::size_t>(
+								nextY + nextX * candidate.height);
+							if ( graph.subzones[next] || parentMap[next] <= 0
+								|| gateTiles[next] )
+							{
+								continue;
+							}
+							graph.subzones[next] = numSubzones;
+							pending.emplace_back(nextX, nextY);
+						}
+					}
+					++numSubzones;
+				}
+			}
+			graph.numSubzones = numSubzones;
+			graph.adjacency.resize(static_cast<std::size_t>(numSubzones));
+
+			for ( node_t* node = candidate.entities->first; node; node = node->next )
+			{
+				const auto* entity = static_cast<const Entity*>(node->element);
+				if ( !entity || entity->behavior != &actGate )
+				{
+					continue;
+				}
+				const int gateX = static_cast<int>(entity->x) >> 4;
+				const int gateY = static_cast<int>(entity->y) >> 4;
+				const real_t angle = normaliseAngle2PI(entity->yaw);
+				const bool northSouth = limbAngleWithinRange(angle, .05, PI / 2)
+					|| limbAngleWithinRange(angle, .05, 3 * PI / 2);
+				if ( gateX < 0 || gateY < 0
+					|| gateX >= candidate.width || gateY >= candidate.height
+					|| (northSouth && (gateY == 0 || gateY + 1 >= candidate.height))
+					|| (!northSouth && (gateX == 0 || gateX + 1 >= candidate.width)) )
+				{
+					error = "candidate gate has no in-bounds adjacent path subzones";
+					return false;
+				}
+				const std::size_t zone1Index = static_cast<std::size_t>(
+					northSouth ? gateY - 1 + gateX * candidate.height
+						: gateY + (gateX - 1) * candidate.height);
+				const std::size_t zone2Index = static_cast<std::size_t>(
+					northSouth ? gateY + 1 + gateX * candidate.height
+						: gateY + (gateX + 1) * candidate.height);
+				const int zone1 = graph.subzones[zone1Index];
+				const int zone2 = graph.subzones[zone2Index];
+				const std::size_t middleIndex = static_cast<std::size_t>(
+					gateY + gateX * candidate.height);
+				graph.subzones[middleIndex] = zone1 + zone2 * 10000;
+				graph.gates.push_back({ gateX, gateY, zone1, zone2,
+					northSouth ? GateGraph::DIR_NORTHSOUTH : GateGraph::DIR_EASTWEST,
+					entity->getUID() });
+				graph.edges.emplace_back(zone1, zone2);
+				const std::size_t gateIndex = graph.gates.size() - 1;
+				if ( zone1 > 0 && zone2 > 0
+					&& zone1 < numSubzones && zone2 < numSubzones
+					&& zone1 != zone2 )
+				{
+					graph.adjacency[static_cast<std::size_t>(zone1)].push_back(
+						{ zone2, gateIndex });
+					graph.adjacency[static_cast<std::size_t>(zone2)].push_back(
+						{ zone1, gateIndex });
+				}
+			}
+			return true;
+		};
+
+		if ( !build(prepared.grounded, pathMaps.grounded)
+			|| !build(prepared.flying, pathMaps.flying) )
+		{
+			return false;
+		}
+		result = std::move(prepared);
+	}
+	catch ( const std::exception& exception )
+	{
+		error = "candidate gate-graph preparation failed: ";
+		error += exception.what();
+		return false;
+	}
+	catch ( ... )
+	{
+		error = "candidate gate-graph preparation failed";
+		return false;
+	}
+	return true;
+}
+
+bool candidateGateRouteExists(
+	const map_t& candidate, TileEntityListHandler& candidateTileIndex,
+	const CandidateGateGraph& graph, const int sourceZone,
+	const int destinationZone)
+{
+	if ( !candidate.tiles || candidate.width <= 0 || candidate.height <= 0
+		|| candidate.width > 256 || candidate.height > 256
+		|| graph.numSubzones <= 1
+		|| graph.subzones.size() != static_cast<std::size_t>(candidate.width)
+			* static_cast<std::size_t>(candidate.height)
+		|| graph.numSubzones > static_cast<int>(graph.subzones.size()) + 1
+		|| graph.adjacency.size() != static_cast<std::size_t>(graph.numSubzones)
+		|| sourceZone <= 0 || destinationZone <= 0
+		|| sourceZone >= graph.numSubzones
+		|| destinationZone >= graph.numSubzones )
+	{
+		return false;
+	}
+	if ( sourceZone == destinationZone )
+	{
+		return true;
+	}
+
+	std::vector<int> pending;
+	std::vector<Uint8> visited(static_cast<std::size_t>(graph.numSubzones), 0);
+	pending.reserve(graph.numSubzones);
+	pending.push_back(sourceZone);
+	visited[static_cast<std::size_t>(sourceZone)] = 1;
+	for ( std::size_t index = 0; index < pending.size(); ++index )
+	{
+		const int current = pending[index];
+		for ( const CandidateGateLink& link :
+			graph.adjacency[static_cast<std::size_t>(current)] )
+		{
+			const int neighbour = link.destinationZone;
+			if ( neighbour <= 0 || neighbour >= graph.numSubzones
+				|| visited[static_cast<std::size_t>(neighbour)]
+				|| link.gateIndex >= graph.gates.size() )
+			{
+				continue;
+			}
+			const CandidateGateNode& gate = graph.gates[link.gateIndex];
+			if ( gate.x < 0 || gate.y < 0
+				|| gate.x >= candidate.width || gate.y >= candidate.height )
+			{
+				continue;
+			}
+			list_t* const tileEntities = candidateTileIndex.getTileList(gate.x, gate.y);
+			bool candidateGateOpen = false;
+			if ( tileEntities )
+			{
+				for ( node_t* node = tileEntities->first; node; node = node->next )
+				{
+					const auto* entity = static_cast<const Entity*>(node->element);
+					if ( entity && entity->behavior == &actGate
+						&& entity->getUID() == gate.uid )
+					{
+						candidateGateOpen = entity->flags[PASSABLE];
+						break;
+					}
+				}
+			}
+			// Missing or stale candidate gate identity fails closed.
+			if ( !candidateGateOpen )
+			{
+				continue;
+			}
+			if ( neighbour == destinationZone )
+			{
+				return true;
+			}
+			visited[static_cast<std::size_t>(neighbour)] = 1;
+			pending.push_back(neighbour);
+		}
+	}
+	return false;
+}
+
+bool generatePathOnCandidateMap(
+	const map_t& candidate, TileEntityListHandler& candidateTileIndex,
+	const std::vector<int>& pathMap, const CandidateGateGraph& candidateGateGraph,
+	const int x1, const int y1, const int x2, const int y2,
+	std::vector<pathnode_t>& result, std::string& error,
+	const int maxExpandedNodes, Entity* mover, Entity* target)
+{
+	error.clear();
+	if ( !candidate.tiles || !candidate.entities
+		|| candidate.width <= 0 || candidate.height <= 0
+		|| candidate.width > 256 || candidate.height > 256 )
+	{
+		error = "candidate path query requires valid bounded geometry";
+		return false;
+	}
+	const std::size_t width = static_cast<std::size_t>(candidate.width);
+	const std::size_t height = static_cast<std::size_t>(candidate.height);
+	const std::size_t cellCount = width * height;
+	if ( pathMap.size() != cellCount
+		|| candidateGateGraph.subzones.size() != cellCount
+		|| candidateGateGraph.numSubzones <= 1
+		|| candidateGateGraph.numSubzones > static_cast<int>(cellCount) + 1
+		|| candidateGateGraph.adjacency.size()
+			!= static_cast<std::size_t>(candidateGateGraph.numSubzones) )
+	{
+		error = "candidate path query requires complete path and gate graph buffers";
+		return false;
+	}
+	if ( x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0
+		|| x1 >= candidate.width || x2 >= candidate.width
+		|| y1 >= candidate.height || y2 >= candidate.height )
+	{
+		error = "candidate path endpoints are outside candidate geometry";
+		return false;
+	}
+	if ( maxExpandedNodes <= 0 )
+	{
+		error = "candidate path search requires a positive expansion limit";
+		return false;
+	}
+	if ( x1 == x2 && y1 == y2 )
+	{
+		return false;
+	}
+
+	try
+	{
+		std::vector<int> gateAt(cellCount, -1);
+		for ( std::size_t index = 0; index < candidateGateGraph.gates.size(); ++index )
+		{
+			const CandidateGateNode& gate = candidateGateGraph.gates[index];
+			if ( gate.x < 0 || gate.y < 0
+				|| gate.x >= candidate.width || gate.y >= candidate.height )
+			{
+				error = "candidate gate graph contains an out-of-bounds gate";
+				return false;
+			}
+			const std::size_t gateCell = static_cast<std::size_t>(
+				gate.y + gate.x * candidate.height);
+			if ( gateAt[gateCell] != -1 )
+			{
+				error = "candidate gate graph contains duplicate gate tiles";
+				return false;
+			}
+			gateAt[gateCell] = static_cast<int>(index);
+		}
+		for ( std::size_t cell = 0; cell < cellCount; ++cell )
+		{
+			const int subzone = candidateGateGraph.subzones[cell];
+			if ( gateAt[cell] >= 0 )
+			{
+				const CandidateGateNode& gate = candidateGateGraph.gates[
+					static_cast<std::size_t>(gateAt[cell])];
+				const std::int64_t encodedGateZone = gate.zone1
+					+ static_cast<std::int64_t>(gate.zone2) * 10000;
+				if ( encodedGateZone < std::numeric_limits<int>::min()
+					|| encodedGateZone > std::numeric_limits<int>::max()
+					|| subzone != static_cast<int>(encodedGateZone) )
+				{
+					error = "candidate gate subzone identity does not match its gate record";
+					return false;
+				}
+				continue;
+			}
+			if ( pathMap[cell] <= 0 )
+			{
+				if ( subzone != 0 )
+				{
+					error = "candidate gate topology marks a blocked path tile as walkable";
+					return false;
+				}
+			}
+			else if ( subzone <= 0
+				|| subzone >= candidateGateGraph.numSubzones )
+			{
+				error = "candidate path and gate subzone maps disagree";
+				return false;
+			}
+		}
+		std::vector<Uint8> candidateGateOpen(candidateGateGraph.gates.size(), 0);
+		for ( std::size_t gateIndex = 0;
+			gateIndex < candidateGateGraph.gates.size(); ++gateIndex )
+		{
+			const CandidateGateNode& gate = candidateGateGraph.gates[gateIndex];
+			list_t* const entities = candidateTileIndex.getTileList(gate.x, gate.y);
+			if ( !entities )
+			{
+				continue;
+			}
+			for ( node_t* node = entities->first; node; node = node->next )
+			{
+				const auto* entity = static_cast<const Entity*>(node->element);
+				if ( entity && entity->behavior == &actGate
+					&& entity->getUID() == gate.uid )
+				{
+					candidateGateOpen[gateIndex] = entity->flags[PASSABLE] ? 1 : 0;
+					break;
+				}
+			}
+		}
+
+		std::vector<Uint8> walkable(cellCount, 0);
+		for ( int x = 0; x < candidate.width; ++x )
+		{
+			for ( int y = 0; y < candidate.height; ++y )
+			{
+				const std::size_t cell = static_cast<std::size_t>(y + x * candidate.height);
+				if ( pathMap[cell] <= 0 )
+				{
+					continue;
+				}
+				const int indexedGate = gateAt[cell];
+				bool canOccupy = indexedGate < 0
+					|| candidateGateOpen[static_cast<std::size_t>(indexedGate)] != 0;
+				if ( list_t* entities = candidateTileIndex.getTileList(x, y) )
+				{
+					for ( node_t* node = entities->first; node; node = node->next )
+					{
+						const auto* entity = static_cast<const Entity*>(node->element);
+						if ( !entity || entity == mover || entity == target )
+						{
+							continue;
+						}
+						if ( entity->behavior == &actGate )
+						{
+							if ( indexedGate < 0
+								|| candidateGateGraph.gates[
+									static_cast<std::size_t>(indexedGate)].uid != entity->getUID()
+								|| !candidateGateOpen[
+									static_cast<std::size_t>(indexedGate)] )
+							{
+								canOccupy = false;
+								break;
+							}
+						}
+						else if ( isPathObstacle(const_cast<Entity*>(entity)) )
+						{
+							canOccupy = false;
+							break;
+						}
+					}
+				}
+				walkable[cell] = canOccupy ? 1 : 0;
+			}
+		}
+
+		const auto cellIndex = [&](const int x, const int y) {
+			return static_cast<std::size_t>(y + x * candidate.height);
+		};
+		if ( !walkable[cellIndex(x1, y1)] || !walkable[cellIndex(x2, y2)] )
+		{
+			return false;
+		}
+
+		std::unordered_map<PathNodeKey, pathnode_t> openSet;
+		std::unordered_map<PathNodeKey, pathnode_t> closedSet;
+		AStarQueue queue;
+		const std::size_t reserveCount = std::min<std::size_t>(
+			cellCount, static_cast<std::size_t>(maxExpandedNodes));
+		openSet.reserve(reserveCount);
+		closedSet.reserve(reserveCount);
+		queue.reserve(reserveCount);
+		const auto canEnter = [&](const int fromX, const int fromY,
+			const int toX, const int toY, const bool diagonal) {
+			if ( toX < 0 || toY < 0 || toX >= candidate.width
+				|| toY >= candidate.height || !walkable[cellIndex(toX, toY)] )
+			{
+				return false;
+			}
+			return !diagonal
+				|| (walkable[cellIndex(toX, fromY)]
+					&& walkable[cellIndex(fromX, toY)]);
+		};
+		const auto shouldStop = [](const int tries, const int limit) {
+			return tries >= limit;
+		};
+		const auto onDiscover = [](int, int, int, int) {};
+		AStarSearchResult search = runAStarSearch(
+			x1, y1, x2, y2, maxExpandedNodes,
+			canEnter, shouldStop, onDiscover, openSet, closedSet, queue);
+		if ( search.found )
+		{
+			result.swap(search.path);
+			return true;
+		}
+	}
+	catch ( const std::exception& exception )
+	{
+		error = "candidate path search failed: ";
+		error += exception.what();
+		return false;
+	}
+	catch ( ... )
+	{
+		error = "candidate path search failed";
+		return false;
+	}
+	return false;
 }
 
 void fillPathMap(int* pathMap, int x, int y, int zone)

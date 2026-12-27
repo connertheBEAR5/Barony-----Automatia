@@ -94,6 +94,10 @@ namespace MainMenu {
     bool isPlayerSignedIn(int index);   // checks whether a player is signed into a given slot
 	bool isPlayerSlotLocked(int index);	// checks whether a player slot has been locked out for joining
     bool isCutsceneActive();            // checks whether we are playing a cutscene
+    bool isStoryIntroActive();
+    // Automatia-only entry point. Reuses the visible story skip button's callback
+    // and succeeds only when the active story scene has actually ended.
+    bool automatiaSkipStoryIntro();
 	bool isMenuOpen();					// checks whether the menu is open
 	void beginFade(FadeDestination);    // begins a fade transition to a specific destination
 
@@ -111,6 +115,11 @@ namespace MainMenu {
 	void closeMainMenu();                   // closes the menu and unpauses the game
     bool headlessStartDedicatedServer();
     void headlessDedicatedServerTick();
+      bool automatiaNetworkConnect(const char* serverAddress, Uint16 port);
+      bool automatiaNetworkConnectLocal(Uint16 port);
+    void automatiaNetworkPollLobby();
+    void automatiaNetworkReadyClient();
+    void automatiaNetworkStartGame();
 
 	// special events:
 

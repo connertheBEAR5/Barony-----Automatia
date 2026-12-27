@@ -27,7 +27,7 @@ public:
 	// mod found and a summary. Fully rebuilds state on every call (Barony calls
 	// this every time the player starts a modded game).
 	static void load(const std::vector<std::pair<std::string, std::string>>& mountedPaths,
-		const std::string& baronyVersion = "", bool beginLogSection = true);
+		const std::string& baronyVersion = "");
 
 	// Reuse an authoritative workshop scan when Automatia has already resolved
 	// these manifests to construct its stable-id catalog.
@@ -40,7 +40,6 @@ public:
 	// Global "is S.A.M active" flag other systems can query.
 	static bool isLoaded();
 
-	// --- Cross-mod integration queries (for other mods' plugin DLLs, etc.) ---
 	// True if a mod with the given namespace is currently loaded (post dependency
 	// resolution). Lets an optional integration check "is mod X here?".
 	static bool isModLoaded(const std::string& namespaceId);
@@ -52,3 +51,7 @@ public:
 private:
 	static bool loaded;
 };
+
+// sam_loader.cpp: how many scripts failed to parse or to run their top level in the last
+// load(); a -samtest run turns a non-zero count into exit code 3.
+int samScriptLoadFailures();

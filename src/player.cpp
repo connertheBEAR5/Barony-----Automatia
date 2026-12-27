@@ -10,6 +10,10 @@
 -------------------------------------------------------------------------------*/
 
 #include "player.hpp"
+#include "scores.hpp"
+#ifdef EDITOR
+#include "editor.hpp"
+#endif
 #include "game.hpp"
 #include "main.hpp"
 #include "interface/interface.hpp"
@@ -3236,6 +3240,50 @@ Player::Player(int in_playernum, bool in_local_host) :
 	cam = &cameras[playernum];
 }
 
+Player::Player(int in_playernum, bool in_local_host, DetachedCandidateTag)
+	: Player(in_playernum, in_local_host)
+{
+	detachedCandidate = true;
+	cam = &detachedCandidateCamera;
+}
+
+bool Player::attachDetachedCandidateEntity(Entity* candidateEntity)
+{
+	if (!detachedCandidate || !candidateEntity || entity)
+	{
+		return false;
+	}
+	// CandidateMap retains ownership. The Player reference is non-owning until
+	// a separately validated startup publication binds global player state.
+	entity = candidateEntity;
+	return true;
+}
+
+bool Player::usesActiveCandidateCamera() const noexcept
+{
+	return detachedCandidate
+		&& playernum >= 0 && playernum < MAXPLAYERS
+		&& cam == &cameras[playernum];
+}
+
+void Player::bindCandidateCameraToActiveSlot() noexcept
+{
+	if (detachedCandidate
+		&& playernum >= 0 && playernum < MAXPLAYERS
+		&& cam == &detachedCandidateCamera)
+	{
+		cam = &cameras[playernum];
+	}
+}
+
+void Player::restoreCandidateCameraForStaging() noexcept
+{
+	if (usesActiveCandidateCamera())
+	{
+		cam = &detachedCandidateCamera;
+	}
+}
+
 bool Player::setWorldInstance(const std::string& mapFile, const std::string& instanceId)
 {
     return worldInstance.set(mapFile, instanceId);
@@ -3248,10 +3296,13 @@ bool Player::sharesWorldInstanceWith(const Player& other) const
 
 Player::~Player()
 {
-	clearGUIPointers();
-	if (entity)
+	if (!detachedCandidate)
 	{
-		delete entity;
+		clearGUIPointers();
+		if (entity)
+		{
+			delete entity;
+		}
 	}
 }
 

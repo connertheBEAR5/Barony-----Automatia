@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdint>
 #include <cmath>
 #include <cstring>
@@ -32,6 +33,7 @@
 #include <vector>
 #include "light.hpp"
 #include "files.hpp"
+#include "automatia_resource_path.hpp"
 #include "engine/audio/sound.hpp"
 #include "entity.hpp"
 #include "book.hpp"
@@ -814,6 +816,30 @@ bool savePlayableZExtension(File* fp, const map_t& loadedMap)
         }
     }
 
+    // Optional classification metadata preserves shared authored rendering/lighting.
+    // Older readers skip this unknown chunk and continue reading FLOR geometry.
+    std::vector<std::uint8_t> derivedFloors;
+    std::uint32_t derivedCount = 0;
+    for (const PlayableFloorData& floor : loadedMap.playableFloors.floors)
+    {
+        if (floor.id != DEFAULT_PLAYABLE_FLOOR && floor.derivedFromMapLayers)
+        {
+            ++derivedCount;
+        }
+    }
+    appendPlayableZU32(derivedFloors, derivedCount);
+    for (const PlayableFloorData& floor : loadedMap.playableFloors.floors)
+    {
+        if (floor.id != DEFAULT_PLAYABLE_FLOOR && floor.derivedFromMapLayers)
+        {
+            appendPlayableZI16(derivedFloors, floor.id);
+        }
+    }
+    if (derivedCount != 0)
+    {
+        appendPlayableZChunk(payload, "FDRV", derivedFloors);
+    }
+
     std::vector<std::uint8_t> assignments;
     std::uint32_t assignmentCount = 0;
     for (node_t* node = loadedMap.entities ? loadedMap.entities->first : nullptr;
@@ -912,11 +938,20 @@ bool savePlayableZExtension(File* fp, const map_t& loadedMap)
             continue;
         }
         if (entity->persistentID <= 0
-            || (entity->verticalLayerTransitionDelta != -1
-                && entity->verticalLayerTransitionDelta != 1)
+            || entity->verticalLayerTransitionDelta == 0
+            || std::abs(static_cast<int>(entity->verticalLayerTransitionDelta))
+                > MAPLAYERS - CEILINGLAYER - 1
             || entity->verticalLayerTransitionRotation < -1
             || entity->verticalLayerTransitionRotation > 7
             || entity->verticalLayerTransitionModel < 0
+            || entity->verticalLayerTransitionScalePercent < 25
+            || entity->verticalLayerTransitionScalePercent > 300
+            || entity->verticalLayerTransitionPitch < -180
+            || entity->verticalLayerTransitionPitch > 180
+            || entity->verticalLayerTransitionRoll < -180
+            || entity->verticalLayerTransitionRoll > 180
+            || entity->verticalLayerTransitionYawDegrees < -180
+            || entity->verticalLayerTransitionYawDegrees > 180
             || entity->floorDecorationDestroyIfNoWall < -1
             || entity->floorDecorationDestroyIfNoWall > 8)
         {
@@ -949,7 +984,9 @@ bool savePlayableZExtension(File* fp, const map_t& loadedMap)
 			appendPlayableZI32(layerTransitions,
 				entity->verticalLayerTransitionModel > 0
 					? entity->verticalLayerTransitionModel
-					: (entity->verticalLayerTransitionDelta > 0 ? 161 : 253));
+					: (automatiaStairVoxelModelIndex >= 0
+						? automatiaStairVoxelModelIndex
+						: (entity->verticalLayerTransitionDelta > 0 ? 161 : 253)));
             appendPlayableZI32(layerTransitions, entity->floorDecorationHeightOffset);
             appendPlayableZI32(layerTransitions, entity->floorDecorationXOffset);
             appendPlayableZI32(layerTransitions, entity->floorDecorationYOffset);
@@ -972,8 +1009,40 @@ bool savePlayableZExtension(File* fp, const map_t& loadedMap)
             {
                 layerTransitions.push_back(0);
             }
+            appendPlayableZI32(layerTransitions, entity->verticalLayerTransitionScalePercent);
+            appendPlayableZI16(layerTransitions, entity->verticalLayerTransitionPitch);
+            appendPlayableZI16(layerTransitions, entity->verticalLayerTransitionRoll);
         }
         appendPlayableZChunk(payload, "ZLDR", layerTransitions);
+    }
+
+    // Optional visual orientation metadata keeps the established ZLDR record
+    // size readable by older Automatia builds, which safely skip unknown chunks.
+    std::vector<std::uint8_t> stairYaw;
+    std::uint32_t stairYawCount = 0;
+    for (node_t* node = loadedMap.entities ? loadedMap.entities->first : nullptr;
+        node; node = node->next)
+    {
+        const Entity* entity = static_cast<const Entity*>(node->element);
+        if (entity && entity->verticalLayerTransitionDelta != 0)
+        {
+            ++stairYawCount;
+        }
+    }
+    if (stairYawCount > 0)
+    {
+        appendPlayableZU32(stairYaw, stairYawCount);
+        for (node_t* node = loadedMap.entities ? loadedMap.entities->first : nullptr;
+            node; node = node->next)
+        {
+            const Entity* entity = static_cast<const Entity*>(node->element);
+            if (entity && entity->verticalLayerTransitionDelta != 0)
+            {
+                appendPlayableZI32(stairYaw, entity->persistentID);
+                appendPlayableZI16(stairYaw, entity->verticalLayerTransitionYawDegrees);
+            }
+        }
+        appendPlayableZChunk(payload, "ZYAW", stairYaw);
     }
 
     /*
@@ -1190,15 +1259,22 @@ bool loadPlayableZExtension(
         Sint32 yOffset = 0;
         Sint32 destroyIfNoWall = -1;
         std::array<std::uint8_t, 192> interactText{};
+        Sint32 scalePercent = 100;
+        Sint16 pitch = 0;
+        Sint16 roll = 0;
     };
     std::vector<EntityFloorAssignment> pendingAssignments;
     std::vector<EntityAuthoredLayerAssignment> pendingAuthoredLayers;
     std::vector<PlayableFloorTransitionAssignment> pendingTransitions;
     std::vector<VerticalLayerTransitionAssignment> pendingLayerTransitions;
+    std::vector<std::pair<std::int32_t, std::int16_t>> pendingStairYaw;
+    std::vector<PlayableFloorId> pendingDerivedFloors;
+    bool sawDerivedFloors = false;
     bool sawEntityAssignments = false;
     bool sawAuthoredLayers = false;
     bool sawTransitions = false;
     bool sawLayerTransitions = false;
+    bool sawStairYaw = false;
 
     std::size_t offset = 0;
     while (offset < payload.size())
@@ -1234,6 +1310,8 @@ bool loadPlayableZExtension(
                 || !readPlayableZU32(payload, offset, tileCount)
                 || chunkReserved != 0
                 || floorId == DEFAULT_PLAYABLE_FLOOR
+                || floorId < DEFAULT_PLAYABLE_FLOOR
+                || floorId >= static_cast<std::int16_t>(AUTHORED_MAP_LAYER_COUNT)
                 || tileCount != expectedTileCount
                 || chunkLength != 8U + static_cast<std::size_t>(tileCount) * 4U
                 || loadedMap.playableFloors.floors.size()
@@ -1258,6 +1336,30 @@ bool loadPlayableZExtension(
             if (!loadedMap.playableFloors.addFloor(std::move(floor)))
             {
                 return false;
+            }
+        }
+        else if (std::memcmp(tag, "FDRV", 4) == 0)
+        {
+            std::uint32_t count = 0;
+            if (sawDerivedFloors
+                || !readPlayableZU32(payload, offset, count)
+                || count >= MAX_PLAYABLE_FLOORS_PER_MAP
+                || chunkLength != 4U + static_cast<std::size_t>(count) * 2U)
+            {
+                return false;
+            }
+            sawDerivedFloors = true;
+            for (std::uint32_t index = 0; index < count; ++index)
+            {
+                std::int16_t floorId = 0;
+                if (!readPlayableZI16(payload, offset, floorId)
+                    || floorId <= DEFAULT_PLAYABLE_FLOOR || floorId >= MAPLAYERS
+                    || std::find(pendingDerivedFloors.begin(), pendingDerivedFloors.end(), floorId)
+                        != pendingDerivedFloors.end())
+                {
+                    return false;
+                }
+                pendingDerivedFloors.push_back(floorId);
             }
         }
         else if (std::memcmp(tag, "EFLR", 4) == 0)
@@ -1286,6 +1388,8 @@ bool loadPlayableZExtension(
                     || !readPlayableZU16(payload, offset, chunkReserved)
                     || persistentId <= 0
                     || floorId == DEFAULT_PLAYABLE_FLOOR
+                    || floorId < DEFAULT_PLAYABLE_FLOOR
+                    || floorId >= static_cast<std::int16_t>(AUTHORED_MAP_LAYER_COUNT)
                     || chunkReserved != 0)
                 {
                     return false;
@@ -1348,7 +1452,10 @@ bool loadPlayableZExtension(
                 chunkLength == 4U + static_cast<std::size_t>(count) * 12U;
             const bool decorationRecords =
                 chunkLength == 4U + static_cast<std::size_t>(count) * 220U;
-            if (!legacyRecords && !authoredModelRecords && !decorationRecords)
+            const bool transformedDecorationRecords =
+                chunkLength == 4U + static_cast<std::size_t>(count) * 228U;
+            if (!legacyRecords && !authoredModelRecords && !decorationRecords
+                && !transformedDecorationRecords)
             {
                 printlog("[Playable Z] Map '%s' has malformed ZLDR record size.", filename);
                 return false;
@@ -1384,7 +1491,7 @@ bool loadPlayableZExtension(
                 {
                     return false;
                 }
-                if (decorationRecords)
+                if (decorationRecords || transformedDecorationRecords)
                 {
                     if (!readPlayableZI32(payload, offset, heightOffset)
                         || !readPlayableZI32(payload, offset, xOffset)
@@ -1397,11 +1504,26 @@ bool loadPlayableZExtension(
                     std::memcpy(interactText.data(), payload.data() + offset, interactText.size());
                     offset += interactText.size();
                 }
+                std::int32_t scalePercent = 100;
+                std::int16_t pitch = 0;
+                std::int16_t roll = 0;
+                if (transformedDecorationRecords
+                    && (!readPlayableZI32(payload, offset, scalePercent)
+                        || !readPlayableZI16(payload, offset, pitch)
+                        || !readPlayableZI16(payload, offset, roll)))
+                {
+                    return false;
+                }
                 if (sourcePersistentId <= 0
-                    || (delta != -1 && delta != 1)
+                    || delta == 0
+                    || std::abs(static_cast<int>(delta))
+                        > MAPLAYERS - CEILINGLAYER - 1
                     || rotation < -1 || rotation > 7
                     || model < 0
-                    || destroyIfNoWall < -1 || destroyIfNoWall > 8)
+                    || destroyIfNoWall < -1 || destroyIfNoWall > 8
+                    || scalePercent < 25 || scalePercent > 300
+                    || pitch < -180 || pitch > 180
+                    || roll < -180 || roll > 180)
                 {
                     printlog("[Playable Z] Map '%s' has invalid ZLDR record data.", filename);
                     return false;
@@ -1416,7 +1538,42 @@ bool loadPlayableZExtension(
                 assignment.yOffset = yOffset;
                 assignment.destroyIfNoWall = destroyIfNoWall;
                 assignment.interactText = interactText;
+                assignment.scalePercent = scalePercent;
+                assignment.pitch = pitch;
+                assignment.roll = roll;
                 pendingLayerTransitions.push_back(assignment);
+            }
+        }
+        else if (std::memcmp(tag, "ZYAW", 4) == 0)
+        {
+            if (sawStairYaw)
+            {
+                printlog("[Playable Z] Map '%s' has duplicate ZYAW chunks.", filename);
+                return false;
+            }
+            sawStairYaw = true;
+            std::uint32_t count = 0;
+            if (!readPlayableZU32(payload, offset, count)
+                || count > 1048576U
+                || chunkLength != 4U + static_cast<std::size_t>(count) * 6U)
+            {
+                printlog("[Playable Z] Map '%s' has malformed ZYAW data.", filename);
+                return false;
+            }
+            pendingStairYaw.reserve(count);
+            for (std::uint32_t index = 0; index < count; ++index)
+            {
+                std::int32_t persistentId = 0;
+                std::int16_t yawDegrees = 0;
+                if (!readPlayableZI32(payload, offset, persistentId)
+                    || !readPlayableZI16(payload, offset, yawDegrees)
+                    || persistentId <= 0
+                    || yawDegrees < -180 || yawDegrees > 180)
+                {
+                    printlog("[Playable Z] Map '%s' has invalid ZYAW record data.", filename);
+                    return false;
+                }
+                pendingStairYaw.emplace_back(persistentId, yawDegrees);
             }
         }
         else if (std::memcmp(tag, "ZTRN", 4) == 0)
@@ -1481,6 +1638,18 @@ bool loadPlayableZExtension(
         return false;
     }
 
+    for (const PlayableFloorId floorId : pendingDerivedFloors)
+    {
+        PlayableFloorData* floor = loadedMap.playableFloors.find(floorId);
+        if (!floor)
+        {
+            printlog("[Playable Z] Map '%s' has an unresolved FDRV floor.", filename);
+            return false;
+        }
+        floor->derivedFromMapLayers = true;
+    }
+    loadedMap.playableFloors.authoredLayerStackState = -1;
+
     std::unordered_map<Sint32, Entity*> entityByPersistentId;
     std::unordered_set<Sint32> duplicatePersistentIds;
     for (node_t* node = entities ? entities->first : nullptr; node; node = node->next)
@@ -1496,6 +1665,10 @@ bool loadPlayableZExtension(
         entity->verticalLayerTransitionDelta = 0;
         entity->verticalLayerTransitionModel = 0;
         entity->verticalLayerTransitionRotation = 0;
+        entity->verticalLayerTransitionScalePercent = 100;
+        entity->verticalLayerTransitionPitch = 0;
+        entity->verticalLayerTransitionRoll = 0;
+        entity->verticalLayerTransitionYawDegrees = 0;
         if (entity->persistentID > 0)
         {
             if (!entityByPersistentId.emplace(entity->persistentID, entity).second)
@@ -1561,9 +1734,14 @@ bool loadPlayableZExtension(
         }
         source->second->verticalLayerTransitionDelta = transition.delta;
         source->second->verticalLayerTransitionRotation = transition.rotation;
+        source->second->verticalLayerTransitionScalePercent = transition.scalePercent;
+        source->second->verticalLayerTransitionPitch = transition.pitch;
+        source->second->verticalLayerTransitionRoll = transition.roll;
         source->second->verticalLayerTransitionModel = transition.model > 0
             ? transition.model
-            : (transition.delta > 0 ? 161 : 253);
+			: (automatiaStairVoxelModelIndex >= 0
+				? automatiaStairVoxelModelIndex
+				: (transition.delta > 0 ? 161 : 253));
         source->second->floorDecorationHeightOffset = transition.heightOffset;
         source->second->floorDecorationXOffset = transition.xOffset;
         source->second->floorDecorationYOffset = transition.yOffset;
@@ -1588,6 +1766,23 @@ bool loadPlayableZExtension(
                     transition.interactText[stairTextOffset++]) << (c * 8);
             }
         }
+    }
+
+    std::unordered_set<Sint32> assignedStairYawIds;
+    for (const auto& assignment : pendingStairYaw)
+    {
+        const auto source = entityByPersistentId.find(assignment.first);
+        if (duplicatePersistentIds.count(assignment.first) != 0
+            || source == entityByPersistentId.end()
+            || !source->second
+            || source->second->verticalLayerTransitionDelta == 0
+            || !assignedStairYawIds.insert(assignment.first).second)
+        {
+            printlog("[Playable Z] Map '%s' has unresolved or duplicate ZYAW stair ID %d.",
+                filename, assignment.first);
+            return false;
+        }
+        source->second->verticalLayerTransitionYawDegrees = assignment.second;
     }
 
     /*
@@ -3866,7 +4061,11 @@ void openLogFile() {
 	char path[PATH_MAX];
 	completePath(path, "log.txt", outputdir);
 
-	logfile = freopen(path, "wb" /*or "wt"*/, stderr);
+	// Do not redirect stderr with freopen here. If the output folder is
+	// read-only (for example, a restricted launch or protected install),
+	// freopen may close stderr on failure and later logging can fail-fast.
+	// Keep the process usable and let printlog fall back to stdout.
+	logfile = fopen(path, "wb" /*or "wt"*/);
 }
 
 
@@ -3941,8 +4140,13 @@ voxel_t* loadVoxel(char* filename)
 		std::string filenamePath = path;
 		filenamePath.append(PHYSFS_getDirSeparator()).append(filename);
 
-		if ( (file = openDataFile(filenamePath.c_str(), "rb")) == nullptr )
+		// PHYSFS_getRealDir() has already resolved filename to its physical search
+		// directory. Do not pass that resolved path through openDataFile(), which
+		// prepends datadir again and breaks assets mounted from a separate output
+		// directory (for example SAM's generated workbench models).
+		if ( (file = FileIO::open(filenamePath.c_str(), "rb")) == nullptr )
 		{
+			printlog("Could not open resolved model '%s': %s", filenamePath.c_str(), strerror(errno));
 			return nullptr;
 		}
 		Sint32 header = 0;
@@ -4006,6 +4210,86 @@ void initializeMapAmbientLightmap(const map_t& loadedMap)
 	{
 		lightmaps[player].assign(lightmapSize, color);
 		lightmapsSmoothed[player].assign(smoothedSize, color);
+	}
+}
+
+void initializeMapLightmapBase(const map_t& loadedMap)
+{
+	clearAdditionalPlayableFloorLightmaps();
+	if (loadedMap.ambientLight.enabled)
+	{
+		initializeMapAmbientLightmap(loadedMap);
+		return;
+	}
+
+	const std::size_t lightmapSize = lightmapSize3D(loadedMap.width, loadedMap.height);
+	const std::size_t smoothedSize = lightmapSmoothedSize3D(loadedMap.width, loadedMap.height);
+	const bool hellMap = std::strncmp(loadedMap.name, "Hell", 4) == 0;
+	for (int player = 0; player < MAXPLAYERS + 1; ++player)
+	{
+		auto& lightmap = lightmaps[player];
+		auto& lightmapSmoothed = lightmapsSmoothed[player];
+		lightmap.assign(lightmapSize, vec4_t{});
+		lightmapSmoothed.assign(smoothedSize, vec4_t{});
+		if (hellMap)
+		{
+			float ambience = hellAmbience;
+#ifndef EDITOR
+			if (svFlags & SV_FLAG_CHEATS)
+			{
+				ambience = *cvar_hell_ambience;
+			}
+#endif
+			for (vec4_t& value : lightmap)
+			{
+				value.x = value.y = value.z = ambience;
+			}
+			for (vec4_t& value : lightmapSmoothed)
+			{
+				value.x = value.y = value.z = ambience;
+			}
+			continue;
+		}
+
+#ifndef EDITOR
+		if (std::strncmp(loadedMap.filename, "fortress", 8) == 0)
+		{
+			for (vec4_t& value : lightmap)
+			{
+				value.x = 128.f;
+				value.y = 128.f;
+				value.z = 152.f;
+			}
+			for (vec4_t& value : lightmapSmoothed)
+			{
+				value.x = 128.f;
+				value.y = 128.f;
+				value.z = 152.f;
+			}
+		}
+		if ((svFlags & SV_FLAG_CHEATS)
+			&& (cvar_map_ambience->x > 0.01
+				|| cvar_map_ambience->y > 0.01
+				|| cvar_map_ambience->z > 0.01))
+		{
+			Vector4 ambienceColor = *cvar_map_ambience;
+			ambienceColor.x *= ambienceColor.w;
+			ambienceColor.y *= ambienceColor.w;
+			ambienceColor.z *= ambienceColor.w;
+			for (vec4_t& value : lightmap)
+			{
+				value.x = ambienceColor.x;
+				value.y = ambienceColor.y;
+				value.z = ambienceColor.z;
+			}
+			for (vec4_t& value : lightmapSmoothed)
+			{
+				value.x = ambienceColor.x;
+				value.y = ambienceColor.y;
+				value.z = ambienceColor.z;
+			}
+		}
+#endif
 	}
 }
 
@@ -6480,13 +6764,48 @@ std::string physfsFormatMapName(char const * const levelfilename)
 		mapFileName.append(".lmp");
 	}
 	//printlog("format map name: %s", mapFileName.c_str());
-	if ( PHYSFS_getRealDir(mapFileName.c_str()) != NULL )
+	if ( const char* sourceRoot = PHYSFS_getRealDir(mapFileName.c_str()) )
 	{
-		//printlog("format map name: %s", mapFileName.c_str());
-		fullMapPath = PHYSFS_getRealDir(mapFileName.c_str());
-		fullMapPath.append(PHYSFS_getDirSeparator()).append(mapFileName);
+		fullMapPath = BaronyResourcePaths::absoluteMapSource(sourceRoot, mapFileName);
 	}
 	return fullMapPath;
+}
+
+namespace
+{
+std::string normaliseModelSourceDirectory(std::string path)
+{
+	std::replace(path.begin(), path.end(), '\\', '/');
+	while (path.size() > 1 && path.back() == '/')
+	{
+		path.pop_back();
+	}
+#ifdef WINDOWS
+	std::transform(path.begin(), path.end(), path.begin(), [](unsigned char ch) {
+		return static_cast<char>(std::tolower(ch));
+	});
+#endif
+	return path;
+}
+
+bool isDefaultModelSourceDirectory(const std::string& sourceDirectory)
+{
+	const std::string source = normaliseModelSourceDirectory(sourceDirectory);
+	if (source == normaliseModelSourceDirectory(datadir))
+	{
+		return true;
+	}
+	if (isCurrentHoliday())
+	{
+		const std::string holidayDirectory = std::string(datadir) + "/"
+			+ holidayThemeDirs[getCurrentHoliday()];
+		if (source == normaliseModelSourceDirectory(holidayDirectory))
+		{
+			return true;
+		}
+	}
+	return false;
+}
 }
 
 bool physfsSearchModelsToUpdate()
@@ -6507,7 +6826,7 @@ bool physfsSearchModelsToUpdate()
 		if ( PHYSFS_getRealDir(name) != NULL )
 		{
 			std::string modelRealDir = PHYSFS_getRealDir(name);
-			if ( modelRealDir.compare("./") != 0 )
+			if ( !isDefaultModelSourceDirectory(modelRealDir) )
 			{
 				FileIO::close(fp);
 				return true;
@@ -6559,7 +6878,7 @@ bool physfsModelIndexUpdate(int &start, int &end)
 			continue;
 		}
 		std::string modelPath = PHYSFS_getRealDir(modelName);
-		if ( modelHasBeenModified || modelPath.compare("./") != 0 )
+		if ( modelHasBeenModified || !isDefaultModelSourceDirectory(modelPath) )
 		{
 			if ( !modelHasBeenModified )
 			{
@@ -6680,9 +6999,17 @@ std::uint64_t calculateModelSourceFingerprint()
 }
 
 void saveModelCache() {
-	File* model_cache;
-	const std::string cache_path = std::string(outputdir) + "/models.cache";
-	if (model_cache = openDataFile(cache_path.c_str(), "wb")) {
+	char cache_path[PATH_MAX];
+	completePath(cache_path, "models.cache", outputdir);
+	printlog("[MODEL CACHE]: Saving cache to '%s' (outputdir='%s', datadir='%s').",
+		cache_path, outputdir, datadir);
+	File* model_cache = FileIO::open(cache_path, "wb");
+	if ( !model_cache )
+	{
+		printlog("Could not open model cache '%s': %s", cache_path, strerror(errno));
+		return;
+	}
+	{
 		char modelCacheHeader[32] = "BARONY";
 		strcat(modelCacheHeader, VERSION);
 		model_cache->write(&modelCacheHeader, sizeof(char), strlen(modelCacheHeader));
@@ -6734,24 +7061,24 @@ void generatePolyModels(int start, int end, bool forceCacheRebuild)
 		if ( useModelCache && !forceCacheRebuild )
 		{
 #ifndef NINTENDO
-            std::string cache_path;
-            if (isCurrentHoliday()) {
-                const auto holiday = getCurrentHoliday();
-                switch (holiday) {
-                case HolidayTheme::THEME_NONE:
-                    cache_path = std::string(outputdir) + "/models.cache";
-                    break;
-                default:
-                    cache_path = "models.cache";
-                    break;         
-                }
-            } else {
-                cache_path = std::string(outputdir) + "/models.cache";
-            }
+			const std::string cache_path = "models.cache";
+			// Keep seasonal and regular model caches in the same writable profile.
+			// Reading the theme cache from datadir points at the installed game's
+			// stale cache and forces a full synchronous rebuild on each launch.
+			const char* cache_base = outputdir;
 #else
 			std::string cache_path = "models.cache";
+			const char* cache_base = datadir;
 #endif
-			auto model_cache = openDataFile(cache_path.c_str(), "rb");
+			char resolved_cache_path[PATH_MAX];
+			completePath(resolved_cache_path, cache_path.c_str(), cache_base);
+			printlog("[MODEL CACHE]: Trying cache '%s' (outputdir='%s', datadir='%s').",
+				resolved_cache_path, outputdir, datadir);
+			auto model_cache = FileIO::open(resolved_cache_path, "rb");
+			if ( !model_cache )
+			{
+				printlog("Could not open model cache '%s': %s", resolved_cache_path, strerror(errno));
+			}
 			if ( model_cache )
 			{
 				printlog("loading model cache...\n");
@@ -7787,7 +8114,7 @@ void generatePolyModels(int start, int end, bool forceCacheRebuild)
 		list_FreeAll(&quads);
 	}
 #ifndef NINTENDO
-    if (!isCurrentHoliday() && useModelCache) {
+	if (useModelCache) {
 		saveModelCache();
     }
 #endif

@@ -1,132 +1,98 @@
 # Barony Automatia
 
-Barony Automatia is a source build of Barony with persistent world state,
-expanded multiplayer, authored vertical spaces, editor extensions, S.A.M.
-modding support, dedicated/LAN server work, and an optional Windows OpenXR VR
-renderer. The repository contains the game, ZED editor, CMake build and
-packaging logic, deterministic tests, and runtime data files.
+**[Start here: active mod work, source atlas and team guide](docs/START_HERE.md)**. The dated verification table below is a historical profile, not the current [Release baseline](docs/STATUS.md).
 
-This is a development source checkout and does not include Barony's proprietary
-game assets. A legal Barony data installation is required for a playable game
-or editor session.
+Barony Automatia is a Windows-first development build of Barony with
+deterministic testing and evidence tooling, authored vertical map layers
+(Playable-Z), expanded multiplayer infrastructure, S.A.M. mod support, ZED
+editor extensions, and optional OpenXR/SteamVR rendering.
 
-## Current status
+This is a source checkout. Proprietary Barony game data is not included; a
+legal data installation is required for a playable game or editor session.
 
-Last verified against primary master commit
-7ee728300eb7451150fd12efc48e75b3342ddcc9 on 2026-10-09.
+## Current verified status
 
-| Area | Status |
+Last verified against `HEAD` `17d226ce` on 2026-10-13. The working tree is
+intentionally dirty and remains authoritative; the verification below includes
+the current uncommitted source changes.
+
+| Area | Current status |
 | --- | --- |
-| Windows game/editor, OpenAL, 15-player configuration | Stable compile path; verified with MSVC/Visual Studio 18 2026 |
-| Desktop/non-VR build | Stable compile path; independently built with OpenXR disabled |
-| Deterministic CTest suites | Stable for registered tests; see docs/TESTING.md |
-| Playable-Z serialization/characterization | Implemented and deterministic tests pass; graphical acceptance remains manual |
-| Steamworks compile path | Implemented and compiled/tested with the repository SDK; Steam runtime services remain untested |
-| OpenXR renderer/controller systems | Implemented and compiled; headset and live multiplayer behavior are unverified |
-| Linux | CMake/CI paths exist, but Linux was unavailable in this audit |
+| Windows Release build | Automated build passes with MSVC/Visual Studio 18 2026, OpenXR and S.A.M. enabled, Steamworks disabled |
+| CTest | 33 registered, 32 runnable, 32 passed, 1 disabled graphical runtime test |
+| Automatia runner | Self-test passes; result and suite consistency checks are exercised |
+| Local multiplayer | Deterministic connection, replay, late-join, fault, soak, crash-fixture, and 2/4/8/14-remote-client scale evidence passes |
+| Playable-Z | Structural and deterministic characterization verified; graphical runtime acceptance is pending |
+| VR | OpenXR/SteamVR code and synthetic pose replay are verified; physical headset acceptance is pending |
+| Steam | Compiled/structurally verified; live two-party gameplay is blocked by the required second participant |
+| External LAN/WAN | Explicit opt-in tooling exists; live two-machine acceptance is blocked |
 
-A passing compile or deterministic test does not prove headset rendering,
-graphical editor behavior, Steam entitlement, live networking, or a full
-15-player session.
+Do not treat a build, a local UDP run, a synthetic pose replay, or a Steam
+capability probe as live graphical, headset, Steam two-party, LAN, WAN, or
+15-active-player listen-server acceptance.
 
-## Features
+## Feature map
 
-- The original Barony game and ZED editor build from the same CMake project.
-- Up to 15 player slots when BARONY_SUPER_MULTIPLAYER=ON; the default build
-  retains the legacy four-player configuration.
-- Server-authoritative persistent world and character state, map instances,
-  minimap discovery, mechanisms, dialogue/quests, followers, dropped items,
-  stable entity IDs, and party state.
-- 32 authored structural map layers, floor-aware entity/collision/path state,
-  stairs and authored transitions, cross-floor rendering, and V4.10 LMP
-  metadata extensions. See docs/PLAYABLE_Z.md.
-- JSON dialogue and quest authoring, Personal/Party/World quest ownership,
-  Text Source scripts, procedural Room Groups, Mini Mimic authoring, and
-  extended editor search/property workflows.
-- S.A.M. 2.8 integration with runtime registries and namespaced stable IDs.
-- Optional Steamworks, EOS, PlayFab, FMOD, and OpenAL integrations when their
-  SDKs/dependencies are supplied.
-- Optional Windows OpenXR PCVR with stereo eye targets, semantic controller
-  actions, tracked hands, wrist hotbar, tablet UI, item-pose JSON,
-  model-profile authoring, and mixed VR/non-VR remote-hand presentation.
+- Server-authoritative Barony runtime, persistent world/character state, map
+  instances, parties, late join, and headless local test topology.
+- Up to 15 compiled player slots with `BARONY_SUPER_MULTIPLAYER=ON`.
+- Authored structural layers mapped to playable floors, stairs, floor-aware
+  entities, collision/path data, lighting, persistence, and editor support.
+- Logical replay, application-level Bug Capsules, hierarchical evidence and
+  canonical state hashes.
+- Local deterministic multiplayer replay with typed network events, snapshots,
+  late join, fault simulation, crash classification, and scale orchestration.
+- Optional Windows OpenXR runtime with controller/HMD pose boundaries and
+  synthetic pose replay.
+- S.A.M. stable/namespaced item IDs, runtime catalog handling, custom-item
+  preservation, monster inventory templates, and serialization contracts.
+- ZED/Editor Playable-Z layers, stairs, properties, save/load, and preview
+  paths; pointer/spatial workflows still require manual validation.
 
 ## Quick start
 
-Use a fresh build directory for each materially different configuration.
-Generated Config.hpp is private to the build directory, so do not reuse one
-directory for Steam/non-Steam, audio, or VR changes.
+Use a separate build directory for each materially different configuration.
 
-The Windows profile verified in this audit used Visual Studio 18 2026, vcpkg,
-OpenAL, S.A.M., 15-player mode, and the official OpenXR loader:
-
-~~~powershell
-cmake -S . -B build-windows-vr `
+```powershell
+cmake -S . -B build-codex-master `
   -G "Visual Studio 18 2026" -A x64 `
   -DCMAKE_TOOLCHAIN_FILE=C:/dev/vcpkg/scripts/buildsystems/vcpkg.cmake `
   -DBUILD_TESTING=ON `
   -DBARONY_AUDIO_BACKEND=OPENAL -DFMOD_ENABLED=OFF -DOPENAL_ENABLED=ON `
   -DBARONY_SUPER_MULTIPLAYER=ON -DSAM_FRAMEWORK_ENABLED=ON `
-  -DSTEAMWORKS=OFF -DEOS=OFF -DAUTOMATIA_OPENXR=ON
-cmake --build build-windows-vr --config Release --parallel 6
-ctest --test-dir build-windows-vr -C Release --output-on-failure
-~~~
+  -DSTEAMWORKS=OFF -DAUTOMATIA_OPENXR=ON
+cmake --build build-codex-master --config Release --parallel 6
+ctest --test-dir build-codex-master -C Release --output-on-failure
+```
 
-For desktop-only compilation use another directory and
--DAUTOMATIA_OPENXR=OFF. For Steamworks provide the SDK root and change
--DSTEAMWORKS=ON:
+The executable is `build-codex-master/Release/barony.exe`. See
+[BUILD.md](docs/BUILD.md) for prerequisites, Steamworks, non-VR, packaging,
+and dependency details.
 
-~~~powershell
-$env:STEAMWORKS_ROOT = 'C:/path/to/steamworks_sdk'
-cmake -S . -B build-windows-steam `
-  -G "Visual Studio 18 2026" -A x64 `
-  -DCMAKE_TOOLCHAIN_FILE=C:/dev/vcpkg/scripts/buildsystems/vcpkg.cmake `
-  -DBUILD_TESTING=ON -DBARONY_AUDIO_BACKEND=OPENAL `
-  -DFMOD_ENABLED=OFF -DOPENAL_ENABLED=ON `
-  -DBARONY_SUPER_MULTIPLAYER=ON -DSAM_FRAMEWORK_ENABLED=ON `
-  -DSTEAMWORKS=ON -DEOS=OFF -DAUTOMATIA_OPENXR=ON
-cmake --build build-windows-steam --config Release --parallel 6
-ctest --test-dir build-windows-steam -C Release --output-on-failure
-~~~
+## Documentation
 
-See docs/BUILD.md for dependencies, Linux CI profiles, installer switches,
-audio, optional SDKs, and packaging. Do not copy obsolete commands from the
-old documentation without checking current CMake options.
+- [STATUS.md](docs/STATUS.md) — authoritative current status, limitations, and
+  acceptance matrix.
+- [ARCHITECTURE.md](docs/ARCHITECTURE.md) — subsystem ownership and data flow.
+- [TESTING.md](docs/TESTING.md) — build, CTest, runner, and suite commands.
+- [AUTOMATIA_TEST_RUNNER.md](docs/AUTOMATIA_TEST_RUNNER.md) — definitions,
+  artifacts, expected failures, and requirement gating.
+- [AUTOMATIA_FORMAT_COMPATIBILITY.md](docs/AUTOMATIA_FORMAT_COMPATIBILITY.md)
+  — versioned formats, limits, and malformed-input behavior.
+- [AUTOMATIA_BUG_CAPSULES.md](docs/AUTOMATIA_BUG_CAPSULES.md) — capture,
+  restore, and replay workflow.
+- [AUTOMATIA_EVIDENCE.md](docs/AUTOMATIA_EVIDENCE.md) — timelines, hashes,
+  assertions, and result files.
+- [PLAYABLE_Z.md](docs/PLAYABLE_Z.md) — vertical layers and current evidence.
+- [MULTIPLAYER.md](docs/MULTIPLAYER.md) — slots, transports, late join, and
+  local scale results.
+- [VR.md](docs/VR.md) — OpenXR/SteamVR runtime and current acceptance gaps.
+- [SAM_MODDING.md](docs/SAM_MODDING.md) — stable IDs, custom items, and saves.
+- [AUTOMATIA_GUI_ASSISTED.md](docs/AUTOMATIA_GUI_ASSISTED.md) — local semantic
+  UI control and its safety boundary.
+- [AUTOMATIA_STEAM.md](docs/AUTOMATIA_STEAM.md) and
+  [AUTOMATIA_NETWORK_EXTERNAL.md](docs/AUTOMATIA_NETWORK_EXTERNAL.md) — live
+  transport prerequisites and blocked statuses.
 
-## Documentation map
-
-- docs/ARCHITECTURE.md - ownership boundaries and runtime data flow.
-- docs/PLAYABLE_Z.md - authored layers, playable floors, stairs, rendering,
-  persistence, and compatibility.
-- docs/VR.md - OpenXR startup, stereo rendering, input, UI, tuning, and limits.
-- docs/MULTIPLAYER.md - player slots, Steamworks/LAN/headless, parties, late
-  join, and persistence.
-- docs/SAM_MODDING.md - stable IDs, runtime IDs, scripts, custom items, and
-  compatibility expectations.
-- docs/BUILD.md - verified Windows commands, Linux CI paths, audio, SDKs,
-  editor, and packaging.
-- docs/TESTING.md - CTest inventory, manual acceptance, and gaps.
-- docs/STATUS.md - evidence-backed feature status and current limitations.
-- EDITING.txt - compact editor controls, supplemented by the focused docs.
-
-The helpful stuff directory contains feature notes and historical catch-up
-material. The focused docs above are the authoritative current technical
-summary. Preserve the repository's third-party and S.A.M. notices when
-redistributing.
-
-## Running modes
-
-- --vr or -vr requests OpenXR when it was compiled and an OpenXR runtime exists.
-- --nosteam disables Steam initialization; it is not an ownership emulator.
-- --headless selects dedicated startup. Plain headless stays idle and opens no
-  listener; --LAN/--lan selects the implemented direct-LAN path.
-- --late-join enables the experimental bounded snapshot path.
-- --private, --public, and --password=... are parsed, but current safe startup
-  rejects unsupported private/password challenge and public listing modes.
-
-See docs/MULTIPLAYER.md for remaining headless options and limitations.
-
-## License and assets
-
-Review LICENSE.txt, the other LICENSE.*.txt files, and src/sam/NOTICE.txt
-before distribution. Automatia does not grant rights to Barony's proprietary
-data, Steam SDKs, optional middleware, or user-created mods.
+Historical design notes are retained where useful, but current source,
+registered tests, and the status vocabulary in `STATUS.md` take precedence.

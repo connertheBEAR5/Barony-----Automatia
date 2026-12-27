@@ -588,7 +588,11 @@ namespace
 			"questDialogueEditorDrawWizard", "questDialogueEditorDrawPreviewPage",
 			"questDialogueEditorDrawJSONPage", "questDialogueEditorDrawValidationPage",
 			"questDialogueEditorJSONHandleKey", "APPLY & SAVE",
-			"questDialogueEditorBeginMarkerPick", "MANUAL COORDS",
+			"questDialogueEditorBeginMarkerPick",
+			"questDialogueEditorMarkerPickRestoreDrawLayer",
+			"drawlayer = questDialogueEditorMarkerPickRestoreDrawLayer",
+			"drawlayer = questDialogueEditorMarkerPickPlayableFloor",
+			"matching map layer preview", "MANUAL COORDS",
 			"USE WHOLE COLUMN", "USE SAME FLOOR",
 			"questDialogueEditorUpgradeSharedQuestOwnership", "UPGRADE SHARING",
 			"questDialogueEditorSelectStableItem", "editorSAMItemCatalogCount",
@@ -598,6 +602,8 @@ namespace
 		}
 		EXPECT(buttons.find("editorSAMItemStableIDIsAvailable") != std::string::npos);
 		EXPECT(buttons.find("sam_item_catalog.json") != std::string::npos);
+		EXPECT(buttons.find("outputCatalog") != std::string::npos);
+		EXPECT(buttons.find("outputPath = outputdir") != std::string::npos);
 		return true;
 	}
 

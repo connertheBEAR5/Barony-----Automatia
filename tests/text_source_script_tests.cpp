@@ -943,7 +943,7 @@ namespace
 		EXPECT(contains(runtime, "textSourceVariables4W & 0xFF"));
 		EXPECT(contains(runtime, "for ( int i = 4; i < 60; ++i )"));
 		EXPECT(contains(runtime, "src.skill[i] >> (c * 8)"));
-		EXPECT(contains(sam, "SAM_FRAMEWORK_VERSION \"2.8.0\""));
+		EXPECT(contains(sam, "SAM_FRAMEWORK_VERSION \"3.8.0\""));
 		EXPECT(contains(items, "if ( !isValidRuntimeItemType(runtimeType) )"));
 		EXPECT(contains(items, "stableIdForRuntimeId(runtimeType)"));
 		EXPECT(contains(items, "Refusing world-item entity"));

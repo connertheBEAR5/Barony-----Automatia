@@ -10,6 +10,7 @@
 
 #include "../init.hpp"
 #include "../game.hpp"
+#include "../files.hpp"
 #include "../net.hpp"
 #include "../social_party_ui_model.hpp"
 #include "../late_join_protocol.hpp"
@@ -34,6 +35,8 @@
 #include "../eos.hpp"
 #include "../colors.hpp"
 #include "../book.hpp"
+#include "../automatia_network_session.hpp"
+#include "../sam/framework/sam_settings.hpp"
 #include "../scrolls.hpp"
 #ifdef AUTOMATIA_OPENXR
 #include "../vr/openxr_backend.hpp"
@@ -857,6 +860,12 @@ namespace MainMenu {
         return defaultBindings[0].bindings; // Should be "Standard"
     }
 
+    static void seedSAMAction(const SAMSettings::Action& action);
+    static const bool samSettingsSeedInstalled = []() {
+        SAMSettings::setSeedAction(seedSAMAction);
+        return true;
+    }();
+
 	static int main_menu_buttons_height = 0;
 	Uint32 main_menu_ticks = 0u;
 	static float main_menu_cursor_bob = 0.f;
@@ -895,8 +904,13 @@ namespace MainMenu {
 	static void* saved_invite_lobby = nullptr;
 
     bool story_active = false;
+    static bool story_intro_active = false;
     bool isCutsceneActive() {
         return story_active;
+    }
+
+    bool isStoryIntroActive() {
+        return story_active && story_intro_active;
     }
 
 	bool isMenuOpen() {
@@ -1147,6 +1161,7 @@ namespace MainMenu {
 		bool infinite_dungeon_enabled = false;
 		bool omnidirectional_movement_enabled = false;
 		bool automatian_mode_enabled = false;
+		bool smooth_stair_transitions_enabled = false;
 		bool skipintro = true;
 		int port_number = DEFAULT_PORT;
 		bool show_lobby_code = true;
@@ -1417,6 +1432,9 @@ namespace MainMenu {
 	static void mainSettings(Button&);
 	static void mainEditor(Button&);
 	static void mainClose(Button&);
+	#ifdef AUTOMATIA_OPENXR
+	static void mainOpenVrModelViewer(Button&);
+	#endif
 	static void mainEndLife(Button&);
 	static void mainDropOut(Button&);
 	static void mainRestartGame(Button&);
@@ -3061,9 +3079,25 @@ namespace MainMenu {
 			    bindings.gamepad_bindings[c].emplace(binding.action, binding.gamepad);
 			    bindings.joystick_bindings[c].emplace(binding.action, binding.joystick);
 			}
+            for (const auto& action : SAMSettings::actions()) {
+                bindings.kb_mouse_bindings[c].emplace(action.name, action.keyboard);
+                bindings.gamepad_bindings[c].emplace(action.name, action.gamepad);
+            }
 		}
 		return bindings;
 	}
+
+	static AllSettings allSettings;
+
+    static void seedSAMAction(const SAMSettings::Action& action) {
+        for (int c = 0; c < MAX_SPLITSCREEN; ++c) {
+            allSettings.bindings.kb_mouse_bindings[c].emplace(action.name, action.keyboard);
+            allSettings.bindings.gamepad_bindings[c].emplace(action.name, action.gamepad);
+            Input::inputs[c].getKeyboardBindings().emplace(action.name, action.keyboard);
+            Input::inputs[c].getGamepadBindings().emplace(action.name, action.gamepad);
+            Input::inputs[c].refresh();
+        }
+    }
 
 	bool Bindings::serialize(FileInterface* file) {
 	    int version = 0;
@@ -3380,8 +3414,6 @@ namespace MainMenu {
 
 	/******************************************************************************/
 
-	static AllSettings allSettings;
-
 	inline int AllSettings::save() {
         int result = VideoRefresh::None;
 		Mods::mountedFilepathsSaved = mods;
@@ -3503,6 +3535,7 @@ namespace MainMenu {
 		    svFlags = infinite_dungeon_enabled ? svFlags | SV_FLAG_INFINITE_DUNGEON : svFlags & ~(SV_FLAG_INFINITE_DUNGEON);
 		    svFlags = omnidirectional_movement_enabled ? svFlags | SV_FLAG_OMNIDIRECTIONAL_MOVEMENT : svFlags & ~(SV_FLAG_OMNIDIRECTIONAL_MOVEMENT);
 		    svFlags = automatian_mode_enabled ? svFlags | SV_FLAG_AUTOMATIAN_MODE : svFlags & ~(SV_FLAG_AUTOMATIAN_MODE);
+		    svFlags = smooth_stair_transitions_enabled ? svFlags | SV_FLAG_SMOOTH_STAIR_TRANSITIONS : svFlags & ~(SV_FLAG_SMOOTH_STAIR_TRANSITIONS);
 		    svFlags &= ~SV_FLAG_LEGACY_SKILL_BOOKS;
 		}
 	    sendSvFlagsOverNet();
@@ -3620,6 +3653,7 @@ namespace MainMenu {
 		settings.infinite_dungeon_enabled = svFlags & SV_FLAG_INFINITE_DUNGEON;
 		settings.omnidirectional_movement_enabled = svFlags & SV_FLAG_OMNIDIRECTIONAL_MOVEMENT;
 		settings.automatian_mode_enabled = automatianModeEnabled();
+		settings.smooth_stair_transitions_enabled = svFlags & SV_FLAG_SMOOTH_STAIR_TRANSITIONS;
 		settings.skipintro = true;
 		settings.port_number = ::portnumber;
 		settings.show_lobby_code = !hidden_roomcode;
@@ -3639,7 +3673,7 @@ namespace MainMenu {
 	}
 
 	bool AllSettings::serialize(FileInterface* file) {
-	    int version = 29;
+	    int version = 30;
 	    file->property("version", version);
 	    file->property("mods", mods);
 		file->property("crossplay_enabled", crossplay_enabled);
@@ -3793,6 +3827,7 @@ namespace MainMenu {
 		file->propertyVersion("illusion_magic_enabled", version >= 27, legacyIllusionMagicEnabled);
 		file->propertyVersion("skill_books_enabled", version >= 28, legacySkillBooksEnabled);
 		file->propertyVersion("automatian_mode_enabled", version >= 29, automatian_mode_enabled);
+		file->propertyVersion("smooth_stair_transitions_enabled", version >= 30, smooth_stair_transitions_enabled);
 		if ( file->isReading() && version < 29 )
 		{
 			automatian_mode_enabled = legacyIllusionMagicEnabled || legacySkillBooksEnabled;
@@ -3846,6 +3881,7 @@ namespace MainMenu {
 	// asterisk * followed by a single digit changes the text box size
 
 	static void createStoryScreen(const char* file, void (*end_func)()) {
+		story_intro_active = file && std::strcmp(file, "data/story/intro.json") == 0;
 	    char filename[PATH_MAX];
 
 #ifndef NINTENDO
@@ -3955,8 +3991,9 @@ namespace MainMenu {
 		);
 
         story_active = true;
-		static auto end_story_screen = [](){
-		    if (multiplayer == CLIENT && !victory) {
+	        static auto end_story_screen = [](){
+			    story_intro_active = false;
+			    if (multiplayer == CLIENT && !victory) {
 		        auto next = main_menu_frame->findButton("next");
 		        if (next) {
 		            next->setHideGlyphs(true);
@@ -4244,7 +4281,33 @@ namespace MainMenu {
 					}
 		        }
 		    }
-			});
+		});
+	}
+
+	bool automatiaSkipStoryIntro()
+	{
+		if (!isStoryIntroActive() || !main_menu_frame || multiplayer != SINGLE)
+		{
+			return false;
+		}
+
+		// The shipped story UI requires three presses of its Skip Story button.
+		// Invoke that exact callback, reacquiring the widget each time because the
+		// final callback may replace the menu tree.
+		for (int press = 0; press < 3 && isStoryIntroActive(); ++press)
+		{
+			if (!main_menu_frame)
+			{
+				return false;
+			}
+			Button* skipButton = main_menu_frame->findButton("back");
+			if (!skipButton || !skipButton->getCallback())
+			{
+				return false;
+			}
+			skipButton->activate();
+		}
+		return !isStoryIntroActive();
 	}
 
 	static void createCreditsScreen(bool endgame) {
@@ -5353,6 +5416,7 @@ namespace MainMenu {
 	static bool bind_mode = false;
  
     static const char* translateBinding(const char* binding) {
+        if (const char* label = SAMSettings::actionLabel(binding)) { return label; }
         int c = 5970;
 		if ( !strcmp(binding, "Call Out") )
 		{
@@ -6621,8 +6685,17 @@ namespace MainMenu {
                 bindings.push_back({Setting::Type::Binding, binding.action.c_str()});
             }
         }
+        if (device_index == 0 || device_index == 1) {
+            for (const auto& action : SAMSettings::actions()) {
+                bindings.push_back({Setting::Type::Binding, action.name.c_str()});
+            }
+        }
 
 		for (auto& binding : bindings) {
+			const std::string modHeader = SAMSettings::modHeaderForAction(binding.name);
+			if (!modHeader.empty()) {
+				y += settingsAddSubHeader(*subwindow, y, binding.name, modHeader.c_str(), true);
+			}
 			char tip[256];
 			if (inputs.hasController(getMenuOwner())) {
 #ifdef NINTENDO
@@ -6871,6 +6944,82 @@ bind_failed:
 			allSettings.light_flicker_enabled, [](Button& button) {soundToggleSetting(button); allSettings.light_flicker_enabled = button.isPressed(); });
 		y += settingsAddBooleanOption(*settings_subwindow, y, "hold_to_activate", Language::get(5151), Language::get(5152),
 			allSettings.hold_to_activate_enabled, [](Button& button) {soundToggleSetting(button); allSettings.hold_to_activate_enabled = button.isPressed(); });
+		if (SAMSettings::anySettings()) {
+			y += settingsAddSubHeader(*settings_subwindow, y, "sam_mod_settings", "MOD SETTINGS");
+			for (const auto& ns : SAMSettings::settingNamespaces()) {
+				const std::string title = SAMSettings::displayName(ns);
+				y += settingsAddSubHeader(*settings_subwindow, y, ("sam_" + ns).c_str(), title.c_str());
+				for (const auto& setting : SAMSettings::settings()) {
+					if (setting.ns != ns) { continue; }
+					const std::string& name = setting.widgetName;
+					const auto& value = SAMSettings::staged(setting);
+					if (setting.type == SAMSettings::Type::Toggle) {
+						y += settingsAddBooleanOption(*settings_subwindow, y, name.c_str(), setting.label.c_str(), setting.tooltip.c_str(), value.flag,
+							[](Button& control) {
+								soundToggleSetting(control);
+								const std::string name = control.getName();
+								const auto separator = name.find(':', 12);
+								if (separator != std::string::npos) { SAMSettings::stageFlag(name.substr(12, separator - 12), name.substr(separator + 1, name.size() - separator - 8), control.isPressed()); }
+							});
+					} else if (setting.type == SAMSettings::Type::Slider) {
+						y += settingsAddSlider(*settings_subwindow, y, name.c_str(), setting.label.c_str(), setting.tooltip.c_str(),
+							(float)SAMSettings::sliderPosition(setting, value.number), 0.f, (float)SAMSettings::sliderSteps(setting), nullptr,
+							[](Slider& control) {
+								soundSliderSetting(control, true);
+								const std::string name = control.getName();
+								const auto separator = name.find(':', 12);
+								if (separator != std::string::npos) {
+									const std::string ns = name.substr(12, separator - 12);
+									const std::string id = name.substr(separator + 1, name.size() - separator - 8);
+									if (const auto* s = SAMSettings::find(ns, id)) { SAMSettings::stageNumber(ns, id, SAMSettings::sliderValue(*s, control.getValue())); }
+								}
+							});
+						auto field = settings_subwindow->findField(("setting_" + name + "_text").c_str());
+						if (field) { field->setTickCallback([](Widget& widget) {
+							const std::string name = widget.getName();
+							const auto separator = name.find(':', 12);
+							if (separator == std::string::npos) { return; }
+							const auto* s = SAMSettings::find(name.substr(12, separator - 12), name.substr(separator + 1, name.size() - separator - 6));
+							if (!s) { return; }
+							auto frame = static_cast<Frame*>(widget.getParent());
+							if (auto slider = frame->findSlider((name.substr(0, name.size() - 5) + "_slider").c_str())) {
+								static_cast<Field&>(widget).setText(SAMSettings::sliderText(*s, slider->getValue()).c_str());
+							}
+						}); }
+					} else if (setting.type == SAMSettings::Type::Number || setting.type == SAMSettings::Type::Text) {
+						const std::string shown = SAMSettings::valueText(setting, value);
+						SAMSettings::showText(ns, setting.id, shown);
+						y += settingsAddField(*settings_subwindow, y, name.c_str(), setting.label.c_str(), setting.tooltip.c_str(), shown.c_str(),
+							[](Field& control) {
+								const std::string name = control.getName();
+								const auto separator = name.find(':', 12);
+								if (separator != std::string::npos) {
+									SAMSettings::stageFromText(name.substr(12, separator - 12), name.substr(separator + 1, name.size() - separator - 12), control.getText());
+								}
+							});
+					} else if (setting.type == SAMSettings::Type::Dropdown) {
+						y += settingsAddCustomize(*settings_subwindow, y, name.c_str(), setting.label.c_str(), setting.tooltip.c_str(),
+							[](Button& control) {
+								const std::string name = control.getName();
+								const auto separator = name.find(':', 12);
+								if (separator == std::string::npos) { return; }
+								const std::string ns = name.substr(12, separator - 12);
+								const std::string id = name.substr(separator + 1, name.size() - separator - 18);
+								if (const auto* s = SAMSettings::find(ns, id)) {
+									const auto& options = s->options;
+									if (options.empty()) { return; }
+									auto it = std::find(options.begin(), options.end(), SAMSettings::staged(*s).text);
+									if (it == options.end() || ++it == options.end()) { it = options.begin(); }
+									SAMSettings::stageText(ns, id, *it);
+									control.setText(it->c_str());
+									soundActivate();
+								}
+							});
+						if (auto control = settings_subwindow->findButton(("setting_" + name + "_customize_button").c_str())) { control->setText(value.text.c_str()); }
+					}
+				}
+			}
+		}
 #if 0
 		y += settingsAddBooleanOption(*settings_subwindow, y, "show_hud", Language::get(5153), Language::get(5154),
 			allSettings.show_hud_enabled, [](Button& button){soundToggleSetting(button); allSettings.show_hud_enabled = button.isPressed();});
@@ -6939,6 +7088,17 @@ bind_failed:
         });
 #endif
 
+		if (SAMSettings::anySettings()) {
+			Setting previous{Setting::Type::Boolean, "hold_to_activate"};
+			for (const auto& s : SAMSettings::settings()) {
+				Setting current{ s.type == SAMSettings::Type::Toggle ? Setting::Type::Boolean :
+					s.type == SAMSettings::Type::Slider ? Setting::Type::Slider :
+					s.type == SAMSettings::Type::Dropdown ? Setting::Type::Customize : Setting::Type::Field,
+					s.widgetName.c_str() };
+				hookSettingToSetting(*settings_subwindow, previous, current);
+				previous = current;
+			}
+		}
 		settingsSubwindowFinalize(*settings_subwindow, y, {Setting::Type::Boolean, "fast_restart"});
 		settingsSelect(*settings_subwindow, {Setting::Type::Boolean, "fast_restart"});
 	}
@@ -8408,6 +8568,8 @@ bind_failed:
 			allSettings.infinite_dungeon_enabled = svFlags & SV_FLAG_INFINITE_DUNGEON;
 			allSettings.omnidirectional_movement_enabled = svFlags & SV_FLAG_OMNIDIRECTIONAL_MOVEMENT;
 			allSettings.automatian_mode_enabled = automatianModeEnabled();
+			allSettings.smooth_stair_transitions_enabled =
+				(svFlags & SV_FLAG_SMOOTH_STAIR_TRANSITIONS) != 0;
 		}
 
 		y += settingsAddSubHeader(*settings_subwindow, y, "game", Language::get(5250));
@@ -8466,6 +8628,19 @@ bind_failed:
 				allSettings.automatian_mode_enabled = button.isPressed();
 			}
 		);
+		y += settingsAddBooleanOption(
+			*settings_subwindow,
+			y,
+			"smooth_stair_transitions",
+			"Smooth Stair Transitions",
+			"Walk smoothly through authored Playable-Z stairs instead of using the default instant interaction.",
+			allSettings.smooth_stair_transitions_enabled,
+			[](Button& button)
+			{
+				soundToggleSetting(button);
+				allSettings.smooth_stair_transitions_enabled = button.isPressed();
+			}
+		);
 		/*y += settingsAddBooleanOption(*settings_subwindow, y, "extra_life", Language::get(5265), Language::get(5266),
 			allSettings.extra_life_enabled, [](Button& button){soundToggleSetting(button); allSettings.extra_life_enabled = button.isPressed();});*/
 #ifndef NINTENDO
@@ -8486,6 +8661,7 @@ bind_failed:
 			{Setting::Type::Boolean, "infinite_dungeon"},
 			{Setting::Type::Boolean, "omnidirectional_movement"},
 			{Setting::Type::Boolean, "automatian_mode"},
+			{Setting::Type::Boolean, "smooth_stair_transitions"},
 			//{Setting::Type::Boolean, "extra_life"},
 			{Setting::Type::Boolean, "cheats"}});
 #else
@@ -8500,7 +8676,8 @@ bind_failed:
 			{Setting::Type::Boolean, "keep_inventory"},
 			{Setting::Type::Boolean, "infinite_dungeon"},
 			{Setting::Type::Boolean, "omnidirectional_movement"},
-			{Setting::Type::Boolean, "automatian_mode"}});
+			{Setting::Type::Boolean, "automatian_mode"},
+			{Setting::Type::Boolean, "smooth_stair_transitions"}});
 			//{Setting::Type::Boolean, "extra_life"}}),
 #endif
 
@@ -8525,6 +8702,7 @@ bind_failed:
 					{"setting_infinite_dungeon_button", SV_FLAG_INFINITE_DUNGEON},
 					{"setting_omnidirectional_movement_button", SV_FLAG_OMNIDIRECTIONAL_MOVEMENT},
 					{"setting_automatian_mode_button", SV_FLAG_AUTOMATIAN_MODE},
+					{"setting_smooth_stair_transitions_button", SV_FLAG_SMOOTH_STAIR_TRANSITIONS},
 					{"setting_cheats_button", SV_FLAG_CHEATS},
 				};
 			}
@@ -12882,7 +13060,7 @@ bind_failed:
 		for (int numpacket = 0; numpacket < PACKET_LIMIT; numpacket++) {
 			setLobbyPacketSenderHostIndex(-1);
 			if (directConnect) {
-				if (!SDLNet_UDP_Recv(net_sock, net_packet)) {
+				if (!AutomatiaNetworkSession::receive(net_sock, net_packet)) {
 					break;
 				}
 			} else {
@@ -13716,7 +13894,7 @@ bind_failed:
 			bool gotPacket = false;
 			setLobbyPacketSenderHostIndex(-1);
 			if (directConnect) {
-			    if (SDLNet_UDP_Recv(net_sock, net_packet)) {
+			    if (AutomatiaNetworkSession::receive(net_sock, net_packet)) {
 			        if (!handleSafePacket()) {
 						processJoinHandshakePacket(gotPacket);
 					}
@@ -14006,7 +14184,7 @@ bind_failed:
 		    for (int numpacket = 0; numpacket < PACKET_LIMIT && net_packet; numpacket++) {
 				setLobbyPacketSenderHostIndex(-1);
 			    if (directConnect) {
-				    if (!SDLNet_UDP_Recv(net_sock, net_packet)) {
+				    if (!AutomatiaNetworkSession::receive(net_sock, net_packet)) {
 					    break;
 				    }
 			    } else {
@@ -15725,6 +15903,8 @@ failed:
 			allSettings.infinite_dungeon_enabled = lobbyWindowSvFlags & SV_FLAG_INFINITE_DUNGEON;
 			allSettings.omnidirectional_movement_enabled = lobbyWindowSvFlags & SV_FLAG_OMNIDIRECTIONAL_MOVEMENT;
 			allSettings.automatian_mode_enabled = (lobbyWindowSvFlags & SV_FLAG_AUTOMATIAN_MODE) != 0;
+			allSettings.smooth_stair_transitions_enabled =
+				(lobbyWindowSvFlags & SV_FLAG_SMOOTH_STAIR_TRANSITIONS) != 0;
 		}
 
 		static void (*back_fn)(int) = [](int index){
@@ -15743,6 +15923,7 @@ failed:
 			    svFlags = allSettings.infinite_dungeon_enabled ? svFlags | SV_FLAG_INFINITE_DUNGEON : svFlags & ~(SV_FLAG_INFINITE_DUNGEON);
 			    svFlags = allSettings.omnidirectional_movement_enabled ? svFlags | SV_FLAG_OMNIDIRECTIONAL_MOVEMENT : svFlags & ~(SV_FLAG_OMNIDIRECTIONAL_MOVEMENT);
 			    svFlags = allSettings.automatian_mode_enabled ? svFlags | SV_FLAG_AUTOMATIAN_MODE : svFlags & ~(SV_FLAG_AUTOMATIAN_MODE);
+			svFlags = allSettings.smooth_stair_transitions_enabled ? svFlags | SV_FLAG_SMOOTH_STAIR_TRANSITIONS : svFlags & ~(SV_FLAG_SMOOTH_STAIR_TRANSITIONS);
 			    svFlags &= ~SV_FLAG_LEGACY_SKILL_BOOKS;
 			    sendSvFlagsOverNet();
 			}
@@ -15790,6 +15971,7 @@ failed:
 			"Infinite Dungeon",
 			"Omnidirectional\nMovement",
 			"Automatian\nMode",
+			"Smooth Stair\nTransitions",
 #ifndef NINTENDO
 			Language::get(5386), // cheats
 #endif
@@ -15805,7 +15987,7 @@ failed:
 		 * baked empty checkbox boxes, so each runtime button supplies its own
 		 * empty box as well as the checked icon.
 		 */
-		constexpr int gameFlagRowSpacing = 38;
+		constexpr int gameFlagRowSpacing = 35;
 		constexpr int gameFlagLabelY = 60;
 		constexpr int gameFlagButtonY = 60;
 		constexpr int gameFlagLabelX = 48;
@@ -15814,7 +15996,7 @@ failed:
 
 		for (int c = 0; c < num_settings; ++c) {
 			auto label = card->addField((std::string("label") + std::to_string(c)).c_str(), 128);
-			label->setSize(SDL_Rect{gameFlagLabelX, gameFlagLabelY + gameFlagRowSpacing * c, gameFlagLabelWidth, 38});
+			label->setSize(SDL_Rect{gameFlagLabelX, gameFlagLabelY + gameFlagRowSpacing * c, gameFlagLabelWidth, 34});
 			label->setFont(smallfont_outline);
 			label->setText(game_settings_text[c]);
 			label->reflowTextToFit(0);
@@ -15825,7 +16007,7 @@ failed:
 			auto setting = card->addButton((std::string("setting") + std::to_string(c)).c_str());
 			setting->setIcon("*images/ui/Main Menus/Play/PlayerCreation/LobbySettings/GameSettings/Fill_Checked_00.png");
 			setting->setStyle(Button::style_t::STYLE_CHECKBOX);
-			setting->setSize(SDL_Rect{gameFlagButtonX, gameFlagButtonY + gameFlagRowSpacing * c, 38, 38});
+			setting->setSize(SDL_Rect{gameFlagButtonX, gameFlagButtonY + gameFlagRowSpacing * c, 34, 34});
 			// The backdrop's empty boxes stop at the original eight options. Use
 			// the system white texture as a black fill so every option, including
 			// the new rows, has a visible unchecked state.
@@ -16050,6 +16232,21 @@ failed:
 					soundCheckmark(); allSettings.automatian_mode_enabled = button.isPressed();});
 				break;
 			case 11:
+				if ( gameModeManager.isServerflagDisabledForCurrentMode(SV_FLAG_SMOOTH_STAIR_TRANSITIONS) )
+				{
+					label->setColor(makeColor(128, 128, 128, 255));
+				}
+				setting->setPressed(allSettings.smooth_stair_transitions_enabled);
+				setting->setCallback([](Button& button){
+					if ( gameModeManager.isServerflagDisabledForCurrentMode(SV_FLAG_SMOOTH_STAIR_TRANSITIONS) )
+					{
+						soundError();
+						button.setPressed(allSettings.smooth_stair_transitions_enabled);
+						return;
+					}
+					soundCheckmark(); allSettings.smooth_stair_transitions_enabled = button.isPressed();});
+				break;
+			case 12:
 				if ( gameModeManager.isServerflagDisabledForCurrentMode(SV_FLAG_CHEATS) )
 				{
 					label->setColor(makeColor(128, 128, 128, 255));
@@ -16153,6 +16350,9 @@ failed:
 						button->setPressed((lobbyWindowSvFlags & SV_FLAG_AUTOMATIAN_MODE));
 						break;
 					case 11:
+						button->setPressed((lobbyWindowSvFlags & SV_FLAG_SMOOTH_STAIR_TRANSITIONS));
+						break;
+					case 12:
 						button->setPressed((lobbyWindowSvFlags & SV_FLAG_CHEATS));
                         break;
                     }
@@ -17197,6 +17397,7 @@ failed:
 			    svFlags = allSettings.extra_life_enabled ? svFlags | SV_FLAG_LIFESAVING : svFlags & ~(SV_FLAG_LIFESAVING);
 			    svFlags = allSettings.cheats_enabled ? svFlags | SV_FLAG_CHEATS : svFlags & ~(SV_FLAG_CHEATS);
 			    svFlags = allSettings.infinite_dungeon_enabled ? svFlags | SV_FLAG_INFINITE_DUNGEON : svFlags & ~(SV_FLAG_INFINITE_DUNGEON);
+			    svFlags = allSettings.smooth_stair_transitions_enabled ? svFlags | SV_FLAG_SMOOTH_STAIR_TRANSITIONS : svFlags & ~(SV_FLAG_SMOOTH_STAIR_TRANSITIONS);
 			    sendSvFlagsOverNet();
 			}
 			});
@@ -20494,8 +20695,13 @@ failed:
 			}
 
 	        // set unique game key
-	        local_rng.seedTime();
-			if ( gameModeManager.currentSession.seededRun.seed > 0 )
+	        if (!AutomatiaNetworkSession::enabled()) local_rng.seedTime();
+			if (AutomatiaNetworkSession::enabled())
+            {
+                uniqueGameKey = AutomatiaNetworkSession::seed();
+                local_rng.seedBytes(&uniqueGameKey, sizeof(uniqueGameKey));
+            }
+            else if ( gameModeManager.currentSession.seededRun.seed > 0 )
 			{
 				uniqueGameKey = gameModeManager.currentSession.seededRun.seed;
 			}
@@ -25142,7 +25348,7 @@ failed:
             printlog("Headless server startup rejected: --headless was not supplied.");
             return false;
         }
-        if ( headlessServerVisibility == HEADLESS_VISIBILITY_LOOPBACK )
+        if (headlessServerVisibility == HEADLESS_VISIBILITY_LOOPBACK && !AutomatiaNetworkSession::enabled())
         {
             printlog("Headless server is idle: select --LAN, --private, or --public to open a listener.");
             return false;
@@ -25167,6 +25373,11 @@ failed:
             printlog("Headless LAN late join enabled with bounded instance snapshots and spawn authorization.");
         }
 
+        if (AutomatiaNetworkSession::enabled())
+        {
+            const Uint32 scenarioSeed = AutomatiaNetworkSession::seed();
+            RNG.seedBytes(&scenarioSeed, sizeof(scenarioSeed));
+        }
         closeNetworkInterfaces();
         randomizeHostname();
         setHostname(headlessServerName);
@@ -25174,12 +25385,15 @@ failed:
         portnumber = headlessServerPort;
 
         const Uint16 port = headlessServerPort;
-        if ( SDLNet_ResolveHost(&net_server, nullptr, port) == -1 )
+        const char* bindEndpoint = AutomatiaNetworkSession::enabled()
+            ? AutomatiaNetworkSession::bindAddress().c_str() : nullptr;
+        if ( SDLNet_ResolveHost(&net_server, bindEndpoint, port) == -1 )
         {
             printlog("Headless LAN startup failed: could not resolve local endpoint on port %u: %s", port, SDLNet_GetError());
             return false;
         }
-        net_sock = SDLNet_UDP_Open(port);
+        net_sock = AutomatiaNetworkSession::enabled()
+            ? AutomatiaNetworkSession::openConfigured(port) : SDLNet_UDP_Open(port);
         if ( !net_sock )
         {
             printlog("Headless LAN startup failed: could not open UDP port %u: %s", port, SDLNet_GetError());
@@ -25187,7 +25401,8 @@ failed:
         }
 
         createLobby(LobbyType::LobbyLAN);
-        printlog("HEADLESS SERVER LISTENING: UDP 0.0.0.0:%u", port);
+        printlog("HEADLESS SERVER LISTENING: UDP %s:%u",
+            AutomatiaNetworkSession::enabled() ? headlessBindAddress : "0.0.0.0", port);
         printlog("HEADLESS SERVER MODE: LAN direct-connect lobby; clients may join before game start.");
         printlog("HEADLESS SERVER NAME: %s", headlessServerName);
 
@@ -25219,6 +25434,70 @@ failed:
             fclose(statusFile);
         }
         return true;
+    }
+
+    bool automatiaNetworkConnect(const char* serverAddress, Uint16 port)
+    {
+        const Uint32 scenarioSeed = AutomatiaNetworkSession::seed();
+        RNG.seedBytes(&scenarioSeed, sizeof(scenarioSeed));
+        closeNetworkInterfaces();
+        destroyMainMenu();
+        createDummyMainMenu();
+        directConnect = true;
+        multiplayer = CLIENT;
+        receivedclientnum = false;
+        if (SDLNet_ResolveHost(&net_server, serverAddress, port) == -1) return false;
+        net_sock = AutomatiaNetworkSession::openConfigured(0);
+        if (!net_sock) return false;
+        net_packet = SDLNet_AllocPacket(NET_PACKET_SIZE);
+        if (!net_packet) { closeNetworkInterfaces(); return false; }
+        if (stats[0]) std::snprintf(stats[0]->name, sizeof(stats[0]->name), "Automatia Client %d",
+            AutomatiaNetworkSession::expectedClientSlot());
+        sendJoinRequest();
+        return true;
+    }
+
+    bool automatiaNetworkConnectLocal(Uint16 port)
+    {
+        return automatiaNetworkConnect("127.0.0.1", port);
+    }
+
+    void automatiaNetworkReadyClient()
+    {
+        if (!AutomatiaNetworkSession::enabled() || multiplayer != CLIENT || !receivedclientnum) return;
+        // Runtime late joins must identify the protocol before the character
+        // card's PLYR/REDY messages are accepted by the authoritative server.
+        if (AutomatiaNetworkSession::isLateJoinClient())
+        {
+            if (stats[clientnum])
+            {
+                char automationName[sizeof(Stat::name)] = {};
+                std::snprintf(automationName, sizeof(automationName),
+                    "Automatia Client %d", AutomatiaNetworkSession::expectedClientSlot());
+                stringCopy(stats[clientnum]->name, automationName,
+                    sizeof(stats[clientnum]->name), sizeof(Stat::name));
+            }
+            memcpy(net_packet->data, "LJHI", 4);
+            net_packet->data[4] = static_cast<Uint8>(clientnum);
+            net_packet->len = 5;
+            net_packet->address.host = net_server.host;
+            net_packet->address.port = net_server.port;
+            sendPacketSafe(net_sock, -1, net_packet, 0);
+        }
+        sendPlayerOverNet();
+        sendReadyOverNet(clientnum, true);
+    }
+
+    void automatiaNetworkPollLobby()
+    {
+        if (!AutomatiaNetworkSession::enabled() || !net_sock || !net_packet) return;
+        if (multiplayer == SERVER) handlePacketsAsServer();
+        else if (multiplayer == CLIENT) handlePacketsAsClient();
+    }
+
+    void automatiaNetworkStartGame()
+    {
+        startGame();
     }
 
     static void headlessPrintAdminStatus()
@@ -25729,6 +26008,12 @@ failed:
         static bool autosaveClockStarted = false;
         static Uint32 lastCharacterSaveTick = 0;
         static bool characterSaveClockStarted = false;
+
+        if ( AutomatiaNetworkSession::enabled()
+            && !AutomatiaNetworkSession::isServer() )
+        {
+            return;
+        }
 
         if ( headless )
         {
@@ -27577,6 +27862,7 @@ failed:
 
 		settings_tab_name = "";
 		settingsMount();
+		SAMSettings::beginEdit();
 
 		auto dimmer = main_menu_frame->addFrame("dimmer");
 		dimmer->setSize(SDL_Rect{0, 0, Frame::virtualScreenX, Frame::virtualScreenY});
@@ -27825,6 +28111,7 @@ failed:
 		restore_defaults->setHideKeyboardGlyphs(false);
 		restore_defaults->setCallback([](Button& button){
 			settingsReset();
+			SAMSettings::stageDefaults();
 			auto settings = static_cast<Frame*>(button.getParent()); assert(settings);
 			std::vector<const char*> tabs = {
 				"Controls",
@@ -27874,6 +28161,7 @@ failed:
 				auto settingModified = reinterpret_cast<intptr_t>(parent->getUserData());
 				if ( settingModified != SETTING_MODIFIED )
 				{
+					SAMSettings::discardEdit();
 					soundCancel();
 					setAudioDevice(current_audio_device);
 #ifdef USE_FMOD
@@ -27899,6 +28187,7 @@ failed:
                 Language::get(5628), Language::get(5629),
 				[](Button& button) {
 					closeBinary();
+					SAMSettings::discardEdit();
 
 					soundActivate();
 
@@ -27983,6 +28272,7 @@ failed:
 		confirm_and_exit->setColor(makeColor(255, 255, 255, 255));
 		confirm_and_exit->setHighlightColor(makeColor(255, 255, 255, 255));
 		confirm_and_exit->setCallback([](Button& button){
+            SAMSettings::commitEdit();
             settingsApply();
 			(void)settingsSave();
 
@@ -30920,6 +31210,12 @@ failed:
 				options.push_back({"Social", "SOCIAL", mainSocial});
 			}
 			options.push_back({"Settings", Language::get(5765), mainSettings});
+	#ifdef AUTOMATIA_OPENXR
+			if (AutomatiaVR::isActive())
+			{
+				options.push_back({"VR Model Viewer", "VR Model Viewer", mainOpenVrModelViewer});
+			}
+	#endif
 			if ( gameModeManager.currentMode != GameModeManager_t::GameModes::GAME_MODE_TUTORIAL
 				&& gameModeManager.currentMode != GameModeManager_t::GameModes::GAME_MODE_TUTORIAL_INIT ) {
 			    options.insert(options.end(), {
@@ -32955,6 +33251,51 @@ failed:
 		return true;
 	}
 
+#ifdef AUTOMATIA_OPENXR
+	static void mainOpenVrModelViewer(Button&)
+	{
+		if (!AutomatiaVR::isActive() || !main_menu_frame)
+		{
+			return;
+		}
+
+		std::string contentRoot;
+		std::string contentName;
+		std::string profilePathOverride;
+		const auto selectedMod = std::find_if(
+			Mods::mountedFilepaths.begin(), Mods::mountedFilepaths.end(),
+			[](const auto& mounted) {
+				return mounted.first == vr_model_viewer_mod_path;
+			});
+		if (selectedMod != Mods::mountedFilepaths.end())
+		{
+			contentRoot = selectedMod->first;
+			contentName = selectedMod->second;
+		}
+		else if (!Mods::mountedFilepaths.empty())
+		{
+			contentRoot = Mods::mountedFilepaths.back().first;
+			contentName = Mods::mountedFilepaths.back().second;
+		}
+		else
+		{
+			contentRoot = datadir;
+			contentName = "Barony Base Game";
+			profilePathOverride = (std::filesystem::path(outputdir)
+				/ "vr" / "held_models.json").string();
+		}
+
+		std::string error;
+		if (!AutomatiaVR::ModelViewer::open(
+			contentRoot, contentName, error, profilePathOverride))
+		{
+			showVrModelViewerError(error);
+			return;
+		}
+		createVrModelViewerWindow();
+	}
+#endif
+
 	static void fn_load_mod(Button& button, const int index, const bool isWorkshopMod, const bool toggleActive, const bool viewMyItems, bool& isDownloaded)
 	{
 		std::string name = button.getName();
@@ -34783,51 +35124,6 @@ failed:
 		enter->setWidgetPageRight("tab_right");
 		enter->setWidgetBack("back_button");
 		enter->setWidgetUp(mod_tabs[mod_tabs.size() - 1].name);
-
-#ifdef AUTOMATIA_OPENXR
-		auto view_model = window->addButton("vr_view_model");
-		view_model->setText("View Model");
-		view_model->setSize(SDL_Rect{ 902, 630, 164, 29 });
-		view_model->setBackground("*images/ui/Main Menus/Mods/Mod_Button_00.png");
-		view_model->setBackgroundHighlighted("*images/ui/Main Menus/Mods/Mod_ButtonHigh_00.png");
-		view_model->setBackgroundActivated("*images/ui/Main Menus/Mods/Mod_ButtonPress_00.png");
-		view_model->setFont(smallfont_outline);
-		view_model->setHighlightColor(0xffffffff);
-		view_model->setColor(0xffffffff);
-		view_model->setTooltip("Open the headset-native .vox viewer for the selected loaded mod.");
-		view_model->setCallback([](Button&) {
-			if (vr_model_viewer_mod_path.empty())
-			{
-				showVrModelViewerError("Select/load a mod first.");
-				return;
-			}
-			std::string error;
-			if (!AutomatiaVR::ModelViewer::open(vr_model_viewer_mod_path,
-				vr_model_viewer_mod_name, error))
-			{
-				showVrModelViewerError(error);
-				return;
-			}
-			createVrModelViewerWindow();
-		});
-		view_model->setTickCallback([](Widget& widget) {
-			const bool visible = AutomatiaVR::isActive()
-				&& mods_active_tab != "My Workshop Items";
-			widget.setInvisible(!visible);
-			widget.setDisabled(vr_model_viewer_mod_path.empty());
-			auto parent = static_cast<Frame*>(widget.getParent());
-			if (auto start = parent ? parent->findButton("start_modded_game") : nullptr)
-			{
-				start->setSize(visible ? SDL_Rect{ 902, 663, 164, 29 }
-					: SDL_Rect{ 902, 630, 164, 62 });
-			}
-		});
-		view_model->setWidgetSearchParent("mods_menu");
-		view_model->setWidgetUp(mod_tabs[mod_tabs.size() - 1].name);
-		view_model->setWidgetDown("start_modded_game");
-		view_model->setWidgetBack("back_button");
-		enter->setWidgetUp("vr_view_model");
-#endif
 
 #ifdef STEAMWORKS
 		auto new_workshop_mod = window->addButton("new_workshop_mod");
@@ -39844,6 +40140,7 @@ failed:
 													}
 												}
 
+												bookParser_t.ensureLoaded();
 												if ( numbooks > 0 )
 												{
 													value = std::max(0, std::min(100, (int)(100.0 * total / (real_t)(numbooks))));
