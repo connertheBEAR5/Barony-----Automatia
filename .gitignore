@@ -1,4 +1,4 @@
-**/books/*
+﻿**/books/*
 build/*
 /build-*/
 **/data/*
@@ -85,3 +85,13 @@ xcode/Barony/Barony.xcodeproj/xcuserdata/*
 *.ilk
 /VS.2015/x64
 *.sqlite-journal
+
+# AI-agent-only material: keep local, not published
+AGENTS.md
+.jcode/
+docs/AI_*.md
+docs/knowledge/
+docs/MOD_DEVELOPMENT_ROADMAP.md
+docs/START_HERE.md
+%SNAP%/
+{2}

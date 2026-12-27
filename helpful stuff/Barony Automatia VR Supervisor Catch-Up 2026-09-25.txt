@@ -2,7 +2,7 @@ BARONY AUTOMATIA VR - SUPERVISOR CATCH-UP
 =========================================
 
 Snapshot date: 2026-09-25
-Repository: C:\Users\conne\Barony-----Automatia
+Repository: <repo-root>
 Required branch: vr-openxr-steamvr
 Working-tree policy: preserve the current dirty tree
 

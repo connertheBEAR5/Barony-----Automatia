@@ -4,7 +4,7 @@ Date: 2026-12-21. Status: SCOPING COMPLETE. No repository files changed for this
 
 ## What is in place
 
-- Target framework: S.A.M. 3.15.0 from `C:\Users\conne\Downloads\SAM-Framework-3.15.0.zip`. Extracted to `%TEMP%\sam315` (outside the repo).
+- Target framework: S.A.M. 3.15.0 from `<user-home>\Downloads\SAM-Framework-3.15.0.zip`. Extracted to `%TEMP%\sam315` (outside the repo).
 - Embedded framework in the worktree: `src\sam\framework`, `SAM_FRAMEWORK_VERSION` 3.8.0 (`sam_logger.hpp:33`).
 - Committed framework in git HEAD: `SAM_FRAMEWORK_VERSION` 2.8.0.
 - The 3.15.0 release notes describe engine-side hooks in `magic/castSpell.cpp`, `magic/actmagic.cpp` and `charclass.cpp`. Those files are not in the zip.
@@ -56,7 +56,7 @@ Report file of the probe: `%TEMP%\sam315\merge_probe_report.txt`.
 - 4 AUTOMATIA_SPECIFIC files are kept local: sam_music and sam_settings (.cpp/.hpp). The settings rows are low confidence.
 - 6 MIXED files need hand reconciliation: sam_mp_input, sam_net, sam_test (.cpp/.hpp).
 - Lesson: check line endings of every input before any three-way merge.
-- Snapshot of the pre-incorporation framework: `C:\Users\conne\Barony-Automatia-local-snapshots\sam_framework_pre_3.15_20261221`.
+- Snapshot of the pre-incorporation framework: `<user-home>\Barony-Automatia-local-snapshots\sam_framework_pre_3.15_20261221`.
 
 ## Local history
 

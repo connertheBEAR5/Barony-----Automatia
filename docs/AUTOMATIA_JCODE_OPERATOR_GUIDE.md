@@ -490,7 +490,7 @@ The bridge now emits the same `checkpoint_boundary` evidence sample immediately 
 In PowerShell:
 
 ```powershell
-Set-Location 'C:\Users\conne\Barony-----Automatia'
+Set-Location '<repo-root>'
 python --version
 jcode mcp list
 jcode mcp test automatia

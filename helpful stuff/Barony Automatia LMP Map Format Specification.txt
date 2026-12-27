@@ -2,7 +2,7 @@ Barony Automatia .LMP Map Format Specification
 ================================================
 
 Status: source-derived from the current dirty working tree
-Repository: C:\Users\conne\Barony-----Automatia
+Repository: <repo-root>
 Requested repository path: /home/conner/Barony-----Automatia
 Observed branch: vr-openxr-steamvr (not master); no branch change was performed.
 

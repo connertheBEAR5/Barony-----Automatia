@@ -25,7 +25,7 @@ or Steam/EOS/PlayFab reconfiguration is required.
 From PowerShell:
 
 ```powershell
-Set-Location 'C:\Users\conne\Barony-----Automatia'
+Set-Location '<repo-root>'
 python --version
 python -B -u tools/automatia_mcp.py --repo-root .
 ```
@@ -76,7 +76,7 @@ available. Launch from the project root because command arguments are relative:
 Windows verification commands:
 
 ```powershell
-Set-Location 'C:\Users\conne\Barony-----Automatia'
+Set-Location '<repo-root>'
 jcode mcp list
 jcode mcp test automatia
 jcode

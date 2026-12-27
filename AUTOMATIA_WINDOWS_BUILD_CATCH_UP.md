@@ -153,9 +153,9 @@ The 2026-09-14 controls build passed all 21 enabled CTest tests. `playable_z_run
 ```text
 vcpkg: C:\dev\vcpkg
 Triplet: x64-windows
-Steamworks: C:\Users\conne\Barony-----Automatia\build-deps\steamworks_sdk_165
+Steamworks: <repo-root>\build-deps\steamworks_sdk_165
 OpenAL source: C:\dev\vcpkg\downloads\kcat-openal-soft-1.25.1.tar.gz
-Patched PhysicsFS: C:\Users\conne\Barony-----Automatia\build-deps\physfs-3.2.0\physfs-release-3.2.0
+Patched PhysicsFS: <repo-root>\build-deps\physfs-3.2.0\physfs-release-3.2.0
 VC redist: C:\Program Files\Microsoft Visual Studio\18\Community\VC\Redist\MSVC\14.51.36231\vc_redist.x64.exe
 NSIS: C:\Program Files (x86)\NSIS\makensis.exe
 ```

@@ -623,7 +623,7 @@ Be concise in chat. Give: current milestone, actual evidence, tests and their re
 
 ## 1.1 Authoritative development setup
 
-- Windows worktree: `C:\Users\conne\Barony-----Automatia`
+- Windows worktree: `<repo-root>`
 - Branch: `master`; existing working tree is **intentionally dirty and authoritative**.
 - Current isolated acceptance build: `build-codex-master-steam-p3b\Release\barony.exe`
 - Isolated CMake build directory: `build-codex-master-steam-p3b`
@@ -1025,14 +1025,14 @@ Use the exact status labels defined in Section 2.6, not vague “mostly working.
 From **PowerShell**:
 
 ```powershell
-cd 'C:\Users\conne\Barony-----Automatia'
+cd '<repo-root>'
 jcode
 ```
 
 Or for a single non-interactive task (if supported by the installed JCode version):
 
 ```powershell
-cd 'C:\Users\conne\Barony-----Automatia'
+cd '<repo-root>'
 jcode run 'Read docs/AUTOMATIA_JCODE_MASTER_PLAN.md and the latest progress checkpoint, then execute the next permitted non-destructive engineering milestone. Save the acceptance report and checkpoint; stop at authorization gates.'
 ```
 
